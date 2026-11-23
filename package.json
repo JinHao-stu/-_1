@@ -1,0 +1,14 @@
+{
+  "name": "coisle",
+  "version": "5.12.0",
+  "private": true,
+  "description": "COISLE 共屿 · 会生长的学习与科研伙伴（仓库级脚本入口）",
+  "scripts": {
+    "audit": "node dev/audit.mjs",
+    "audit:full": "node dev/audit.mjs --full",
+    "build": "npm --prefix app run build",
+    "test": "node dev/cloud-harness.mjs",
+    "dev:api": "node server/index.js",
+    "dev:web": "npm --prefix app run dev"
+  }
+}

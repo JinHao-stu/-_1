@@ -1,0 +1,194 @@
+#!/usr/bin/env node
+/**
+ * COISLE 兼容与审计闸门
+ * ------------------------------------------------
+ * 用途：源码由多位搭档 / agent 并行修改。每次改动（或发现仓库有新提交）后，
+ * 先跑本脚本做「兼容 + 审计 + 构建 + 测试」，通过后再让 Qoder 发布部署。
+ *
+ *   node dev/audit.mjs              # 增量审计（与上次通过的提交对比）
+ *   node dev/audit.mjs --full       # 全量审计（忽略基线，重新检查全部）
+ *   node dev/audit.mjs --json       # 机器可读输出，供其他 agent 解析
+ *
+ * 退出码：0 = 可以部署；1 = 有问题需要修；2 = 环境/仓库不可用。
+ */
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { collectBackendRoutes, collectFrontendEndpoints, findUnmatchedEndpoints } from './lib/compat.mjs'
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const STATE = path.join(ROOT, '.audit', 'state.json')
+const asJson = process.argv.includes('--json')
+const full = process.argv.includes('--full')
+
+const git = (args, allowFail = false) => {
+  try {
+    return execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+  } catch (error) {
+    if (allowFail) return ''
+    throw new Error(`git ${args.join(' ')} 失败：${error.stderr?.trim() || error.message}`)
+  }
+}
+
+const read = (rel) => {
+  try { return fs.readFileSync(path.join(ROOT, rel), 'utf8') } catch { return '' }
+}
+
+const report = { ok: true, at: new Date().toISOString(), checks: [], changed: [], notes: [] }
+const add = (name, ok, detail = '') => {
+  report.checks.push({ name, ok, detail })
+  if (!ok) report.ok = false
+}
+
+// ---------- 1. 仓库与增量 ----------
+let baseline = ''
+if (!full && fs.existsSync(STATE)) {
+  try { baseline = JSON.parse(read('.audit/state.json')).commit || '' } catch { baseline = '' }
+}
+const head = git(['rev-parse', 'HEAD'])
+git(['fetch', 'origin', 'main'], true)
+const remote = git(['rev-parse', 'origin/main'], true)
+
+if (baseline && baseline !== head) {
+  const files = git(['diff', '--name-only', baseline, head], true).split('\n').filter(Boolean)
+  report.changed = files
+  report.notes.push(`相对基线 ${baseline.slice(0, 7)} 有 ${files.length} 个文件变化`)
+} else if (!baseline) {
+  report.changed = git(['ls-files'], true).split('\n').filter(Boolean)
+  report.notes.push(full ? '全量审计' : '没有审计基线，按全量检查')
+} else {
+  report.notes.push('与上次审计基线一致')
+}
+if (remote && remote !== head) {
+  add('仓库同步', false, `本地 ${head.slice(0, 7)} 与 origin/main ${remote.slice(0, 7)} 不一致，先 git pull --rebase 再审计`)
+} else {
+  add('仓库同步', true, remote ? '本地与 origin/main 一致' : '没有远端跟踪分支（可忽略）')
+}
+
+// ---------- 2. 密钥与隐私守卫 ----------
+const SECRET_PATTERNS = [
+  /sk-[A-Za-z0-9]{20,}/,
+  /(?:api[_-]?key|secret|token|password)\s*[:=]\s*['"][^'"\s]{18,}['"]/i,
+  /BEGIN (?:RSA |OPENSSH |EC )?PRIVATE KEY/,
+  /AKIA[0-9A-Z]{16}/,
+]
+const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', '.audit', '.tools', 'data'])
+const walk = (dir, out = []) => {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (SKIP_DIRS.has(entry.name) || entry.name.startsWith('.DS_Store')) continue
+    const abs = path.join(dir, entry.name)
+    if (entry.isDirectory()) walk(abs, out)
+    else if (entry.isFile() && fs.statSync(abs).size < 1_500_000) out.push(abs)
+  }
+  return out
+}
+const secretHits = []
+for (const file of walk(ROOT)) {
+  const rel = path.relative(ROOT, file)
+  if (/^dev\/audit\.mjs$/.test(rel)) continue
+  const text = read(rel)
+  if (!text) continue
+  for (const re of SECRET_PATTERNS) {
+    const m = text.match(re)
+    if (m) secretHits.push(`${rel}: ${m[0].slice(0, 8)}…`)
+  }
+}
+add('密钥扫描', secretHits.length === 0, secretHits.length ? secretHits.slice(0, 8).join(' | ') : '未发现疑似真实密钥')
+
+const trackedData = git(['-c', 'core.quotePath=false', 'ls-files', 'data'], true).split('\n').filter((f) => f && !f.startsWith('data/vault/'))
+add('本地数据未入库', trackedData.length === 0, trackedData.length ? `data/ 下有非种子文件被跟踪：${trackedData.slice(0, 5).join(', ')}` : '只有 data/vault 种子库在版本库中')
+
+// ---------- 3. 前后端接口兼容（详见 dev/lib/compat.mjs） ----------
+const routesSource = read('functions/routes.mjs') + read('server/index.js')
+const routes = collectBackendRoutes(routesSource)
+const appFiles = []
+const collect = (dir) => {
+  if (!fs.existsSync(dir)) return
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const abs = path.join(dir, entry.name)
+    if (entry.isDirectory()) collect(abs)
+    else if (/\.(jsx?|tsx?|js)$/.test(entry.name)) appFiles.push(abs)
+  }
+}
+collect(path.join(ROOT, 'app/src'))
+const used = collectFrontendEndpoints(appFiles, (file) => fs.readFileSync(file, 'utf8'))
+const unmatched = findUnmatchedEndpoints(used, routes).map((u) => `${u.endpoint} ← ${path.relative(ROOT, u.where)}`)
+add('接口兼容', unmatched.length === 0, unmatched.length
+  ? `前端调用了后端没有的路由：${unmatched.slice(0, 8).join(' | ')}`
+  : `${used.size} 个前端调用点都能在后端找到路由（后端 ${routes.literals.size} 条精确路由 + ${routes.patterns.length} 条参数路由）`)
+
+
+// ---------- 4. 数据库结构兼容 ----------
+const schemaSql = read('schema.sql')
+const sqlTables = new Set(
+  [...schemaSql.matchAll(/CREATE TABLE (?:IF NOT EXISTS )?[`"']?(?:\w+\.)?[`"']?(\w+)/gi)].map((m) => m[1]),
+)
+const functionSource = fs.readdirSync(path.join(ROOT, 'functions'))
+  .filter((f) => f.endsWith('.mjs'))
+  .map((f) => read(`functions/${f}`))
+  .join('\n')
+const codeTables = new Set([
+  ...[...functionSource.matchAll(/\.from\(\s*['"`](\w+)['"`]\s*\)/g)].map((m) => m[1]),
+  ...[...functionSource.matchAll(/(?:const|let|var)\s+TABLE\s*=\s*['"`](\w+)['"`]/g)].map((m) => m[1]),
+])
+const missingTables = [...codeTables].filter((t) => sqlTables.size && !sqlTables.has(t))
+add('数据库结构', missingTables.length === 0 && sqlTables.size > 0, missingTables.length
+  ? `代码引用了 schema.sql 里没有的表：${missingTables.join(', ')}`
+  : `schema.sql ${sqlTables.size} 张表，代码引用 ${codeTables.size} 张：${[...codeTables].join(', ') || '（无）'}`)
+
+// ---------- 5. 版本与依赖 ----------
+const version = (read('functions/cloud-docs.mjs').match(/VERSION = '([\d.]+)'/) || [])[1] || ''
+const appPkg = JSON.parse(read('app/package.json') || '{}')
+const declaredDeps = new Set([...Object.keys(appPkg.dependencies || {}), ...Object.keys(appPkg.devDependencies || {})])
+const imports = new Set()
+for (const file of appFiles) {
+  const text = fs.readFileSync(file, 'utf8')
+  for (const m of text.matchAll(/from ['"]([^./'"][^'"]*)['"]/g)) {
+    imports.add(m[1].split('/')[0])
+  }
+}
+const bareImports = [...imports].filter((i) => !i.startsWith('@') ? true : true)
+const externalMissing = [...imports].filter((i) => !declaredDeps.has(i) && !['react', 'react-dom'].includes(i))
+add('依赖声明', externalMissing.length === 0, externalMissing.length ? `app/src 用了未声明的依赖：${externalMissing.join(', ')}` : `外部依赖 ${imports.size} 个都在 package.json 中`)
+add('版本号', Boolean(version), version ? `云端版本 ${version}（每次功能变更请递增，部署后 /api/health 应一致）` : '没有找到 functions/cloud-docs.mjs 的 VERSION')
+void bareImports
+
+// ---------- 6. 构建与测试 ----------
+const run = (cmd, args, name, cwd = ROOT) => {
+  try {
+    const out = execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+    add(name, true, out.split('\n').filter(Boolean).slice(-1)[0]?.slice(0, 120) || 'ok')
+    return true
+  } catch (error) {
+    add(name, false, (error.stdout?.toString() || '').concat(error.stderr?.toString() || '').split('\n').filter(Boolean).slice(-4).join(' | ').slice(0, 400))
+    return false
+  }
+}
+if (!fs.existsSync(path.join(ROOT, 'app/node_modules'))) {
+  add('构建', false, 'app/node_modules 不存在，先执行 npm --prefix app install')
+  add('测试', false, '依赖缺失，跳过 dev/cloud-harness.mjs')
+} else {
+  run('npm', ['run', 'build'], '构建', path.join(ROOT, 'app'))
+  run('node', ['dev/cloud-harness.mjs'], '接口与调度测试')
+}
+
+// ---------- 7. 输出与基线 ----------
+if (asJson) {
+  console.log(JSON.stringify(report, null, 2))
+} else {
+  console.log(`\nCOISLE 兼容与审计 · HEAD ${head.slice(0, 7)}`)
+  console.log(`变化文件：${report.changed.length}　${report.notes.join('；')}`)
+  for (const c of report.checks) console.log(`${c.ok ? 'PASS' : 'FAIL'} ${c.name}${c.detail ? ` — ${c.detail}` : ''}`)
+  console.log(report.ok ? '\n审计通过：可以让 Qoder 构建并发布部署。' : '\n审计未通过：先修上面 FAIL 的项，再重新运行。')
+}
+
+if (report.ok && !asJson) {
+  fs.mkdirSync(path.dirname(STATE), { recursive: true })
+  fs.writeFileSync(STATE, JSON.stringify({ commit: head, at: report.at, version }, null, 2))
+  if (!read('.gitignore').includes('.audit/')) {
+    fs.appendFileSync(path.join(ROOT, '.gitignore'), '\n# 审计基线（本机）\n.audit/\n')
+  }
+  console.log(`基线已记录：${head.slice(0, 7)}`)
+}
+process.exit(report.ok ? 0 : 1)

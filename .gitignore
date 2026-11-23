@@ -17,3 +17,5 @@ data/.trash/
 server/*.log
 *.log
 dist/
+# 审计基线（本机）
+.audit/
