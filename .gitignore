@@ -1,0 +1,19 @@
+node_modules/
+app/node_modules/
+app/dist/
+.tools/
+.DS_Store
+
+# 本地数据：密钥、对话、闪卡、社区与回执一律不进版本库
+data/*
+!data/vault/
+data/.trash/
+
+# Qoder Sites 本机发布绑定（含 deployment 记录，按机器各自生成）
+*.qoder.site
+.qoder/
+
+# 运行产物与本地缓存
+server/*.log
+*.log
+dist/

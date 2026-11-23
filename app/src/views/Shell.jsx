@@ -1,0 +1,473 @@
+import React, { useEffect, useState } from 'react'
+import { motion } from 'framer-motion'
+import {
+  Home, Network, MessagesSquare, Layers, Users, ReceiptText, Settings, User,
+  Plus, WifiOff, RefreshCw, CalendarDays, UsersRound, Frame, Workflow, Globe2,
+} from 'lucide-react'
+import DriftWall from '../components/bits/comp/DriftWall.jsx'
+import SideRail from '../components/SideRail.jsx'
+import MobileDock from '../components/MobileDock.jsx'
+import CoisleMark from '../components/CoisleMark.jsx'
+import NotificationBell from '../components/NotificationBell.jsx'
+import GlobalAssistant from '../components/GlobalAssistant.jsx'
+import ClickSpark from '../components/bits/anim/ClickSpark.jsx'
+import SwipeToast from '../components/bits/micro/SwipeToast.jsx'
+import IslandBar, { DEFAULT_AGENTS } from './IslandBar.jsx'
+import ChatView from './chat/ChatView.jsx'
+import VaultView from './vault/VaultView.jsx'
+import CanvasView from './canvas/CanvasView.jsx'
+import WorkflowsView from './workflows/WorkflowsView.jsx'
+import CardsView from './cards/CardsView.jsx'
+import PlanView from './plan/PlanView.jsx'
+import TeamsView from './teams/TeamsView.jsx'
+import CommonsView from './commons/CommonsView.jsx'
+import CommunityView from './community/CommunityView.jsx'
+import ReceiptView from './receipt/ReceiptView.jsx'
+import SettingsView from './settings/SettingsView.jsx'
+import ProfileView from './profile/ProfileView.jsx'
+import Stepper from '../components/Stepper.jsx'
+import { useApp } from '../lib/app-context.jsx'
+import { Bot } from 'lucide-react'
+import { cx, useToast } from './shared.js'
+
+const VIEWS = ['chat', 'vault', 'canvas', 'workflows', 'cards', 'plan', 'teams', 'commons', 'community', 'receipt', 'settings', 'profile']
+
+export default function Shell({ pendingPrompt = null, onPromptConsumed = null }) {
+  const { status, statusError, config, offline, saveConfig, activeProfile, cloud, needsLogin, login } = useApp()
+  const [view, setView] = useState('chat')
+  const [payload, setPayload] = useState(null)
+  const [chatKey, setChatKey] = useState(0)
+  const [railWidth, setRailWidth] = useState(() => {
+    try { return Math.max(76, Math.min(280, Number(localStorage.getItem('coisle.railWidth')) || 206)) } catch { return 206 }
+  })
+  const [railCollapsed, setRailCollapsed] = useState(() => {
+    try { return localStorage.getItem('coisle.railCollapsed') === '1' } catch { return false }
+  })
+  const [railAuto, setRailAuto] = useState(() => {
+    try { return localStorage.getItem('coisle.railAuto') === '1' } catch { return false }
+  })
+  const [railHover, setRailHover] = useState(false)
+  const [railDragging, setRailDragging] = useState(false)
+  const [customAgents, setCustomAgents] = useState(() => {
+    try { const saved = JSON.parse(localStorage.getItem('coisle.agents.v1') || '[]'); return Array.isArray(saved) ? saved : [] } catch { return [] }
+  })
+  const [agentId, setAgentId] = useState(() => {
+    try { return localStorage.getItem('coisle.agent') || 'general' } catch { return 'general' }
+  })
+  const [theme, setTheme] = useState(() => {
+    try { return localStorage.getItem('coisle.theme') || 'light' } catch { return 'light' }
+  })
+  const [toast, showToast] = useToast()
+  const [onboardOpen, setOnboardOpen] = useState(() => {
+    // 从开屏直接带着问题进来时，先把问题接住；引导留到下次冷启动。
+    if (pendingPrompt?.text) return false
+    try { return !localStorage.getItem('coisle.onboarded') } catch { return false }
+  })
+  const [morphOpen, setMorphOpen] = useState(false)
+  const [morphGone, setMorphGone] = useState(false)
+  const [assistantSignal, setAssistantSignal] = useState(0)
+  const [chatPrompt, setChatPrompt] = useState(null)
+
+  useEffect(() => {
+    // 某些浏览器在聚焦离屏按钮时会把 overflow:hidden 的窗口横向滚动，强制归零
+    requestAnimationFrame(() => {
+      const backdrop = document.querySelector('.app-backdrop')
+      if (backdrop) { backdrop.scrollLeft = 0; backdrop.scrollTop = 0 }
+    })
+  }, [view, payload])
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme)
+    try { localStorage.setItem('coisle.theme', theme) } catch { /* ignore */ }
+  }, [theme])
+
+  useEffect(() => {
+    let raf2
+    const raf1 = requestAnimationFrame(() => { raf2 = requestAnimationFrame(() => setMorphOpen(true)) })
+    const t = setTimeout(() => setMorphGone(true), 1150)
+    return () => { cancelAnimationFrame(raf1); if (raf2) cancelAnimationFrame(raf2); clearTimeout(t) }
+  }, [])
+
+  const navigate = (next, nextPayload = null) => {
+    if (!VIEWS.includes(next)) return
+    if (next === 'chat' && nextPayload?.newChat) {
+      setChatKey((k) => k + 1)
+      try { localStorage.removeItem('coisle.lastConv') } catch { /* ignore */ }
+    }
+    if (next === 'chat' && nextPayload?.prompt) {
+      setChatPrompt({ id: `inject_${Date.now().toString(36)}`, text: String(nextPayload.prompt) })
+      setView('chat')
+      setPayload(null)
+      return
+    }
+    setView(next)
+    setPayload(nextPayload)
+  }
+
+  const newChat = () => {
+    setChatKey((k) => k + 1)
+    setView('chat')
+    setPayload(null)
+    try { localStorage.removeItem('coisle.lastConv') } catch { /* ignore */ }
+  }
+
+  const onItem = (id) => {
+    if (id === 'new') { newChat(); return }
+    if (id === view) return
+    setView(id)
+    setPayload(null)
+  }
+
+  const [isMobile, setIsMobile] = useState(() => typeof window !== 'undefined' && window.matchMedia('(max-width: 760px)').matches)
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 760px)')
+    const read = () => setIsMobile(mq.matches)
+    read()
+    mq.addEventListener('change', read)
+    return () => mq.removeEventListener('change', read)
+  }, [])
+
+  const sidebarItems = [
+    { id: 'new', icon: Plus, label: '新对话', active: false },
+    { id: 'chat', icon: MessagesSquare, label: '对话', active: view === 'chat' },
+    { id: 'vault', icon: Network, label: '笔记与图谱', active: view === 'vault' },
+    { id: 'canvas', icon: Frame, label: '画布', active: view === 'canvas' },
+    { id: 'workflows', icon: Workflow, label: '工作流', active: view === 'workflows' },
+    { id: 'cards', icon: Layers, label: '闪卡', active: view === 'cards' },
+    { id: 'plan', icon: CalendarDays, label: '伴学计划', active: view === 'plan' },
+    { id: 'teams', icon: UsersRound, label: '专家团', active: view === 'teams' },
+    { id: 'commons', icon: Users, label: '经验', active: view === 'commons' },
+    { id: 'community', icon: Globe2, label: '知识社区', active: view === 'community' },
+    { id: 'receipt', icon: ReceiptText, label: '学习回执', active: view === 'receipt' },
+    { id: 'settings', icon: Settings, label: '设置', active: view === 'settings' },
+    { id: 'profile', icon: User, label: '个人主页', active: view === 'profile' },
+  ]
+
+  const profiles = config?.profiles || []
+  const agents = [...DEFAULT_AGENTS, ...customAgents.map((a) => ({ ...a, icon: Bot }))]
+  const selectedAgent = agents.find((a) => a.id === agentId) || agents[0]
+
+  const importAgents = (list) => {
+    if (!Array.isArray(list) || !list.length) {
+      showToast('导入失败：请选择 COISLE 专家 JSON', 'warn')
+      return
+    }
+    const normalized = list
+      .filter((a) => a && a.name && a.instructions)
+      .map((a, i) => ({
+        id: `custom_${Date.now().toString(36)}_${i}`,
+        name: String(a.name).slice(0, 40),
+        desc: String(a.desc || a.description || '导入的专家').slice(0, 80),
+        instructions: String(a.instructions).slice(0, 4000),
+      }))
+    if (!normalized.length) { showToast('没有可导入的专家（需要 name + instructions）', 'warn'); return }
+    const next = [...customAgents, ...normalized]
+    setCustomAgents(next)
+    try { localStorage.setItem('coisle.agents.v1', JSON.stringify(next)) } catch { /* ignore */ }
+    showToast(`已导入 ${normalized.length} 位专家`, 'success')
+  }
+
+  const effectiveCollapsed = railAuto ? !railHover : railCollapsed
+  const railEfectiveWidth = effectiveCollapsed ? 66 : railWidth
+  const EXPANDED_MIN = 160
+
+  const rememberExpandedWidth = (w) => {
+    if (w >= EXPANDED_MIN) {
+      try { localStorage.setItem('coisle.railExpandedWidth', String(w)) } catch { /* ignore */ }
+    }
+  }
+
+  const expandRail = () => {
+    let next = railWidth
+    if (next < EXPANDED_MIN) {
+      try { next = Math.max(EXPANDED_MIN, Number(localStorage.getItem('coisle.railExpandedWidth')) || 206) } catch { next = 206 }
+    }
+    setRailWidth(next)
+    setRailCollapsed(false)
+    try { localStorage.setItem('coisle.railWidth', String(next)) } catch { /* ignore */ }
+  }
+
+  const toggleRail = () => {
+    if (railAuto) {
+      setRailAuto(false)
+      setRailHover(false)
+      try { localStorage.setItem('coisle.railAuto', '0') } catch { /* ignore */ }
+      expandRail()
+      try { localStorage.setItem('coisle.railCollapsed', '0') } catch { /* ignore */ }
+      return
+    }
+    if (railCollapsed) {
+      expandRail()
+      try { localStorage.setItem('coisle.railCollapsed', '0') } catch { /* ignore */ }
+      return
+    }
+    rememberExpandedWidth(railWidth)
+    setRailCollapsed(true)
+    try { localStorage.setItem('coisle.railCollapsed', '1') } catch { /* ignore */ }
+  }
+
+  const toggleRailAuto = () => {
+    const next = !railAuto
+    setRailAuto(next)
+    setRailHover(false)
+    try { localStorage.setItem('coisle.railAuto', next ? '1' : '0') } catch { /* ignore */ }
+  }
+
+  const startRailDrag = (e) => {
+    if (e.button !== undefined && e.button !== 0) return
+    e.preventDefault()
+    const startX = e.clientX
+    const startWidth = effectiveCollapsed ? 66 : railWidth
+    let latest = Math.max(76, startWidth)
+    let expanded = !effectiveCollapsed
+    setRailDragging(true)
+    try { e.currentTarget.setPointerCapture?.(e.pointerId) } catch { /* ignore */ }
+    if (railAuto) {
+      setRailAuto(false)
+      try { localStorage.setItem('coisle.railAuto', '0') } catch { /* ignore */ }
+    }
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
+    const move = (ev) => {
+      latest = Math.max(76, Math.min(320, startWidth + ev.clientX - startX))
+      if (!expanded) { expanded = true; setRailCollapsed(false) }
+      setRailWidth(latest)
+    }
+    const end = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', end)
+      window.removeEventListener('pointercancel', end)
+      setRailDragging(false)
+      document.body.style.cursor = ''
+      document.body.style.userSelect = ''
+      rememberExpandedWidth(latest)
+      try {
+        localStorage.setItem('coisle.railWidth', String(latest))
+        localStorage.setItem('coisle.railCollapsed', '0')
+      } catch { /* ignore */ }
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', end)
+    window.addEventListener('pointercancel', end)
+  }
+
+  const onSelectProfile = async (id) => {
+    try {
+      await saveConfig({ activeProfileId: id })
+      const p = profiles.find((x) => x.id === id)
+      showToast(`已切换到 ${p?.model || '模型'}`, 'success')
+    } catch (err) {
+      showToast(err.message || '切换失败', 'warn')
+    }
+  }
+
+  const renderView = () => {
+    if (status === 'loading') {
+      return (
+        <div className="ui-empty" style={{ height: '100%' }}>
+          <RefreshCw size={22} className="ui-spin" color="var(--accent)" />
+          <div className="serif-display" style={{ fontSize: 22, marginTop: 8 }}>{cloud ? '正在连接云端工作台…' : '正在读取本地工作台…'}</div>
+          <div className="ui-muted">{cloud ? '笔记、闪卡与对话从你的 Qoder 账号加载。' : '笔记、闪卡与对话都从本机加载。'}</div>
+        </div>
+      )
+    }
+    if (status === 'error') {
+      return (
+        <div className="ui-empty" style={{ height: '100%' }}>
+          <WifiOff size={24} color="var(--sem-warn)" />
+          <div className="serif-display" style={{ fontSize: 24 }}>{cloud ? '云端服务连接失败' : '本地服务连接失败'}</div>
+          <div className="ui-muted">{statusError}</div>
+          <div className="ui-mono">{cloud ? window.location.host : 'cd coisle/app && npm run dev'}</div>
+          <button type="button" className="ui-btn ui-btn-subtle ui-btn-sm" onClick={() => window.location.reload()}>重试</button>
+        </div>
+      )
+    }
+    switch (view) {
+      case 'chat': return <ChatView key={chatKey} onNavigate={navigate} agent={selectedAgent} pendingPrompt={chatPrompt || pendingPrompt} onPromptConsumed={() => { setChatPrompt(null); onPromptConsumed?.() }} />
+      case 'vault': return <VaultView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />
+      case 'canvas': return <CanvasView onNavigate={navigate} />
+      case 'workflows': return <WorkflowsView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />
+      case 'cards': return <CardsView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />
+      case 'plan': return <PlanView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />
+      case 'teams': return <TeamsView payload={payload} onConsumePayload={() => setPayload(null)} />
+      case 'commons': return <CommonsView />
+      case 'community': return <CommunityView onNavigate={navigate} />
+      case 'receipt': return <ReceiptView onNavigate={navigate} />
+      case 'settings': return <SettingsView payload={payload} onConsumePayload={() => setPayload(null)} />
+      case 'profile': return <ProfileView onNavigate={navigate} />
+      default: return null
+    }
+  }
+
+  const out = [0.22, 1, 0.36, 1]
+
+  if (cloud && (needsLogin || status === 'offline' || status === 'error')) {
+    return (
+      <div className="app-backdrop" style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', padding: 24 }}>
+        <div className="glass" style={{ maxWidth: 460, padding: '34px 32px', textAlign: 'center' }}>
+          <CoisleMark size={44} />
+          <div className="serif-display" style={{ fontSize: 26, marginTop: 16 }}>
+            {needsLogin ? '登录 Qoder 使用云端版' : '云端暂时不可用'}
+          </div>
+          <p className="ui-muted" style={{ marginTop: 10, lineHeight: 1.8 }}>
+            {needsLogin
+              ? 'COISLE 已部署在云端：笔记、闪卡、对话与公共 API 都按 Qoder 账号同步。登录后不会再出现本地降级数据。'
+              : (statusError || '请检查网络后重试。')}
+          </p>
+          <div style={{ marginTop: 18, display: 'flex', gap: 10, justifyContent: 'center' }}>
+            {needsLogin
+              ? <button type="button" className="ui-btn ui-btn-primary ui-btn-md" onClick={login}>登录 Qoder</button>
+              : <button type="button" className="ui-btn ui-btn-primary ui-btn-md" onClick={() => window.location.reload()}>重试</button>}
+          </div>
+          <div className="ui-mono" style={{ marginTop: 16, fontSize: 11, opacity: 0.7 }}>{window.location.host}</div>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="app-backdrop">
+      <div className="aurora-blob aurora-a" aria-hidden="true" />
+      <div className="aurora-blob aurora-b" aria-hidden="true" />
+      <div className="aurora-blob aurora-c" aria-hidden="true" />
+
+      <DriftWall density={2} className="app-drift" />
+
+      <ClickSpark />
+
+      <motion.div
+        className="app-window"
+        initial={{ opacity: 0, y: 18, scale: 0.992 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        transition={{ duration: 0.6, ease: out }}
+      >
+        <div className="window-chrome">
+          <div className="window-brand">
+            <CoisleMark size={18} strokeWidth={1.4} />
+            <b>COISLE</b>
+            <span>共屿 · local-first studio</span>
+          </div>
+          <NotificationBell onNavigate={navigate} />
+        </div>
+
+        <motion.div
+          className="model-pill-wrap"
+          initial={{ opacity: 0, y: -14, x: '-50%' }}
+          animate={{ opacity: 1, y: 0, x: '-50%' }}
+          transition={{ delay: 0.26, duration: 0.45, ease: out }}
+        >
+          <IslandBar
+            profiles={profiles}
+            activeId={config?.activeProfileId}
+            onSelectModel={onSelectProfile}
+            agent={selectedAgent}
+            agents={agents}
+            onSelectAgent={(a) => { setAgentId(a.id); try { localStorage.setItem('coisle.agent', a.id) } catch { /* ignore */ } }}
+            onManage={() => navigate('settings')}
+            onCreate={() => navigate('settings', { addProfile: true })}
+            onImportAgent={importAgents}
+            onOpenAssistant={() => setAssistantSignal((n) => n + 1)}
+            offline={offline}
+          />
+        </motion.div>
+
+        <motion.aside
+          className="app-rail"
+          initial={{ x: -22, opacity: 0 }}
+          animate={{ x: 0, opacity: 1 }}
+          transition={{ delay: 0.2, duration: 0.45, ease: out }}
+          onMouseEnter={() => { if (railAuto) setRailHover(true) }}
+          onMouseLeave={() => { if (railAuto) setRailHover(false) }}
+        >
+          <SideRail
+            items={sidebarItems}
+            onItem={onItem}
+            theme={theme}
+            width={railEfectiveWidth}
+            collapsed={effectiveCollapsed}
+            dragging={railDragging}
+            onToggleCollapse={toggleRail}
+            auto={railAuto}
+            onToggleAuto={toggleRailAuto}
+            onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+          />
+        </motion.aside>
+
+        <div
+          className="rail-resize"
+          onPointerDown={startRailDrag}
+          onDoubleClick={() => {
+            setRailWidth(206)
+            setRailCollapsed(false)
+            try {
+              localStorage.setItem('coisle.railWidth', '206')
+              localStorage.setItem('coisle.railCollapsed', '0')
+            } catch { /* ignore */ }
+          }}
+          title="拖动调整侧栏宽度 · 双击恢复"
+          style={{ left: 16 + railEfectiveWidth }}
+        />
+
+        <motion.main
+          className="app-main"
+          initial={{ opacity: 0, y: 14 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ delay: 0.28, duration: 0.55, ease: out }}
+          style={{ paddingLeft: effectiveCollapsed ? 92 : railEfectiveWidth + 32 }}
+        >
+          <motion.div
+            key={view}
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.34, ease: out }}
+            style={{ height: '100%' }}
+          >
+            {renderView()}
+          </motion.div>
+        </motion.main>
+
+        {isMobile && (
+          <MobileDock
+            items={sidebarItems}
+            onItem={onItem}
+            onAssistant={() => setAssistantSignal((n) => n + 1)}
+          />
+        )}
+      </motion.div>
+
+      <Stepper
+        open={onboardOpen}
+        onClose={() => {
+          setOnboardOpen(false)
+          try { localStorage.setItem('coisle.onboarded', '1') } catch { /* ignore */ }
+        }}
+        onNavigate={(target) => {
+          setOnboardOpen(false)
+          try { localStorage.setItem('coisle.onboarded', '1') } catch { /* ignore */ }
+          navigate(target)
+        }}
+      />
+
+      {!morphGone && <div className={cx('coisle-morph', morphOpen && 'is-open')} />}
+
+      {offline && (
+        <div
+          style={{
+            position: 'fixed', right: 34, bottom: 84, zIndex: 150,
+            display: 'inline-flex', alignItems: 'center', gap: 7,
+            padding: '6px 12px', borderRadius: 99, fontSize: 11,
+            background: 'var(--sem-warn-soft)', color: 'var(--sem-warn)',
+            border: '1px solid var(--sem-warn-soft)', fontFamily: 'var(--font-mono)',
+            backdropFilter: 'blur(16px)',
+          }}
+        >
+          <WifiOff size={11} /> 本地服务未连接 · 降级模式
+        </div>
+      )}
+
+      <SwipeToast toast={toast} />
+
+      <GlobalAssistant view={view} onNavigate={navigate} openSignal={assistantSignal} />
+    </div>
+  )
+}

@@ -1,0 +1,468 @@
+import { getJson } from './api.js'
+import { LAB_MODEL_PROTOCOL } from '../components/labs/registry.js'
+
+export const MODES = [
+  { value: 'teach', label: '讲给我', hint: '先讲原理，再给例子' },
+  { value: 'guide', label: '带我做', hint: '一步一步，留出自己动手的位置' },
+  { value: 'execute', label: '帮我做', hint: '直接完成，说明依据' },
+  { value: 'cocreate', label: '一起创', hint: '共同构思，一起推进' },
+]
+
+export const STYLES = [
+  { value: 'concise', label: '简洁' },
+  { value: 'balanced', label: '平衡' },
+  { value: 'detailed', label: '详尽' },
+]
+
+const MODE_RULES = {
+  auto: '当前是自动模式：你不要询问用户选哪种模式，而是根据问题自行判断——概念不清就讲清直觉，卡点明确就用最小探针，写作/执行就直接完成并说明证据。',
+  teach: '当前模式是「讲给我」：先讲清直觉与原理，再给一个具体例子和一个反例；不要一上来就抛结论。',
+  guide: '当前模式是「带我做」：把任务拆成可执行的小步，每一步先让用户尝试，再给提示；这是默认的学习模式。',
+  execute: '当前模式是「帮我做」：直接给出完成品，但必须说明关键依据、假设与不确定性，方便用户复核。',
+  cocreate: '当前模式是「一起创」：先提出 2–3 个可选方向与取舍，再和用户一起收敛；不要替用户做价值判断。',
+}
+
+const STYLE_RULES = {
+  concise: '回复简洁，优先给结论与下一步，避免冗长铺陈。',
+  balanced: '回复结构清晰，结论先行，关键推导展开，其余从简。',
+  detailed: '回复可以详尽，但要有层级和标题，重要概念给例子。',
+}
+
+const CARDS_PROTOCOL = `## 可选：结构化卡片
+当用户会因此获益时，在回复**最末尾**追加一个代码块，语言标记为 coisle-cards，内容是严格 JSON：
+\`\`\`coisle-cards
+{"cards":[
+  {"type":"quiz","question":"一道最小验证题","options":[{"text":"选项A","correct":false,"feedback":"为什么错"},{"text":"选项B","correct":true,"feedback":"为什么对"}],"kTag":"K3 概念理解困难","explain":"解析"},
+  {"type":"flashcards","flashcards":[{"front":"问题","back":"答案","tags":["标签"]}]}
+]}
+\`\`\`
+规则：
+- 最多 2 张卡；非必要不发。
+- quiz 只能用于检验理解，不用于羞辱或催促；选项 2–4 个，必须恰有一个 correct。
+- flashcards 每张正面只问一个点，背面 1–3 句。
+- 不要在正文里重复卡片内容；不要输出除 coisle-cards 之外的代码块标记。`
+
+// —— 计划模式（用户在输入框「+」里显式开启时才注入）——
+export const PLAN_RULE = `## 本轮启用：计划模式
+先不要直接执行。把任务整理成一份可审阅的计划，并在回复最末尾追加一个严格 JSON 代码块（语言标记 plan）：
+\`\`\`plan
+{"goal":"一句话目标","assumptions":["必要假设，最多 4 条"],"steps":[{"title":"步骤名","detail":"具体做什么","success":"可观察的完成标准"}],"risks":["主要风险或不确定点，最多 3 条"],"firstAction":"第一步立刻能做的动作"}
+\`\`\`
+规则：
+- 步骤 3–7 个，按依赖顺序排列；每步都要有可核验的 success，不要写「完成分析」这类空话。
+- assumptions 只写真正影响计划成立的假设；没有就留空数组。
+- risks 写「如果 X 不成立，计划怎么变」，不要泛泛而谈。
+- 正文用简短中文说明计划思路；不要在正文里重复整份 JSON。
+- 用户确认后才会开始执行；不要假装已经开始。`
+
+// —— 内嵌工具请求：模型可在确有必要时请求打开对应工具，前端负责执行 ——
+export const AUTO_TOOLS_PROTOCOL = `## 可选：内嵌工具请求
+只有当用户明确需要多库文献检索或专注计时，且直接回答不如打开工具更合适时，才在回复最末尾追加一个代码块（语言标记 coisle-research 或 coisle-timer），内容是严格 JSON：
+\`\`\`coisle-research
+{"query":"检索词"}
+\`\`\`
+\`\`\`coisle-timer
+{"minutes":25,"task":"这段时间要完成的事"}
+\`\`\`
+规则：
+- 一次最多 1 个工具请求；能直接回答就不要请求工具。
+- coisle-research 只给检索词，不要编造结果；检索结果由前端真实调用多库 API。
+- coisle-timer 的 minutes 取 5–90；task 一句话。
+- 不要在正文里复述工具 JSON。`
+
+function cleanText(s) {
+  return String(s || '').replace(/\s+/g, ' ').trim()
+}
+
+function bigrams(text) {
+  const t = cleanText(text).toLowerCase()
+  const out = new Set()
+  for (let i = 0; i < t.length - 1; i += 1) out.add(t.slice(i, i + 2))
+  return out
+}
+
+export function searchNotes(notes, query, limit = 4) {
+  const q = cleanText(query)
+  if (!q || !Array.isArray(notes) || !notes.length) return []
+  const qLower = q.toLowerCase()
+  const grams = bigrams(q)
+  const scored = notes.map((n) => {
+    const title = String(n.title || n.name || '').toLowerCase()
+    const body = String(n.body || n.content || '')
+    const bodyLower = body.toLowerCase()
+    let score = 0
+    if (title.includes(qLower)) score += 8
+    if (title && qLower.includes(title)) score += 4
+    for (const tag of n.tags || []) {
+      if (qLower.includes(String(tag).toLowerCase())) score += 3
+      if (String(tag).toLowerCase().includes(qLower)) score += 2
+    }
+    let hits = 0
+    for (const g of grams) if (bodyLower.includes(g)) hits += 1
+    score += Math.min(6, hits * 0.35)
+    if (/[a-z0-9]/i.test(q) && bodyLower.includes(qLower)) score += 2
+    return { note: n, score }
+  })
+  return scored
+    .filter((s) => s.score > 0.6)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map((s) => ({ ...s.note, score: Number(s.score.toFixed(2)), excerpt: excerpt(s.note.body || s.note.content || '', q) }))
+}
+
+// 经验卡检索：标题 / 领域 / 触发信号 / 解法 / 误解，关键词 + 二元组打分。
+// 只返回可复用状态的卡（跳过草稿与已退休），并给出一句可展示的命中原因。
+export function searchExperiences(experiences, query, limit = 3) {
+  const q = cleanText(query)
+  if (!q || !Array.isArray(experiences) || !experiences.length) return []
+  const qLower = q.toLowerCase()
+  const grams = [...bigrams(q)]
+  const tokens = qLower.split(/[\s,，。！？、；：/|·\-–—]+/).filter((t) => t.length >= 2)
+  const FIELD_WEIGHTS = [
+    ['title', 6], ['domain', 4], ['trigger', 3], ['solution', 2.4], ['misconception', 1.4],
+  ]
+  const results = []
+
+  for (const card of experiences) {
+    if (!card || card.status === 'draft' || card.status === 'retired') continue
+    const fields = {}
+    const matched = {}
+    let strong = false
+    let score = 0
+
+    for (const [field, weight] of FIELD_WEIGHTS) {
+      const value = String(card[field] || '')
+      fields[field] = value.toLowerCase()
+      if (!value) continue
+      if (fields[field].includes(qLower)) {
+        score += weight
+        matched[field] = true
+        strong = true
+      }
+      for (const token of tokens) {
+        if (fields[field].includes(token)) {
+          score += weight * 0.35
+          matched[field] = true
+          strong = true
+        }
+      }
+      let gramHits = 0
+      for (const gram of grams) {
+        if (fields[field].includes(gram)) gramHits += 1
+      }
+      const ratio = gramHits / Math.max(1, grams.length)
+      if (gramHits >= 3 && ratio >= 0.12) {
+        score += weight * Math.min(2.2, ratio * 4)
+        matched[field] = true
+        strong = true
+      }
+    }
+    // 仅靠二元组的模糊重合不足以召回，避免把无关卡片带进对话
+    if (!strong || score < 0.8) continue
+
+    const snippet = q.slice(0, 32)
+    let reason = `与「${snippet}」相关`
+    if (matched.trigger) reason = `触发信号命中「${snippet}」`
+    else if (matched.title) reason = `标题命中「${snippet}」`
+    else if (matched.solution) reason = `解法命中「${snippet}」`
+    else if (matched.domain) reason = `领域命中「${snippet}」`
+
+    results.push({ ...card, score: Number(score.toFixed(2)), reason })
+  }
+
+  return results.sort((a, b) => b.score - a.score).slice(0, Math.max(1, limit))
+}
+
+export function excerpt(body, query, size = 420) {
+  const text = String(body || '').replace(/^---[\s\S]*?---\n?/, '').replace(/```[\s\S]*?```/g, ' ')
+  const idx = text.toLowerCase().indexOf(String(query || '').toLowerCase().slice(0, 8))
+  const start = idx > 60 ? idx - 60 : 0
+  return text.slice(start, start + size).trim()
+}
+
+export function buildSystem({ mode = 'guide', style = 'balanced', memories = [], notes = [], skills = [], plugins = [], directives = [], experiences = [], agent = null, strict = false, plan = false, query = '', profileName = '模型' }) {
+  const parts = [
+    '你是 COISLE 共屿，一个学习与科研伙伴。你的目标不是替用户把东西做完，而是让用户真的会做。',
+    '工作原则：',
+    '- 先理解用户真正卡住的地方；信息不足时最多问一个关键问题，或明确给出假设。',
+    '- 不编造事实、DOI、链接或数据。没有把握就说不确定，并给出核验路径。',
+    '- 中文回答；数学公式用 LaTeX（$...$ / $$...$$）；结构清晰，可用 Markdown。',
+    '- 引用用户笔记时用 [[笔记名]] 的形式，方便在笔记库中回溯。',
+    '- 用户处于学习场景时，优先解释「为什么」，再给答案；不要用贬低或施压的语气。',
+    MODE_RULES[mode] || MODE_RULES.guide,
+    STYLE_RULES[style] || STYLE_RULES.balanced,
+    `当前模型：${profileName}。今天是 ${new Date().toISOString().slice(0, 10)}。`,
+  ]
+
+  if (plan) parts.push(PLAN_RULE)
+  if (directives.length) {
+    parts.push('## 本轮用户手动启用的技能 / 插件（优先遵循）\n' + directives.map((d) => String(d).slice(0, 4000)).join('\n\n'))
+  }
+  if (memories.length) {
+    parts.push('## 用户允许引用的记忆\n' + memories.map((m) => `- [${m.kind}] ${m.text}（来源：${m.source || '未知'}）`).join('\n'))
+  }
+  if (strict) {
+    parts.push('## 严谨模式（用户已开启）\n- 先检查用户问题中的前提；前提错误时直接指出，并给出反例或更准确的表述。\n- 区分「文献事实 / 推断 / 个人判断」，结论标注置信度；没有证据就说没有。\n- 主动给出边界条件、替代解释与可能的证伪方式；不要为了顺从而同意。')
+  }
+  if (agent?.instructions) {
+    parts.push(`## 当前专家角色\n你是「${agent.name}」。${agent.desc ? `定位：${agent.desc}` : ''}\n${agent.instructions}\n仍然遵守 COISLE 的总原则：不编造、不贴标签、证据不足时明说。`)
+  }
+  const activeSkills = (skills || []).filter((s) => s.enabled !== false && s.instructions).slice(0, 6)
+  if (activeSkills.length) {
+    parts.push('## 用户启用的自定义技能（按需遵循，不要机械套用）\n' + activeSkills.map((s) => `### ${s.name}\n${s.description ? `${s.description}\n` : ''}${String(s.instructions).slice(0, 3000)}`).join('\n\n'))
+  }
+  // 已启用的插件以紧凑形式进入每次请求；单个插件正文截断，整体仍有上限。
+  const activePlugins = (Array.isArray(plugins) ? plugins : []).filter((p) => p && p.enabled !== false && p.name).slice(0, 6)
+  if (activePlugins.length) {
+    const blocks = activePlugins.map((p) => {
+      const head = `### ${p.name}${p.version ? ` v${p.version}` : ''}`
+      const desc = p.description ? `\n${String(p.description).slice(0, 240)}` : ''
+      const body = p.instructions ? `\n${String(p.instructions).slice(0, 1200)}` : ''
+      return `${head}${desc}${body}`
+    })
+    parts.push('## 已启用的插件（作为能力提示，按需使用，不要机械套用）\n' + blocks.join('\n\n'))
+  }
+  if (experiences.length) {
+    parts.push('## 可复用的经验卡（来自你或导入的卡包）\n' + experiences.map((c) => `### [[${c.title}]]\n推荐理由：${c.reason || '触发信号相近'}\n触发：${c.trigger || '—'}\n常见误解：${c.misconception || '—'}\n解法：${c.solution || '—'}\n反例：${c.counterExample || '—'}\n边界：${c.boundary || '—'}`).join('\n\n'))
+    parts.push('先判断这些经验是否真的适应当前问题；不要把卡片的验证次数当作本轮结论的证据。')
+  }
+  if (notes.length) {
+    parts.push('## 与当前问题相关的笔记（来自用户的 Obsidian 库）')
+    for (const n of notes) {
+      parts.push(`### [[${n.title}]]  (${n.path})\n标签：${(n.tags || []).join(', ') || '无'}\n${excerpt(n.body || n.content, query)}`)
+    }
+    parts.push('使用这些笔记时不要整段照搬；先判断是否真的相关。')
+  }
+  parts.push(CARDS_PROTOCOL)
+  parts.push(LAB_MODEL_PROTOCOL)
+  parts.push(AUTO_TOOLS_PROTOCOL)
+  return parts.join('\n\n')
+}
+
+export function parseCardsBlock(text) {
+  const cards = []
+  let clean = String(text || '')
+  const re = /```coisle-cards\s*([\s\S]*?)```/g
+  let match
+  while ((match = re.exec(clean))) {
+    try {
+      const data = JSON.parse(match[1].trim())
+      if (Array.isArray(data?.cards)) cards.push(...data.cards)
+    } catch {
+      // 解析失败的协议块直接移除，避免把原始 JSON 展示给用户
+    }
+  }
+  clean = clean.replace(re, '').replace(/\n{3,}/g, '\n\n').trim()
+  return { text: clean, cards }
+}
+
+// 用户消息里的工具意图。只在匹配到明确关键词时返回，避免每句话都弹工具。
+// 单纯的「研究」「参数」不再触发；引用上一轮成果的追问（「继续上面的实验」）也不会重复打开。
+const LITERATURE_STRONG = /(文献|论文|doi|arxiv|scholar|\bpaper\b|综述|引用)/i
+const LITERATURE_CONTEXT = /((研究|检索|查找|搜索|搜|找)[^。！？\n]{0,12}(文献|证据|进展|最新|现状|资料))|((文献|证据|进展|最新|现状|资料)[^。！？\n]{0,12}(研究|检索|查找|搜索|搜|找))/i
+const LAB_STRONG = /(实验|模拟|仿真|滑块|调参|experiment|simulation)/i
+const LAB_CONTEXT = /(参数[^。！？\n]{0,10}(实验|模拟|曲线|仿真))|((实验|模拟|曲线|仿真)[^。！？\n]{0,10}参数)/i
+const TIMER_INTENT = /(专注|计时|番茄钟|番茄|倒计时|pomodoro|focus\s*timer)/i
+const REFERENCE_ONLY = /(刚才|刚刚|上面|前面|之前|上述|上次|上一个|上次的|这篇|那篇|这个实验|那个实验|已有)/i
+const ACTION_VERB = /(查|检索|搜索|搜|查找|找|下载|打开|开始|再做|重做|再跑|运行|启动|设置|拖动|调整|调一下|换个参数|计时|专注)/i
+
+export function detectToolIntents(text) {
+  const value = String(text || '')
+  if (!value.trim()) return []
+  // 「根据刚才的论文再解释一下」这类纯引用不自动开工具
+  if (REFERENCE_ONLY.test(value) && !ACTION_VERB.test(value)) return []
+  const out = []
+  if (TIMER_INTENT.test(value)) out.push('timer')
+  if (LITERATURE_STRONG.test(value) || LITERATURE_CONTEXT.test(value)) out.push('literature')
+  if (LAB_STRONG.test(value) || LAB_CONTEXT.test(value)) out.push('lab')
+  return out
+}
+
+export function detectToolIntent(text) {
+  return detectToolIntents(text)[0] || null
+}
+
+// 模型可选协议：```coisle-research / ```coisle-timer。
+// 无论 JSON 是否可解析都从正文里移除协议块；解析成功才返回 request。
+export function parseToolBlocks(input) {
+  const requests = []
+  let clean = String(input || '')
+  const researchRe = /```(?:coisle-research|coisle-literature|coisle-research-request)\s*([\s\S]*?)```/gi
+  clean = clean.replace(researchRe, (_all, body) => {
+    try {
+      const data = JSON.parse(String(body).trim())
+      const query = String(data?.query || data?.q || '').trim()
+      if (query) requests.push({ type: 'literature', query: query.slice(0, 200) })
+    } catch { /* 丢弃坏块 */ }
+    return ''
+  })
+  const timerRe = /```(?:coisle-timer|coisle-focus|coisle-pomodoro)\s*([\s\S]*?)```/gi
+  clean = clean.replace(timerRe, (_all, body) => {
+    try {
+      const data = JSON.parse(String(body).trim())
+      const minutes = Math.max(5, Math.min(90, Math.round(Number(data?.minutes) || 25)))
+      const task = String(data?.task || '').trim().slice(0, 120)
+      requests.push({ type: 'timer', minutes, task })
+    } catch { /* 丢弃坏块 */ }
+    return ''
+  })
+  return { text: clean.replace(/\n{3,}/g, '\n\n').trim(), requests }
+}
+
+export function hasUsableProfile(config) {
+  const profile = config?.profiles?.find((p) => p.id === config.activeProfileId) || config?.profiles?.[0]
+  if (!profile || !profile.model) return false
+  if (profile.type === 'ollama') return true
+  if (/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(profile.baseUrl || '')) return true
+  return Boolean(profile.hasKey || (profile.apiKey && !profile.apiKey.includes('•')))
+}
+
+export function activeProfileOf(config) {
+  if (!config?.profiles?.length) return null
+  return config.profiles.find((p) => p.id === config.activeProfileId) || config.profiles[0]
+}
+
+export function extractUrls(text) {
+  const out = []
+  const re = /https?:\/\/[^\s)\]}>"'，。；、]+/g
+  let m
+  while ((m = re.exec(String(text || '')))) {
+    const url = m[0].replace(/[.,;:!?]+$/, '')
+    if (!out.includes(url)) out.push(url)
+  }
+  return out
+}
+
+const TASKS = {
+  flashcards: {
+    system: '你是学习卡片设计师。把材料拆成最小可回忆的问答卡。只输出 JSON。',
+    prompt: ({ title, content, count = 6, tags = [], existing = [] }) => `根据下面的笔记生成 ${count} 张闪卡。
+要求：
+- 每张卡只考一个点；正面是一个具体问题，背面是 1–3 句答案。
+- 覆盖核心定义、易错点、适用条件；不要出纯记忆的废话题。
+- 若给出现有卡片，避免重复。
+- 只输出 JSON：{"cards":[{"front":"...","back":"...","tags":["..."]}]}
+
+笔记标题：${title || '未命名'}
+笔记标签：${tags.join(', ') || '无'}
+现有卡片：${existing.slice(0, 20).map((c) => c.front).join(' / ') || '无'}
+
+笔记内容：
+${String(content || '').slice(0, 12000)}`,
+  },
+  quiz: {
+    system: '你是学习诊断助手。生成一道最小判别题，只输出 JSON。',
+    prompt: ({ topic, context = '', count = 1 }) => `围绕「${topic}」生成 ${count} 道最小验证题（单选题）。
+要求：考查是否真的理解，而不是背题干；每题 4 个选项，恰有一个正确；每个错误选项给一句反馈。
+输出 JSON：{"cards":[{"type":"quiz","question":"...","options":[{"text":"...","correct":true,"feedback":"..."}],"kTag":"K1–K8 之一 + 简述","explain":"..."}]}
+补充上下文：
+${String(context).slice(0, 6000)}`,
+  },
+  diagnose: {
+    system: '你是学习诊断助手，只输出 JSON。用可修正的假设描述卡点，不下永久标签。',
+    prompt: ({ question, answer = '', context = '' }) => `根据下面这段学习对话，给出 1 个最可能的卡点假设（K1–K8）和一道最小探针题。
+K 分类：K1 遗忘 / K2 先修缺失 / K3 概念理解 / K4 逻辑推理 / K5 方法选择 / K6 迁移 / K7 题意理解 / K8 证据不足。
+输出 JSON：
+{"hypothesis":{"code":"K3","label":"概念理解困难","confidence":0.62,"reason":"一句证据"},"quiz":{"type":"quiz","question":"...","options":[{"text":"...","correct":true,"feedback":"..."}],"kTag":"K3 · 概念理解困难","explain":"..."}}
+
+用户问题：${question}
+AI 回答：${String(answer).slice(0, 3000)}
+用户补充：${String(context).slice(0, 2000)}`,
+  },
+  note: {
+    system: '你是笔记整理助手。把材料整理成 Obsidian 风格的 Markdown 笔记，只输出 JSON。',
+    prompt: ({ raw, existingTitles = [] }) => `把下面的材料整理成一篇可长期维护的笔记。
+要求：
+- 结构清晰：一句定义 / 关键点 / 例子或反例 / 适用边界 / 待验证问题。
+- 用 Markdown；可以在合适处使用 [[双链]]，但只能链接这些已有笔记：${existingTitles.slice(0, 60).join('、') || '（暂无）'}。
+- 不要编造材料中没有的事实。
+- 只输出 JSON：{"title":"...","tags":["..."],"content":"Markdown 正文"}
+
+材料：
+${String(raw).slice(0, 14000)}`,
+  },
+  title: {
+    system: '为对话起一个短标题。只输出 JSON。',
+    prompt: ({ text }) => `给这段对话起一个不超过 14 个汉字、能区分主题的标题。只输出 {"title":"..."}。\n\n${String(text).slice(0, 2000)}`,
+  },
+  tags: {
+    system: '为笔记建议标签。只输出 JSON。',
+    prompt: ({ title, content }) => `为下面笔记建议 3–6 个中文标签（简短、可复用）。只输出 {"tags":["..."]}。\n标题：${title}\n内容：${String(content).slice(0, 5000)}`,
+  },
+  experience: {
+    system: '你是经验卡编辑。把材料提炼成一张可复用的结构化经验卡，只输出 JSON，不编造材料中没有的事实。',
+    prompt: ({ title, content, conversation, note } = {}) => {
+      const body = content ?? note?.content ?? note?.body ?? conversation ?? ''
+      const kind = conversation && content == null ? '学习对话' : '笔记'
+      return `根据下面的${kind}提炼一张经验卡。
+要求：
+- 只使用材料中明确出现的事实与判断；材料没有依据的字段写「未提及」，不要补写常识。
+- trigger 写可观察到的触发信号（什么情况下会用到这张卡）。
+- misconception 写常见误解；solution 写可执行的解法；counterExample 写一个具体反例；boundary 写适用边界。
+- title 不超过 30 字；domain 是简短的学科或场景标签。
+- license 固定为 "CC BY-SA 4.0"。
+- 只输出 JSON：{"title":"...","domain":"...","trigger":"...","misconception":"...","solution":"...","counterExample":"...","boundary":"...","license":"CC BY-SA 4.0"}
+
+材料标题：${title || '未命名'}
+材料内容：
+${String(body || '').slice(0, 12000)}`
+    },
+  },
+  // 对话沉淀：只在 >=3 轮用户发言后调用一次；模型只「提议」，不自动保存。
+  distill: {
+    system: '你是记忆与技能沉淀助手。只根据对话中明确出现的内容提出一条记忆和/或一个可复用技能；没有值得沉淀的内容就返回 null。只输出 JSON，不编造。',
+    prompt: ({ transcript, memories = [], skills = [] } = {}) => `阅读下面的学习对话，判断是否值得沉淀。
+只输出严格 JSON：
+{"memory":{"kind":"Fact|Lesson|Pattern","text":"一句可验证的话","reason":"为什么值得记住"}|null,"skill":{"name":"不超过 20 字","description":"一句用途","instructions":"3–6 步可复用流程，只写对话里真实出现的方法"}|null}
+
+规则：
+- memory 与 skill 都可以是 null；宁缺毋滥，不要为了输出而凑内容。
+- memory 只写对话中用户明确表达或已确认的事实/教训/模式，不写对人格的判断；text 一句话、可复核。
+- skill 只写对话里已经验证过、下次可复用的流程；instructions 不要编造未出现的工具或步骤。
+- 不要重复已有记忆 / 技能（见下方清单）；相近的不要再次提出。
+- 不要输出 JSON 以外的任何文字。
+
+已有记忆：${memories.slice(0, 20).map((m) => String(m.text || '').slice(0, 80)).join(' / ') || '无'}
+已有技能：${skills.slice(0, 20).map((s) => String(s.name || '')).filter(Boolean).join(' / ') || '无'}
+
+对话：
+${String(transcript || '').slice(0, 14000)}`,
+  },
+}
+
+export async function runJsonTask(task, payload, { profileId } = {}) {
+  const def = TASKS[task]
+  if (!def) throw new Error(`未知任务：${task}`)
+  const data = await getJson({
+    profileId,
+    system: def.system,
+    messages: [{ role: 'user', content: def.prompt(payload) }],
+    temperature: 0.3,
+    maxTokens: 2400,
+  })
+  if (!data?.json) {
+    throw new Error('模型没有返回可解析的 JSON，请重试或换一个更擅长结构化输出的模型。')
+  }
+  return data.json
+}
+
+export function normalizeFlashcards(json) {
+  const list = Array.isArray(json?.cards) ? json.cards : Array.isArray(json) ? json : []
+  return list
+    .filter((c) => c && c.front && c.back)
+    .map((c) => ({
+      front: String(c.front).trim(),
+      back: String(c.back).trim(),
+      tags: Array.isArray(c.tags) ? c.tags.map(String).slice(0, 6) : [],
+    }))
+}
+
+export function normalizeQuizzes(json) {
+  const list = Array.isArray(json?.cards) ? json.cards : []
+  return list.filter((c) => c?.type === 'quiz' && Array.isArray(c.options) && c.options.some((o) => o.correct))
+}
+
+export function profileLabel(profile) {
+  if (!profile) return '未配置模型'
+  return profile.model || profile.name || '模型'
+}

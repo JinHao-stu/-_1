@@ -1,0 +1,326 @@
+/* LanyardProfile — 挂绳 / 工牌（SVG 绳带 + CSS 卡片） */
+.lanyard-stage {
+  --pull: 0;
+  position: relative;
+  width: 236px;
+  flex: none;
+  padding: 122px 16px 10px;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  perspective: 800px;
+}
+
+/* 顶部的挂绳环：固定锚点，永远不随工牌移动 */
+.lanyard-loop {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%) scaleY(calc(1 + var(--pull, 0) * 0.035));
+  transform-origin: top center;
+  width: 92px;
+  height: 50px;
+  border: 9px solid #312a3b;
+  border-radius: 999px;
+  box-shadow:
+    inset 0 2px 2px rgba(255, 255, 255, 0.12),
+    0 10px 20px -12px rgba(20, 14, 26, 0.65);
+  background: transparent;
+  z-index: 2;
+  pointer-events: none;
+  transition: transform 0.2s var(--ease-out);
+}
+
+/* 两条绳带：SVG 逐帧重算路径，从绳环直达金属夹下方 */
+.lanyard-rig {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+  overflow: visible;
+  pointer-events: none;
+  filter: drop-shadow(0 8px 9px rgba(20, 14, 26, 0.22))
+    brightness(calc(1 + var(--pull, 0) * 0.07));
+  transition: filter 0.25s var(--ease-out);
+}
+.lanyard-strap-band {
+  fill: none;
+  stroke-width: 13;
+  stroke-linecap: round;
+}
+.lanyard-strap-sheen {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.16);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  mix-blend-mode: soft-light;
+}
+
+/* 工牌本体 */
+.lanyard-badge {
+  position: relative;
+  z-index: 3;
+  width: 204px;
+  padding: 24px 16px 14px;
+  border-radius: 22px 22px 28px 28px;
+  background: linear-gradient(168deg, var(--bg-1), var(--bg-2));
+  border: 1px solid var(--line-strong);
+  color: var(--ink-0);
+  box-shadow:
+    0 34px 64px -36px rgba(28, 22, 38, 0.58),
+    0 12px 22px -16px rgba(28, 22, 38, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  transform-origin: 50% -20px;
+  animation: lanyard-sway 7.5s ease-in-out infinite;
+  cursor: grab;
+  touch-action: none;
+  will-change: transform;
+  transition: box-shadow 0.3s var(--ease-out), filter 0.3s var(--ease-out);
+}
+[data-theme='dark'] .lanyard-badge {
+  box-shadow:
+    0 34px 64px -36px rgba(0, 0, 0, 0.85),
+    0 12px 22px -16px rgba(0, 0, 0, 0.6),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+.lanyard-badge::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 8px;
+  border-radius: 22px 22px 0 0;
+  background: linear-gradient(90deg, var(--lanyard-a), var(--lanyard-b));
+}
+.lanyard-badge::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(122deg, rgba(255, 255, 255, 0.14), transparent 34%, transparent 70%, rgba(255, 255, 255, 0.05));
+  opacity: calc(0.9 + var(--pull, 0) * 0.35);
+  transition: opacity 0.25s var(--ease-out);
+}
+
+/* 拖动时的光影：卡片抬起、绳带受光、金属夹泛出强调色 */
+.lanyard-stage.is-dragging .lanyard-badge {
+  cursor: grabbing;
+  filter: saturate(1.02);
+  box-shadow:
+    0 48px 86px -38px rgba(28, 22, 38, 0.64),
+    0 18px 32px -18px rgba(28, 22, 38, 0.46),
+    inset 0 1px 0 rgba(255, 255, 255, 0.62);
+}
+[data-theme='dark'] .lanyard-stage.is-dragging .lanyard-badge {
+  box-shadow:
+    0 48px 86px -38px rgba(0, 0, 0, 0.9),
+    0 18px 32px -18px rgba(0, 0, 0, 0.66),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+.lanyard-stage.is-dragging .lanyard-clip {
+  box-shadow:
+    0 3px 7px rgba(20, 14, 26, 0.38),
+    0 0 0 1px var(--lanyard-shadow-soft),
+    0 0 18px -2px var(--lanyard-shadow),
+    inset 0 1px 0 rgba(255, 255, 255, 0.72);
+}
+
+/* 打孔与金属夹 */
+.lanyard-punch {
+  position: absolute;
+  top: 17px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 44px;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--bg-0);
+  border: 1px solid var(--line);
+  box-shadow: inset 0 2px 4px rgba(20, 14, 26, 0.24);
+}
+.lanyard-clip {
+  position: absolute;
+  top: -15px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 34px;
+  height: 23px;
+  border-radius: 6px 6px 9px 9px;
+  background: linear-gradient(180deg, #ded8e6, #948ca6 58%, #5d566b);
+  box-shadow:
+    0 3px 7px rgba(20, 14, 26, 0.38),
+    inset 0 1px 0 rgba(255, 255, 255, 0.72);
+  z-index: 3;
+  transition: box-shadow 0.25s var(--ease-out);
+}
+.lanyard-clip::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 6px;
+  transform: translateX(-50%);
+  width: 16px;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(30, 24, 38, 0.45);
+  box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.4);
+}
+
+/* 品牌行 */
+.lanyard-brand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 9px;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  letter-spacing: 0.16em;
+  color: var(--ink-3);
+}
+.lanyard-brand-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--lanyard-a);
+}
+
+/* 头像 */
+.lanyard-avatar {
+  width: 78px;
+  height: 78px;
+  margin: 12px auto 0;
+  padding: 3px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--lanyard-a), var(--lanyard-b));
+  box-shadow: 0 12px 24px -14px var(--lanyard-shadow);
+}
+.lanyard-avatar img,
+.lanyard-avatar-fallback {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+}
+.lanyard-avatar img {
+  object-fit: cover;
+}
+.lanyard-avatar-fallback {
+  display: grid;
+  place-items: center;
+  background: var(--bg-1);
+  font-size: 32px;
+  color: var(--ink-0);
+}
+
+/* 文字信息 */
+.lanyard-name {
+  margin-top: 10px;
+  text-align: center;
+  font-size: 22px;
+  line-height: 1.2;
+  color: var(--ink-0);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lanyard-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 5px;
+  font-size: 10px;
+  line-height: 1.5;
+  text-align: center;
+  color: var(--ink-2);
+}
+.lanyard-status::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--sem-mastered);
+  box-shadow: 0 0 0 3px var(--sem-mastered-soft);
+}
+.lanyard-bio {
+  max-width: 168px;
+  margin: 10px auto 0;
+  font-size: 10.5px;
+  line-height: 1.6;
+  text-align: center;
+  color: var(--ink-2);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* 底部细微装饰 */
+.lanyard-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 12px;
+  padding-top: 9px;
+  border-top: 1px dashed var(--line-strong);
+  font-family: var(--font-mono);
+  font-size: 8px;
+  letter-spacing: 0.12em;
+  color: var(--ink-3);
+}
+.lanyard-signal {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--lanyard-a);
+  box-shadow: 0 0 0 3px var(--lanyard-shadow-soft);
+}
+.lanyard-barcode {
+  height: 22px;
+  margin-top: 8px;
+  border-radius: 4px;
+  opacity: 0.5;
+  background: repeating-linear-gradient(
+    90deg,
+    var(--ink-3) 0 1px,
+    transparent 1px 3px,
+    var(--ink-3) 3px 4px,
+    transparent 4px 7px,
+    var(--ink-3) 7px 9px,
+    transparent 9px 12px
+  );
+}
+
+/* 卡片配色 */
+.lanyard-accent-rose { --lanyard-a: #b05a6b; --lanyard-b: #b7864c; --lanyard-shadow: rgba(168, 68, 106, 0.55); --lanyard-shadow-soft: rgba(168, 68, 106, 0.16); }
+.lanyard-accent-iris { --lanyard-a: #6d5bd0; --lanyard-b: #b04f7a; --lanyard-shadow: rgba(109, 91, 208, 0.55); --lanyard-shadow-soft: rgba(109, 91, 208, 0.16); }
+.lanyard-accent-teal { --lanyard-a: #1f8a74; --lanyard-b: #4d7fb5; --lanyard-shadow: rgba(31, 138, 116, 0.55); --lanyard-shadow-soft: rgba(31, 138, 116, 0.16); }
+.lanyard-accent-ink { --lanyard-a: #3a352e; --lanyard-b: #b7864c; --lanyard-shadow: rgba(74, 69, 96, 0.55); --lanyard-shadow-soft: rgba(74, 69, 96, 0.16); }
+
+[data-theme='dark'] .lanyard-accent-rose { --lanyard-a: #d184a0; --lanyard-b: #a794ff; --lanyard-shadow: rgba(209, 132, 160, 0.48); --lanyard-shadow-soft: rgba(209, 132, 160, 0.18); }
+[data-theme='dark'] .lanyard-accent-iris { --lanyard-a: #a794ff; --lanyard-b: #e29ab4; --lanyard-shadow: rgba(167, 148, 255, 0.48); --lanyard-shadow-soft: rgba(167, 148, 255, 0.18); }
+[data-theme='dark'] .lanyard-accent-teal { --lanyard-a: #5fd6bd; --lanyard-b: #7db3e0; --lanyard-shadow: rgba(95, 214, 189, 0.44); --lanyard-shadow-soft: rgba(95, 214, 189, 0.18); }
+[data-theme='dark'] .lanyard-accent-ink { --lanyard-a: #cbc4d8; --lanyard-b: #a794ff; --lanyard-shadow: rgba(203, 196, 216, 0.42); --lanyard-shadow-soft: rgba(203, 196, 216, 0.18); }
+
+@keyframes lanyard-sway {
+  0%, 100% { transform: rotate(1.4deg); }
+  50% { transform: rotate(-1.4deg); }
+}
+
+/* 拖拽由 framer-motion 直接控制 transform，因此关闭 CSS 摇摆动画 */
+.lanyard-badge {
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lanyard-badge,
+  .lanyard-loop,
+  .lanyard-rig,
+  .lanyard-clip,
+  .lanyard-badge::after {
+    transition: none;
+  }
+}

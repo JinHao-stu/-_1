@@ -1,0 +1,199 @@
+/* StatusMark — 灵动状态图标 */
+.status-mark {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: var(--sm-size, 18px);
+  height: var(--sm-size, 18px);
+  flex: none;
+  color: var(--sm-color, var(--accent));
+  vertical-align: -0.12em;
+}
+.status-mark i { position: absolute; display: block; background: currentColor; }
+
+/* 专注：脉冲环 + 实心点 */
+.status-mark--focus::before,
+.status-mark--focus::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: calc(var(--sm-size, 18px) * 0.09) solid currentColor;
+  animation: sm-ring 2.6s cubic-bezier(0.2, 0.6, 0.3, 1) infinite;
+}
+.status-mark--focus::after { animation-delay: 1.3s; }
+.status-mark--focus i:first-child {
+  width: 34%;
+  height: 34%;
+  border-radius: 50%;
+  box-shadow: 0 0 0 calc(var(--sm-size, 18px) * 0.1) color-mix(in srgb, currentColor 24%, transparent);
+}
+.status-mark--focus i:nth-child(2),
+.status-mark--focus i:nth-child(3) { display: none; }
+@keyframes sm-ring {
+  0% { transform: scale(0.42); opacity: 0.9; }
+  70% { opacity: 0; }
+  100% { transform: scale(1); opacity: 0; }
+}
+
+/* 学习中：三点打字机 */
+.status-mark--study i {
+  width: calc(var(--sm-size, 18px) * 0.22);
+  height: calc(var(--sm-size, 18px) * 0.22);
+  border-radius: 50%;
+  bottom: 18%;
+  animation: sm-bounce 1.05s ease-in-out infinite;
+}
+.status-mark--study i:nth-child(1) { left: 8%; }
+.status-mark--study i:nth-child(2) { left: 39%; animation-delay: 0.14s; }
+.status-mark--study i:nth-child(3) { left: 70%; animation-delay: 0.28s; }
+.status-mark--study::before {
+  content: '';
+  position: absolute;
+  inset: 6% 2% 30%;
+  border: calc(var(--sm-size, 18px) * 0.09) solid color-mix(in srgb, currentColor 32%, transparent);
+  border-radius: 30% 30% 42% 42%;
+}
+@keyframes sm-bounce {
+  0%, 100% { transform: translateY(0); opacity: 0.6; }
+  40% { transform: translateY(-46%); opacity: 1; }
+}
+
+/* 冲刺：火焰 */
+.status-mark--sprint i:first-child {
+  width: 52%;
+  height: 66%;
+  bottom: 14%;
+  border-radius: 50% 50% 46% 46% / 62% 62% 38% 38%;
+  transform-origin: 50% 100%;
+  background: linear-gradient(180deg, color-mix(in srgb, currentColor 55%, #ffd9a8), currentColor);
+  animation: sm-flame 0.9s ease-in-out infinite alternate;
+}
+.status-mark--sprint i:nth-child(2) {
+  width: 24%;
+  height: 30%;
+  bottom: 6%;
+  border-radius: 50% 50% 46% 46% / 70% 70% 32% 32%;
+  background: #ffe7bd;
+  opacity: 0.85;
+  animation: sm-flame 0.7s ease-in-out infinite alternate-reverse;
+}
+.status-mark--sprint i:nth-child(3) {
+  width: 14%;
+  height: 14%;
+  border-radius: 50%;
+  top: 2%;
+  left: 62%;
+  opacity: 0.55;
+  animation: sm-ember 1.6s ease-in infinite;
+}
+@keyframes sm-flame {
+  from { transform: scaleY(0.92) translateX(-4%); }
+  to { transform: scaleY(1.04) translateX(4%); }
+}
+@keyframes sm-ember {
+  0% { transform: translateY(20%) scale(0.8); opacity: 0; }
+  40% { opacity: 0.7; }
+  100% { transform: translateY(-120%) scale(0.2); opacity: 0; }
+}
+
+/* 放松：呼吸的叶子 */
+.status-mark--chill i:first-child {
+  width: 60%;
+  height: 42%;
+  border-radius: 100% 0 100% 0;
+  transform: rotate(-18deg);
+  transform-origin: 30% 70%;
+  animation: sm-breathe 3.4s ease-in-out infinite;
+}
+.status-mark--chill i:nth-child(2) {
+  width: 2px;
+  height: 62%;
+  border-radius: 2px;
+  transform: rotate(30deg);
+  opacity: 0.55;
+}
+.status-mark--chill i:nth-child(3) { display: none; }
+@keyframes sm-breathe {
+  0%, 100% { transform: rotate(-18deg) scale(0.94); opacity: 0.85; }
+  50% { transform: rotate(-12deg) scale(1.04); opacity: 1; }
+}
+
+/* 休息：月亮 + 漂浮的 z */
+.status-mark--sleep i:first-child {
+  width: 66%;
+  height: 66%;
+  border-radius: 50%;
+  background: transparent;
+  box-shadow: inset -0.28em -0.1em 0 0 currentColor;
+  animation: sm-sway 4.2s ease-in-out infinite;
+}
+.status-mark--sleep i:nth-child(2),
+.status-mark--sleep i:nth-child(3) {
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: currentColor;
+  top: 4%;
+  right: 6%;
+  animation: sm-z 2.4s ease-in infinite;
+}
+.status-mark--sleep i:nth-child(3) { top: 26%; right: 0; animation-delay: 1.2s; }
+@keyframes sm-sway {
+  0%, 100% { transform: rotate(-8deg); }
+  50% { transform: rotate(6deg); }
+}
+@keyframes sm-z {
+  0% { transform: translate(0, 4px) scale(0.6); opacity: 0; }
+  40% { opacity: 0.9; }
+  100% { transform: translate(5px, -6px) scale(0.9); opacity: 0; }
+}
+
+/* 忙碌：旋转弧 */
+.status-mark--busy i:first-child {
+  inset: 0;
+  border-radius: 50%;
+  background: transparent;
+  border: calc(var(--sm-size, 18px) * 0.14) solid color-mix(in srgb, currentColor 26%, transparent);
+  border-top-color: currentColor;
+  animation: sm-spin 1.15s linear infinite;
+}
+.status-mark--busy i:nth-child(2) {
+  width: 22%;
+  height: 22%;
+  border-radius: 50%;
+  opacity: 0.8;
+}
+.status-mark--busy i:nth-child(3) { display: none; }
+@keyframes sm-spin { to { transform: rotate(360deg); } }
+
+/* 状态选择器 */
+.status-picker { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
+.status-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--bg-1);
+  color: var(--ink-1);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color var(--t-fast), background var(--t-fast), transform var(--t-fast);
+}
+.status-chip:hover { border-color: var(--line-strong); transform: translateY(-1px); }
+.status-chip.is-on {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-1));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.status-chip span { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.status-chip b { font-size: 12px; font-weight: 600; color: var(--ink-0); }
+.status-chip small { font-size: 10px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 560px) {
+  .status-picker { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .status-mark i, .status-mark::before, .status-mark::after { animation: none !important; }
+}

@@ -1,0 +1,61 @@
+.branch-level { display: flex; flex-direction: column; gap: 1px; }
+.branch-level:not(.is-root) { margin-left: 13px; }
+.branch-item { position: relative; padding-left: 14px; }
+.branch-item > .branch-elbow { position: absolute; inset: 0; pointer-events: none; }
+.branch-level.is-root > .branch-item { padding-left: 0; }
+.branch-item + .branch-item { margin-top: 1px; }
+
+.branch-level:not(.is-root) > .branch-item::before,
+.branch-level:not(.is-root) > .branch-item > .branch-elbow::after {
+  content: '';
+  position: absolute;
+  background: var(--line-strong);
+  pointer-events: none;
+}
+.branch-level:not(.is-root) > .branch-item::before {
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  opacity: 0.6;
+}
+.branch-level:not(.is-root) > .branch-item.is-last::before { height: 17px; bottom: auto; }
+.branch-level:not(.is-root) > .branch-item > .branch-elbow::after {
+  left: 0;
+  top: 0;
+  width: 11px;
+  height: 18px;
+  background: transparent;
+  border-left: 1px solid var(--line-strong);
+  border-bottom: 1px solid var(--line-strong);
+  border-bottom-left-radius: 8px;
+  opacity: 0.6;
+}
+
+.branch-folder,
+.branch-file { width: 100%; position: relative; z-index: 1; }
+
+.branch-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.is-branch .branch-item {
+  animation: branchIn 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: calc(var(--i, 0) * 22ms);
+}
+@keyframes branchIn {
+  from { opacity: 0; transform: translateX(-5px); }
+  to { opacity: 1; transform: none; }
+}
+
+.is-branch .branch-file.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .is-branch .branch-item { animation: none; }
+}

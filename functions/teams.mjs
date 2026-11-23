@@ -1,0 +1,184 @@
+import { normalizeChats } from './teamchat.mjs'
+
+function str(value, max = 200) {
+  return String(value == null ? '' : value).replace(/\u0000/g, '').trim().slice(0, max)
+}
+
+function idOf(raw, prefix, index = 0) {
+  const id = str(raw?.id, 80)
+  if (id) return id
+  return `${prefix}_${Date.now().toString(36)}_${index}_${Math.random().toString(36).slice(2, 6)}`
+}
+
+export const PRESET_TEAMS = [
+  {
+    key: 'exam',
+    name: '考研攻坚组',
+    goal: '把薄弱科目拆成可执行的小步，用真题与错题验证掌握度。',
+    instructions: '一轮只攻一个知识点；先让用户复述与预测，再判对错；每条结论都要配一道可验证的题；不要一次给超过 3 步。',
+    members: [
+      { name: '知识架构师', role: '梳理知识框架', instructions: '你把学科拆成最小知识单元，指出前置依赖与高频考点。只讲结构与顺序，不编造真题。' },
+      { name: '错题诊断师', role: '定位错误模式', instructions: '你根据用户描述的错误，判断是概念、计算还是审题问题，给一个最小验证题。' },
+      { name: '训练规划师', role: '安排训练节奏', instructions: '你给出 3 天内可执行的训练安排，每项包含时长、材料、完成标准。' },
+    ],
+  },
+  {
+    key: 'research',
+    name: '论文精读组',
+    goal: '读懂一篇论文的问题、方法与证据边界，并给出可复现的下一步。',
+    instructions: '严格区分元数据、摘要、全文与定量核对四个证据层级；没读到的内容一律标注「材料未提供」；每位成员只负责自己的层级，最后由主 agent 汇总分歧。',
+    members: [
+      { name: '问题拆解者', role: '还原研究问题', instructions: '你说清论文要解决什么问题、为什么重要、与已有工作差在哪。只基于用户提供的材料。' },
+      { name: '方法审稿人', role: '检查方法与证据', instructions: '你检查实验设计、对照、统计与可复现性，明确指出缺失的信息，不假设论文没写的内容。' },
+      { name: '延伸研究员', role: '给出后续方向', instructions: '你给出 3 个可验证的后续研究或复现方向，说明各自需要的资源。' },
+    ],
+  },
+  {
+    key: 'product',
+    name: '产品冲刺组',
+    goal: '把想法在一个冲刺内收敛成可验证的产品方案。',
+    instructions: '先写场景再写方案；方案必须写明「不做什么」；风险审查员的反对意见要原样保留，不得为了统一结论而删掉。',
+    members: [
+      { name: '用户代言人', role: '还原用户场景', instructions: '你从真实使用场景出发，指出谁在什么情况下遇到什么问题，避免抽象的用户画像。' },
+      { name: '方案设计师', role: '设计最小方案', instructions: '你给出最小可行方案与交互流程，明确不做什么。' },
+      { name: '风险审查员', role: '挑战方案', instructions: '你从成本、隐私、失败模式三方面挑战方案，给出可验证的假设。' },
+    ],
+  },
+]
+
+export function normalizeTeam(raw, index = 0) {
+  const members = (Array.isArray(raw?.members) ? raw.members : []).slice(0, 5).map((m, i) => ({
+    id: idOf(m, 'member', i),
+    name: str(m?.name, 40) || `专家 ${i + 1}`,
+    role: str(m?.role, 60) || '协作成员',
+    instructions: str(m?.instructions, 3000),
+  })).filter((m) => m.instructions)
+  const requestedLead = str(raw?.leadAgentId, 80)
+  return {
+    id: idOf(raw, 'team', index),
+    name: str(raw?.name, 60) || '未命名专家团',
+    goal: str(raw?.goal, 300),
+    instructions: str(raw?.instructions, 2000),
+    leadAgentId: members.some((m) => m.id === requestedLead) ? requestedLead : (members[0]?.id || ''),
+    preset: str(raw?.preset, 40),
+    members,
+    createdAt: str(raw?.createdAt, 40) || new Date().toISOString(),
+    updatedAt: str(raw?.updatedAt, 40) || new Date().toISOString(),
+  }
+}
+
+export function normalizeTeamsDoc(input) {
+  const src = input && typeof input === 'object' ? input : {}
+  return {
+    version: 1,
+    teams: (Array.isArray(src.teams) ? src.teams : []).slice(0, 40).map((t, i) => normalizeTeam(t, i)),
+    runs: (Array.isArray(src.runs) ? src.runs : []).slice(0, 30).map((r, i) => ({
+      id: idOf(r, 'teamrun', i),
+      teamId: str(r?.teamId, 80),
+      teamName: str(r?.teamName, 60),
+      task: str(r?.task, 3000),
+      status: ['done', 'partial', 'error'].includes(r?.status) ? r.status : 'done',
+      at: str(r?.at, 40) || new Date().toISOString(),
+      agentOutputs: (Array.isArray(r?.agentOutputs) ? r.agentOutputs : []).slice(0, 6).map((o) => ({
+        name: str(o?.name, 40),
+        role: str(o?.role, 60),
+        output: str(o?.output, 6000),
+        error: str(o?.error, 300),
+      })),
+      synthesis: str(r?.synthesis, 12000),
+    })),
+    chats: normalizeChats(src.chats),
+  }
+}
+
+export function seedTeamsDoc() {
+  return {
+    version: 1,
+    teams: PRESET_TEAMS.map((t) => normalizeTeam({ ...t, preset: t.key })),
+    runs: [],
+  }
+}
+
+export function publicTeams(doc) {
+  const normalized = normalizeTeamsDoc(doc)
+  return {
+    teams: normalized.teams,
+    runs: normalized.runs,
+    chats: normalized.chats.map((c) => ({
+      teamId: c.teamId,
+      count: c.messages.length,
+      last: c.messages.length ? { name: c.messages[c.messages.length - 1].name, content: c.messages[c.messages.length - 1].content.slice(0, 80) } : null,
+      updatedAt: c.updatedAt,
+    })),
+    presets: PRESET_TEAMS.map((t) => ({ key: t.key, name: t.name, goal: t.goal, instructions: t.instructions, members: t.members })),
+  }
+}
+
+export function upsertTeam(doc, patch) {
+  const normalized = normalizeTeamsDoc(doc)
+  const id = str(patch?.id, 80)
+  const index = id ? normalized.teams.findIndex((t) => t.id === id) : -1
+  const next = normalizeTeam({ ...(index >= 0 ? normalized.teams[index] : {}), ...patch, id: id || undefined })
+  if (index >= 0) normalized.teams[index] = next
+  else normalized.teams.unshift(next)
+  normalized.teams = normalized.teams.slice(0, 40)
+  return { doc: normalized, team: next }
+}
+
+export function removeTeam(doc, id) {
+  const normalized = normalizeTeamsDoc(doc)
+  normalized.teams = normalized.teams.filter((t) => t.id !== id)
+  return { doc: normalized, deleted: true }
+}
+
+export function appendRun(doc, run) {
+  const normalized = normalizeTeamsDoc(doc)
+  const record = {
+    id: idOf(run, 'teamrun'),
+    teamId: str(run?.teamId, 80),
+    teamName: str(run?.teamName, 60),
+    task: str(run?.task, 3000),
+    status: run?.status || 'done',
+    at: new Date().toISOString(),
+    agentOutputs: Array.isArray(run?.agentOutputs) ? run.agentOutputs : [],
+    synthesis: str(run?.synthesis, 12000),
+  }
+  normalized.runs = [record, ...normalized.runs].slice(0, 30)
+  return { doc: normalized, run: record }
+}
+
+export function buildMemberPrompt(team, member, task) {
+  return [
+    `你是专家团「${team.name}」中的「${member.name}」（${member.role}）。`,
+    member.instructions,
+    '',
+    '协作规则：',
+    '- 只处理你的职责范围，输出可供主 agent 合并的要点，不要扮演其他成员。',
+    '- 不确定的信息明确写出「缺乏依据」，禁止编造数字、文献或事实。',
+    '- 用中文 Markdown，控制在 400 字以内。',
+    '',
+    `团队目标：${team.goal || '（未填写）'}`,
+    `本轮任务：${task}`,
+  ].join('\n')
+}
+
+export function buildSynthesisPrompt(team, task, outputs) {
+  const rows = outputs.map((o) => [
+    `### ${o.name}（${o.role}）`,
+    o.error ? `调用失败：${o.error}` : o.output,
+  ].join('\n')).join('\n\n')
+  return [
+    `你是专家团「${team.name}」的主 agent。请把成员产出合并成一份可执行的最终答复。`,
+    '规则：',
+    '- 先给结论/方案，再给关键依据；保留成员之间的分歧，不要强行统一。',
+    '- 标出仍然缺乏证据的点，并给出下一步可验证动作。',
+    '- 不得引入成员产出之外的新事实或数字。',
+    '- 用中文 Markdown，控制在 700 字以内。',
+    '',
+    `团队目标：${team.goal || '（未填写）'}`,
+    `用户任务：${task}`,
+    '',
+    '成员产出：',
+    rows,
+  ].join('\n')
+}

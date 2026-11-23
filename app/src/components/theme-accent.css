@@ -1,0 +1,85 @@
+/* ==========================================================================
+   强调色主题（coisle.theme.accent → documentElement[data-theme-accent]）
+   由 personalization.js 本地导入，不修改 global.css。
+   选择器特异性高于 :root / [data-theme='dark']，因此无需依赖样式加载顺序。
+   ========================================================================== */
+
+:root[data-theme-accent='iris'] {
+  --accent: #6d5bd0;
+  --accent-2: #b04f7a;
+  --accent-soft: rgba(109, 91, 208, 0.09);
+  --accent-2-soft: rgba(176, 79, 122, 0.075);
+  --glow: rgba(109, 91, 208, 0.26);
+  --hover-soft: rgba(109, 91, 208, 0.055);
+  --glow-accent: 0 0 0 1px rgba(109, 91, 208, 0.20), 0 10px 34px -8px rgba(109, 91, 208, 0.32);
+}
+
+:root[data-theme-accent='teal'] {
+  --accent: #1f8a74;
+  --accent-2: #4d7fb5;
+  --accent-soft: rgba(31, 138, 116, 0.09);
+  --accent-2-soft: rgba(77, 127, 181, 0.08);
+  --glow: rgba(31, 138, 116, 0.24);
+  --hover-soft: rgba(31, 138, 116, 0.055);
+  --glow-accent: 0 0 0 1px rgba(31, 138, 116, 0.20), 0 10px 34px -8px rgba(31, 138, 116, 0.30);
+}
+
+:root[data-theme-accent='ink'] {
+  --accent: #4a4560;
+  --accent-2: #7a63d6;
+  --accent-soft: rgba(74, 69, 96, 0.09);
+  --accent-2-soft: rgba(122, 99, 214, 0.075);
+  --glow: rgba(74, 69, 96, 0.24);
+  --hover-soft: rgba(74, 69, 96, 0.055);
+  --glow-accent: 0 0 0 1px rgba(74, 69, 96, 0.22), 0 10px 34px -8px rgba(74, 69, 96, 0.30);
+}
+
+[data-theme='dark'][data-theme-accent='iris'] {
+  --accent: #a794ff;
+  --accent-2: #e29ab4;
+  --accent-soft: rgba(167, 148, 255, 0.14);
+  --accent-2-soft: rgba(226, 154, 180, 0.12);
+  --glow: rgba(167, 148, 255, 0.34);
+  --hover-soft: rgba(167, 148, 255, 0.08);
+  --glow-accent: 0 0 0 1px rgba(167, 148, 255, 0.24), 0 10px 34px -8px rgba(167, 148, 255, 0.36);
+}
+
+[data-theme='dark'][data-theme-accent='teal'] {
+  --accent: #5fd6bd;
+  --accent-2: #7db3e0;
+  --accent-soft: rgba(95, 214, 189, 0.12);
+  --accent-2-soft: rgba(125, 179, 224, 0.12);
+  --glow: rgba(95, 214, 189, 0.30);
+  --hover-soft: rgba(95, 214, 189, 0.08);
+  --glow-accent: 0 0 0 1px rgba(95, 214, 189, 0.24), 0 10px 34px -8px rgba(95, 214, 189, 0.34);
+}
+
+[data-theme='dark'][data-theme-accent='ink'] {
+  --accent: #cbc4d8;
+  --accent-2: #a794ff;
+  --accent-soft: rgba(203, 196, 216, 0.12);
+  --accent-2-soft: rgba(167, 148, 255, 0.12);
+  --glow: rgba(203, 196, 216, 0.28);
+  --hover-soft: rgba(203, 196, 216, 0.08);
+  --glow-accent: 0 0 0 1px rgba(203, 196, 216, 0.22), 0 10px 34px -8px rgba(203, 196, 216, 0.30);
+}
+
+/* 主按钮与发送键原本写死了玫瑰渐变；非默认主题下改用当前双色 */
+:root[data-theme-accent='iris'] .ui-btn-primary,
+:root[data-theme-accent='teal'] .ui-btn-primary,
+:root[data-theme-accent='ink'] .ui-btn-primary,
+:root[data-theme-accent='iris'] .composer-send,
+:root[data-theme-accent='teal'] .composer-send,
+:root[data-theme-accent='ink'] .composer-send {
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+}
+
+/* 身份卡与小型色块共用的选中态 */
+.accent-swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  display: inline-block;
+  flex: none;
+  box-shadow: 0 0 0 1px var(--line-strong), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}

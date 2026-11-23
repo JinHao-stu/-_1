@@ -1,0 +1,217 @@
+.loop-strip {
+  margin: 26px 0 4px;
+  padding: 14px 16px 12px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: color-mix(in srgb, var(--card-glass, var(--bg-glass)) 78%, transparent);
+  backdrop-filter: blur(18px) saturate(1.2);
+  -webkit-backdrop-filter: blur(18px) saturate(1.2);
+}
+
+.loop-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.loop-orb {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 34% 30%, #fff 0%, var(--accent) 46%, color-mix(in srgb, var(--accent) 55%, #000) 100%);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent), 0 0 14px color-mix(in srgb, var(--accent) 45%, transparent);
+  animation: loop-breathe 3.4s ease-in-out infinite;
+}
+
+@keyframes loop-breathe {
+  0%, 100% { transform: scale(1); opacity: 0.9; }
+  50% { transform: scale(1.18); opacity: 1; }
+}
+
+.loop-eyebrow {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.22em;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.loop-count {
+  font-size: 10px;
+  color: var(--ink-3);
+}
+
+.loop-next {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--line));
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  color: var(--accent);
+  border-radius: 99px;
+  padding: 5px 11px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 160ms ease, transform 160ms ease, border-color 160ms ease;
+}
+
+.loop-next:hover {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-color: var(--accent);
+  transform: translateY(-1px);
+}
+
+.loop-rail {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0;
+}
+
+.loop-step {
+  position: relative;
+  min-width: 0;
+}
+
+.loop-step button {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  padding: 8px 12px 8px 0;
+  cursor: pointer;
+  border-radius: 12px;
+  transition: transform 180ms ease;
+}
+
+.loop-step button:hover { transform: translateY(-2px); }
+
+.loop-idx {
+  font-family: var(--font-serif);
+  font-size: 12px;
+  color: var(--ink-3);
+  letter-spacing: 0.06em;
+  transition: color 160ms ease;
+}
+
+.loop-label {
+  font-size: 12.5px;
+  font-weight: 620;
+  color: var(--ink-1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.loop-stat {
+  font-size: 10px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.loop-step[data-current] .loop-label { color: var(--accent); }
+.loop-step[data-current] .loop-idx { color: var(--accent); }
+.loop-step[data-current]::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  opacity: 0.7;
+}
+
+.loop-step[data-done] .loop-idx::after {
+  content: ' ·';
+  color: var(--accent);
+}
+
+.loop-link {
+  position: absolute;
+  right: -6px;
+  top: 24px;
+  width: 16px;
+  height: 1px;
+  background: var(--line-strong, var(--line));
+}
+
+.loop-step[data-done] .loop-link {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 55%, transparent), var(--line));
+}
+
+@media (max-width: 760px) {
+  .loop-strip { padding: 12px; }
+  .loop-rail {
+    display: flex;
+    overflow-x: auto;
+    gap: 8px;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .loop-rail::-webkit-scrollbar { display: none; }
+  .loop-step { flex: 0 0 auto; }
+  .loop-step button { min-width: 118px; }
+  .loop-step[data-current]::before { display: none; }
+  .loop-link { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .loop-orb { animation: none; }
+  .loop-step button, .loop-next { transition: none; }
+}
+/* Compact variant used inside chain pages (闪卡 / 伴学计划 / 学习回执) */
+.loop-strip.loop-compact {
+  margin: 0 0 14px;
+  padding: 10px 13px 8px;
+  border-radius: 16px;
+}
+.loop-compact .loop-head { gap: 8px; margin-bottom: 6px; }
+.loop-compact .loop-next { padding: 4px 10px; font-size: 10.5px; }
+.loop-compact .loop-rail { gap: 2px; }
+.loop-compact .loop-step button { padding: 5px 10px 5px 0; gap: 1px; }
+.loop-compact .loop-label { font-size: 11.5px; }
+.loop-compact .loop-stat { font-size: 9.5px; }
+.loop-compact .loop-idx { font-size: 11px; }
+.loop-compact .loop-link { top: 18px; right: -4px; width: 12px; }
+
+/* Narrow columns (e.g. 闪卡/笔记 side-by-side layout) collapse to a single scrolling row */
+.loop-strip.loop-compact { container-type: inline-size; }
+
+@container (max-width: 620px) {
+  .loop-compact .loop-rail {
+    display: flex;
+    overflow-x: auto;
+    gap: 6px;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .loop-compact .loop-rail::-webkit-scrollbar { display: none; }
+  .loop-compact .loop-step { flex: 0 0 auto; }
+  .loop-compact .loop-step button {
+    min-width: 0;
+    flex-direction: row;
+    align-items: baseline;
+    gap: 6px;
+    padding: 4px 9px;
+    border: 1px solid var(--line);
+    border-radius: 99px;
+    background: color-mix(in srgb, var(--bg-2) 55%, transparent);
+  }
+  .loop-compact .loop-step[data-current] button { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+  .loop-compact .loop-step[data-current]::before { display: none; }
+  .loop-compact .loop-stat { overflow: visible; }
+  .loop-compact .loop-link { display: none; }
+}

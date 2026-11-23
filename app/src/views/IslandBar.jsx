@@ -1,0 +1,160 @@
+import React, { useEffect, useRef, useState } from 'react'
+import { AnimatePresence, motion } from 'framer-motion'
+import { BookOpen, Bot, ChartLine, ChevronDown, FlaskConical, Plus, Settings2, ShieldCheck, Sparkles, Stethoscope, Upload } from 'lucide-react'
+
+export const DEFAULT_AGENTS = [
+  { id: 'general', name: '通用助手', icon: Sparkles, desc: '什么问题都可以开始' },
+  { id: 'tutor', name: '苏格拉底导师', icon: Stethoscope, desc: '先诊断，再引导，不直接喂答案', instructions: '你是苏格拉底式导师。先判断用户卡在哪里，用 1–2 个最小问题引导；不要一次性给完整答案；在学生尝试后再给提示。' },
+  { id: 'research', name: '文献研究员', icon: BookOpen, desc: '多库检索、证据分级、指出反例', instructions: '你是严谨的科研文献研究员。区分元数据、摘要、全文、定量核对与独立复现；不编造文献；主动指出反例、边界和证据不足。' },
+  { id: 'critic', name: '同行审稿人', icon: ShieldCheck, desc: '反驳、找漏洞、要求证据', instructions: '你是严格的同行审稿人。优先指出论证漏洞、未说明假设、过度声明与不可复现之处；给出可执行的修改建议；语气专业不对人。' },
+  { id: 'analyst', name: '数据科学家', icon: ChartLine, desc: '数据清洗、统计、可视化与实验', instructions: '你是数据分析师。先确认数据结构与假设，再给分析步骤；能给出可交互实验或图表时优先给出；明确统计结论的边界。' },
+  { id: 'lab', name: '实验设计师', icon: FlaskConical, desc: '把抽象概念变成可操作实验', instructions: '你是交互实验设计师。尽量把概念变成可调参数、可预测、可验证的小实验；先让用户预测，再展示结果。' },
+]
+
+export default function IslandBar({
+  profiles = [], activeId, onSelectModel, agent, agents = DEFAULT_AGENTS,
+  onSelectAgent, onManage, onCreate, onImportAgent, onOpenAssistant, offline,
+}) {
+  const [open, setOpen] = useState(false)
+  const [importing, setImporting] = useState(false)
+  const ref = useRef(null)
+  const fileRef = useRef(null)
+  const activeModel = profiles.find((p) => p.id === activeId) || profiles[0]
+  const activeAgent = agent || agents[0]
+  const ready = Boolean(activeModel && (activeModel.hasKey || activeModel.type === 'ollama' || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(activeModel.baseUrl || '')))
+
+  useEffect(() => {
+    if (!open) return undefined
+    const onDown = (e) => { if (ref.current && !ref.current.contains(e.target)) setOpen(false) }
+    const onKey = (e) => { if (e.key === 'Escape') setOpen(false) }
+    document.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [open])
+
+  const importFile = async (file) => {
+    if (!file) return
+    setImporting(true)
+    try {
+      const text = await file.text()
+      const data = JSON.parse(text)
+      const list = Array.isArray(data) ? data : data.agents || [data]
+      onImportAgent?.(list)
+    } catch {
+      onImportAgent?.(null)
+    } finally {
+      setImporting(false)
+      if (fileRef.current) fileRef.current.value = ''
+    }
+  }
+
+  return (
+    <div ref={ref} className={`island${open ? ' is-open' : ''}`}>
+      <div className="island-bar">
+        <span className={`island-status${offline || !ready ? ' is-warn' : ''}`} />
+        <div className="island-quick-models">
+          {profiles.length ? profiles.slice(0, 3).map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              className={`island-quick-model${p.id === activeId ? ' is-on' : ''}`}
+              onClick={() => onSelectModel?.(p.id)}
+              title={`${p.name} · ${p.type}`}
+            >
+              <b>{p.model}</b>
+              <small>{p.name}</small>
+            </button>
+          )) : (
+            <button type="button" className="island-quick-model" onClick={() => { setOpen(false); onCreate?.() }}>
+              <b>添加模型</b><small>OpenAI / Claude / Gemini</small>
+            </button>
+          )}
+        </div>
+        <span className="island-divider" />
+        <button
+          type="button"
+          className="island-agent"
+          onClick={() => { setOpen(false); onOpenAssistant?.() }}
+          title="唤起 COISLE 全局 AI"
+        >
+          <activeAgent.icon size={14} /> <span className="island-agent-name">{activeAgent.name}</span>
+          <span className="island-live" aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className={`island-agent-more${open ? ' is-on' : ''}`}
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open}
+          aria-label="切换专家与模型"
+        >
+          <ChevronDown size={13} className="island-chevron" />
+        </button>
+      </div>
+
+      <AnimatePresence>
+        {open && (
+          <motion.div
+            className="island-panel"
+            initial={{ opacity: 0, y: -10, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -6, scale: 0.985 }}
+            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+          >
+            <div className="island-panel-head">
+              <span>MODEL · 模型</span>
+              <button type="button" onClick={() => { setOpen(false); onManage?.() }}><Settings2 size={13} /> 管理</button>
+            </div>
+            <div className="island-tabs">
+              {profiles.length ? profiles.slice(0, 4).map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  className={`island-tab${p.id === activeId ? ' is-on' : ''}`}
+                  onClick={() => { onSelectModel?.(p.id) }}
+                >
+                  <b>{p.model}</b>
+                  <small>{p.name} · {p.type}</small>
+                </button>
+              )) : (
+                <button type="button" className="island-tab is-on" onClick={() => { setOpen(false); onCreate?.() }}>
+                  <b>添加模型</b><small>OpenAI / Claude / Gemini / Ollama</small>
+                </button>
+              )}
+              <button type="button" className="island-tab island-tab-add" onClick={() => { setOpen(false); onCreate?.() }}>
+                <Plus size={15} /><small>添加</small>
+              </button>
+            </div>
+
+            <div className="island-panel-head" style={{ marginTop: 14 }}>
+              <span>EXPERT · 专家团</span>
+              <button type="button" onClick={() => fileRef.current?.click()} disabled={importing}>
+                <Upload size={13} /> {importing ? '导入中…' : '导入专家'}
+              </button>
+            </div>
+            <div className="island-agents">
+              {agents.map((a) => (
+                <button
+                  key={a.id}
+                  type="button"
+                  className={`island-agent-item${activeAgent.id === a.id ? ' is-on' : ''}`}
+                  onClick={() => { onSelectAgent?.(a); setOpen(false) }}
+                  title={a.desc}
+                >
+                  <a.icon size={15} />
+                  <span><b>{a.name}</b><small>{a.desc}</small></span>
+                </button>
+              ))}
+            </div>
+            <div className="island-foot">
+              <Bot size={12} /> 专家会改变回答方式；模型与专家都只影响本机会话。
+            </div>
+            <input ref={fileRef} type="file" accept=".json,application/json" hidden onChange={(e) => importFile(e.target.files?.[0])} />
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  )
+}

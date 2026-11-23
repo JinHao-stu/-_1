@@ -1,0 +1,275 @@
+/* 本地插件包 · 设置区样式
+   仅使用全局设计变量；与 existing settings / ui-* 类保持一致。 */
+
+.plugins-section .settings-section-head { flex-wrap: wrap; }
+.plugins-head-actions { flex-wrap: wrap; justify-content: flex-end; }
+
+.plugins-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  color: var(--ink-3);
+  margin: -4px 0 12px;
+}
+
+.plugins-list { display: flex; flex-direction: column; gap: 9px; }
+
+.plugin-item {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 13px 14px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--bg-glass);
+  transition: border-color 0.18s ease, background 0.18s ease, opacity 0.18s ease;
+}
+.plugin-item:hover { border-color: var(--line-strong); background: var(--bg-glass-strong); }
+.plugin-item.is-off { opacity: 0.62; }
+.plugin-item.is-off:hover { opacity: 0.82; }
+
+.plugin-item-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+
+.plugin-item-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.plugin-item-icon {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.plugin-item-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink-0);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.plugin-item-version {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--ink-3);
+  flex: none;
+}
+
+.plugin-item-meta {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-3);
+  letter-spacing: 0.02em;
+}
+
+.plugin-item-desc {
+  font-size: 12px;
+  color: var(--ink-1);
+  line-height: 1.6;
+}
+
+.plugin-perms {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.plugin-perms-label {
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+.plugin-perm {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  padding: 2px 7px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--line-strong);
+  color: var(--ink-2);
+  background: var(--bg-1);
+}
+
+.plugin-instructions {
+  margin-top: 2px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--bg-1);
+  border: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.6;
+  color: var(--ink-2);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 66px;
+  overflow: hidden;
+}
+
+.plugin-connector-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--sem-info, var(--ink-2));
+}
+
+.plugin-item-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.plugin-planned {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  margin-top: 12px;
+  padding: 11px 13px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 14px;
+  background: var(--bg-1);
+}
+.plugin-planned-main { flex: 1; min-width: 0; }
+.plugin-planned-title { font-size: 12.5px; font-weight: 600; color: var(--ink-1); }
+
+.plugin-gh-card {
+  margin-top: 16px;
+  padding: 14px 15px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--bg-1);
+}
+.plugin-gh-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.plugin-gh-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink-0);
+}
+.plugin-gh-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+.plugin-gh-input-row .ui-input { flex: 1; min-width: 220px; }
+.plugin-gh-input-row .ui-btn { flex: none; }
+
+.plugin-gh-error {
+  margin-top: 9px;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--sem-warn);
+}
+
+.plugin-gh-preview {
+  margin-top: 13px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.plugin-gh-repo {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.plugin-gh-repo-name {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-0);
+  word-break: break-all;
+}
+.plugin-gh-stars {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--sem-mastered);
+}
+.plugin-gh-link {
+  font-size: 11px;
+  color: var(--accent);
+  text-decoration: none;
+  border-bottom: 1px solid transparent;
+}
+.plugin-gh-link:hover { border-bottom-color: var(--accent); }
+
+.plugin-gh-desc {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--ink-1);
+}
+.plugin-gh-topics {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+.plugin-gh-readme-label {
+  margin-top: 11px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.05em;
+  color: var(--ink-3);
+}
+.plugin-readme {
+  margin: 6px 0 0;
+  padding: 11px 12px;
+  max-height: 230px;
+  overflow: auto;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--bg-glass-strong);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.65;
+  color: var(--ink-1);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.plugin-gh-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 11px;
+}
+
+.plugin-form-inline { display: flex; gap: 8px; }
+.plugin-form-inline .ui-input { flex: 1; min-width: 0; }
+.plugin-version-input { flex: none !important; width: 96px; }
+.plugin-import-textarea { font-family: var(--font-mono); font-size: 11.5px; }
+
+@media (max-width: 720px) {
+  .plugin-item { flex-direction: column; }
+  .plugin-item-actions { align-self: flex-end; }
+  .plugins-head-actions { justify-content: flex-start; }
+  .plugin-gh-input-row .ui-input { min-width: 100%; }
+  .plugin-form-inline { flex-direction: column; }
+  .plugin-version-input { width: 100%; }
+}

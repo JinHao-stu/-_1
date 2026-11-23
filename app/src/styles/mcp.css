@@ -1,0 +1,86 @@
+.mcp-list { display: flex; flex-direction: column; gap: 8px; }
+
+.mcp-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 13px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-squircle);
+  background: var(--bg-1);
+  animation: mcp-row-in 0.4s var(--ease-out) both;
+  animation-delay: calc(var(--i, 0) * 40ms);
+}
+
+.mcp-glyph {
+  width: 32px; height: 32px; flex: none;
+  display: grid; place-items: center;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  color: var(--ink-3);
+  background: var(--bg-0);
+}
+.mcp-glyph.is-on {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.mcp-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.mcp-copy b { font-size: 13px; color: var(--ink-0); }
+.mcp-target {
+  font-size: 10.5px;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+  padding: 4px 7px;
+  border-radius: 7px;
+  background: var(--bg-2);
+  border: 1px solid var(--line);
+}
+.mcp-desc { font-size: 11.5px; }
+.mcp-secrets {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 2px;
+  font-size: 10px;
+  color: var(--ink-3);
+}
+.mcp-secrets svg { color: var(--sem-warn); }
+.mcp-secrets span {
+  padding: 1px 6px;
+  border-radius: 99px;
+  border: 1px dashed var(--line-strong);
+  color: var(--ink-2);
+  font-size: 9.5px;
+}
+.mcp-secrets em { font-style: normal; font-size: 9.5px; opacity: 0.75; }
+
+.mcp-tools { display: flex; align-items: center; gap: 4px; flex: none; }
+
+.mcp-foot {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 12px;
+  font-size: 10.5px;
+}
+.mcp-foot svg { color: var(--sem-mastered); }
+
+.mcp-paste { min-height: 220px; font-family: var(--font-mono); font-size: 11.5px; line-height: 1.65; }
+
+@keyframes mcp-row-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (max-width: 700px) {
+  .mcp-row { flex-wrap: wrap; }
+  .mcp-tools { width: 100%; justify-content: flex-end; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mcp-row { animation: none; }
+}

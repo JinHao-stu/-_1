@@ -1,0 +1,216 @@
+// 与 COISLE 服务通信的最小客户端：本地走 Vite 代理，云端走站点 Function。
+// 第三方密钥只保存在服务端，浏览器从不持有。
+
+// 部署包默认就是云端版；本地地址或显式 ?local 走本地服务。
+const LOCAL_HOST = /^(localhost|127(?:\.\d+){1,3}|0\.0\.0\.0|\[::1\]|::1)$/i
+const localRuntime = window.location.protocol === 'file:' || LOCAL_HOST.test(window.location.hostname)
+export const CLOUD = !localRuntime && !new URLSearchParams(window.location.search).has('local')
+export const API_BASE = CLOUD ? '/functions/v1/app' : ''
+export const apiUrl = (path) => `${API_BASE}${path}`
+export function loginUrl(returnPath = window.location.pathname + window.location.search) {
+  return `/__qoder_auth/start?return_path=${encodeURIComponent(returnPath)}`
+}
+
+export class ApiError extends Error {
+  constructor(message, { code, status, resetAt, used, limits, period } = {}) {
+    super(message)
+    this.name = 'ApiError'
+    this.code = code
+    this.status = status
+    this.resetAt = resetAt
+    this.used = used
+    this.limits = limits
+    this.period = period
+  }
+}
+
+export async function api(path, { method = 'GET', body, signal } = {}) {
+  let res
+  try {
+    res = await fetch(apiUrl(path), {
+      method,
+      credentials: 'same-origin',
+      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
+    })
+  } catch (err) {
+    if (err?.name === 'AbortError') throw err
+    throw new ApiError(CLOUD ? '无法连接云端服务，请稍后重试' : '无法连接本地服务（请确认 npm run dev / npm start 正在运行）', { code: 'OFFLINE' })
+  }
+  const contentType = res.headers.get('content-type') || ''
+  if (!contentType.includes('application/json')) {
+    if (res.status === 401) throw new ApiError('需要登录 Qoder 后访问云端数据', { code: 'login_required', status: 401 })
+    throw new ApiError(CLOUD ? '云端服务暂不可用，请稍后重试' : '当前为静态预览：未连接本地服务', { code: 'OFFLINE', status: res.status })
+  }
+  const text = await res.text()
+  let data = null
+  try { data = text ? JSON.parse(text) : null } catch { data = { raw: text } }
+  if (!res.ok) {
+    if (data?.code === 'sites_gateway_route_not_found') {
+      throw new ApiError(CLOUD ? '云端服务尚未就绪，请稍后重试' : '当前为静态预览：未连接本地服务', { code: 'OFFLINE', status: res.status })
+    }
+    throw new ApiError(data?.error || data?.message || `请求失败（${res.status}）`, {
+      code: data?.code || (res.status === 401 ? 'login_required' : undefined),
+      status: res.status,
+      resetAt: data?.resetAt,
+      used: data?.used,
+      limits: data?.limits,
+      period: data?.period,
+    })
+  }
+  return data
+}
+
+export const getHealth = () => api('/api/health')
+export const getAdminSite = () => api('/api/admin/site')
+export const saveAdminSite = (payload) => api('/api/admin/site', { method: 'PUT', body: payload })
+export const saveAdminSitePolicy = (payload) => api('/api/admin/site/policy', { method: 'PUT', body: payload })
+export const testAdminSite = (payload) => api('/api/admin/site/test', { method: 'POST', body: payload })
+export const disableAdminSite = () => api('/api/admin/site', { method: 'DELETE' })
+export const getConfig = () => api('/api/config')
+export const saveConfigApi = (patch) => api('/api/config', { method: 'PUT', body: patch })
+export const testProfile = (payload) => api('/api/config/test', { method: 'POST', body: payload })
+export const listProfileModels = (payload) => api('/api/config/models', { method: 'POST', body: payload })
+
+export const getVault = () => api('/api/vault')
+export const getNote = (path) => api(`/api/vault/note?path=${encodeURIComponent(path)}`)
+export const saveNoteApi = (payload) => api('/api/vault/note', { method: 'PUT', body: payload })
+export const createNoteApi = (payload) => api('/api/vault/note', { method: 'POST', body: payload })
+export const deleteNoteApi = (payload) => api('/api/vault/note', { method: 'DELETE', body: payload })
+export const importNotesApi = (files) => api('/api/vault/import', { method: 'POST', body: { files } })
+export const pickFolder = () => api('/api/system/pick-folder', { method: 'POST', body: {} })
+export const revealPath = (path) => api('/api/system/reveal', { method: 'POST', body: { path } })
+
+export const getCards = () => api('/api/cards')
+export const addCardsApi = (cards, source) => api('/api/cards', { method: 'POST', body: { cards, source } })
+export const updateCardApi = (id, patch) => api(`/api/cards/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch })
+export const deleteCardApi = (id) => api(`/api/cards/${encodeURIComponent(id)}`, { method: 'DELETE' })
+export const reviewCardApi = (id, grade) => api('/api/cards/review', { method: 'POST', body: { id, grade } })
+
+export const getExperiences = () => api('/api/experiences')
+export const createExperienceApi = (card) => api('/api/experiences', { method: 'POST', body: card })
+export const updateExperienceApi = (id, patch) => api(`/api/experiences/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch })
+export const deleteExperienceApi = (id) => api(`/api/experiences/${encodeURIComponent(id)}`, { method: 'DELETE' })
+export const feedbackExperienceApi = (id, helpful) => api(`/api/experiences/${encodeURIComponent(id)}/feedback`, { method: 'POST', body: { helpful } })
+export const importExperiencePackApi = (pack) => api('/api/experiences/import', { method: 'POST', body: { pack } })
+export const exportExperiencePackApi = () => api('/api/experiences/export')
+export const desensitizeExperienceApi = (text) => api('/api/experiences/desensitize', { method: 'POST', body: { text } })
+
+export const getConversations = () => api('/api/conversations')
+export const getConversation = (id) => api(`/api/conversations/${encodeURIComponent(id)}`)
+export const saveConversationApi = (id, payload) => api(`/api/conversations/${encodeURIComponent(id)}`, { method: 'PUT', body: payload })
+export const deleteConversationApi = (id) => api(`/api/conversations/${encodeURIComponent(id)}`, { method: 'DELETE' })
+
+export const getRuns = () => api('/api/runs')
+export const logRunApi = (run) => api('/api/runs', { method: 'POST', body: run })
+export const patchRunApi = (id, patch) => api(`/api/runs/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch })
+export const clearRunsApi = () => api('/api/runs', { method: 'DELETE' })
+
+export const getSkills = () => api('/api/skills')
+export const createSkillApi = (item) => api('/api/skills', { method: 'POST', body: item })
+export const updateSkillApi = (id, patch) => api(`/api/skills/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch })
+export const deleteSkillApi = (id) => api(`/api/skills/${encodeURIComponent(id)}`, { method: 'DELETE' })
+
+export const listPlugins = () => api('/api/plugins')
+export const createPlugin = (item) => api('/api/plugins', { method: 'POST', body: item })
+export const updatePlugin = (id, patch) => api(`/api/plugins/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch })
+export const deletePlugin = (id) => api(`/api/plugins/${encodeURIComponent(id)}`, { method: 'DELETE' })
+export const importPlugin = (payload) => api('/api/plugins/import', { method: 'POST', body: payload })
+export const learnGithub = (url) => api('/api/learn/github', { method: 'POST', body: { url } })
+
+export const getMemory = () => api('/api/memory')
+export const addMemoryApi = (item) => api('/api/memory', { method: 'POST', body: item })
+export const updateMemoryApi = (id, patch) => api(`/api/memory/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch })
+export const deleteMemoryApi = (id) => api(`/api/memory/${encodeURIComponent(id)}`, { method: 'DELETE' })
+
+export const getPlan = () => api('/api/plan')
+export const savePlanApi = (plan) => api('/api/plan', { method: 'PUT', body: { plan } })
+export const importPlanApi = (items) => api('/api/plan/import', { method: 'POST', body: { items } })
+
+export const getCanvas = () => api('/api/canvas')
+export const saveCanvasApi = (canvas) => api('/api/canvas', { method: 'PUT', body: { canvas } })
+export const getWorkflows = () => api('/api/workflows')
+export const saveWorkflowsApi = (workflows) => api('/api/workflows', { method: 'PUT', body: { workflows } })
+export const getMcp = () => api('/api/mcp')
+export const importMcpApi = (config) => api('/api/mcp/import', { method: 'POST', body: { config } })
+export const updateMcpApi = (id, patch) => api(`/api/mcp/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch })
+export const deleteMcpApi = (id) => api(`/api/mcp/${encodeURIComponent(id)}`, { method: 'DELETE' })
+export const getCommunity = ({ q = '', sort = 'top' } = {}) => api(`/api/community?sort=${encodeURIComponent(sort)}${q ? `&q=${encodeURIComponent(q)}` : ''}`)
+export const publishCommunityApi = (payload) => api('/api/community/publish', { method: 'POST', body: payload })
+export const voteCommunityApi = (id, helpful) => api(`/api/community/${encodeURIComponent(id)}/vote`, { method: 'POST', body: { helpful } })
+export const importCommunityApi = (id) => api(`/api/community/${encodeURIComponent(id)}/import`, { method: 'POST', body: {} })
+export const deleteCommunityApi = (id) => api(`/api/community/${encodeURIComponent(id)}`, { method: 'DELETE' })
+
+export const getTeams = () => api('/api/teams')
+export const saveTeamApi = (team) => api('/api/teams', { method: 'POST', body: team })
+export const updateTeamApi = (id, patch) => api(`/api/teams/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch })
+export const deleteTeamApi = (id) => api(`/api/teams/${encodeURIComponent(id)}`, { method: 'DELETE' })
+export const runTeamApi = (payload) => api('/api/teams/run', { method: 'POST', body: payload })
+export const getTeamChat = (id) => api(`/api/teams/${encodeURIComponent(id)}/chat`)
+export const sendTeamChat = (id, payload) => api(`/api/teams/${encodeURIComponent(id)}/chat`, { method: 'POST', body: payload })
+export const clearTeamChat = (id) => api(`/api/teams/${encodeURIComponent(id)}/chat`, { method: 'DELETE' })
+
+export const getSocial = () => api('/api/social')
+export const toggleStarApi = () => api('/api/social/star', { method: 'POST', body: {} })
+export const rateSocialApi = (value) => api('/api/social/rating', { method: 'POST', body: { value } })
+export const saveDonateApi = (payload) => api('/api/social/donate', { method: 'PUT', body: payload })
+
+export const checkEvidence = (urls) => api('/api/evidence/check', { method: 'POST', body: { urls } })
+export const getJson = (payload) => api('/api/ai/json', { method: 'POST', body: payload })
+export const extractFileApi = (payload) => api('/api/extract', { method: 'POST', body: payload })
+export const transcribeAudio = (payload) => api('/api/transcribe', { method: 'POST', body: payload })
+
+// 流式对话：解析 SSE；返回 meta 与服务端 done 事件。
+export async function streamChat(payload, { onMeta, onDelta, signal } = {}) {
+  let res
+  try {
+    res = await fetch(apiUrl('/api/chat'), {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal,
+    })
+  } catch (err) {
+    if (err?.name === 'AbortError') throw err
+    throw new ApiError(CLOUD ? '无法连接云端服务，请稍后重试' : '无法连接本地服务（请确认服务正在运行）', { code: 'OFFLINE' })
+  }
+  if (!res.ok) {
+    const text = await res.text()
+    let data = null
+    try { data = JSON.parse(text) } catch { /* ignore */ }
+    throw new ApiError(data?.error || (res.status === 401 ? '需要登录 Qoder' : `请求失败（${res.status}）`), {
+      code: data?.code || (res.status === 401 ? 'login_required' : undefined),
+      status: res.status,
+      resetAt: data?.resetAt,
+      used: data?.used,
+      limits: data?.limits,
+      period: data?.period,
+    })
+  }
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let meta = null
+  let done = null
+  while (true) {
+    const { value, done: end } = await reader.read()
+    if (end) break
+    buffer += decoder.decode(value, { stream: true })
+    let idx
+    while ((idx = buffer.indexOf('\n')) !== -1) {
+      const line = buffer.slice(0, idx).trim()
+      buffer = buffer.slice(idx + 1)
+      if (!line.startsWith('data:')) continue
+      let event
+      try { event = JSON.parse(line.slice(5).trim()) } catch { continue }
+      if (event.type === 'meta') { meta = event; onMeta?.(event) }
+      else if (event.type === 'delta') onDelta?.(event.text || '')
+      else if (event.type === 'done') done = event
+      else if (event.type === 'error') throw new ApiError(event.message || '模型调用失败', { code: 'UPSTREAM' })
+      else if (event.type === 'aborted') return { meta, done: null, aborted: true }
+    }
+  }
+  return { meta, done }
+}

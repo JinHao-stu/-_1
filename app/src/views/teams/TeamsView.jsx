@@ -1,0 +1,677 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  ArrowLeft, AtSign, Bot, Brain, ChevronDown, ChevronUp, Clock3, Pencil, Play, Plus,
+  RotateCcw, Search, Send, Sparkles, Trash2, UsersRound, Wand2, Wrench, X,
+} from 'lucide-react'
+import Markdown from '../../lib/markdown.jsx'
+import Modal from '../../components/ui/Modal.jsx'
+import { Btn, EmptyState, IconBtn, Spinner, Tag } from '../../components/ui/ui.jsx'
+import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
+import ElectricBorder from '../../components/bits/anim/ElectricBorder.jsx'
+import MagicBento from '../../components/bits/comp/MagicBento.jsx'
+import { useToast } from '../shared.js'
+import { useApp } from '../../lib/app-context.jsx'
+import { clearTeamChat, getTeamChat, sendTeamChat } from '../../lib/api.js'
+import '../../components/bits/bits.css'
+import '../../styles/plan-teams.css'
+
+const emptyTeam = () => ({
+  name: '',
+  goal: '',
+  instructions: '',
+  leadAgentId: '',
+  members: [{ id: `m_${Date.now().toString(36)}_0`, name: '', role: '', instructions: '' }],
+})
+
+const emptyMember = (i) => ({ id: `m_${Date.now().toString(36)}_${i}`, name: '', role: '', instructions: '' })
+
+function TeamCard({ team, onRun, onChat, onEdit, onDelete, busy, chatCount, unread = 0 }) {
+  const lead = team.members.find((m) => m.id === team.leadAgentId) || team.members[0]
+  return (
+    <article className="glass team-card">
+      <div className="team-card-head">
+        <div className="team-avatar"><UsersRound size={18} /></div>
+        <div className="team-card-id">
+          <h3 className="team-name">{team.name}</h3>
+          <div className="ui-mono team-meta">
+            主 agent {lead?.name || '未指定'} · {team.members.length} 位专家 · {team.preset ? '预设团队' : '自建团队'}{chatCount ? ` · ${chatCount} 条群聊` : ''}
+          </div>
+        </div>
+        {unread ? <span className="team-unread ui-mono">{unread > 9 ? '9+' : unread}</span> : null}
+        <div className="ui-row team-card-actions">
+          <IconBtn label="编辑" onClick={() => onEdit(team)}><Pencil size={13} /></IconBtn>
+          <IconBtn label="删除" onClick={() => onDelete(team)}><Trash2 size={13} /></IconBtn>
+        </div>
+      </div>
+      {team.goal ? <p className="ui-muted team-goal">{team.goal}</p> : null}
+      <div className="team-members">
+        {team.members.map((m) => (
+          <span key={m.id} className="team-member-chip" title={m.instructions}>
+            <b>{m.name}</b><span>{m.role}</span>
+          </span>
+        ))}
+        {!team.members.length && <span className="ui-muted">还没有成员</span>}
+      </div>
+      <div className="team-card-foot">
+        <Btn size="sm" variant="ghost" onClick={() => onChat(team)} disabled={busy || !team.members.length} icon={<AtSign size={12} />}>
+          进入群聊
+        </Btn>
+        <Btn size="sm" variant="primary" onClick={() => onRun(team)} disabled={busy || !team.members.length} icon={busy ? <Spinner size={12} /> : <Play size={12} />}>
+          {busy ? '主 agent 正在组队…' : '拉群协作'}
+        </Btn>
+      </div>
+    </article>
+  )
+}
+
+function RunCard({ run }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="glass team-run">
+      <div className="team-run-head">
+        <div>
+          <div className="ui-mono team-meta">{run.at?.slice(0, 16).replace('T', ' ')} · {run.teamName}</div>
+          <div className="team-run-task">{run.task}</div>
+        </div>
+        <Tag tone={run.status === 'done' ? 'mastered' : run.status === 'partial' ? 'learning' : 'warn'}>
+          {run.status === 'done' ? '完成' : run.status === 'partial' ? '部分完成' : '失败'}
+        </Tag>
+      </div>
+      <div className="team-run-synthesis">
+        <Markdown text={run.synthesis || '（没有合并结果）'} />
+      </div>
+      <button type="button" className="team-run-toggle" onClick={() => setOpen((v) => !v)}>
+        {open ? <ChevronUp size={13} /> : <ChevronDown size={13} />} 成员产出 {run.agentOutputs?.length || 0} 份
+      </button>
+      {open && (
+        <div className="team-agent-outputs">
+          {(run.agentOutputs || []).map((o, i) => (
+            <div key={i} className="team-agent-output">
+              <div className="team-agent-name"><Bot size={12} /> {o.name} <span>{o.role}</span></div>
+              {o.error ? <div className="result-line err">{o.error}</div> : <Markdown text={o.output || '（空）'} />}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function memberTone(name) {
+  const s = String(name || '')
+  let h = 0
+  for (let i = 0; i < s.length; i += 1) h = (h * 31 + s.charCodeAt(i)) | 0
+  return `mc-${Math.abs(h) % 5}`
+}
+
+function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, runs = [] }) {
+  const [messages, setMessages] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [sending, setSending] = useState(false)
+  const [input, setInput] = useState('')
+  const [error, setError] = useState('')
+  const [clearOpen, setClearOpen] = useState(false)
+  const [toast, showToast] = useToast()
+  const scroller = useRef(null)
+  const inputRef = useRef(null)
+
+  useEffect(() => {
+    let alive = true
+    setLoading(true)
+    getTeamChat(team.id)
+      .then((data) => { if (alive) { setMessages(data.chat?.messages || []); setError('') } })
+      .catch((err) => { if (alive) setError(err.message || '群聊读取失败') })
+      .finally(() => { if (alive) setLoading(false) })
+    return () => { alive = false }
+  }, [team.id])
+
+  useEffect(() => {
+    const el = scroller.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [messages, sending])
+
+  const mention = (name) => {
+    setInput((prev) => {
+      const base = prev.trim() ? `${prev.trim()} ` : ''
+      return `${base}@${name} `
+    })
+    inputRef.current?.focus()
+  }
+
+  const send = async () => {
+    const text = input.trim()
+    if (!text) return
+    if (!canChat) { showToast('先在设置里配置一个模型，专家团才能群聊', 'warn'); return }
+    setInput('')
+    setError('')
+    setSending(true)
+    setMessages((prev) => [...prev, { id: `local_${Date.now()}`, role: 'user', name: '你', content: text, at: new Date().toISOString() }])
+    try {
+      const data = await sendTeamChat(team.id, { message: text })
+      setMessages(data.chat?.messages || [])
+      const failed = (data.messages || []).filter((m) => m.role === 'system')
+      if (failed.length) showToast(failed[0].content, 'warn')
+      onRefresh?.()
+    } catch (err) {
+      setError(err.message || '群聊失败')
+      showToast(err.message || '群聊失败', 'warn')
+    } finally {
+      setSending(false)
+    }
+  }
+
+  const clear = async () => {
+    try {
+      await clearTeamChat(team.id)
+      setMessages([])
+      setClearOpen(false)
+      onRefresh?.()
+      showToast('群聊记录已清空', 'success')
+    } catch (err) {
+      showToast(err.message || '清空失败', 'warn')
+    }
+  }
+
+  const speakers = team.members.slice(0, 2)
+  const historyCount = chatSummary?.count || messages.length
+  const teamRuns = runs.filter((r) => r.teamId === team.id)
+  const lastRun = teamRuns[0]
+  const leadName = (team.members.find((m) => m.id === team.leadAgentId) || team.members[0] || {}).name || '未指定'
+  const insertPrompt = (text) => {
+    setInput(text)
+    inputRef.current?.focus()
+  }
+  const bentoCells = [
+    {
+      key: 'goal',
+      glow: 'rgba(188, 90, 126, 0.3)',
+      content: (
+        <div className="tc-bento-cell">
+          <span className="ui-mono tc-bento-k">TEAM GOAL</span>
+          <b className="tc-bento-v">{team.goal || '还没有写团队目标'}</b>
+          <small className="tc-bento-s">主 agent：{leadName} · {team.members.length} 位专家 · 保留分歧，不强行统一</small>
+        </div>
+      ),
+    },
+    {
+      key: 'rules',
+      glow: 'rgba(176, 122, 60, 0.26)',
+      content: (
+        <div className="tc-bento-cell">
+          <span className="ui-mono tc-bento-k">团队约定 · INSTRUCTIONS</span>
+          <small className="tc-bento-s">{team.instructions || '还没有写团队约定；编辑团队时可以补上，所有成员每轮都会读到。'}</small>
+        </div>
+      ),
+    },
+    {
+      key: 'runs',
+      glow: 'rgba(122, 107, 168, 0.26)',
+      content: (
+        <div className="tc-bento-cell">
+          <span className="ui-mono tc-bento-k">RUNS</span>
+          <b className="tc-bento-v">{teamRuns.length} 次协作</b>
+          <small className="tc-bento-s">{lastRun ? `${lastRun.at?.slice(5, 10) || ''} · ${lastRun.task?.slice(0, 18) || '上一轮任务'}` : '还没有协作记录'}</small>
+        </div>
+      ),
+    },
+    {
+      key: 'prompts',
+      glow: 'rgba(42, 138, 116, 0.24)',
+      content: (
+        <div className="tc-bento-cell">
+          <span className="ui-mono tc-bento-k">提示词模板</span>
+          <div className="tc-bento-chips">
+            <button type="button" onClick={() => insertPrompt('请精读下面的材料，让每位专家独立给出结论，再交叉验证分歧：')}>精读 · 交叉验证</button>
+            <button type="button" onClick={() => insertPrompt('请找出这些观点之间的矛盾，并指出哪一方证据更弱：')}>找矛盾</button>
+            <button type="button" onClick={() => insertPrompt('把刚才的结论整理成 5 张问答闪卡，只保留可验证的部分。')}>生成复习卡</button>
+          </div>
+        </div>
+      ),
+    },
+  ]
+
+  return (
+    <div className="tc-shell">
+      <div className="tc-topbar glass">
+        <div className="ui-row">
+          <IconBtn label="返回团队列表" onClick={onBack}><ArrowLeft size={14} /></IconBtn>
+          <div className="team-avatar"><UsersRound size={16} /></div>
+          <div>
+            <div className="tc-title">{team.name}</div>
+            <div className="ui-mono tc-sub">GROUP CHAT · {historyCount} 条消息 · {team.members.length} 位专家</div>
+          </div>
+        </div>
+        <div className="ui-row">
+          <Tag tone="info"><Brain size={10} /> 长期记忆</Tag>
+          <Tag tone="outline"><Wrench size={10} /> 可检索本地资料</Tag>
+          <IconBtn label="清空群聊" onClick={() => setClearOpen(true)} disabled={!messages.length}><RotateCcw size={13} /></IconBtn>
+        </div>
+      </div>
+
+      <div className="tc-body">
+        <aside className="tc-rail">
+          <div className="ui-mono tc-rail-title">成员 · 点击插入 @</div>
+          {team.members.map((m) => (
+            <button key={m.id} type="button" className="tc-member" onClick={() => mention(m.name)} title={m.instructions}>
+              <span className={`tc-avatar ${memberTone(m.name)}`}>{m.name.slice(0, 1)}</span>
+              <span className="tc-member-id">
+                <b>{m.name}</b>
+                <small>{m.role}</small>
+              </span>
+            </button>
+          ))}
+        </aside>
+
+        <div className="tc-main">
+          <div className="tc-scroll" ref={scroller}>
+            {loading ? (
+              <div className="tc-loading"><Spinner size={16} /> 正在读取群聊…</div>
+            ) : messages.length ? (
+              messages.map((m) => {
+                if (m.role === 'system') {
+                  if (m.kind === 'coordinator' || m.kind === 'synthesis') {
+                    return (
+                      <div key={m.id} className={`tc-marker is-${m.kind}`}>
+                        <span className="tc-marker-head"><Bot size={11} /> {m.name} · {m.kind === 'coordinator' ? '调度' : '合并结论'}</span>
+                        {m.kind === 'synthesis' ? <Markdown text={m.content} /> : <span className="tc-marker-text">{m.content}</span>}
+                      </div>
+                    )
+                  }
+                  return <div key={m.id} className="tc-system">{m.content}</div>
+                }
+                if (m.role === 'user') {
+                  return (
+                    <div key={m.id} className="tc-msg is-user">
+                      <div className="tc-bubble is-user">{m.content}</div>
+                      <span className="tc-who">你</span>
+                    </div>
+                  )
+                }
+                return (
+                  <div key={m.id} className="tc-msg">
+                    <span className={`tc-avatar ${memberTone(m.name)}`}>{m.name.slice(0, 1)}</span>
+                    <div className="tc-msg-main">
+                      <div className="tc-who"><b>{m.name}</b><span>{m.roleLabel || '专家'}</span></div>
+                      <div className="tc-bubble">
+                        <Markdown text={m.content} />
+                        {m.toolCalls?.length ? (
+                          <div className="tc-tools">
+                            {m.toolCalls.map((t, i) => (
+                              <span key={i} className="tc-tool"><Search size={10} /> {t.tool === 'search_knowledge' ? '检索知识库' : t.tool}：{t.query} · {t.hits} 条</span>
+                            ))}
+                          </div>
+                        ) : null}
+                      </div>
+                    </div>
+                  </div>
+                )
+              })
+            ) : (
+              <div className="tc-empty">
+                <div className="tc-empty-glyph"><AtSign size={20} /></div>
+                <div className="tc-empty-title">群聊已就绪</div>
+                <div className="ui-muted">直接提问，团队会依次发言；用「@名字」点名，或点左侧成员插入。需要时专家会检索你的经验、记忆、闪卡与笔记。</div>
+              </div>
+            )}
+            {sending && (
+              <div className="tc-typing">
+                <span className="tc-avatar tc-avatar-typing"><Sparkles size={11} /></span>
+                <span>{speakers.map((m) => m.name).join('、')} 正在思考</span>
+                <i /><i /><i />
+              </div>
+            )}
+          </div>
+
+          {error && <div className="tc-error">{error}</div>}
+
+          <MagicBento compact className="tc-bento" cells={bentoCells} />
+
+          <ElectricBorder speed={4} className="tc-ecomposer" style={{ borderRadius: 18 }}>
+          <form className="tc-composer" onSubmit={(e) => { e.preventDefault(); send() }}>
+            <div className="tc-mentions">
+              <button type="button" className="tc-mention is-everyone" onClick={() => mention('everyone', true)} title="所有人都要回答">@everyone</button>
+              {team.members.map((m) => (
+                <button key={m.id} type="button" className="tc-mention" onClick={() => mention(m.name)}>@{m.name}</button>
+              ))}
+            </div>
+            <div className="tc-input-row">
+              <textarea
+                ref={inputRef}
+                className="tc-input"
+                rows={2}
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() }
+                }}
+                placeholder="问问团队；Enter 发送，Shift+Enter 换行。用 @ 点名某位专家。"
+              />
+              <Btn type="submit" variant="primary" size="sm" disabled={sending || !input.trim()} icon={sending ? <Spinner size={12} /> : <Send size={12} />}>
+                {sending ? '发言中' : '发送'}
+              </Btn>
+            </div>
+          </form>
+          </ElectricBorder>
+        </div>
+      </div>
+
+      <Modal open={clearOpen} onClose={() => setClearOpen(false)} title="清空这个团队的群聊？" subtitle="只清空聊天记录，团队定义与协作记录不受影响。" footer={(
+        <>
+          <Btn size="sm" variant="ghost" onClick={() => setClearOpen(false)}>取消</Btn>
+          <Btn size="sm" variant="danger" onClick={clear}><RotateCcw size={12} /> 清空</Btn>
+        </>
+      )}>
+        <div className="ui-muted">{messages.length} 条消息将被移除。</div>
+      </Modal>
+
+      <SwipeToast toast={toast} />
+    </div>
+  )
+}
+
+export default function TeamsView({ payload, onConsumePayload }) {
+  const { teams, runTeam, saveTeam, updateTeam, deleteTeam, canChat, refreshTeams, offline } = useApp()
+  const [toast, showToast] = useToast()
+  const [tab, setTab] = useState('teams')
+  const [chatTeam, setChatTeam] = useState(null)
+  const [editOpen, setEditOpen] = useState(false)
+  const [draft, setDraft] = useState(emptyTeam)
+  const [deleteTarget, setDeleteTarget] = useState(null)
+  const [runTarget, setRunTarget] = useState(null)
+  const [runTask, setRunTask] = useState('')
+  const [busyTeam, setBusyTeam] = useState(null)
+  const [lastRun, setLastRun] = useState(null)
+
+  useEffect(() => {
+    if (!payload?.create) return
+    setDraft(emptyTeam())
+    setEditOpen(true)
+    onConsumePayload?.()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [payload])
+
+  const teamsList = teams?.teams || []
+  const runs = teams?.runs || []
+  const presets = teams?.presets || []
+  const chatSummaries = teams?.chats || []
+  const chatCountOf = (id) => chatSummaries.find((c) => c.teamId === id)?.count || 0
+  const chatSummaryOf = (id) => chatSummaries.find((c) => c.teamId === id) || null
+
+  const openChat = (team) => {
+    if (offline) { showToast('群聊需要连接服务端', 'warn'); return }
+    if (!canChat) { showToast('先在设置里配置一个模型，专家团才能群聊', 'warn'); return }
+    setChatTeam(team)
+  }
+
+  const applyPreset = (preset) => {
+    const members = preset.members.map((m, i) => ({ ...m, id: `m_${Date.now().toString(36)}_${i}` }))
+    setDraft({
+      name: preset.name,
+      goal: preset.goal,
+      instructions: preset.instructions || '',
+      leadAgentId: members[0]?.id || '',
+      preset: preset.key,
+      members,
+    })
+    setEditOpen(true)
+  }
+
+  const openEdit = (team) => {
+    setDraft({
+      ...team,
+      leadAgentId: team.leadAgentId || team.members[0]?.id || '',
+      members: team.members.length ? team.members.map((m) => ({ ...m })) : [emptyMember(0)],
+    })
+    setEditOpen(true)
+  }
+
+  const patchMember = (i, patch) => {
+    setDraft((d) => ({ ...d, members: d.members.map((m, idx) => (idx === i ? { ...m, ...patch } : m)) }))
+  }
+  const addMember = () => {
+    setDraft((d) => (d.members.length >= 5 ? d : { ...d, members: [...d.members, emptyMember(d.members.length)] }))
+  }
+  const removeMember = (i) => {
+    setDraft((d) => ({ ...d, members: d.members.filter((_, idx) => idx !== i) }))
+  }
+
+  const saveDraft = async () => {
+    const name = draft.name.trim()
+    const members = draft.members
+      .map((m) => ({ ...m, name: m.name.trim(), role: m.role.trim(), instructions: m.instructions.trim() }))
+      .filter((m) => m.name && m.instructions)
+    if (!name) { showToast('请给专家团起个名字', 'warn'); return }
+    if (!members.length) { showToast('至少保留一位有名字和职责说明的专家', 'warn'); return }
+    try {
+      if (draft.id) {
+        await updateTeam(draft.id, { ...draft, name, members })
+        showToast('专家团已更新', 'success')
+      } else {
+        await saveTeam({ ...draft, name, members })
+        showToast('专家团已创建', 'success')
+      }
+      setEditOpen(false)
+    } catch (err) {
+      showToast(err.message || '保存失败', 'warn')
+    }
+  }
+
+  const confirmDelete = async () => {
+    if (!deleteTarget) return
+    try {
+      await deleteTeam(deleteTarget.id)
+      showToast('已删除', 'info')
+    } catch (err) {
+      showToast(err.message || '删除失败', 'warn')
+    } finally {
+      setDeleteTarget(null)
+    }
+  }
+
+  const startRun = (team) => {
+    if (!canChat) { showToast('先在设置里配置一个模型，专家团才能协作', 'warn'); return }
+    setRunTarget(team)
+    setRunTask('')
+    setLastRun(null)
+  }
+
+  const executeRun = async () => {
+    if (!runTarget) return
+    const task = runTask.trim()
+    if (!task) { showToast('先写下这轮要解决的任务', 'warn'); return }
+    setBusyTeam(runTarget.id)
+    setRunTarget(null)
+    try {
+      const run = await runTeam({ teamId: runTarget.id, task })
+      setLastRun(run)
+      setTab('runs')
+      showToast(run?.status === 'error' ? '专家调用失败，请检查模型' : '专家团已返回结果', run?.status === 'error' ? 'warn' : 'success')
+    } catch (err) {
+      showToast(err.message || '协作失败', 'warn')
+    } finally {
+      setBusyTeam(null)
+    }
+  }
+
+  const activeRun = useMemo(() => lastRun || runs[0] || null, [lastRun, runs])
+
+  if (chatTeam) {
+    const live = teamsList.find((t) => t.id === chatTeam.id) || chatTeam
+    return (
+      <div className="teams-view">
+        <TeamChat
+          team={live}
+          chatSummary={chatSummaries.find((c) => c.teamId === live.id)}
+          canChat={canChat}
+          runs={runs}
+          onBack={() => setChatTeam(null)}
+          onRefresh={refreshTeams}
+        />
+      </div>
+    )
+  }
+
+  return (
+    <div className="teams-view">
+      <header className="plan-header">
+        <div>
+          <div className="ui-mono plan-overline">EXPERT TEAMS · 专家团</div>
+          <h1 className="serif-display plan-title">主 agent 拉群组队</h1>
+          <p className="ui-muted">两种协作：进入群聊逐条对话、@ 点名与检索；或交给主 agent 并行产出后合并。保留分歧，不强行统一。</p>
+        </div>
+        <div className="ui-row" style={{ flexWrap: 'wrap' }}>
+          <Btn size="sm" variant="ghost" onClick={() => { setDraft(emptyTeam()); setEditOpen(true) }} icon={<Plus size={12} />}>自建团队</Btn>
+        </div>
+      </header>
+
+      <div className="plan-tabs">
+        <button type="button" className={`plan-tab${tab === 'teams' ? ' is-on' : ''}`} onClick={() => setTab('teams')}><UsersRound size={13} /> 团队</button>
+        <button type="button" className={`plan-tab${tab === 'runs' ? ' is-on' : ''}`} onClick={() => setTab('runs')}><Clock3 size={13} /> 协作记录</button>
+      </div>
+
+      {tab === 'teams' && (
+        <>
+          {presets.length > 0 && (
+            <div className="glass team-presets">
+              <div className="plan-card-head">
+                <span className="ui-mono">PRESETS · 一键建队</span>
+                <Sparkles size={13} style={{ color: 'var(--accent)' }} />
+              </div>
+              <div className="team-preset-row">
+                {presets.map((p) => (
+                  <button key={p.key} type="button" className="team-preset" onClick={() => applyPreset(p)}>
+                    <b>{p.name}</b>
+                    <span>{p.members.length} 位专家 · {p.goal.slice(0, 26)}…</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {teamsList.length ? (
+            <div className="team-grid">
+              {teamsList.map((team) => (
+                <TeamCard
+                  key={team.id}
+                  team={team}
+                  busy={busyTeam === team.id}
+                  chatCount={chatCountOf(team.id)}
+                  unread={chatSummaryOf(team.id)?.unread || 0}
+                  onChat={openChat}
+                  onRun={startRun}
+                  onEdit={openEdit}
+                  onDelete={setDeleteTarget}
+                />
+              ))}
+            </div>
+          ) : (
+            <EmptyState
+              icon={<UsersRound size={22} />}
+              title="还没有专家团"
+              desc="从预设一键建队，或自己定义专家与职责。每个团队最多 5 位专家。"
+              actions={<Btn variant="primary" onClick={() => { setDraft(emptyTeam()); setEditOpen(true) }} icon={<Plus size={13} />}>创建专家团</Btn>}
+            />
+          )}
+        </>
+      )}
+
+      {tab === 'runs' && (
+        activeRun ? (
+          <div className="team-runs">
+            {lastRun && <div className="team-latest-label ui-mono">刚刚的协作</div>}
+            <RunCard run={activeRun} />
+            {runs.filter((r) => r.id !== activeRun.id).slice(0, 10).map((r) => <RunCard key={r.id} run={r} />)}
+          </div>
+        ) : (
+          <EmptyState icon={<Clock3 size={22} />} title="还没有协作记录" desc="选择一个专家团，写下任务，主 agent 会先组队再合并。" />
+        )
+      )}
+
+      <Modal open={Boolean(runTarget)} onClose={() => setRunTarget(null)} title={`交给「${runTarget?.name || ''}」`} subtitle="所有专家会并行回答，再由主 agent 合并。会产生多次模型调用。" width={640} footer={(
+        <>
+          <Btn size="sm" variant="ghost" onClick={() => setRunTarget(null)}>取消</Btn>
+          <Btn size="sm" variant="primary" onClick={executeRun} disabled={!runTask.trim()} icon={<Wand2 size={12} />}>开始协作</Btn>
+        </>
+      )}>
+        <div className="ui-stack">
+          <div className="team-run-members">
+            {(runTarget?.members || []).map((m) => <span key={m.id} className="team-member-chip"><b>{m.name}</b><span>{m.role}</span></span>)}
+          </div>
+          <ElectricBorder speed={4} style={{ borderRadius: 16 }}>
+            <div className="ui-field team-run-field">
+              <span className="ui-field-label">这一轮要解决什么</span>
+              <textarea className="ui-textarea" rows={5} value={runTask} onChange={(e) => setRunTask(e.target.value)} placeholder="例如：帮我把这周的数学复习安排成三天可执行的计划，并指出我最该先补的薄弱点。" autoFocus />
+              <span className="ui-field-hint">任务会同时发给所有成员；主 agent 不会替成员编造信息。</span>
+            </div>
+          </ElectricBorder>
+        </div>
+      </Modal>
+
+      <Modal open={editOpen} onClose={() => setEditOpen(false)} title={draft.id ? '编辑专家团' : '创建专家团'} subtitle="成员职责越具体，协作结果越可用。最多 5 位。" width={720} footer={(
+        <>
+          <Btn size="sm" variant="ghost" onClick={() => setEditOpen(false)}>取消</Btn>
+          <Btn size="sm" variant="primary" onClick={saveDraft}>{draft.id ? '保存修改' : '创建团队'}</Btn>
+        </>
+      )}>
+        <div className="ui-stack">
+          <div className="form-grid">
+            <div className="ui-field"><span className="ui-field-label">团队名称</span><input className="ui-input" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder="论文精读组" autoFocus /></div>
+            <div className="ui-field"><span className="ui-field-label">团队目标</span><input className="ui-input" value={draft.goal} onChange={(e) => setDraft({ ...draft, goal: e.target.value })} placeholder="一句话说明这个团队要共同完成什么" /></div>
+          </div>
+          <div className="ui-field">
+            <span className="ui-field-label">
+              团队约定 · INSTRUCTIONS
+              <em className="team-limit">{(draft.instructions || '').length}/2000</em>
+            </span>
+            <textarea
+              className="ui-textarea"
+              rows={3}
+              maxLength={2000}
+              value={draft.instructions || ''}
+              onChange={(e) => setDraft({ ...draft, instructions: e.target.value.slice(0, 2000) })}
+              placeholder="所有成员每一轮都要遵守的规则：证据分层、输出格式、分歧怎么处理、什么情况必须说「缺乏依据」。"
+            />
+          </div>
+          <div className="team-member-editor">
+            {draft.members.map((m, i) => (
+              <div key={m.id} className="team-member-form">
+                <div className="team-member-form-head">
+                  <span className="ui-mono">MEMBER {i + 1}</span>
+                  <button
+                    type="button"
+                    className={`tc-lead-toggle${(draft.leadAgentId || draft.members[0]?.id) === m.id ? ' is-on' : ''}`}
+                    aria-pressed={(draft.leadAgentId || draft.members[0]?.id) === m.id}
+                    onClick={() => setDraft({ ...draft, leadAgentId: m.id })}
+                    title="主 agent 负责决定每轮由谁发言，并合并结论"
+                  >
+                    <Bot size={11} /> 主 agent
+                  </button>
+                  {draft.members.length > 1 && <IconBtn label="移除成员" onClick={() => removeMember(i)}><X size={12} /></IconBtn>}
+                </div>
+                <div className="form-grid">
+                  <div className="ui-field"><span className="ui-field-label">名字</span><input className="ui-input" value={m.name} onChange={(e) => patchMember(i, { name: e.target.value })} placeholder="问题拆解者" /></div>
+                  <div className="ui-field"><span className="ui-field-label">职责</span><input className="ui-input" value={m.role} onChange={(e) => patchMember(i, { role: e.target.value })} placeholder="还原研究问题" /></div>
+                </div>
+                <div className="ui-field"><span className="ui-field-label">角色指令</span><textarea className="ui-textarea" rows={3} value={m.instructions} onChange={(e) => patchMember(i, { instructions: e.target.value })} placeholder="只做什么、不做什么、输出格式。" /></div>
+              </div>
+            ))}
+            {draft.members.length < 5 && (
+              <Btn size="sm" variant="ghost" onClick={addMember} icon={<Plus size={12} />}>再加一位专家</Btn>
+            )}
+          </div>
+        </div>
+      </Modal>
+
+      <Modal open={Boolean(deleteTarget)} onClose={() => setDeleteTarget(null)} title="删除这个专家团？" subtitle="只会删除团队定义，历史协作记录会保留。" footer={(
+        <>
+          <Btn size="sm" variant="ghost" onClick={() => setDeleteTarget(null)}>取消</Btn>
+          <Btn size="sm" variant="danger" onClick={confirmDelete}><Trash2 size={12} /> 删除</Btn>
+        </>
+      )}>
+        <div className="ui-muted">{deleteTarget?.name}</div>
+      </Modal>
+
+      <SwipeToast toast={toast} />
+    </div>
+  )
+}

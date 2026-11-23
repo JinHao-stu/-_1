@@ -1,0 +1,117 @@
+/* GooeyNav — 黏性 pill / blob 指示器（ReactBits 风格）
+   指示层由 SVG 滤镜粘连；文字在指示层之上保持清晰。 */
+.gooey-nav {
+  position: relative;
+  display: flex;
+  width: 100%;
+  isolation: isolate;
+}
+
+.gooey-nav-vertical {
+  flex-direction: column;
+  gap: 3px;
+}
+
+.gooey-nav-horizontal {
+  flex-direction: row;
+  gap: 3px;
+  width: auto;
+}
+
+.gooey-nav-defs {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.gooey-nav-goo {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  contain: layout paint;
+}
+
+.gooey-nav-pill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-radius: var(--r-pill);
+  background:
+    linear-gradient(135deg, rgba(168, 68, 106, 0.24), rgba(122, 99, 214, 0.18)),
+    var(--bg-glass-strong);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4);
+}
+
+.gooey-nav-blob {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-radius: 50%;
+  background: linear-gradient(135deg, rgba(168, 68, 106, 0.62), rgba(122, 99, 214, 0.55));
+  opacity: 0.95;
+}
+
+[data-theme='dark'] .gooey-nav-blob {
+  background: linear-gradient(135deg, rgba(209, 132, 160, 0.66), rgba(167, 148, 255, 0.58));
+}
+
+[data-theme='dark'] .gooey-nav-pill {
+  background:
+    linear-gradient(135deg, rgba(209, 132, 160, 0.30), rgba(167, 148, 255, 0.22)),
+    var(--bg-glass-strong);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.gooey-nav-item {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 38px;
+  padding: 0 12px;
+  border: none;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--ink-1);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.2;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--t-fast) var(--ease-out), transform var(--t-fast) var(--ease-out);
+}
+
+.gooey-nav-item:hover {
+  color: var(--accent);
+}
+
+.gooey-nav-item:active {
+  transform: scale(0.985);
+}
+
+.gooey-nav-item.is-on {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.gooey-nav-item svg {
+  flex: none;
+  opacity: 0.9;
+}
+
+.gooey-nav-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gooey-nav-item {
+    transition: none;
+  }
+}

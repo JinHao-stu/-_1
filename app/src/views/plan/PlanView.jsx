@@ -1,0 +1,605 @@
+import React, { useEffect, useMemo, useState } from 'react'
+import {
+  CalendarDays, Check, Clock3, Coffee, GraduationCap,
+  ListTodo, Plus, Sparkles, Trash2, Upload, Wand2, X,
+} from 'lucide-react'
+import Modal from '../../components/ui/Modal.jsx'
+import { Btn, EmptyState, IconBtn, Spinner, Tag } from '../../components/ui/ui.jsx'
+import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
+import SpringCheck from '../../components/bits/micro/SpringCheck.jsx'
+import { useToast } from '../shared.js'
+import { useApp } from '../../lib/app-context.jsx'
+import LoopStrip from '../../components/LoopStrip.jsx'
+import { getJson } from '../../lib/api.js'
+import '../../components/bits/bits.css'
+import '../../styles/plan-teams.css'
+
+const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
+const MOODS = [
+  { key: 'focused', label: '专注' },
+  { key: 'steady', label: '平稳' },
+  { key: 'tired', label: '有点累' },
+  { key: 'stuck', label: '卡住了' },
+]
+
+const todayKey = () => {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+const weekdayOf = (d = new Date()) => ((d.getDay() + 6) % 7) + 1
+const daysUntil = (due) => {
+  if (!due) return null
+  const target = new Date(`${due}T00:00:00`)
+  if (Number.isNaN(target.getTime())) return null
+  const now = new Date()
+  const base = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+  return Math.round((target - base) / 86400000)
+}
+const dueLabel = (due) => {
+  const diff = daysUntil(due)
+  if (diff == null) return '未设截止'
+  if (diff < 0) return `逾期 ${Math.abs(diff)} 天`
+  if (diff === 0) return '今天截止'
+  if (diff === 1) return '明天截止'
+  return `${diff} 天后`
+}
+const emptyCourse = () => ({ name: '', teacher: '', location: '', weekday: weekdayOf(), start: '08:00', end: '09:40', weeks: '', color: '' })
+
+function Markdownish({ text }) {
+  if (!text) return null
+  return (
+    <div className="plan-ai-text">
+      {String(text).split('\n').map((line, i) => {
+        const t = line.trim()
+        if (!t) return <div key={i} style={{ height: 6 }} />
+        if (/^#{1,3}\s/.test(t)) return <div key={i} className="plan-ai-h">{t.replace(/^#{1,3}\s/, '')}</div>
+        if (/^[-*•]\s/.test(t)) return <div key={i} className="plan-ai-li">· {t.replace(/^[-*•]\s/, '')}</div>
+        if (/^\d+[.、]\s/.test(t)) return <div key={i} className="plan-ai-li">{t}</div>
+        return <div key={i}>{t.replace(/\*\*/g, '')}</div>
+      })}
+    </div>
+  )
+}
+
+function parsePaste(text) {
+  const items = []
+  for (const raw of String(text || '').split('\n')) {
+    const line = raw.trim()
+    if (!line) continue
+    const course = line.match(/^(?:周([一二三四五六日天]))\s*(\d{1,2}:\d{2})\s*[-~—到]\s*(\d{1,2}:\d{2})\s+(.+?)(?:\s*[@＠]\s*(.+))?$/)
+    if (course) {
+      const wd = '一二三四五六日天'.indexOf(course[1]) + 1
+      items.push({ kind: 'course', name: course[4].replace(/\s+@.*$/, '').trim(), weekday: wd > 0 ? wd : 1, start: course[2], end: course[3], location: (course[5] || '').trim() })
+      continue
+    }
+    const assignment = line.match(/^(?:作业|任务)[:：]\s*(.+?)(?:\s*(?:截止|DDL|ddl)[:：]?\s*(\d{4}[-/]\d{1,2}[-/]\d{1,2}))?(?:\s*(?:课程)[:：]\s*(.+))?$/)
+    if (assignment) {
+      const due = (assignment[2] || '').replace(/\//g, '-')
+      items.push({ kind: 'assignment', title: assignment[1].trim(), course: (assignment[3] || '').trim(), due: due ? due.split('-').map((p, i) => (i ? p.padStart(2, '0') : p)).join('-') : '' })
+      continue
+    }
+    const todo = line.match(/^(?:待办|TODO|todo)[:：]\s*(.+)$/)
+    if (todo) {
+      items.push({ kind: 'todo', text: todo[1].trim() })
+      continue
+    }
+    if (/^(?:周[一二三四五六日天])/.test(line)) {
+      items.push({ kind: 'course', name: line.replace(/^周[一二三四五六日天]\s*/, ''), weekday: 1, start: '08:00', end: '09:40' })
+    }
+  }
+  return items
+}
+
+export default function PlanView({ payload, onConsumePayload, onNavigate }) {
+  const { plan, savePlan, importPlan, canChat, offline } = useApp()
+  const [tab, setTab] = useState('today')
+  const [toast, showToast] = useToast()
+  const [courseOpen, setCourseOpen] = useState(false)
+  const [courseDraft, setCourseDraft] = useState(emptyCourse)
+  const [assignOpen, setAssignOpen] = useState(false)
+  const [assignDraft, setAssignDraft] = useState({ title: '', course: '', due: '', note: '' })
+  const [importOpen, setImportOpen] = useState(false)
+  const [importText, setImportText] = useState('')
+  const [importBusy, setImportBusy] = useState(false)
+  const [todoText, setTodoText] = useState('')
+  const [aiBusy, setAiBusy] = useState(false)
+  const [aiText, setAiText] = useState('')
+  const [checkinOpen, setCheckinOpen] = useState(false)
+  const [checkin, setCheckin] = useState({ mood: 'steady', note: '' })
+
+  useEffect(() => {
+    if (payload?.addTodo) {
+      setTab('todos')
+      if (payload.text) setTodoText(String(payload.text))
+      setTimeout(() => document.querySelector('.plan-todo-add input')?.focus(), 140)
+      onConsumePayload?.()
+      return
+    }
+    if (payload?.addAssignment) {
+      setTab('assignments')
+      if (payload.title) setAssignDraft((d) => ({ ...d, title: String(payload.title) }))
+      setAssignOpen(true)
+      onConsumePayload?.()
+      return
+    }
+    if (payload?.import) {
+      setImportOpen(true)
+      onConsumePayload?.()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [payload])
+
+  const courses = plan?.courses || []
+  const assignments = plan?.assignments || []
+  const todos = plan?.todos || []
+  const checkins = plan?.checkins || []
+
+  const today = todayKey()
+  const wd = weekdayOf()
+  const todayCourses = useMemo(() => courses.filter((c) => c.weekday === wd).sort((a, b) => a.start.localeCompare(b.start)), [courses, wd])
+  const openAssignments = useMemo(() => assignments
+    .filter((a) => a.status !== 'done')
+    .sort((a, b) => String(a.due || '9999').localeCompare(String(b.due || '9999'))), [assignments])
+  const overdue = openAssignments.filter((a) => a.due && a.due < today)
+  const todayDue = openAssignments.filter((a) => a.due === today)
+  const openTodos = todos.filter((t) => !t.done)
+  const doneTodos = todos.filter((t) => t.done)
+
+  const persist = async (next) => {
+    try {
+      await savePlan({ ...plan, ...next })
+    } catch (err) {
+      showToast(err.message || '保存失败', 'warn')
+    }
+  }
+
+  const addCourse = async () => {
+    if (!courseDraft.name.trim()) { showToast('请填写课程名', 'warn'); return }
+    const next = { ...plan, courses: [...courses, { ...courseDraft, id: `course_${Date.now().toString(36)}` }] }
+    setCourseOpen(false)
+    setCourseDraft(emptyCourse())
+    await persist(next)
+    showToast('课程已加入课程表', 'success')
+  }
+
+  const removeCourse = async (id) => {
+    await persist({ ...plan, courses: courses.filter((c) => c.id !== id) })
+  }
+
+  const addAssignment = async () => {
+    if (!assignDraft.title.trim()) { showToast('请填写作业标题', 'warn'); return }
+    const next = { ...plan, assignments: [...assignments, { ...assignDraft, id: `assignment_${Date.now().toString(36)}`, status: 'todo', createdAt: new Date().toISOString() }] }
+    setAssignOpen(false)
+    setAssignDraft({ title: '', course: '', due: '', note: '' })
+    await persist(next)
+    showToast('作业已记录', 'success')
+  }
+
+  const setAssignmentStatus = async (id, status) => {
+    await persist({ ...plan, assignments: assignments.map((a) => (a.id === id ? { ...a, status } : a)) })
+  }
+  const removeAssignment = async (id) => {
+    await persist({ ...plan, assignments: assignments.filter((a) => a.id !== id) })
+  }
+
+  const addTodo = async () => {
+    const text = todoText.trim()
+    if (!text) return
+    setTodoText('')
+    await persist({ ...plan, todos: [{ id: `todo_${Date.now().toString(36)}`, text, done: false, createdAt: new Date().toISOString() }, ...todos] })
+  }
+  const toggleTodo = async (id) => {
+    await persist({ ...plan, todos: todos.map((t) => (t.id === id ? { ...t, done: !t.done } : t)) })
+  }
+  const removeTodo = async (id) => {
+    await persist({ ...plan, todos: todos.filter((t) => t.id !== id) })
+  }
+
+  const runCheckin = async () => {
+    if (!canChat) { showToast('先在设置里配置一个模型，才能生成学习建议', 'warn'); onNavigate?.('settings'); return }
+    setAiBusy(true)
+    try {
+      const context = [
+        `今天是 ${today}（${WEEKDAYS[wd - 1]}）。`,
+        `今日课程：${todayCourses.length ? todayCourses.map((c) => `${c.start}-${c.end} ${c.name}${c.location ? ` @${c.location}` : ''}`).join('；') : '无'}`,
+        `今天截止的作业：${todayDue.length ? todayDue.map((a) => a.title).join('、') : '无'}`,
+        `逾期作业：${overdue.length ? overdue.map((a) => `${a.title}（${a.due}）`).join('、') : '无'}`,
+        `未完成待办：${openTodos.slice(0, 8).map((t) => t.text).join('、') || '无'}`,
+        `最近打卡：${checkins.slice(0, 3).map((c) => `${c.at.slice(0, 10)} ${MOODS.find((m) => m.key === c.mood)?.label || ''} ${c.note || ''}`.trim()).join('；') || '暂无'}`,
+      ].join('\n')
+      const data = await getJson({
+        system: '你是 COISLE 的伴学教练。基于用户今天的真实安排，给出可执行的一天节奏。不要编造用户没提供的课程或作业，不要泛泛鼓励。用中文 Markdown，最多 260 字。',
+        messages: [{ role: 'user', content: `${context}\n\n请给：1) 今天最关键的一件事；2) 一段 25–50 分钟的时间块安排；3) 一个防止疲劳的休息点；4) 如果只能完成一件事，选哪件。` }],
+        temperature: 0.5,
+        maxTokens: 700,
+      })
+      const text = String(data?.text || '').trim()
+      setAiText(text || '模型返回了空内容。')
+    } catch (err) {
+      showToast(err.message || '生成失败', 'warn')
+    } finally {
+      setAiBusy(false)
+    }
+  }
+
+  const saveCheckin = async () => {
+    const record = { id: `checkin_${Date.now().toString(36)}`, at: new Date().toISOString(), mood: checkin.mood, note: checkin.note.trim().slice(0, 400) }
+    setCheckinOpen(false)
+    setCheckin({ mood: 'steady', note: '' })
+    await persist({ ...plan, checkins: [record, ...checkins].slice(0, 120) })
+    showToast('已打卡', 'success')
+  }
+
+  const runImport = async (useAI) => {
+    const text = importText.trim()
+    if (!text) { showToast('先粘贴课程表/作业清单', 'warn'); return }
+    setImportBusy(true)
+    try {
+      let items = parsePaste(text)
+      if (useAI) {
+        if (!canChat) { showToast('AI 解析需要先配置模型，已改用本地解析', 'warn') }
+        else {
+          const data = await getJson({
+            system: '你把用户的课表/作业文本解析成结构化条目。只输出 JSON，不要解释。格式：{"items":[{"kind":"course","name":"","weekday":1,"start":"08:00","end":"09:40","teacher":"","location":"","weeks":""},{"kind":"assignment","title":"","course":"","due":"YYYY-MM-DD","note":""},{"kind":"todo","text":""}]}。weekday 用 1-7 表示周一到周日；无法确定的字段留空字符串；不要编造。',
+            messages: [{ role: 'user', content: text.slice(0, 6000) }],
+            temperature: 0.1,
+            maxTokens: 1600,
+          })
+          const parsed = Array.isArray(data?.json?.items) ? data.json.items : null
+          if (parsed?.length) items = parsed
+        }
+      }
+      if (!items.length) { showToast('没有识别到可导入的条目，检查格式后可重试', 'warn'); return }
+      const result = await importPlan(items)
+      const count = result?.imported ? (result.imported.courses + result.imported.assignments + result.imported.todos) : items.length
+      setImportOpen(false)
+      setImportText('')
+      showToast(`已导入 ${count} 条（课程 ${result?.imported?.courses ?? '—'} · 作业 ${result?.imported?.assignments ?? '—'} · 待办 ${result?.imported?.todos ?? '—'}）`, 'success')
+    } catch (err) {
+      showToast(err.message || '导入失败', 'warn')
+    } finally {
+      setImportBusy(false)
+    }
+  }
+
+  const weekCourses = (day) => courses.filter((c) => c.weekday === day).sort((a, b) => a.start.localeCompare(b.start))
+
+  const renderToday = () => (
+    <div className="plan-grid">
+      <section className="glass plan-card">
+        <div className="plan-card-head">
+          <span className="ui-mono">TODAY · {today} {WEEKDAYS[wd - 1]}</span>
+          <Tag tone={todayCourses.length ? 'accent' : 'neutral'}>{todayCourses.length} 节课</Tag>
+        </div>
+        <h2 className="serif-display plan-card-title">今天的课</h2>
+        {todayCourses.length ? (
+          <div className="plan-timeline">
+            {todayCourses.map((c) => (
+              <div key={c.id} className="plan-timeline-row">
+                <span className="plan-time">{c.start}<br /><em>{c.end}</em></span>
+                <span className="plan-timeline-dot" />
+                <div className="plan-timeline-body">
+                  <div className="plan-timeline-name">{c.name}</div>
+                  <div className="ui-muted">{[c.location, c.teacher, c.weeks].filter(Boolean).join(' · ') || '未填写地点与教师'}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <EmptyState icon={<Coffee size={20} />} title="今天没有课" desc="空出来的一天，可以处理截止作业，或者把待办清两件。" />
+        )}
+      </section>
+
+      <section className="glass plan-card">
+        <div className="plan-card-head">
+          <span className="ui-mono">DUE · 截止</span>
+          {overdue.length ? <Tag tone="warn">逾期 {overdue.length}</Tag> : <Tag tone="mastered">无逾期</Tag>}
+        </div>
+        <h2 className="serif-display plan-card-title">要交的东西</h2>
+        {openAssignments.length ? (
+          <div className="plan-list">
+            {openAssignments.slice(0, 6).map((a) => (
+              <div key={a.id} className={`plan-list-row${a.due && a.due < today ? ' is-overdue' : ''}`}>
+                <button type="button" className="plan-check" onClick={() => setAssignmentStatus(a.id, 'done')} aria-label="标记完成"><Check size={12} /></button>
+                <div className="plan-list-main">
+                  <div className="plan-list-title">{a.title}</div>
+                  <div className="plan-list-meta">{[a.course, dueLabel(a.due)].filter(Boolean).join(' · ')}</div>
+                </div>
+                <span className="ui-mono plan-due">{a.due || '—'}</span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <EmptyState icon={<Check size={20} />} title="没有未完成作业" desc="新的作业可以手动添加，或从教务文本导入。" />
+        )}
+      </section>
+
+      <section className="glass plan-card plan-ai-card">
+        <div className="plan-card-head">
+          <span className="ui-mono">COMPANION · 伴学</span>
+          <Sparkles size={14} style={{ color: 'var(--accent)' }} />
+        </div>
+        <h2 className="serif-display plan-card-title">今天怎么安排</h2>
+        {aiText ? <Markdownish text={aiText} /> : (
+          <p className="ui-muted" style={{ marginBottom: 12 }}>
+            让我看一眼你的课程、截止作业和待办，给出一段不夸张的今日节奏。
+          </p>
+        )}
+        <div className="ui-row" style={{ flexWrap: 'wrap' }}>
+          <Btn size="sm" variant="primary" onClick={runCheckin} disabled={aiBusy} icon={aiBusy ? <Spinner size={12} /> : <Wand2 size={12} />}>{aiBusy ? '正在看…' : aiText ? '重新生成' : '生成今日节奏'}</Btn>
+          <Btn size="sm" variant="ghost" onClick={() => setCheckinOpen(true)} icon={<Coffee size={12} />}>打卡</Btn>
+          {aiText && <Btn size="sm" variant="ghost" onClick={() => setAiText('')}>收起</Btn>}
+        </div>
+        {checkins.length ? (
+          <div className="plan-checkins">
+            <div className="ui-mono">最近打卡</div>
+            <div className="plan-checkin-row">
+              {checkins.slice(0, 4).map((c) => (
+                <span key={c.id} className="plan-checkin-chip" title={c.note || ''}>
+                  {c.at.slice(5, 10)} · {MOODS.find((m) => m.key === c.mood)?.label || '平稳'}
+                </span>
+              ))}
+            </div>
+          </div>
+        ) : null}
+      </section>
+
+      <section className="glass plan-card">
+        <div className="plan-card-head">
+          <span className="ui-mono">TODOS · 待办</span>
+          <Tag tone="neutral">{openTodos.length} 项未完成</Tag>
+        </div>
+        <div className="plan-todo-add">
+          <input
+            className="ui-input"
+            value={todoText}
+            onChange={(e) => setTodoText(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') addTodo() }}
+            placeholder="记一件小事，回车添加"
+          />
+          <Btn size="sm" variant="ghost" onClick={addTodo} icon={<Plus size={12} />}>添加</Btn>
+        </div>
+        <div className="plan-todo-list">
+          {openTodos.slice(0, 10).map((t) => (
+            <div key={t.id} className="plan-todo-row">
+              <SpringCheck
+                checked={false}
+                onChange={() => toggleTodo(t.id)}
+                label={t.text}
+                boxSize={20}
+                boxRadius={7}
+                fontSize={13.5}
+                color="var(--ink-1)"
+                fillColor="var(--accent)"
+                checkColor="#fff"
+              />
+              <IconBtn label="删除" onClick={() => removeTodo(t.id)}><X size={12} /></IconBtn>
+            </div>
+          ))}
+          {doneTodos.length ? <div className="plan-todo-done">已完成 {doneTodos.length} 项</div> : null}
+          {!todos.length && <div className="ui-muted">还没有待办。今天只需要记三件真正重要的事。</div>}
+        </div>
+      </section>
+    </div>
+  )
+
+  const renderWeek = () => (
+    <div className="glass plan-week">
+      <div className="plan-card-head">
+        <span className="ui-mono">TIMETABLE · 课程表</span>
+        <Btn size="sm" variant="ghost" onClick={() => { setCourseDraft(emptyCourse()); setCourseOpen(true) }} icon={<Plus size={12} />}>添加课程</Btn>
+      </div>
+      <div className="plan-week-grid">
+        {WEEKDAYS.map((label, i) => (
+          <div key={label} className={`plan-week-col${i + 1 === wd ? ' is-today' : ''}`}>
+            <div className="plan-week-head">{label}{i + 1 === wd ? ' · 今天' : ''}</div>
+            {weekCourses(i + 1).length ? weekCourses(i + 1).map((c) => (
+              <div key={c.id} className="plan-week-course">
+                <div className="plan-week-time">{c.start}–{c.end}</div>
+                <div className="plan-week-name">{c.name}</div>
+                {c.location ? <div className="plan-week-loc">{c.location}</div> : null}
+                <button type="button" className="plan-week-del" onClick={() => removeCourse(c.id)} aria-label="删除课程"><Trash2 size={10} /></button>
+              </div>
+            )) : <div className="plan-week-empty">—</div>}
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+
+  const renderAssignments = () => (
+    <div className="glass plan-panel">
+      <div className="plan-card-head">
+        <span className="ui-mono">ASSIGNMENTS · 作业</span>
+        <Btn size="sm" variant="primary" onClick={() => setAssignOpen(true)} icon={<Plus size={12} />}>添加作业</Btn>
+      </div>
+      {assignments.length ? (
+        <div className="plan-assign-list">
+          {[...assignments].sort((a, b) => String(a.due || '9999').localeCompare(String(b.due || '9999'))).map((a) => (
+            <div key={a.id} className={`plan-assign-row${a.status === 'done' ? ' is-done' : ''}`}>
+              <button type="button" className={`plan-check${a.status === 'done' ? ' is-on' : ''}`} onClick={() => setAssignmentStatus(a.id, a.status === 'done' ? 'todo' : 'done')} aria-label="切换完成">
+                {a.status === 'done' ? <Check size={12} /> : null}
+              </button>
+              <div className="plan-assign-main">
+                <div className="plan-assign-title">{a.title}</div>
+                <div className="plan-list-meta">{[a.course, a.note].filter(Boolean).join(' · ') || '未填写课程'}</div>
+              </div>
+              <div className="plan-assign-side">
+                <span className={`plan-due-badge${a.due && a.due < today && a.status !== 'done' ? ' is-overdue' : ''}`}>{dueLabel(a.due)}</span>
+                <span className="ui-mono plan-due">{a.due || '—'}</span>
+              </div>
+              <IconBtn label="删除" onClick={() => removeAssignment(a.id)}><Trash2 size={13} /></IconBtn>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <EmptyState
+          icon={<GraduationCap size={22} />}
+          title="还没有作业记录"
+          desc="手动添加，或把教务系统里的作业清单粘贴到「导入」里。"
+          actions={<Btn variant="primary" onClick={() => setAssignOpen(true)} icon={<Plus size={13} />}>添加第一条作业</Btn>}
+        />
+      )}
+    </div>
+  )
+
+  const renderImport = () => (
+    <div className="glass plan-panel">
+      <div className="plan-card-head">
+        <span className="ui-mono">IMPORT · 导入</span>
+        <Tag tone="accent">课程表 / 作业 / 待办</Tag>
+      </div>
+      <h2 className="serif-display plan-card-title">把清单贴进来</h2>
+      <p className="ui-muted" style={{ marginBottom: 12 }}>
+        每行一条。支持的格式示例：<span className="ui-mono">周一 08:00-09:40 高等数学 @A101</span>、
+        <span className="ui-mono">作业：第三章习题 截止 2026-11-25 课程：高数</span>、
+        <span className="ui-mono">待办：预约图书馆</span>。
+      </p>
+      <textarea className="ui-textarea" rows={9} value={importText} onChange={(e) => setImportText(e.target.value)} placeholder={'周一 08:00-09:40 高等数学 @A101\n周三 14:00-15:40 学术英语 @B203\n作业：实验报告 截止 2026-11-28 课程：物理\n待办：整理错题本'} />
+      <div className="ui-row" style={{ marginTop: 12, flexWrap: 'wrap' }}>
+        <Btn size="sm" variant="primary" onClick={() => runImport(false)} disabled={importBusy} icon={<Upload size={12} />}>本地解析并导入</Btn>
+        <Btn size="sm" variant="ghost" onClick={() => runImport(true)} disabled={importBusy || !canChat} icon={importBusy ? <Spinner size={12} /> : <Sparkles size={12} />}>AI 解析（更宽松）</Btn>
+      </div>
+    </div>
+  )
+
+  const tabs = [
+    { id: 'today', label: '今日', icon: CalendarDays },
+    { id: 'week', label: '课程表', icon: Clock3 },
+    { id: 'assignments', label: '作业', icon: GraduationCap },
+    { id: 'todos', label: '待办', icon: ListTodo },
+    { id: 'import', label: '导入', icon: Upload },
+  ]
+
+  return (
+    <div className="plan-view">
+      <header className="plan-header">
+        <div>
+          <div className="ui-mono plan-overline">COMPANION PLAN · 伴学计划</div>
+          <h1 className="serif-display plan-title">今天要做什么</h1>
+          <p className="ui-muted">
+            {overdue.length ? `${overdue.length} 个作业已逾期 · ` : ''}
+            {todayDue.length} 个今天截止 · {openTodos.length} 项待办 · {todayCourses.length} 节课
+            {offline ? ' · 离线模式只保存在浏览器' : ''}
+          </p>
+        </div>
+        <div className="ui-row" style={{ flexWrap: 'wrap' }}>
+          <Btn size="sm" variant="ghost" onClick={() => setImportOpen(true)} icon={<Upload size={12} />}>快速导入</Btn>
+          <Btn size="sm" variant="primary" onClick={() => setAssignOpen(true)} icon={<Plus size={12} />}>添加作业</Btn>
+        </div>
+      </header>
+
+      <LoopStrip current="plan" onNavigate={onNavigate} className="loop-compact" />
+
+      <div className="plan-tabs">
+        {tabs.map((t) => (
+          <button key={t.id} type="button" className={`plan-tab${tab === t.id ? ' is-on' : ''}`} onClick={() => setTab(t.id)}>
+            <t.icon size={13} /> {t.label}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'today' && renderToday()}
+      {tab === 'week' && renderWeek()}
+      {tab === 'assignments' && renderAssignments()}
+      {tab === 'todos' && (
+        <div className="glass plan-panel">
+          <div className="plan-card-head">
+            <span className="ui-mono">TODOS · 全部待办</span>
+            <Tag tone="neutral">{openTodos.length} 未完成 / {doneTodos.length} 已完成</Tag>
+          </div>
+          <div className="plan-todo-add">
+            <input className="ui-input" value={todoText} onChange={(e) => setTodoText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') addTodo() }} placeholder="记一件小事，回车添加" />
+            <Btn size="sm" variant="primary" onClick={addTodo} icon={<Plus size={12} />}>添加</Btn>
+          </div>
+          <div className="plan-todo-list">
+            {todos.map((t) => (
+              <div key={t.id} className={`plan-todo-row${t.done ? ' is-done' : ''}`}>
+                <SpringCheck
+                  checked={t.done}
+                  onChange={() => toggleTodo(t.id)}
+                  label={t.text}
+                  boxSize={20}
+                  boxRadius={7}
+                  fontSize={13.5}
+                  color="var(--ink-1)"
+                  fillColor="var(--accent)"
+                  checkColor="#fff"
+                />
+                <IconBtn label="删除" onClick={() => removeTodo(t.id)}><Trash2 size={12} /></IconBtn>
+              </div>
+            ))}
+            {!todos.length && <div className="ui-muted">还没有待办。</div>}
+          </div>
+        </div>
+      )}
+      {tab === 'import' && renderImport()}
+
+      <Modal open={courseOpen} onClose={() => setCourseOpen(false)} title="添加课程" subtitle="课程只用于今日节奏与课程表，不会上传到任何第三方。" footer={(
+        <>
+          <Btn size="sm" variant="ghost" onClick={() => setCourseOpen(false)}>取消</Btn>
+          <Btn size="sm" variant="primary" onClick={addCourse}>保存</Btn>
+        </>
+      )}>
+        <div className="ui-stack">
+          <div className="ui-field"><span className="ui-field-label">课程名</span><input className="ui-input" value={courseDraft.name} onChange={(e) => setCourseDraft({ ...courseDraft, name: e.target.value })} placeholder="高等数学" autoFocus /></div>
+          <div className="form-grid">
+            <div className="ui-field"><span className="ui-field-label">星期</span><select className="ui-select" value={courseDraft.weekday} onChange={(e) => setCourseDraft({ ...courseDraft, weekday: Number(e.target.value) })}>{WEEKDAYS.map((w, i) => <option key={w} value={i + 1}>{w}</option>)}</select></div>
+            <div className="ui-field"><span className="ui-field-label">周次（可选）</span><input className="ui-input" value={courseDraft.weeks} onChange={(e) => setCourseDraft({ ...courseDraft, weeks: e.target.value })} placeholder="1-16 周" /></div>
+            <div className="ui-field"><span className="ui-field-label">开始</span><input className="ui-input" type="time" value={courseDraft.start} onChange={(e) => setCourseDraft({ ...courseDraft, start: e.target.value })} /></div>
+            <div className="ui-field"><span className="ui-field-label">结束</span><input className="ui-input" type="time" value={courseDraft.end} onChange={(e) => setCourseDraft({ ...courseDraft, end: e.target.value })} /></div>
+            <div className="ui-field"><span className="ui-field-label">地点</span><input className="ui-input" value={courseDraft.location} onChange={(e) => setCourseDraft({ ...courseDraft, location: e.target.value })} placeholder="A101" /></div>
+            <div className="ui-field"><span className="ui-field-label">教师（可选）</span><input className="ui-input" value={courseDraft.teacher} onChange={(e) => setCourseDraft({ ...courseDraft, teacher: e.target.value })} /></div>
+          </div>
+        </div>
+      </Modal>
+
+      <Modal open={assignOpen} onClose={() => setAssignOpen(false)} title="添加作业" subtitle="截止日期用于提醒；没有截止日期也可以记录。" footer={(
+        <>
+          <Btn size="sm" variant="ghost" onClick={() => setAssignOpen(false)}>取消</Btn>
+          <Btn size="sm" variant="primary" onClick={addAssignment}>保存</Btn>
+        </>
+      )}>
+        <div className="ui-stack">
+          <div className="ui-field"><span className="ui-field-label">标题</span><input className="ui-input" value={assignDraft.title} onChange={(e) => setAssignDraft({ ...assignDraft, title: e.target.value })} placeholder="第三章习题 1-12" autoFocus /></div>
+          <div className="form-grid">
+            <div className="ui-field"><span className="ui-field-label">课程</span><input className="ui-input" value={assignDraft.course} onChange={(e) => setAssignDraft({ ...assignDraft, course: e.target.value })} placeholder="高等数学" /></div>
+            <div className="ui-field"><span className="ui-field-label">截止日期</span><input className="ui-input" type="date" value={assignDraft.due} onChange={(e) => setAssignDraft({ ...assignDraft, due: e.target.value })} /></div>
+          </div>
+          <div className="ui-field"><span className="ui-field-label">备注</span><textarea className="ui-textarea" rows={3} value={assignDraft.note} onChange={(e) => setAssignDraft({ ...assignDraft, note: e.target.value })} placeholder="提交方式、页数、需要注意的点" /></div>
+        </div>
+      </Modal>
+
+      <Modal open={importOpen} onClose={() => setImportOpen(false)} title="快速导入清单" subtitle="本地解析不会调用模型；AI 解析更适合杂乱的教务文本。" width={680} footer={(
+        <>
+          <Btn size="sm" variant="ghost" onClick={() => setImportOpen(false)}>取消</Btn>
+          <Btn size="sm" variant="ghost" onClick={() => runImport(true)} disabled={importBusy || !canChat}>AI 解析</Btn>
+          <Btn size="sm" variant="primary" onClick={() => runImport(false)} disabled={importBusy} icon={importBusy ? <Spinner size={12} /> : <Upload size={12} />}>导入</Btn>
+        </>
+      )}>
+        <div className="ui-stack">
+          <p className="ui-muted">支持一行一条：课程 / 作业 / 待办。导入会追加到现有计划，不会覆盖。</p>
+          <textarea className="ui-textarea" rows={10} value={importText} onChange={(e) => setImportText(e.target.value)} placeholder={'周一 08:00-09:40 高等数学 @A101\n作业：实验报告 截止 2026-11-28 课程：物理'} autoFocus />
+        </div>
+      </Modal>
+
+      <Modal open={checkinOpen} onClose={() => setCheckinOpen(false)} title="今天学得怎么样" subtitle="打卡只记录状态，不做连续天数考核。" footer={(
+        <>
+          <Btn size="sm" variant="ghost" onClick={() => setCheckinOpen(false)}>取消</Btn>
+          <Btn size="sm" variant="primary" onClick={saveCheckin}>打卡</Btn>
+        </>
+      )}>
+        <div className="ui-stack">
+          <div className="plan-mood-row">
+            {MOODS.map((m) => (
+              <button key={m.key} type="button" className={`plan-mood${checkin.mood === m.key ? ' is-on' : ''}`} onClick={() => setCheckin({ ...checkin, mood: m.key })}>{m.label}</button>
+            ))}
+          </div>
+          <div className="ui-field"><span className="ui-field-label">一句话（可选）</span><textarea className="ui-textarea" rows={3} value={checkin.note} onChange={(e) => setCheckin({ ...checkin, note: e.target.value })} placeholder="今天卡在哪里，或者有什么进展" /></div>
+        </div>
+      </Modal>
+
+      <SwipeToast toast={toast} />
+    </div>
+  )
+}

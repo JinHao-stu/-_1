@@ -1,0 +1,206 @@
+/* COISLE · 站点互动：星标 / 评分 / 打赏 / 入场券 */
+
+.social-strip {
+  display: grid;
+  grid-template-columns: auto auto 1fr;
+  gap: 18px 26px;
+  align-items: center;
+  padding: 18px 22px;
+  border-radius: var(--r-card);
+}
+.social-strip.is-compact { padding: 14px 16px; gap: 12px 18px; }
+
+.social-star {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.social-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-0);
+  margin-bottom: 2px;
+}
+
+.social-rate { display: flex; flex-direction: column; gap: 4px; }
+.social-rate-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.social-rate-row .ui-mono { font-size: 11px; color: var(--ink-2); }
+
+.social-donate { display: flex; justify-content: flex-end; }
+
+.social-donate-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid var(--line-strong);
+  background: transparent;
+  color: var(--ink-1);
+  font-size: 12px;
+  padding: 8px 14px;
+  border-radius: var(--r-pill);
+  cursor: pointer;
+  transition: all var(--t-fast);
+}
+.social-donate-btn:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+
+/* PulseHeart */
+
+.pulse-heart {
+  position: relative;
+  width: 58px;
+  height: 58px;
+  flex: none;
+  border-radius: 50%;
+  border: 1px solid var(--line-strong);
+  background: var(--window-inner);
+  color: var(--ink-2);
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  cursor: pointer;
+  transition: color var(--t-fast), border-color var(--t-fast), transform .18s var(--ease-out);
+}
+.pulse-heart:hover { transform: scale(1.05); border-color: var(--accent); color: var(--accent); }
+.pulse-heart:active { transform: scale(0.96); }
+.pulse-heart.is-on {
+  color: #e2557b;
+  border-color: rgba(226, 85, 123, 0.45);
+  background: rgba(226, 85, 123, 0.09);
+}
+.pulse-heart.is-on svg { animation: heart-beat 1.6s ease-in-out infinite; }
+
+.pulse-heart-count {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1;
+  color: var(--ink-2);
+  position: absolute;
+  bottom: 7px;
+}
+.pulse-heart.is-on .pulse-heart-count { color: #e2557b; }
+
+.pulse-heart-ripple {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  pointer-events: none;
+}
+.pulse-heart.is-on .pulse-heart-ripple {
+  box-shadow: 0 0 0 6px rgba(226, 85, 123, 0.10);
+  animation: heart-ripple 1.8s ease-out infinite;
+}
+
+@keyframes heart-beat {
+  0%, 100% { transform: scale(1); }
+  8% { transform: scale(1.14); }
+  16% { transform: scale(0.98); }
+  24% { transform: scale(1.08); }
+  32% { transform: scale(1); }
+}
+@keyframes heart-ripple {
+  0% { box-shadow: 0 0 0 2px rgba(226, 85, 123, 0.24); }
+  100% { box-shadow: 0 0 0 16px rgba(226, 85, 123, 0); }
+}
+
+/* TearTicket */
+
+.tear-ticket {
+  grid-column: 1 / -1;
+  position: relative;
+  display: grid;
+  grid-template-columns: 78px 1fr;
+  border-radius: var(--r-squircle);
+  background: var(--bg-glass-strong);
+  border: 1px dashed var(--line-strong);
+  overflow: hidden;
+}
+.tear-ticket.is-fresh { animation: ticket-in .6s cubic-bezier(.22,1,.36,1); border-color: var(--accent); }
+
+.tear-ticket-stub {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 16px 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-right: 1px dashed var(--line-strong);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.18em;
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+}
+.tear-ticket-stub svg { flex: none; }
+
+.tear-ticket-body { padding: 14px 18px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.tear-ticket-kicker { font-size: 9.5px; color: var(--ink-3); letter-spacing: 0.16em; }
+.tear-ticket-code {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-0);
+  letter-spacing: 0.06em;
+  word-break: break-all;
+}
+.tear-ticket-note { font-size: 11px; color: var(--ink-2); line-height: 1.55; }
+
+.tear-ticket-holes {
+  position: absolute;
+  right: -9px;
+  top: 0;
+  bottom: 0;
+  width: 18px;
+  background-image: radial-gradient(circle at 9px 9px, var(--bg-0) 4.5px, transparent 5px);
+  background-size: 18px 18px;
+  background-repeat: repeat-y;
+}
+
+@keyframes ticket-in {
+  from { opacity: 0; transform: translateY(10px) rotate(-0.6deg); }
+  to { opacity: 1; transform: translateY(0) rotate(0); }
+}
+
+/* Donate modal */
+
+.social-donate-modal { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.social-donate-modal img {
+  width: min(240px, 70%);
+  border-radius: var(--r-squircle);
+  border: 1px solid var(--line);
+  background: #fff;
+  padding: 8px;
+}
+.social-donate-modal p { font-size: 12.5px; text-align: center; line-height: 1.65; }
+
+.social-developer {
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  color: var(--ink-3);
+  border-top: 1px dashed var(--line);
+  padding-top: 10px;
+  text-align: center;
+}
+
+.social-donate-empty {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--r-squircle);
+  padding: 12px 14px;
+  font-size: 12.5px;
+  color: var(--ink-1);
+  background: var(--window-inner);
+}
+
+@media (max-width: 760px) {
+  .social-strip { grid-template-columns: 1fr; }
+  .social-donate { justify-content: flex-start; }
+  .tear-ticket { grid-template-columns: 54px 1fr; }
+}

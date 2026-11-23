@@ -1,0 +1,162 @@
+'use strict'
+
+const fs = require('fs')
+const path = require('path')
+
+const ROOT = path.resolve(__dirname, '..')
+const DATA_DIR = process.env.COISLE_DATA ? path.resolve(process.env.COISLE_DATA) : path.join(ROOT, 'data')
+
+function ensureDir(dir) {
+  fs.mkdirSync(dir, { recursive: true })
+}
+
+function file(name) {
+  return path.join(DATA_DIR, name)
+}
+
+function readJSON(name, fallback) {
+  const target = file(name)
+  if (!fs.existsSync(target)) return fallback
+  try {
+    return JSON.parse(fs.readFileSync(target, 'utf8'))
+  } catch (err) {
+    // 损坏文件先备份再降级，绝不在原文件上静默覆盖
+    try {
+      const backup = `${target}.corrupt-${new Date().toISOString().replace(/[:.]/g, '-')}`
+      fs.copyFileSync(target, backup)
+      console.warn(`[store] ${name} 解析失败，已备份到 ${backup}：${err.message}`)
+    } catch { /* best effort */ }
+    return fallback
+  }
+}
+
+function readJSONStrict(name) {
+  const target = file(name)
+  if (!fs.existsSync(target)) return null
+  const raw = fs.readFileSync(target, 'utf8')
+  try {
+    return JSON.parse(raw)
+  } catch (err) {
+    throw new Error(`${name} 已损坏，拒绝覆盖。请检查或从同目录 .corrupt-* 备份恢复：${err.message}`)
+  }
+}
+
+function writeJSON(name, value, mode) {
+  ensureDir(DATA_DIR)
+  const target = file(name)
+  const tmp = `${target}.${process.pid}.${Date.now()}.tmp`
+  fs.writeFileSync(tmp, JSON.stringify(value, null, 2), 'utf8')
+  fs.renameSync(tmp, target)
+  if (mode) {
+    try { fs.chmodSync(target, mode) } catch { /* best effort */ }
+  }
+}
+
+const DEFAULT_CONFIG = {
+  version: 4,
+  activeProfileId: null,
+  profiles: [],
+  vaultPath: '',
+  prefs: {
+    defaultMode: 'guide',
+    style: 'balanced',
+    temperature: 0.7,
+    maxTokens: 2048,
+  },
+}
+
+function normalizeConfig(input) {
+  const cfg = { ...DEFAULT_CONFIG, ...(input || {}) }
+  cfg.prefs = { ...DEFAULT_CONFIG.prefs, ...(cfg.prefs || {}) }
+  cfg.profiles = Array.isArray(cfg.profiles) ? cfg.profiles : []
+  cfg.profiles = cfg.profiles.map((p, i) => ({
+    id: p.id || `p_${Date.now().toString(36)}_${i}`,
+    name: p.name || p.label || `配置 ${i + 1}`,
+    type: ['openai', 'anthropic', 'gemini', 'ollama', 'custom'].includes(p.type) ? p.type : 'openai',
+    baseUrl: String(p.baseUrl || '').trim(),
+    apiKey: String(p.apiKey || ''),
+    model: String(p.model || '').trim(),
+    createdAt: p.createdAt || new Date().toISOString(),
+  }))
+  if (!cfg.profiles.some((p) => p.id === cfg.activeProfileId)) {
+    cfg.activeProfileId = cfg.profiles[0]?.id || null
+  }
+  cfg.prefs.temperature = clamp(Number(cfg.prefs.temperature), 0, 2, 0.7)
+  cfg.prefs.maxTokens = Math.round(clamp(Number(cfg.prefs.maxTokens), 64, 32000, 2048))
+  return cfg
+}
+
+function clamp(n, min, max, dflt) {
+  if (!Number.isFinite(n)) return dflt
+  return Math.min(max, Math.max(min, n))
+}
+
+function maskKey(key) {
+  if (!key) return ''
+  if (key.length <= 8) return '••••••'
+  return `••••••${key.slice(-4)}`
+}
+
+function publicConfig(cfg) {
+  return {
+    ...cfg,
+    profiles: cfg.profiles.map((p) => ({
+      ...p,
+      apiKey: maskKey(p.apiKey),
+      hasKey: Boolean(p.apiKey),
+    })),
+  }
+}
+
+function loadConfig() {
+  return normalizeConfig(readJSON('config.json', DEFAULT_CONFIG))
+}
+
+function saveConfig(cfg) {
+  const normalized = normalizeConfig(cfg)
+  writeJSON('config.json', normalized, 0o600)
+  return normalized
+}
+
+// 合并客户端提交的配置：脱敏占位符不会覆盖真实密钥
+function mergeConfig(current, patch) {
+  const next = { ...current, ...(patch || {}) }
+  next.prefs = { ...current.prefs, ...(patch?.prefs || {}) }
+  if (Array.isArray(patch?.profiles)) {
+    const byId = new Map(current.profiles.map((p) => [p.id, p]))
+    next.profiles = patch.profiles.map((p, i) => {
+      const prev = byId.get(p.id)
+      // 约定：缺省 / 含 • 的占位符表示保留；显式空字符串表示清除
+      const keepKey = p.apiKey === undefined || (typeof p.apiKey === 'string' && p.apiKey.includes('•'))
+      return {
+        ...(prev || {}),
+        ...p,
+        id: p.id || prev?.id || `p_${Date.now().toString(36)}_${i}`,
+        apiKey: keepKey ? (prev?.apiKey || '') : String(p.apiKey || ''),
+      }
+    })
+    next.activeProfileId = patch.activeProfileId || next.profiles[0]?.id || null
+  }
+  return normalizeConfig(next)
+}
+
+function getProfile(cfg, profileId) {
+  if (!cfg.profiles.length) return null
+  return cfg.profiles.find((p) => p.id === profileId) || cfg.profiles.find((p) => p.id === cfg.activeProfileId) || cfg.profiles[0]
+}
+
+module.exports = {
+  ROOT,
+  DATA_DIR,
+  ensureDir,
+  file,
+  readJSON,
+  readJSONStrict,
+  writeJSON,
+  loadConfig,
+  saveConfig,
+  mergeConfig,
+  publicConfig,
+  getProfile,
+  maskKey,
+}

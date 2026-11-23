@@ -1,0 +1,147 @@
+const WEEKDAY_LABELS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
+
+function str(value, max = 200) {
+  return String(value == null ? '' : value).replace(/\u0000/g, '').trim().slice(0, max)
+}
+
+function idOf(raw, prefix, index = 0) {
+  const id = str(raw?.id, 80)
+  if (id) return id
+  return `${prefix}_${Date.now().toString(36)}_${index}_${Math.random().toString(36).slice(2, 6)}`
+}
+
+function timeOf(value, fallback = '') {
+  const m = String(value || '').match(/^(\d{1,2}):(\d{2})/)
+  if (!m) return fallback
+  const h = Math.min(23, Math.max(0, Number(m[1])))
+  const min = Math.min(59, Math.max(0, Number(m[2])))
+  return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`
+}
+
+function dateOf(value) {
+  if (!value) return ''
+  const raw = String(value).trim()
+  const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})/)
+  if (m) return `${m[1]}-${m[2]}-${m[3]}`
+  const d = new Date(raw)
+  if (Number.isNaN(d.getTime())) return ''
+  return d.toISOString().slice(0, 10)
+}
+
+function localDateKey(now = new Date()) {
+  const y = now.getFullYear()
+  const m = String(now.getMonth() + 1).padStart(2, '0')
+  const d = String(now.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+
+function weekdayIndex(now = new Date()) {
+  return ((now.getDay() + 6) % 7) + 1
+}
+
+export function normalizePlan(input) {
+  const src = input && typeof input === 'object' ? input : {}
+  const courses = (Array.isArray(src.courses) ? src.courses : []).slice(0, 80).map((c, i) => {
+    const weekday = Math.min(7, Math.max(1, Math.round(Number(c?.weekday)) || 1))
+    const start = timeOf(c?.start, '08:00')
+    const end = timeOf(c?.end, '09:40')
+    return {
+      id: idOf(c, 'course', i),
+      name: str(c?.name, 80) || '未命名课程',
+      teacher: str(c?.teacher, 60),
+      location: str(c?.location, 60),
+      weekday,
+      start,
+      end: end <= start ? start : end,
+      weeks: str(c?.weeks, 60),
+      color: str(c?.color, 20),
+    }
+  })
+  const assignments = (Array.isArray(src.assignments) ? src.assignments : []).slice(0, 300).map((a, i) => ({
+    id: idOf(a, 'assignment', i),
+    title: str(a?.title, 160) || '未命名作业',
+    course: str(a?.course, 80),
+    due: dateOf(a?.due),
+    status: ['todo', 'doing', 'done'].includes(a?.status) ? a.status : 'todo',
+    note: str(a?.note, 600),
+    createdAt: str(a?.createdAt, 40) || new Date().toISOString(),
+  }))
+  const todos = (Array.isArray(src.todos) ? src.todos : []).slice(0, 400).map((t, i) => ({
+    id: idOf(t, 'todo', i),
+    text: str(t?.text, 300),
+    done: Boolean(t?.done),
+    due: dateOf(t?.due),
+    createdAt: str(t?.createdAt, 40) || new Date().toISOString(),
+  })).filter((t) => t.text)
+  const checkins = (Array.isArray(src.checkins) ? src.checkins : []).slice(0, 200).map((c, i) => ({
+    id: idOf(c, 'checkin', i),
+    at: str(c?.at, 40) || new Date().toISOString(),
+    mood: ['focused', 'steady', 'tired', 'stuck'].includes(c?.mood) ? c.mood : 'steady',
+    note: str(c?.note, 400),
+  }))
+  return { version: 1, courses, assignments, todos, checkins, updatedAt: new Date().toISOString() }
+}
+
+export function seedPlan() {
+  return normalizePlan({})
+}
+
+export function publicPlan(doc, now = new Date()) {
+  const plan = normalizePlan(doc)
+  const todayKey = localDateKey(now)
+  const wd = weekdayIndex(now)
+  const todayCourses = plan.courses
+    .filter((c) => c.weekday === wd)
+    .sort((a, b) => a.start.localeCompare(b.start))
+  const dueAssignments = plan.assignments
+    .filter((a) => a.status !== 'done' && a.due)
+    .sort((a, b) => a.due.localeCompare(b.due))
+  const dueCards = plan.todos.filter((t) => !t.done)
+  const overdue = dueAssignments.filter((a) => a.due < todayKey)
+  const todayDue = dueAssignments.filter((a) => a.due === todayKey)
+  const upcoming = dueAssignments.filter((a) => a.due > todayKey).slice(0, 12)
+  return {
+    ...plan,
+    today: {
+      date: todayKey,
+      weekday: wd,
+      weekdayLabel: WEEKDAY_LABELS[wd - 1],
+      courses: todayCourses,
+      assignments: todayDue,
+      overdue: overdue.map((a) => ({ id: a.id, title: a.title, course: a.course, due: a.due })),
+      todos: dueCards.slice(0, 30),
+      progress: {
+        assignmentsDone: plan.assignments.filter((a) => a.status === 'done').length,
+        assignmentsTotal: plan.assignments.length,
+        todosDone: plan.todos.filter((t) => t.done).length,
+        todosTotal: plan.todos.length,
+      },
+    },
+    upcoming,
+    weekdayLabels: WEEKDAY_LABELS,
+  }
+}
+
+export function importPlanItems(plan, rawItems = []) {
+  const doc = normalizePlan(plan)
+  let courses = 0
+  let assignments = 0
+  let todos = 0
+  for (const item of (Array.isArray(rawItems) ? rawItems : []).slice(0, 120)) {
+    const kind = String(item?.kind || '').toLowerCase()
+    if (kind === 'course') {
+      doc.courses.push(...normalizePlan({ courses: [item] }).courses)
+      courses += 1
+    } else if (kind === 'assignment') {
+      doc.assignments.push(...normalizePlan({ assignments: [item] }).assignments)
+      assignments += 1
+    } else if (kind === 'todo') {
+      doc.todos.push(...normalizePlan({ todos: [item] }).todos)
+      todos += 1
+    }
+  }
+  doc.updatedAt = new Date().toISOString()
+  return { doc, imported: { courses, assignments, todos } }
+}
+
+export { WEEKDAY_LABELS, localDateKey, weekdayIndex }
