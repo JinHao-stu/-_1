@@ -8,13 +8,15 @@ import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
 import { useToast } from '../shared.js'
 import { useApp } from '../../lib/app-context.jsx'
 import { exportDoc, exportMarkdown, exportPdf } from '../../lib/exporters.js'
+import AgentAvatar from '../../components/AgentAvatar.jsx'
+import BloubAvatar from '../../components/BloubAvatar.jsx'
 
 export function TeamCard({ team, onRun, onChat, onEdit, onDelete, busy, chatCount, unread = 0 }) {
   const lead = team.members.find((m) => m.id === team.leadAgentId) || team.members[0]
   return (
     <article className="glass team-card">
       <div className="team-card-head">
-        <div className="team-avatar"><Bot size={18} /></div>
+        <BloubAvatar size={44} state={busy ? 'working' : 'idle'} label={team.name} />
         <div className="team-card-id">
           <h3 className="team-name">{team.name}</h3>
           <div className="ui-mono team-meta">
@@ -31,6 +33,7 @@ export function TeamCard({ team, onRun, onChat, onEdit, onDelete, busy, chatCoun
       <div className="team-members">
         {team.members.map((m) => (
           <span key={m.id} className="team-member-chip" title={m.instructions}>
+            <AgentAvatar name={m.name} role={m.role} size={20} />
             <b>{m.name}</b><span>{m.role}</span>
           </span>
         ))}

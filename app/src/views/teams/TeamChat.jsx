@@ -13,6 +13,8 @@ import { useApp } from '../../lib/app-context.jsx'
 import { buildMentionCatalog, buildMentionTask, prepareMentionRoute } from '../../lib/mentions.js'
 import { clearTeamChat, getTeamChat, sendTeamChat, streamTeamChat } from '../../lib/api.js'
 import { OutputActions, RunCard, memberTone } from './team-cards.jsx'
+import AgentAvatar from '../../components/AgentAvatar.jsx'
+import BloubAvatar from '../../components/BloubAvatar.jsx'
 import '../../components/bits/bits.css'
 import '../../styles/plan-teams.css'
 
@@ -272,7 +274,7 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
       <div className="tc-topbar glass">
         <div className="ui-row">
           <IconBtn label="返回团队列表" onClick={onBack}><ArrowLeft size={14} /></IconBtn>
-          <div className="team-avatar"><Bot size={16} /></div>
+          <BloubAvatar size={42} state={sending ? 'working' : 'idle'} label={team.name} />
           <div>
             <div className="tc-title">{team.name}</div>
             <div className="ui-mono tc-sub">GROUP CHAT · {historyCount} 条消息 · {team.members.length} 位专家</div>
@@ -291,7 +293,7 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
           <div className="ui-mono tc-rail-title">成员 · 点击插入 @</div>
           {team.members.map((m) => (
             <button key={m.id} type="button" className="tc-member" onClick={() => mention(m.name)} title={m.instructions}>
-              <span className={`tc-avatar ${memberTone(m.name)}`}>{m.name.slice(0, 1)}</span>
+              <AgentAvatar name={m.name} role={m.role} size={32} status={memberStatus[m.name] ? 'online' : ''} />
               <span className="tc-member-id">
                 <b>{m.name}{m.id === leadId ? <span className="tc-lead-badge">主</span> : null}</b>
                 <small>{m.role}{memberStatus[m.name] ? ` · ${memberStatus[m.name]}` : ''}</small>
@@ -340,7 +342,7 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
                 }
                 return (
                   <div key={m.id} className="tc-msg">
-                    <span className={`tc-avatar ${memberTone(m.name)}`}>{m.name.slice(0, 1)}</span>
+                    <AgentAvatar name={m.name} role={m.roleLabel} size={32} />
                     <div className="tc-msg-main">
                       <div className="tc-who"><b>{m.name}</b><span>{m.roleLabel || '专家'}</span><button type="button" onClick={() => replyTo(team.members.find((member) => member.name === m.name) || { name: m.name }, m)} title={`回复 ${m.name}`}><Reply size={11} /> 回复</button></div>
                       <div className="tc-bubble">
@@ -360,7 +362,12 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
               })
             ) : (
               <div className="tc-empty">
-                <div className="tc-empty-glyph"><AtSign size={20} /></div>
+                <BloubAvatar size={62} state={sending ? 'working' : 'idle'} className="tc-empty-bloub" label={team.name} />
+                <div className="tc-empty-avatars">
+                  {team.members.slice(0, 4).map((member, index) => (
+                    <AgentAvatar key={member.id} name={member.name} role={member.role} size={42} status={index === 0 ? 'online' : ''} />
+                  ))}
+                </div>
                 <div className="tc-empty-title">群聊已就绪</div>
                 <div className="ui-muted">直接提问，主 agent 会先路由，再让成员依次或并行发言；用「@名字」点名，用「@everyone」全员回答。</div>
                 <div className="tc-flow">
@@ -379,7 +386,7 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
             )}
             {sending && (
               <div className="tc-typing">
-                <span className="tc-avatar tc-avatar-typing"><Sparkles size={11} /></span>
+                <AgentAvatar name={speakers[0]?.name || '专家'} role={speakers[0]?.role || ''} size={30} />
                 <span>{speakers.map((m) => m.name).join('、')} 正在思考</span>
                 <i /><i /><i />
               </div>
@@ -446,6 +453,50 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
           </form>
           </ElectricBorder>
         </div>
+
+        <aside className="tc-activity" aria-label="团队活动">
+          <div className="tc-activity-head">
+            <span className="ui-mono">ACTIVITY</span>
+            <span className="ui-mono">{teamRuns.length} RUNS</span>
+          </div>
+
+          <section className="tc-activity-card">
+            <div className="tc-activity-title">协作流程</div>
+            <div className="tc-steps">
+              <div className="tc-step is-on"><b>1</b><span>主 agent 判断意图</span></div>
+              <div className={`tc-step${sending ? ' is-on' : ''}`}><b>2</b><span>专家各自发言</span></div>
+              <div className={`tc-step${messages.some((m) => m.kind === 'synthesis') ? ' is-on' : ''}`}><b>3</b><span>合并分歧与结论</span></div>
+            </div>
+          </section>
+
+          <section className="tc-activity-card">
+            <div className="tc-activity-title">主 agent</div>
+            <div className="tc-lead-card">
+              <AgentAvatar name={leadName} role="主 agent" size={36} status="online" />
+              <div><b>{leadName}</b><small>负责路由与合并</small></div>
+            </div>
+          </section>
+
+          <section className="tc-activity-card">
+            <div className="tc-activity-title">最近协作</div>
+            {teamRuns.length ? teamRuns.slice(0, 3).map((run) => (
+              <div key={run.id} className="tc-run-line">
+                <span className={`tc-run-dot is-${run.status || 'done'}`} />
+                <span>{String(run.task || '协作任务').slice(0, 42)}</span>
+                <small>{run.at?.slice(5, 10) || ''}</small>
+              </div>
+            )) : <div className="ui-muted">还没有协作记录。</div>}
+          </section>
+
+          <section className="tc-activity-card">
+            <div className="tc-activity-title">团队技能</div>
+            {teamSkills.length ? teamSkills.map((skill) => (
+              <div key={skill.id} className="tc-skill-line">
+                <Github size={11} /><span>{skill.name}</span><small>{skill.source === 'github' ? 'GitHub' : '技能'}</small>
+              </div>
+            )) : <div className="ui-muted">在编辑团队里挂载 GitHub 技能。</div>}
+          </section>
+        </aside>
       </div>
 
       <Modal open={clearOpen} onClose={() => setClearOpen(false)} title="清空这个团队的群聊？" subtitle="只清空聊天记录，团队定义与协作记录不受影响。" footer={(

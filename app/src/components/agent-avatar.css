@@ -1,0 +1,22 @@
+.agent-avatar {
+  position: relative; display: inline-grid; place-items: center; flex: none;
+  border-radius: 30%; background: transparent; overflow: visible;
+  filter: drop-shadow(0 5px 12px rgba(55, 42, 30, .15));
+}
+.agent-avatar svg { display: block; width: 100%; height: 100%; border-radius: inherit; }
+.agent-body { transform-origin: 50px 55px; animation: agentFloat 4.6s ease-in-out infinite; }
+.agent-avatar.is-thinking .agent-body { animation-duration: 2.4s; }
+.agent-avatar.is-done .agent-body { animation: agentPop .6s cubic-bezier(.2,1.2,.3,1) both; }
+.agent-avatar:hover .agent-body { animation-duration: 1.4s; }
+.agent-avatar-status {
+  position: absolute; right: -1px; bottom: -1px; width: 9px; height: 9px;
+  border-radius: 50%; background: var(--ink-3); border: 2px solid var(--bg-1);
+}
+.agent-avatar-status.is-online { background: var(--sem-mastered); box-shadow: 0 0 0 3px var(--sem-mastered-soft); }
+@keyframes agentFloat {
+  0%, 100% { transform: translateY(0) scale(1); }
+  50% { transform: translateY(-1.5px) scale(1.015); }
+}
+@keyframes agentPop { 50% { transform: scale(1.08); } }
+[data-theme='dark'] .agent-avatar { filter: drop-shadow(0 5px 14px rgba(0, 0, 0, .5)); }
+@media (prefers-reduced-motion: reduce) { .agent-body { animation: none; } }

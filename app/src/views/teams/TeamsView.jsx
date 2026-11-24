@@ -15,6 +15,8 @@ import { exportDoc, exportMarkdown, exportPdf } from '../../lib/exporters.js'
 import { clearTeamChat, getJson, getTeamChat, learnGithub, sendTeamChat, streamTeamChat } from '../../lib/api.js'
 import { TeamCard } from './team-cards.jsx'
 import TeamChat from './TeamChat.jsx'
+import AgentAvatar from '../../components/AgentAvatar.jsx'
+import BloubAvatar from '../../components/BloubAvatar.jsx'
 import '../../components/bits/bits.css'
 import '../../styles/plan-teams.css'
 
@@ -336,11 +338,14 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
 
   return (
     <div className="teams-view">
-      <header className="plan-header">
-        <div>
-          <div className="ui-mono plan-overline">EXPERT TEAMS · 专家团</div>
-          <h1 className="serif-display plan-title">主 agent 拉群组队</h1>
-          <p className="ui-muted">两种协作：进入群聊逐条对话、@ 点名与检索；或交给主 agent 并行产出后合并。保留分歧，不强行统一。</p>
+      <header className="plan-header team-hero">
+        <div className="team-hero-main">
+          <BloubAvatar size={58} state="idle" label="COISLE 专家团" />
+          <div>
+            <div className="ui-mono plan-overline">EXPERT TEAMS · 专家团</div>
+            <h1 className="serif-display plan-title">主 agent 拉群组队</h1>
+            <p className="ui-muted">两种协作：进入群聊逐条对话、@ 点名与检索；或交给主 agent 并行产出后合并。保留分歧，不强行统一。</p>
+          </div>
         </div>
         <div className="ui-row" style={{ flexWrap: 'wrap' }}>
           <Btn size="sm" variant="ghost" onClick={() => { setDraft(emptyTeam()); setEditOpen(true) }} icon={<Plus size={12} />}>自建团队</Btn>
@@ -371,7 +376,7 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
               <div className="team-bot-row">
                 {agents.slice(0, 8).map((item) => (
                   <button key={item.id} type="button" className="team-bot" onClick={() => onOpenAgent?.(item)} title={item.desc}>
-                    <span className="team-bot-avatar">{React.createElement(item.icon || Bot, { size: 16, strokeWidth: 1.6 })}</span>
+                    <AgentAvatar name={item.name} role={item.desc} size={38} status="online" />
                     <span className="team-bot-info">
                       <b>{item.name}</b>
                       <small>{item.desc || '随时可以开始一段对话'}</small>
