@@ -97,19 +97,16 @@ export default function IslandBar({
               }}
               title={previewModel.id === activeId ? `${previewModel.name} · ${previewModel.type}` : `点击切换到 ${previewModel.name}`}
             >
-              <AnimatePresence mode="wait" initial={false}>
-                <motion.span
-                  key={previewModel.id}
-                  className="island-quick-model-text"
-                  initial={{ opacity: 0, y: 4 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -4 }}
-                  transition={{ duration: 0.18 }}
-                >
-                  <b>{previewModel.model}</b>
-                  <small>{previewModel.name}{previewModel.id === activeId ? '' : ' · 点击切换'}</small>
-                </motion.span>
-              </AnimatePresence>
+              <motion.span
+                key={previewModel.id}
+                className="island-quick-model-text"
+                initial={{ opacity: 0, y: 3 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.16 }}
+              >
+                <b>{previewModel.model}</b>
+                <small>{previewModel.name}{previewModel.id === activeId ? '' : ' · 点击切换'}</small>
+              </motion.span>
             </button>
           ) : (
             <button type="button" className="island-quick-model" onClick={() => { setOpen(false); onCreate?.() }}>
