@@ -883,3 +883,11 @@
 /* mindmap toolbar panel */
 .mindmap-controls { padding: 6px; border: 1px solid var(--line); border-radius: 16px; background: var(--bg-glass); }
 .mindmap-search, .mindmap-mode, .mindmap-zoom, .mindmap-accent { background: var(--bg-1); }
+.plan-reader { max-height: 62vh; overflow-y: auto; padding: 6px 10px 10px; }
+.plan-reader-meta { font-size: 10px; color: var(--ink-3); letter-spacing: .08em; margin-bottom: 10px; }
+.plan-reader-body p {
+  margin: 0 0 14px; font-family: var(--font-serif); font-size: 15.5px; line-height: 1.95;
+  color: var(--ink-0); text-align: justify;
+}
+.plan-reader-body p:first-child::first-letter { font-size: 34px; float: left; line-height: 1; padding-right: 8px; color: var(--accent); }
+@media (max-width: 640px) { .plan-reader { max-height: 56vh; } .plan-reader-body p { font-size: 14.5px; } }

@@ -127,6 +127,8 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
   const [bookFileBusy, setBookFileBusy] = useState(false)
   const [openBook, setOpenBook] = useState('')
   const [teachingChapter, setTeachingChapter] = useState('')
+  const [reader, setReader] = useState(null)
+  const [readerBusy, setReaderBusy] = useState(false)
 
   const loadBooks = async () => {
     setBooksBusy(true)
@@ -198,6 +200,18 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
       showToast(err.message || '章节读取失败')
     } finally {
       setTeachingChapter('')
+    }
+  }
+
+  const openReader = async (book, chapter) => {
+    setReaderBusy(true)
+    try {
+      const data = await getTextbookChapter(book.id, chapter.id)
+      setReader({ book, chapter: data.chapter })
+    } catch (err) {
+      showToast(err.message || '章节读取失败')
+    } finally {
+      setReaderBusy(false)
     }
   }
 
@@ -834,9 +848,12 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
                             <b>{chapter.title}</b>
                             <small>{chapter.chars} 字{chapter.concepts?.length ? ` · ${chapter.concepts.slice(0, 3).join(' · ')}` : ''}</small>
                           </div>
-                          <Btn size="sm" variant="ghost" onClick={() => teachChapter(book, chapter)} disabled={teachingChapter === chapter.id} icon={teachingChapter === chapter.id ? <Spinner size={11} /> : <Sparkles size={11} />}>
-                            {teachingChapter === chapter.id ? '准备中…' : '讲这一章'}
-                          </Btn>
+                          <div className="ui-row" style={{ gap: 6 }}>
+                            <Btn size="sm" variant="ghost" onClick={() => openReader(book, chapter)} disabled={readerBusy}>阅读</Btn>
+                            <Btn size="sm" variant="ghost" onClick={() => teachChapter(book, chapter)} disabled={teachingChapter === chapter.id} icon={teachingChapter === chapter.id ? <Spinner size={11} /> : <Sparkles size={11} />}>
+                              {teachingChapter === chapter.id ? '准备中…' : '讲这一章'}
+                            </Btn>
+                          </div>
                         </div>
                       ))}
                       <button type="button" className="plan-book-remove" onClick={() => removeBook(book)} disabled={booksBusy}><Trash2 size={11} /> 删除这本课本</button>
@@ -986,6 +1003,21 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
           <textarea className="ui-textarea" rows={10} value={importText} onChange={(e) => setImportText(e.target.value)} placeholder={'周一 08:00-09:40 高等数学 @A101\n作业：实验报告 截止 2026-11-28 课程：物理'} autoFocus />
         </div>
         )}
+      </Modal>
+
+      <Modal open={Boolean(reader)} onClose={() => setReader(null)} title={reader ? `${reader.book.title} · ${reader.chapter.title}` : '阅读'} subtitle="纸页排版；读到卡点可以直接让 AI 讲或出题。" width={780} footer={(
+        <>
+          <Btn size="sm" variant="ghost" onClick={() => setReader(null)}>关闭</Btn>
+          <Btn size="sm" variant="ghost" onClick={() => onNavigate?.('chat', { prompt: `我在读《${reader?.book?.title}》的「${reader?.chapter?.title}」。请先判断我可能卡在哪，再按我偏好的方式讲透这一段，并出一道提交后才显示解析的题。\n\n${String(reader?.chapter?.body || '').slice(0, 4000)}` })} disabled={!reader}>让 AI 讲</Btn>
+          <Btn size="sm" variant="primary" onClick={() => onNavigate?.('chat', { prompt: `请只针对《${reader?.book?.title}》「${reader?.chapter?.title}」出 3 道由浅入深的检查题，先不给答案；我提交后再逐题解析。\n\n${String(reader?.chapter?.body || '').slice(0, 3000)}` })} disabled={!reader} icon={<Sparkles size={12} />}>就这段出题</Btn>
+        </>
+      )}>
+        {reader ? (
+          <article className="plan-reader">
+            <div className="plan-reader-meta ui-mono">{reader.chapter.chars} 字 · {reader.chapter.concepts?.join(' · ')}</div>
+            <div className="plan-reader-body">{String(reader.chapter.body || '').split(/\n{2,}/).map((para, index) => <p key={index}>{para}</p>)}</div>
+          </article>
+        ) : null}
       </Modal>
 
       <Modal open={bookOpen} onClose={() => setBookOpen(false)} title="导入课本" subtitle="文件只在本机解析；章节与概念由本地规则拆分，讲解时才调用模型。" width={680} footer={(
