@@ -6,8 +6,8 @@
 
 | 项目 | 值 |
 |---|---|
-| 线上版本（整改前） | 5.28.0 |
-| 本批次目标版本 | 5.29.0 |
+| 线上版本（整改前） | 5.29.0 |
+| 本批次目标版本 | 5.30.0 |
 | 生产构建 | `npm run build`（Vite 8 / rolldown） |
 | 全量测试 | `node --test --test-concurrency=1 --experimental-test-isolation=process dev/*-test.mjs dev/*-test.js` |
 | 云端契约测试 | `node dev/cloud-harness.mjs` |
@@ -26,10 +26,10 @@
 | 6 | 管理员入口暴露、状态可探测 | `SettingsView.jsx`、`routes.mjs`、`AdminPanel.jsx` | 6 | 已修复：`#admin` 深链；未认证 `GET /api/admin/auth` 仅返回 `authenticated:false` |
 | 7 | 无逐用户 token 看板 | `UsageDashboard.jsx`、`/api/usage/me` | 6 | 已实现：个人用量 + 站长用户表 |
 | 8 | 学习结果不进入掌握度 | `routes.mjs`、`server/index.js` | 2 | 已实现：`/api/assessment/answer` 幂等写一次 mastery |
-| 9 | 团队聊天无流式/停止/线程 | `TeamsView.jsx`、`teamchat.mjs` | 3 | 未完成 |
-| 10 | DeepTutor 课本/对抗证据链未全量吸收 | `research.mjs`、`agent-runtime.mjs` | 4 | 部分完成（个性化教学已接入） |
-| 11 | 浏览器存储未按 owner 命名空间 | `focus-timer.js` 等 | 7 | 未完成 |
-| 12 | 开屏与首包体积偏大 | `index-*.js` ≈ 1.5MB | 7 | 未完成 |
+| 9 | 团队聊天无流式/停止/线程 | `TeamsView.jsx`、`teamchat.mjs` | 3 | 已完成：云端与本地 SSE、停止、线程过滤 |
+| 10 | DeepTutor 课本/对抗证据链未全量吸收 | `research.mjs`、`agent-runtime.mjs` | 4 | 已完成主干：课本拆章、个性化教学、三路由对抗核验、解题/可视化模式 |
+| 11 | 浏览器存储未按 owner 命名空间 | `focus-timer.js` 等 | 7 | 已完成：计时、课程会话、导图偏好按 owner 隔离 |
+| 12 | 开屏与首包体积偏大 | `index-*.js` ≈ 1.5MB | 7 | 已改善：非对话视图懒加载，首包约 0.89MB |
 
 ## 已知一次性事故
 

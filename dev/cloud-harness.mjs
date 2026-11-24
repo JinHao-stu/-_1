@@ -762,6 +762,22 @@ await check('donate save', '/api/social/donate', {
       && data.messages.some((message) => message.memberId === 'direct-a' && message.content.includes('@丙'))
       && localCalls.length === 1 && !localCalls[0].messages.some((message) => message.role === 'system' && message.content.includes('调度器')))
 
+    const streamTeam = await createLocalTeam('本地流式团', [member('stream-a', '甲')], 'stream-a')
+    respondLocally = async () => ({ text: '流式回答：先讲定义，再出题' })
+    localCalls.length = 0
+    const streamResponse = await fetch(`${localBase}/api/teams/${streamTeam.id}/chat/stream`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ message: '@甲 流式回答', memberId: 'stream-a' }),
+    })
+    const streamText = await streamResponse.text()
+    results.push({
+      name: 'local team chat streams status, messages and done events',
+      status: streamResponse.status,
+      expected: 200,
+      ok: String(streamResponse.headers.get('content-type') || '').includes('text/event-stream')
+        && /event: status/.test(streamText) && /event: message/.test(streamText)
+        && /流式回答/.test(streamText) && /event: done/.test(streamText),
+    })
+
     localCalls.length = 0
     let snapshotAtProvider = null
     let notifyProviderStarted

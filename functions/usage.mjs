@@ -105,31 +105,61 @@ async function readRow(db, ownerId, period) {
   return row ? normalizeRow(row, ownerId, period) : null
 }
 
+async function readRowMeta(db, ownerId, period) {
+  const { data, error } = await db
+    .from(TABLE)
+    .select('owner_id,period,requests,prompt_tokens,completion_tokens,chars,updated_at')
+    .eq('owner_id', ownerId)
+    .eq('period', period)
+    .limit(1)
+  if (error) throw new Error('usage_read_failed')
+  const row = Array.isArray(data) ? data[0] : null
+  return row || null
+}
+
 async function bump(db, ownerId, period, delta) {
-  const existing = await readRow(db, ownerId, period)
-  const now = new Date().toISOString()
-  const base = existing || emptyRow(ownerId, period)
-  const next = {
-    requests: base.requests + delta.requests,
-    prompt_tokens: base.prompt_tokens + delta.promptTokens,
-    completion_tokens: base.completion_tokens + delta.completionTokens,
-    chars: base.chars + delta.chars,
-    updated_at: now,
-  }
-  if (existing) {
-    const { error } = await db.from(TABLE).update(next).eq('owner_id', ownerId).eq('period', period)
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const existing = await readRowMeta(db, ownerId, period)
+    let now = new Date().toISOString()
+    if (!existing) {
+      const row = {
+        owner_id: ownerId,
+        period,
+        requests: delta.requests,
+        prompt_tokens: delta.promptTokens,
+        completion_tokens: delta.completionTokens,
+        chars: delta.chars,
+        updated_at: now,
+      }
+      try {
+        const { data, error } = await db.from(TABLE).insertIfAbsent(row, { onConflict: 'owner_id,period' }).select('owner_id')
+        if (!error && Array.isArray(data) && data.length) return
+      } catch { /* fall through to CAS retry */ }
+      continue
+    }
+    const base = normalizeRow(existing, ownerId, period)
+    const expectedMs = Date.parse(existing.updated_at)
+    if (Number.isFinite(expectedMs) && Date.parse(now) <= expectedMs) {
+      now = new Date(expectedMs + 1).toISOString()
+    }
+    const next = {
+      requests: base.requests + delta.requests,
+      prompt_tokens: base.prompt_tokens + delta.promptTokens,
+      completion_tokens: base.completion_tokens + delta.completionTokens,
+      chars: base.chars + delta.chars,
+      updated_at: now,
+    }
+    const { data, error } = await db
+      .from(TABLE)
+      .update(next)
+      .eq('owner_id', ownerId)
+      .eq('period', period)
+      .eq('updated_at', existing.updated_at)
+      .select('owner_id')
     if (error) throw new Error('usage_write_failed')
-    return
+    if (Array.isArray(data) && data.length > 0) return
   }
-  const row = { owner_id: ownerId, period, ...next }
-  try {
-    const { error } = await db.from(TABLE).insertIfAbsent(row, { onConflict: 'owner_id,period' })
-    if (!error) return
-  } catch { /* fall through */ }
-  const inserted = await db.from(TABLE).insert(row)
-  if (!inserted.error) return
-  const retry = await db.from(TABLE).update(next).eq('owner_id', ownerId).eq('period', period)
-  if (retry.error) throw new Error('usage_write_failed')
+  throw new Error('usage_write_conflict')
 }
 
 export async function recordUsage(db, ownerId, usage = {}) {

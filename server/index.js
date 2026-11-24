@@ -23,7 +23,7 @@ const { createLocalAssetStore } = require('./assets')
 const PORT = Number(process.env.PORT || 8787)
 const HOST = '127.0.0.1'
 const DIST = path.join(store.ROOT, 'app', 'dist')
-const VERSION = '5.29.0'
+const VERSION = '5.30.0'
 const LOCAL_RESEARCH_OWNER = 'local-user'
 
 // ---------------------------------------------------------------------------
@@ -972,7 +972,7 @@ async function handleTeams(req, res, match, isRun) {
   return fail(res, 405, '方法不允许')
 }
 
-async function handleTeamChat(req, res, teamId) {
+async function handleTeamChat(req, res, teamId, { emit = null } = {}) {
   const mod = await import('../functions/teams.mjs')
   const tc = await import('../functions/teamchat.mjs')
   let stored = store.readJSON('teams.json', null)
@@ -1087,6 +1087,7 @@ async function handleTeamChat(req, res, teamId) {
   }
   // 先落盘用户消息与调度说明，provider 故障也不能让输入消失。
   await persistChats(appended)
+  if (emit) emit('status', { team: { id: team.id, name: team.name }, speakers: speakers.map((m) => ({ id: m.id, name: m.name, role: m.role })), note: routingNote })
   const speakerSystem = ar.buildAgentSystem({
     base: '你是专家团群聊里的一位专家。直接以群聊口吻发言，不扮演他人，不编造事实。',
     toolHint: broker.mcpToolHint(mcpCatalog),
@@ -1120,61 +1121,111 @@ async function handleTeamChat(req, res, teamId) {
     }
   }
 
+  const lead = tc.leadMember(team)
+  const appendResults = (items) => {
+    const created = []
+    for (const { member, out } of items) {
+      if (out.error) {
+        created.push(tc.normalizeChatMessage({ role: 'system', name: '系统', content: `「${member.name}」调用失败：${out.error}` }))
+        continue
+      }
+      if (!out.text) {
+        created.push(tc.normalizeChatMessage({ role: 'system', name: '系统', content: `「${member.name}」返回了空内容，先跳过这一条。` }))
+        continue
+      }
+      created.push(tc.normalizeChatMessage({
+        role: 'member',
+        memberId: out.recovered ? lead.id : member.id,
+        name: out.recovered ? `${lead.name}（主 agent 兜底）` : member.name,
+        roleLabel: out.recovered ? lead.role : member.role,
+        threadId,
+        content: out.recovered ? `「${member.name}」本轮调用失败，由主 agent 基于原任务兜底：\n\n${out.text}` : out.text,
+        toolCalls: out.toolCalls,
+      }))
+    }
+    appended.push(...created)
+    transcript.push(...created)
+    return created
+  }
   const results = []
+  const deferred = []
   for (let i = 0; i < speakers.length; i += 2) {
     const batch = speakers.slice(i, i + 2)
     const settled = await Promise.all(batch.map(async (member) => ({ member, out: await runSpeaker(member) })))
     results.push(...settled)
+    const ready = settled.filter(({ out }) => !out.error && out.text)
+    const waiting = settled.filter(({ out }) => out.error || !out.text)
+    deferred.push(...waiting)
+    if (ready.length) {
+      const created = appendResults(ready)
+      await persistChats(created)
+      if (emit) created.forEach((message) => emit('message', { message }))
+    }
   }
 
-  const lead = tc.leadMember(team)
   for (const result of results) {
     if ((result.out.error || !result.out.text) && lead && result.member.id !== lead.id) {
       result.out = await runSpeaker(lead)
       if (result.out.text) result.out.recovered = true
     }
   }
-
-  const appendResults = (items) => {
-    for (const { member, out } of items) {
-      if (out.error) {
-        const failed = tc.normalizeChatMessage({ role: 'system', name: '系统', content: `「${member.name}」调用失败：${out.error}` })
-        appended.push(failed)
-        transcript.push(failed)
-        continue
-      }
-      if (!out.text) {
-        const empty = tc.normalizeChatMessage({ role: 'system', name: '系统', content: `「${member.name}」返回了空内容，先跳过这一条。` })
-        appended.push(empty)
-        transcript.push(empty)
-        continue
-      }
-      const reply = tc.normalizeChatMessage({
-        role: 'member',
-        memberId: out.recovered ? lead.id : member.id,
-        name: out.recovered ? `${lead.name}（主 agent 兜底）` : member.name,
-        roleLabel: out.recovered ? lead.role : member.role,
-        content: out.recovered ? `「${member.name}」本轮调用失败，由主 agent 基于原任务兜底：\n\n${out.text}` : out.text,
-        toolCalls: out.toolCalls,
-      })
-      appended.push(reply)
-      transcript.push(reply)
-    }
+  if (deferred.length) {
+    const created = appendResults(deferred)
+    await persistChats(created)
+    if (emit) created.forEach((message) => emit('message', { message }))
   }
-  const responseStart = appended.length
-  appendResults(results)
+
   const handoffs = tc.memberHandoffs(team, results.map((result) => ({ ...result, text: result.out.text })), explicitRouting ? speakers : [])
   for (const member of handoffs) {
     const out = await runSpeaker(member)
-    appendResults([{ member, out }])
+    const created = appendResults([{ member, out }])
+    await persistChats(created)
+    if (emit) created.forEach((message) => emit('message', { message }))
   }
 
-  await persistChats(appended.slice(responseStart))
-  return json(res, 200, {
+  const payload = {
     team: { id: team.id, name: team.name, members: team.members, instructions: team.instructions, leadAgentId: team.leadAgentId },
     messages: appended,
     chat: { teamId: team.id, messages: transcript, lastReadAt: nowISO() },
+  }
+  if (emit) { emit('done', payload); return payload }
+  return json(res, 200, payload)
+}
+
+async function handleTeamChatStream(req, res, teamId) {
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',
   })
+  let closed = false
+  const send = (event, data) => {
+    if (closed || res.writableEnded) return
+    try { res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`) } catch { closed = true }
+  }
+  const shim = {
+    writeHead() {},
+    setHeader() {},
+    end(body) {
+      if (!body) return
+      try {
+        const data = JSON.parse(body)
+        send('error', { message: data.error || '群聊失败', code: data.code || 'TEAM_STREAM_FAILED' })
+      } catch { send('error', { message: '群聊失败', code: 'TEAM_STREAM_FAILED' }) }
+    },
+    on() {},
+    once() {},
+    writableEnded: false,
+  }
+  try {
+    await handleTeamChat(req, shim, teamId, { emit: send })
+  } catch (error) {
+    send('error', { message: String(error?.message || error).slice(0, 300), code: 'TEAM_STREAM_FAILED' })
+  } finally {
+    closed = true
+    res.end()
+  }
 }
 
 async function handleSocial(req, res, action) {
@@ -2309,6 +2360,8 @@ async function route(req, res) {
     if (pathname === '/api/teams') return await handleTeams(req, res, null, false)
     if (pathname === '/api/teams/run') return await handleTeams(req, res, null, true)
     if (pathname.startsWith('/api/teams/')) {
+      const chatStreamMatch = pathname.match(/^\/api\/teams\/([^/]+)\/chat\/stream$/)
+      if (chatStreamMatch) return await handleTeamChatStream(req, res, decodeURIComponent(chatStreamMatch[1]))
       const chatMatch = pathname.match(/^\/api\/teams\/([^/]+)\/chat$/)
       if (chatMatch) return await handleTeamChat(req, res, decodeURIComponent(chatMatch[1]))
       const match = pathname.match(/^\/api\/teams\/([^/]+)$/)
