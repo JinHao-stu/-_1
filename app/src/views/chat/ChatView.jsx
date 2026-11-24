@@ -1328,6 +1328,11 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     }
   }
 
+  const recordLabReveal = (msg, payload) => {
+    if (typeof payload?.correct !== 'boolean' || !msg.conceptId) return
+    recordQuizOutcome(msg.conceptId, payload.correct, `lab:${msg.id}:${payload.questionId}`)
+  }
+
   const renderInlineLabs = (msg) => {
     if (!msg.labs?.length) return null
     return (
@@ -1339,6 +1344,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
             onAskFollowUp={(prompt) => send(prompt)}
             onEvent={(name, payload) => {
               if (name === 'quiz-reveal') {
+                recordLabReveal(msg, payload)
                 showToast(payload?.correct ? '预测命中 · 答案已揭晓' : '答案已揭晓 · 这正是值得回看的地方', payload?.correct ? 'success' : 'info')
               }
             }}
@@ -1415,6 +1421,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
                 onAskFollowUp={(prompt) => send(prompt)}
                 onEvent={(name, payload) => {
                   if (name === 'quiz-reveal') {
+                    recordLabReveal(msg, payload)
                     showToast(payload?.correct ? '预测命中 · 答案已揭晓' : '答案已揭晓 · 这正是值得回看的地方', payload?.correct ? 'success' : 'info')
                   }
                 }}

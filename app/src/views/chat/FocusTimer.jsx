@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { Clock3, Pause, Play, RotateCcw, X } from 'lucide-react'
+import React, { useSyncExternalStore } from 'react'
+import { Clock3, Pause, Play, RotateCcw } from 'lucide-react'
 import Modal from '../../components/ui/Modal.jsx'
 import { Btn, Tag } from '../../components/ui/ui.jsx'
 import Counter from '../../components/bits/comp/Counter.jsx'
+import { focusTimer } from '../../lib/focus-timer.js'
 
 const PRESETS = [
   { min: 15, label: '短专注' },
@@ -12,36 +13,12 @@ const PRESETS = [
 ]
 
 export default function FocusTimer({ open, onClose }) {
-  const [minutes, setMinutes] = useState(25)
-  const [left, setLeft] = useState(25 * 60)
-  const [running, setRunning] = useState(false)
-  const [done, setDone] = useState(false)
-  const timer = useRef(null)
-  const total = useMemo(() => minutes * 60, [minutes])
-
-  useEffect(() => {
-    if (!open) { setRunning(false); setDone(false); setLeft(minutes * 60); return undefined }
-    setLeft(minutes * 60)
-    setDone(false)
-    return () => { if (timer.current) clearInterval(timer.current) }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, minutes])
-
-  useEffect(() => {
-    if (!running) { if (timer.current) clearInterval(timer.current); return undefined }
-    timer.current = setInterval(() => {
-      setLeft((v) => {
-        if (v <= 1) {
-          clearInterval(timer.current)
-          setRunning(false)
-          setDone(true)
-          return 0
-        }
-        return v - 1
-      })
-    }, 1000)
-    return () => clearInterval(timer.current)
-  }, [running])
+  const state = useSyncExternalStore(focusTimer.subscribe, focusTimer.getSnapshot, focusTimer.getSnapshot)
+  const minutes = state.minutes
+  const left = state.remaining
+  const running = state.running
+  const done = state.done
+  const total = state.total
 
   const pct = total ? ((total - left) / total) * 100 : 0
   const mm = String(Math.floor(left / 60)).padStart(2, '0')
@@ -51,17 +28,17 @@ export default function FocusTimer({ open, onClose }) {
   return (
     <Modal
       open={open}
-      onClose={() => { setRunning(false); onClose?.() }}
+      onClose={() => onClose?.()}
       title="专注计时"
       subtitle="开始前先确认：这段时间是学习、模拟考试，还是写论文？"
       width={520}
       footer={(
         <>
-          <Btn variant="ghost" size="sm" onClick={() => { setRunning(false); setDone(false); setLeft(total) }} icon={<RotateCcw size={12} />}>重置</Btn>
+          <Btn variant="ghost" size="sm" onClick={() => focusTimer.reset(minutes)} icon={<RotateCcw size={12} />}>重置</Btn>
           <Btn
             variant="primary"
             size="sm"
-            onClick={() => { if (done) { setDone(false); setLeft(total) } else setRunning((r) => !r) }}
+            onClick={() => { if (done || left <= 0) focusTimer.start(minutes); else if (running) focusTimer.pause(); else focusTimer.resume() }}
             icon={done ? <RotateCcw size={12} /> : running ? <Pause size={12} /> : <Play size={12} />}
           >
             {done ? '再来一轮' : running ? '暂停' : '开始专注'}
@@ -100,7 +77,7 @@ export default function FocusTimer({ open, onClose }) {
               type="button"
               className={`quick-chip${minutes === p.min ? ' is-on' : ''}`}
               style={minutes === p.min ? { borderColor: 'var(--accent)', color: 'var(--accent)', background: 'var(--accent-soft)' } : undefined}
-              onClick={() => { setRunning(false); setDone(false); setMinutes(p.min); setLeft(p.min * 60) }}
+              onClick={() => focusTimer.start(p.min)}
             >
               <Clock3 size={12} /> {p.label} · {p.min} 分钟
             </button>

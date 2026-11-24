@@ -17,7 +17,7 @@ function deferred() {
 }
 
 async function settle() {
-  for (let i = 0; i < 20; i += 1) await Promise.resolve()
+  for (let i = 0; i < 80; i += 1) await Promise.resolve()
 }
 
 function createHookHost() {
@@ -341,16 +341,21 @@ test('canvas unmount drains its pending write after the active save instead of s
   try {
     const mounted = hooks.render(CanvasView, {})
     let rendered = hooks.render(CanvasView, { payload: { title: 'A', body: 'A' } })
+    await new Promise((resolve) => setImmediate(resolve))
     while (timers.length) timers.shift()()
     await settle()
+    await new Promise((resolve) => setImmediate(resolve))
     assert.equal(saves.length, 1)
 
     const renderedB = hooks.render(CanvasView, { payload: { title: 'B', body: 'B' } })
+    await new Promise((resolve) => setImmediate(resolve))
     while (timers.length) timers.shift()()
     await settle()
+    await new Promise((resolve) => setImmediate(resolve))
     assert.equal(saves.length, 1, 'B must remain queued while A is in flight')
     mounted.cleanups.forEach((cleanup) => cleanup())
     await settle()
+    await new Promise((resolve) => setImmediate(resolve))
     assert.equal(maxActive, 1, 'unmount must not bypass the serialized queue')
     releases[0].resolve(saves[0])
     await settle()
