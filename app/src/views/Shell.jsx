@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { Suspense, useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
 import {
   Home, Network, MessagesSquare, Layers, Users, ReceiptText, Settings, User,
@@ -15,22 +15,23 @@ import '../styles/global-focus.css'
 import SwipeToast from '../components/bits/micro/SwipeToast.jsx'
 import IslandBar, { DEFAULT_AGENTS } from './IslandBar.jsx'
 import ChatView from './chat/ChatView.jsx'
-import VaultView from './vault/VaultView.jsx'
-import CanvasView from './canvas/CanvasView.jsx'
-import MindMapView from './mindmap/MindMapView.jsx'
-import WorkflowsView from './workflows/WorkflowsView.jsx'
-import CardsView from './cards/CardsView.jsx'
-import PlanView from './plan/PlanView.jsx'
-import TeamsView from './teams/TeamsView.jsx'
-import CommonsView from './commons/CommonsView.jsx'
-import CommunityView from './community/CommunityView.jsx'
-import ReceiptView from './receipt/ReceiptView.jsx'
-import SettingsView from './settings/SettingsView.jsx'
-import ProfileView from './profile/ProfileView.jsx'
+const VaultView = React.lazy(() => import('./vault/VaultView.jsx'))
+const CanvasView = React.lazy(() => import('./canvas/CanvasView.jsx'))
+const MindMapView = React.lazy(() => import('./mindmap/MindMapView.jsx'))
+const WorkflowsView = React.lazy(() => import('./workflows/WorkflowsView.jsx'))
+const CardsView = React.lazy(() => import('./cards/CardsView.jsx'))
+const PlanView = React.lazy(() => import('./plan/PlanView.jsx'))
+const TeamsView = React.lazy(() => import('./teams/TeamsView.jsx'))
+const CommonsView = React.lazy(() => import('./commons/CommonsView.jsx'))
+const CommunityView = React.lazy(() => import('./community/CommunityView.jsx'))
+const ReceiptView = React.lazy(() => import('./receipt/ReceiptView.jsx'))
+const SettingsView = React.lazy(() => import('./settings/SettingsView.jsx'))
+const ProfileView = React.lazy(() => import('./profile/ProfileView.jsx'))
 import Stepper from '../components/Stepper.jsx'
 import { useApp } from '../lib/app-context.jsx'
 import { api } from '../lib/api.js'
 import { focusTimer } from '../lib/focus-timer.js'
+import { setOwnerScope } from '../lib/owner-scope.js'
 import { cx, useToast } from './shared.js'
 
 const VIEWS = ['chat', 'vault', 'canvas', 'mindmap', 'workflows', 'cards', 'plan', 'teams', 'commons', 'community', 'receipt', 'settings', 'profile']
@@ -82,7 +83,7 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
   useEffect(() => {
     let alive = true
     api('/api/me')
-      .then((data) => { if (alive) focusTimer.setOwner(data?.user?.id || '') })
+      .then((data) => { if (alive) { setOwnerScope(data?.user?.id || ''); focusTimer.setOwner(data?.user?.id || '') } })
       .catch(() => {})
     return () => { alive = false }
   }, [])
@@ -434,7 +435,7 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
             transition={{ duration: 0.34, ease: out }}
             style={{ height: '100%' }}
           >
-            {renderView()}
+            <Suspense fallback={<div className="ui-muted" style={{ padding: 32, textAlign: 'center' }}>正在打开…</div>}>{renderView()}</Suspense>
           </motion.div>
         </motion.main>
 

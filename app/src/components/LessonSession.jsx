@@ -4,13 +4,14 @@ import { useApp } from '../lib/app-context.jsx'
 import { api } from '../lib/api.js'
 import { buildMasteryLessonContext } from '../lib/mastery.js'
 import { createLessonAssistant, createLessonSession, LESSON_SESSION_LIMITS } from '../lib/lesson-session.js'
+import { ownerScopedKey } from '../lib/owner-scope.js'
 import { GRADES } from '../lib/srs.js'
 import Markdown from '../lib/markdown.jsx'
 import { MathText } from '../lib/math.jsx'
 import { buildPersona, loadProfileSettings, personaPrompt } from './personalization.js'
 import { Btn, IconBtn, Spinner, Tag } from './ui/ui.jsx'
 
-const STORAGE_KEY = 'coisle.lesson-session.v1'
+const STORAGE_BASE = 'coisle.lesson-session.v1'
 const PHASE_LABELS = {
   idle: '准备开始', diagnosing: '诊断前置知识', 'card-review': '针对性卡片复习', teaching: '讲解概念',
   generating: '生成练习', practice: '主动作答', grading: '模型评分中', recording: '保存学习结果',
@@ -20,14 +21,14 @@ const ACTIVE_PHASES = new Set(['idle', 'diagnosing', 'card-review', 'teaching', 
 
 function readStored() {
   try {
-    const value = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null')
+    const value = JSON.parse(localStorage.getItem(ownerScopedKey(STORAGE_BASE)) || localStorage.getItem(STORAGE_BASE) || 'null')
     return value?.version === 1 && value.conceptId && value.dismissed !== true ? value : null
   } catch { return null }
 }
 
 const storage = {
   load: readStored,
-  save: (snapshot) => localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot)),
+  save: (snapshot) => localStorage.setItem(ownerScopedKey(STORAGE_BASE), JSON.stringify(snapshot)),
 }
 const requestJson = (body, { signal }) => api('/api/ai/json', { method: 'POST', body, signal })
 

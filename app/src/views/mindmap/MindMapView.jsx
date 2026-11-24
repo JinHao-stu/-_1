@@ -5,6 +5,7 @@ import {
 } from 'lucide-react'
 import { useApp } from '../../lib/app-context.jsx'
 import { getJson } from '../../lib/api.js'
+import { ownerScopedKey } from '../../lib/owner-scope.js'
 import { Btn, EmptyState, IconBtn, Spinner, Tag } from '../../components/ui/ui.jsx'
 import Modal from '../../components/ui/Modal.jsx'
 import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
@@ -12,7 +13,7 @@ import '../../styles/mindmap.css'
 import { useToast } from '../shared.js'
 import { buildMindTree, collapseMindTree, importMindmapFromMarkdown, importMindmapFromMermaid, layoutMindMap, mindmapToMarkdown, mindmapToMermaid, mindmapToOpml, mindmapToSvg } from '../../lib/mindmap.js'
 
-const STORAGE_KEY = 'coisle.mindmap.v1'
+const STORAGE_BASE = 'coisle.mindmap.v1'
 const MODES = [
   { id: 'radial', label: '中心放射' },
   { id: 'tree', label: '纵向大纲' },
@@ -22,7 +23,7 @@ const MODES = [
 ]
 
 function readStored() {
-  try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}') } catch { return {} }
+  try { return JSON.parse(localStorage.getItem(ownerScopedKey(STORAGE_BASE)) || '{}') } catch { return {} }
 }
 
 function download(name, content, type) {
@@ -105,7 +106,7 @@ export default function MindMapView({ onNavigate }) {
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ mode, rootId, collapsed: [...collapsed].slice(0, 240) }))
+      localStorage.setItem(ownerScopedKey(STORAGE_BASE), JSON.stringify({ mode, rootId, collapsed: [...collapsed].slice(0, 240) }))
     } catch { /* storage may be private */ }
   }, [mode, rootId, collapsed])
 
