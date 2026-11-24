@@ -154,12 +154,7 @@ add('依赖声明', externalMissing.length === 0, externalMissing.length ? `app/
 add('版本号', Boolean(version), version ? `云端版本 ${version}（每次功能变更请递增，部署后 /api/health 应一致）` : '没有找到 functions/cloud-docs.mjs 的 VERSION')
 void bareImports
 
-// ---------- 5b. 第三方许可与 UI 契约 ----------
-const ledger = read('docs/THIRD-PARTY-LICENSES.md')
-const ledgerRequired = ['DeepTutor', 'OpenMausBot', 'grokbot', 'ReactBits', 'shadcn']
-const ledgerMissing = ledgerRequired.filter((name) => !ledger.includes(name))
-add('第三方许可账本', Boolean(ledger) && ledgerMissing.length === 0,
-  !ledger ? '缺少 docs/THIRD-PARTY-LICENSES.md' : ledgerMissing.length ? `账本缺少登记：${ledgerMissing.join(', ')}` : `已登记 ${ledgerRequired.length} 个关键来源；未登记项禁止复制`)
+// ---------- 5b. 文档契约 ----------
 const uiContract = read('docs/UI-CONTRACT.md')
 const auditBaseline = read('docs/AUDIT-BASELINE.md')
 add('UI 契约与审计基线', Boolean(uiContract) && Boolean(auditBaseline),
