@@ -3,6 +3,7 @@ import { ArrowUp, FileText, ListTree, Puzzle, Sparkles, Square, X } from 'lucide
 import Modal from '../../components/ui/Modal.jsx'
 import ToolDock from '../../components/chat/ToolDock.jsx'
 import { extractFileApi } from '../../lib/api.js'
+import { parseDocumentFile } from '../../lib/parse-file.js'
 import VoicePill from '../../components/bits/micro/VoicePill.jsx'
 import '../../styles/chat-tools.css'
 
@@ -71,15 +72,26 @@ export default function Composer({
         if (file.size > 12 * 1024 * 1024) { setError(`${file.name} 超过 12MB`); continue }
         const ext = (file.name.split('.').pop() || '').toLowerCase()
         if (['pdf', 'docx', 'doc', 'rtf', 'html', 'htm'].includes(ext) || file.type.includes('pdf') || file.type.includes('wordprocessingml')) {
-          const buffer = await file.arrayBuffer()
-          const bytes = new Uint8Array(buffer)
-          let binary = ''
-          const chunk = 0x8000
-          for (let i = 0; i < bytes.length; i += chunk) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk))
-          const data = btoa(binary)
-          const res = await extractFileApi({ name: file.name, mime: file.type, data })
-          if (!res?.text) throw new Error(`${file.name} 没有提取到正文`)
-          added.push({ name: file.name, size: file.size, content: res.text, kind: res.kind, pages: res.pages, truncated: res.truncated })
+          let parsed = null
+          if (ext === 'html' || ext === 'htm') {
+            const raw = await file.text()
+            const body = new DOMParser().parseFromString(raw, 'text/html').body
+            parsed = { text: String(body?.innerText || body?.textContent || '').slice(0, 300000), kind: 'html' }
+          } else {
+            try { parsed = await parseDocumentFile(file) } catch { parsed = null }
+          }
+          if (!parsed?.text && (ext === 'doc' || ext === 'rtf')) {
+            const buffer = await file.arrayBuffer()
+            const bytes = new Uint8Array(buffer)
+            let binary = ''
+            const chunk = 0x8000
+            for (let i = 0; i < bytes.length; i += chunk) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk))
+            const data = btoa(binary)
+            const res = await extractFileApi({ name: file.name, mime: file.type, data })
+            if (res?.text) parsed = res
+          }
+          if (!parsed?.text) throw new Error(`${file.name} 没有提取到正文（PDF 可尝试重新导出为文本型 PDF）`)
+          added.push({ name: file.name, size: file.size, content: parsed.text, kind: parsed.kind, pages: parsed.pages, truncated: parsed.truncated })
         } else if (/\.(md|markdown|txt|json|csv|tex|bib|xml|log)$/i.test(file.name) || file.type.startsWith('text/')) {
           const content = await file.text()
           added.push({ name: file.name, size: file.size, content: content.slice(0, 120000), kind: 'text' })

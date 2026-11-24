@@ -20,7 +20,7 @@ const research = require('./research')
 const PORT = Number(process.env.PORT || 8787)
 const HOST = '127.0.0.1'
 const DIST = path.join(store.ROOT, 'app', 'dist')
-const VERSION = '5.13.1'
+const VERSION = '5.14.0'
 
 // ---------------------------------------------------------------------------
 // 基础工具

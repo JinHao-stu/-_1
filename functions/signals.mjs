@@ -34,6 +34,122 @@ function pushSignal(list, signal) {
   return list
 }
 
+function topicOf(card) {
+  const tag = (card?.tags || []).find(Boolean)
+  if (tag) return String(tag)
+  const path = String(card?.notePath || '')
+  const base = path.split('/').pop() || ''
+  return base.replace(/\.md$/i, '') || '未分类'
+}
+
+/**
+ * 自适应学习路径（DeepTutor 式路径的 COISLE 版本）：
+ * 不靠用户说「帮我规划」，直接由闪卡的真实遗忘曲线与笔记覆盖度排出下一步。
+ * 顺序：清到期 → 补最薄弱概念 → 把刚读完的材料变成卡 → 推进新材料。
+ */
+export function buildPath(state = {}, now = new Date()) {
+  const notes = state.notes || []
+  const cards = state.cards || []
+  const groups = new Map()
+  for (const card of cards) {
+    const name = topicOf(card)
+    const g = groups.get(name) || { name, total: 0, due: 0, lapses: 0, reps: 0 }
+    g.total += 1
+    g.reps += Number(card?.srs?.reps || 0)
+    g.lapses += Number(card?.srs?.lapses || 0)
+    const due = Date.parse(String(card?.srs?.due || ''))
+    if (Number.isFinite(due) && due <= now.getTime()) g.due += 1
+    groups.set(name, g)
+  }
+  const topics = [...groups.values()].map((g) => {
+    const dueRatio = g.total ? g.due / g.total : 0
+    const lapseRatio = g.total ? Math.min(1, g.lapses / g.total) : 0
+    return {
+      ...g,
+      mastery: Math.max(0, Math.min(1, 1 - dueRatio * 0.55 - lapseRatio * 0.6)),
+    }
+  })
+  const steps = []
+
+  const dueTopic = topics.filter((t) => t.due > 0).sort((a, b) => b.due - a.due || a.mastery - b.mastery)[0]
+  if (dueTopic) {
+    steps.push({
+      id: 'path-review',
+      kind: 'review',
+      topic: dueTopic.name,
+      title: `先清掉「${dueTopic.name}」的 ${dueTopic.due} 张到期卡`,
+      why: '到期点就是遗忘临界点；先把这条线接回来，再学新东西才接得住。',
+      action: { label: '开始复习', view: 'cards', payload: { review: true, topic: dueTopic.name } },
+    })
+  }
+
+  const weakTopic = topics.filter((t) => t.lapses >= 2).sort((a, b) => b.lapses - a.lapses)[0]
+  if (weakTopic) {
+    const same = weakTopic.name === dueTopic?.name
+    steps.push({
+      id: 'path-weak',
+      kind: 'teach',
+      topic: weakTopic.name,
+      title: same ? `清完卡后回头讲透「${weakTopic.name}」` : `回头讲透「${weakTopic.name}」`,
+      why: `这里累计 ${weakTopic.lapses} 次遗忘，说明不是记性问题是概念链有缺口；先讲清再刷。`,
+      action: {
+        label: '针对性讲解',
+        view: 'chat',
+        payload: { prompt: `我在「${weakTopic.name}」上反复遗忘。请先用一个最小例子诊断我卡在哪一层，再补上缺失的那一步，最后给我一道迁移题。` },
+      },
+    })
+  }
+
+  const cardPaths = new Set(cards.map((c) => String(c.notePath || '')))
+  const noteWithoutCards = notes
+    .filter((n) => n.path && !cardPaths.has(String(n.path)))
+    .sort((a, b) => noteTime(b).localeCompare(noteTime(a)))[0]
+  if (noteWithoutCards) {
+    const title = String(noteWithoutCards.title || noteWithoutCards.path.split('/').pop() || '').replace(/\.md$/i, '')
+    steps.push({
+      id: 'path-cards',
+      kind: 'consolidate',
+      topic: title,
+      title: `把「${title}」变成 3 张最小卡`,
+      why: '刚读完的材料是留存率最高的转化点；主动出题比再读一遍有效得多。',
+      action: { label: '生成闪卡', view: 'cards', payload: { generateFor: noteWithoutCards.path } },
+    })
+  }
+
+  const freshNote = notes
+    .filter((n) => n.path && (!dueTopic || !String(n.path).includes(dueTopic.name)))
+    .sort((a, b) => noteTime(b).localeCompare(noteTime(a)))[0]
+  if (freshNote && steps.length < 4) {
+    const title = String(freshNote.title || freshNote.path.split('/').pop() || '').replace(/\.md$/i, '')
+    steps.push({
+      id: 'path-read',
+      kind: 'read',
+      topic: title,
+      title: `继续精读「${title}」`,
+      why: '沉浸式阅读后立刻用自己的话复述一遍，再让系统出题，形成可回看的学习链。',
+      action: { label: '打开阅读', view: 'vault', payload: { path: freshNote.path } },
+    })
+  }
+
+  if (!cards.length && !notes.length) {
+    steps.unshift({
+      id: 'path-bootstrap',
+      kind: 'bootstrap',
+      title: '先导入第一份材料：课本 / 论文 / PDF',
+      why: '知识库是自适应的起点；导入后系统才能按章节讲解、出题并追踪掌握度。',
+      action: { label: '打开资料库', view: 'vault' },
+    })
+  }
+
+  const mastered = topics.filter((t) => t.mastery >= 0.8 && t.lapses === 0 && t.due === 0).length
+  return {
+    at: iso(now),
+    steps: steps.slice(0, 4),
+    topics: topics.sort((a, b) => a.mastery - b.mastery).slice(0, 12),
+    summary: { topics: topics.length, mastered, weak: topics.filter((t) => t.lapses >= 2).length, due: dueCards(cards, now).length },
+  }
+}
+
 export function computeFlags(state = {}, now = new Date()) {
   const notes = state.notes || []
   const cards = state.cards || []
@@ -233,6 +349,7 @@ export function computeSignals(state = {}, now = new Date()) {
     flags,
     signals: list.slice(0, 8),
     next: list[0] || null,
+    path: buildPath(state, now),
     counts: {
       notes: notes.length,
       cards: cards.length,

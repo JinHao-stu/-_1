@@ -117,9 +117,10 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
     setPayload(null)
   }
 
-  const [isMobile, setIsMobile] = useState(() => typeof window !== 'undefined' && window.matchMedia('(max-width: 760px)').matches)
+  const MOBILE_QUERY = '(max-width: 760px) and (hover: none) and (pointer: coarse)'
+  const [isMobile, setIsMobile] = useState(() => typeof window !== 'undefined' && window.matchMedia(MOBILE_QUERY).matches)
   useEffect(() => {
-    const mq = window.matchMedia('(max-width: 760px)')
+    const mq = window.matchMedia(MOBILE_QUERY)
     const read = () => setIsMobile(mq.matches)
     read()
     mq.addEventListener('change', read)

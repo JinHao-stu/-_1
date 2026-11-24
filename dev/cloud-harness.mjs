@@ -2,6 +2,7 @@ import { application } from '../functions/routes.mjs'
 import { pickSpeakers, parseToolCall, executeTool, parseRouting, routingKeys, leadMember, buildRoutingPrompt } from '../functions/teamchat.mjs'
 import { normalizeTeam } from '../functions/teams.mjs'
 import { matchIntent, parseAction, runIntentKey } from '../app/src/lib/intents.js'
+import { buildPath } from '../functions/signals.mjs'
 
 class Query {
   constructor(rows) {
@@ -324,6 +325,45 @@ await check('donate save', '/api/social/donate', {
   results.push({ name: 'teamchat routing prompt opaque keys', status: 200, expected: 200, ok: prompt.includes('m1=甲') && prompt.includes('只讲证据分层') && !prompt.includes('"id":"a"') })
   const norm = normalizeTeam({ name: 'N', members, leadAgentId: 'ghost', instructions: 'x'.repeat(5000) })
   results.push({ name: 'team norm lead fallback + instructions cap', status: 200, expected: 200, ok: norm.leadAgentId === 'a' && norm.instructions.length === 2000 })
+}
+
+// 自适应路径：到期/薄弱/转化/新材料四类步骤由真实闪卡与笔记状态推出
+{
+  const now = new Date('2026-11-24T10:00:00Z')
+  const dueCardPath = buildPath({
+    cards: [
+      { id: 'a', tags: ['高数'], notePath: '数学/极限.md', srs: { due: '2026-11-20', lapses: 3, reps: 5 } },
+      { id: 'b', tags: ['高数'], notePath: '数学/极限.md', srs: { due: '2026-11-30', lapses: 2, reps: 4 } },
+    ],
+    notes: [{ path: '化学/键.md', title: '化学键', mtime: '2026-11-23T00:00:00Z' }],
+  }, now)
+  const review = dueCardPath.steps.find((s) => s.kind === 'review')
+  const teach = dueCardPath.steps.find((s) => s.kind === 'teach')
+  const consolidate = dueCardPath.steps.find((s) => s.kind === 'consolidate')
+  results.push({
+    name: 'adaptive path review + teach + consolidate',
+    status: 200,
+    expected: 200,
+    ok: review?.action?.payload?.topic === '高数'
+      && review?.action?.view === 'cards'
+      && teach?.topic === '高数'
+      && teach?.action?.view === 'chat'
+      && consolidate?.action?.payload?.generateFor === '化学/键.md'
+      && consolidate?.action?.view === 'cards',
+  })
+  results.push({
+    name: 'adaptive path mastery floors at zero',
+    status: 200,
+    expected: 200,
+    ok: dueCardPath.topics.every((t) => t.mastery >= 0 && t.mastery <= 1) && dueCardPath.summary.due === 1,
+  })
+  const calmPath = buildPath({
+    cards: [{ id: 'c', tags: ['物理'], srs: { due: '2026-12-30', lapses: 0, reps: 6 } }],
+    notes: [],
+  }, now)
+  results.push({ name: 'adaptive path no due means no review step', status: 200, expected: 200, ok: !calmPath.steps.some((s) => s.kind === 'review') && calmPath.summary.mastered === 1 })
+  const bootstrap = buildPath({ cards: [], notes: [] }, now)
+  results.push({ name: 'adaptive path bootstrap on empty library', status: 200, expected: 200, ok: bootstrap.steps.length === 1 && bootstrap.steps[0].kind === 'bootstrap' && bootstrap.steps[0].action.view === 'vault' })
 }
 
 let failed = 0

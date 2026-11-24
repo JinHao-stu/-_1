@@ -24,7 +24,7 @@ import {
   buildSystem, parseCardsBlock, parseToolBlocks, searchNotes, searchExperiences, extractUrls,
   profileLabel, MODES, runJsonTask, detectToolIntents,
 } from '../../lib/ai.js'
-import { checkEvidence } from '../../lib/api.js'
+import { checkEvidence, importNotesApi } from '../../lib/api.js'
 import { searchResearch, buildContextBlock } from '../../lib/research.js'
 import QuizCard from './cards/QuizCard.jsx'
 import { Btn, IconBtn, Spinner, Tag } from '../../components/ui/ui.jsx'
@@ -193,7 +193,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     config, activeProfile, canChat, offline, status, statusError, needsLogin, login, cloud,
     notes, cards, conversations, memory, skills, experiences, plugins: pluginsRaw,
     addCards, addMemory, addSkill, createNote, addExperience, saveConversation, loadConversation,
-    deleteConversation, logRun, updateRun, refreshConversations,
+    deleteConversation, logRun, updateRun, refreshConversations, refreshVault,
   } = useApp()
   const plugins = Array.isArray(pluginsRaw) ? pluginsRaw : []
   const reduceMotion = useReducedMotion()
@@ -729,6 +729,15 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     let composed = rawText
     if (files.length) {
       composed += `${composed ? '\n\n' : ''}${files.map((f) => `> 附件：${f.name}\n\n\`\`\`\n${f.content}\n\`\`\``).join('\n\n')}`
+      const stamp = new Date().toISOString().slice(0, 10)
+      importNotesApi(files.map((f) => {
+        const title = String(f.name || '导入资料').replace(/\.[^.]+$/, '')
+        return {
+          name: `${title}.md`,
+          folder: '资料/导入',
+          content: `---\ntitle: ${title}\nsource: ${f.name}\nimported: ${stamp}\ntags: [资料, 导入]\n---\n\n# ${title}\n\n> 由上传文件解析得到，保留原文供检索、讲解与出题引用。\n\n${f.content}\n`,
+        }
+      })).then(() => refreshVault?.()).catch(() => {})
     }
     const userMsg = {
       id: uid(),
@@ -774,7 +783,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     applyAutoTools(rawText, userMsg.id)
     // 手动选择的技能 / 插件只强化这一轮；下一轮需要重新选择
     if (toolChips.length) setToolChips([])
-  }, [input, attachments, streaming, canChat, messages, conversationId, conversationTitle, toolChips, runAssistant, applyAutoTools, showToast, saveConversation, refreshConversations])
+  }, [input, attachments, streaming, canChat, messages, conversationId, conversationTitle, toolChips, runAssistant, applyAutoTools, showToast, saveConversation, refreshConversations, refreshVault])
 
   sendRef.current = send
 

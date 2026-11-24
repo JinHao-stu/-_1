@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import {
-  CalendarDays, Check, Clock3, Coffee, GraduationCap,
-  ListTodo, Plus, Sparkles, Trash2, Upload, Wand2, X,
+  ArrowRight, CalendarDays, Check, Clock3, Coffee, GraduationCap,
+  ListTodo, Plus, Route, Sparkles, Trash2, Upload, Wand2, X,
 } from 'lucide-react'
 import Modal from '../../components/ui/Modal.jsx'
 import { Btn, EmptyState, IconBtn, Spinner, Tag } from '../../components/ui/ui.jsx'
@@ -91,7 +91,7 @@ function parsePaste(text) {
 }
 
 export default function PlanView({ payload, onConsumePayload, onNavigate }) {
-  const { plan, savePlan, importPlan, canChat, offline } = useApp()
+  const { plan, savePlan, importPlan, canChat, offline, signals, refreshSignals } = useApp()
   const [tab, setTab] = useState('today')
   const [toast, showToast] = useToast()
   const [courseOpen, setCourseOpen] = useState(false)
@@ -106,6 +106,10 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
   const [aiText, setAiText] = useState('')
   const [checkinOpen, setCheckinOpen] = useState(false)
   const [checkin, setCheckin] = useState({ mood: 'steady', note: '' })
+
+  useEffect(() => {
+    refreshSignals?.()
+  }, [refreshSignals])
 
   useEffect(() => {
     if (payload?.addTodo) {
@@ -144,6 +148,9 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
   const todayDue = openAssignments.filter((a) => a.due === today)
   const openTodos = todos.filter((t) => !t.done)
   const doneTodos = todos.filter((t) => t.done)
+  const pathSteps = Array.isArray(signals?.path?.steps) ? signals.path.steps : []
+  const pathTopics = Array.isArray(signals?.path?.topics) ? signals.path.topics.slice(0, 4) : []
+  const pathSummary = signals?.path?.summary
 
   const persist = async (next) => {
     try {
@@ -490,6 +497,47 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
       </header>
 
       <LoopStrip current="plan" onNavigate={onNavigate} className="loop-compact" />
+
+      {tab === 'today' && pathSteps.length ? (
+        <section className="glass plan-path">
+          <div className="plan-card-head">
+            <span className="ui-mono plan-path-overline"><Route size={13} /> ADAPTIVE PATH · 下一步学什么</span>
+            {pathSummary ? (
+              <Tag tone={pathSummary.weak ? 'warn' : pathSummary.due ? 'accent' : 'mastered'}>
+                掌握 {pathSummary.mastered}/{pathSummary.topics} · 待复习 {pathSummary.due}
+              </Tag>
+            ) : null}
+          </div>
+          <p className="plan-path-lead">依据你的到期卡、遗忘次数和笔记覆盖度自动排出，不需要你提问。</p>
+          <div className="plan-path-steps">
+            {pathSteps.map((step, i) => (
+              <button
+                key={step.id || i}
+                type="button"
+                className={`plan-path-step is-${step.kind || 'step'}`}
+                onClick={() => { if (step.action?.view) onNavigate?.(step.action.view, step.action.payload || null) }}
+              >
+                <span className="plan-path-index">{i + 1}</span>
+                <span className="plan-path-body">
+                  <span className="plan-path-title">{step.title}</span>
+                  <span className="plan-path-why">{step.why}</span>
+                </span>
+                <span className="plan-path-cta">{step.action?.label || '继续'}<ArrowRight size={12} /></span>
+              </button>
+            ))}
+          </div>
+          {pathTopics.length ? (
+            <div className="plan-path-topics">
+              {pathTopics.map((t) => (
+                <span key={t.name} className="plan-path-topic" title={`${t.total} 张卡 · 遗忘 ${t.lapses} 次`}>
+                  <span className="plan-path-topic-name">{t.name}</span>
+                  <span className="plan-path-meter"><i style={{ width: `${Math.round((t.mastery || 0) * 100)}%` }} /></span>
+                </span>
+              ))}
+            </div>
+          ) : null}
+        </section>
+      ) : null}
 
       <div className="plan-tabs">
         {tabs.map((t) => (

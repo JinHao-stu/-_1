@@ -107,7 +107,11 @@ export default function CardsView({ onNavigate, payload, onConsumePayload }) {
   useEffect(() => {
     if (payload?.review) {
       setTab('review')
-      startReview(cards.items.filter((c) => isDue(c)))
+      const due = cards.items.filter((c) => isDue(c))
+      const scoped = payload.topic
+        ? due.filter((c) => (c.tags || []).includes(payload.topic) || String(c.notePath || '').includes(payload.topic))
+        : due
+      startReview(scoped.length ? scoped : due)
       onConsumePayload?.()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -7,7 +7,6 @@ import Composer from './Composer.jsx'
 import { Btn } from '../../components/ui/ui.jsx'
 import SpotlightCard from '../../components/bits/comp/SpotlightCard.jsx'
 import MagicBento from '../../components/bits/comp/MagicBento.jsx'
-import ScrollExpand from '../../components/bits/anim/ScrollExpand.jsx'
 import RotatingText from '../../components/bits/text/RotatingText.jsx'
 import SplitText from '../../components/bits/text/SplitText.jsx'
 import BorderGlow from '../../components/bits/comp/BorderGlow.jsx'
@@ -331,7 +330,7 @@ export default function ChatHome({
       />
 
       <section className="design-note">
-        <ScrollExpand collapsedHeight={150} className="design-note-expand">
+        <div className="design-note-expand is-open">
           <div className="design-note-inner">
             <div className="design-note-eyebrow">DESIGN NOTE · 设计立场</div>
             <h2 className="design-note-title">为什么 COISLE 不是另一个聊天框</h2>
@@ -373,9 +372,9 @@ export default function ChatHome({
                   : 'OpenAI 兼容 / Anthropic / Gemini / Ollama 任选，密钥只在本机；笔记、闪卡、对话与回执都在你的磁盘上。'}</p>
               </div>
             </div>
-            <div className="design-note-foot">SCROLL OR CLICK TO EXPAND · 滚动或点击“展开阅读全部”</div>
+            <div className="design-note-foot">DESIGN NOTE · 完整说明，无需展开</div>
           </div>
-        </ScrollExpand>
+        </div>
       </section>
 
       {offline && statusError && (
