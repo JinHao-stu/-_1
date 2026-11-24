@@ -2948,3 +2948,13 @@ button { color: inherit; }
 
 /* ScrollExpand 展开按钮 */
 .scroll-expand-btn { backdrop-filter: blur(8px); }
+/* Long lists: defer offscreen paint/layout without changing markup */
+.card-library .lib-row,
+.admin-user-row,
+.plan-book-chapter,
+.plan-video-notes button,
+.branch-file {
+  content-visibility: auto;
+  contain-intrinsic-size: 56px;
+}
+.deck-item, .tree-file { contain: layout paint; }
