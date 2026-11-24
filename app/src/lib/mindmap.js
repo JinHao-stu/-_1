@@ -73,7 +73,7 @@ function allTreeNodes(node, out = []) {
   return out
 }
 
-const LAYOUT_MODES = ['tree', 'radial', 'left', 'org', 'timeline']
+const LAYOUT_MODES = ['tree', 'radial', 'left', 'org', 'timeline', 'fishbone']
 
 export function layoutMindMap(tree, options = {}) {
   const mode = LAYOUT_MODES.includes(options.mode) ? options.mode : 'tree'
@@ -115,6 +115,19 @@ export function layoutMindMap(tree, options = {}) {
         node.y = Math.round(60 + node.x * vertical)
         node.x = Math.round(80 + node.depth * horizontal)
       }
+    } else if (mode === 'fishbone') {
+      const horizontal = Math.max(150, Math.min(240, (width - 120) / Math.max(1, maxDepth + 1)))
+      const byDepth = new Map()
+      for (const node of nodes) {
+        if (!byDepth.has(node.depth)) byDepth.set(node.depth, 0)
+        const index = byDepth.get(node.depth)
+        byDepth.set(node.depth, index + 1)
+        const offset = node.depth === 0 ? 0 : (index % 2 === 0 ? -1 : 1) * Math.min(height / 2 - 60, 40 + node.depth * 34 + Math.floor(index / 2) * 26)
+        node.x = Math.round(90 + node.depth * horizontal)
+        node.y = Math.round(height / 2 + offset)
+      }
+      rootCopy.x = 70
+      rootCopy.y = Math.round(height / 2)
     } else {
       const horizontal = Math.max(150, Math.min(260, (width - 180) / Math.max(1, leaves.length)))
       const vertical = Math.max(72, Math.min(115, (height - 120) / Math.max(1, maxDepth + 1)))

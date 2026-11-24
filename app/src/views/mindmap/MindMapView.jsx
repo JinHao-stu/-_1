@@ -21,6 +21,7 @@ const MODES = [
   { id: 'left', label: '左右树' },
   { id: 'org', label: '组织架构' },
   { id: 'timeline', label: '时间轴' },
+  { id: 'fishbone', label: '鱼骨' },
 ]
 
 function readStored() {

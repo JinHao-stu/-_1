@@ -175,6 +175,22 @@ export default function CanvasView({ payload, onConsumePayload, onNavigate }) {
   }, [payload, apply, onConsumePayload, showToast])
 
   useEffect(() => {
+    const nodeId = payload?.nodeId
+    if (!nodeId) return
+    const node = docRef.current.nodes.find((item) => item.id === String(nodeId))
+    if (!node) {
+      showToast('要定位的节点已不在画布中', 'info')
+      onConsumePayload?.()
+      return
+    }
+    setActiveId(node.id)
+    apply({ ...docRef.current, view: { ...docRef.current.view, x: -node.x + 320, y: -node.y + 220 } }, { save: false })
+    showToast('已定位到该节点', 'success')
+    onConsumePayload?.()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [payload])
+
+  useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
