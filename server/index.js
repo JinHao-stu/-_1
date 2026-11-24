@@ -23,7 +23,7 @@ const { createLocalAssetStore } = require('./assets')
 const PORT = Number(process.env.PORT || 8787)
 const HOST = '127.0.0.1'
 const DIST = path.join(store.ROOT, 'app', 'dist')
-const VERSION = '5.27.0'
+const VERSION = '5.28.0'
 const LOCAL_RESEARCH_OWNER = 'local-user'
 
 // ---------------------------------------------------------------------------
@@ -2057,6 +2057,7 @@ async function handleLocalAdmin(req, res, url) {
     if (!authorized) return json(res, 200, { authenticated: false })
     return json(res, 200, {
       authenticated: true,
+      totpEnabled: Boolean(current.totp?.enabled),
       owner: current.owners.find((item) => item.id === LOCAL_ADMIN_OWNER) || null,
       owners: current.owners,
     })
@@ -2076,6 +2077,14 @@ async function handleLocalAdmin(req, res, url) {
       return fail(res, 403, '管理密码不正确', 'ADMIN_PASSWORD_INVALID')
     }
     if (!authorized && !current.owners.some((owner) => owner.id === LOCAL_ADMIN_OWNER)) return fail(res, 403, '该账号不是站长', 'ADMIN_NOT_OWNER')
+    if (current.totp?.enabled) {
+      const code = String(body.code || '').replace(/\s+/g, '')
+      if (!code) return fail(res, 401, '请输入两步验证码', 'ADMIN_TOTP_REQUIRED', { totpRequired: true })
+      if (!await admin.verifyTotp(current.totp.secret, code)) {
+        append({ level: 'warn', kind: 'admin_login', actorId: LOCAL_ADMIN_OWNER, path: url.pathname, status: 403, message: '两步验证码校验失败' })
+        return fail(res, 403, '两步验证码不正确', 'ADMIN_TOTP_INVALID', { totpRequired: true })
+      }
+    }
     append({ level: 'info', kind: 'admin_login', actorId: LOCAL_ADMIN_OWNER, path: url.pathname, message: '管理员会话已签发' })
     return json(res, 200, { token: await admin.issueAdminToken(current, LOCAL_ADMIN_OWNER), owners: current.owners })
   }
@@ -2087,6 +2096,26 @@ async function handleLocalAdmin(req, res, url) {
     writeAdmin(next)
     append({ level: 'info', kind: 'admin_password', actorId: LOCAL_ADMIN_OWNER, path: url.pathname, message: '管理密码已轮换' })
     return json(res, 200, { token: await admin.issueAdminToken(next, LOCAL_ADMIN_OWNER), owners: next.owners })
+  }
+  if (url.pathname === '/api/admin/totp/setup' && req.method === 'POST') {
+    const secret = admin.generateTotpSecret()
+    writeAdmin({ ...current, totp: { enabled: false, secret } })
+    return json(res, 200, { secret, uri: admin.buildTotpUri(secret), enabled: false })
+  }
+  if (url.pathname === '/api/admin/totp/enable' && req.method === 'POST') {
+    const body = await readBody(req)
+    if (!current.totp?.secret) return fail(res, 400, '请先生成两步验证密钥', 'TOTP_NOT_SETUP')
+    if (!await admin.verifyTotp(current.totp.secret, body.code)) return fail(res, 403, '验证码不正确', 'ADMIN_TOTP_INVALID')
+    writeAdmin({ ...current, totp: { enabled: true, secret: current.totp.secret } })
+    append({ level: 'info', kind: 'admin_totp', actorId: LOCAL_ADMIN_OWNER, path: url.pathname, message: '两步验证已启用' })
+    return json(res, 200, { enabled: true })
+  }
+  if (url.pathname === '/api/admin/totp/disable' && req.method === 'POST') {
+    const body = await readBody(req)
+    if (current.totp?.enabled && !await admin.verifyTotp(current.totp.secret, body.code)) return fail(res, 403, '验证码不正确', 'ADMIN_TOTP_INVALID')
+    writeAdmin({ ...current, totp: { enabled: false, secret: '' } })
+    append({ level: 'info', kind: 'admin_totp', actorId: LOCAL_ADMIN_OWNER, path: url.pathname, message: '两步验证已关闭' })
+    return json(res, 200, { enabled: false })
   }
   if (url.pathname === '/api/admin/owners' && req.method === 'GET') return json(res, 200, { owners: current.owners })
   if (url.pathname === '/api/admin/owners' && req.method === 'POST') {
@@ -2223,7 +2252,8 @@ async function route(req, res) {
     if (pathname === '/api/admin/auth' || pathname === '/api/admin/auth/login' || pathname === '/api/admin/auth/password'
       || pathname === '/api/admin/owners' || pathname.startsWith('/api/admin/owners/')
       || pathname === '/api/admin/logs' || pathname === '/api/admin/cache/clear'
-      || pathname === '/api/admin/users' || pathname.startsWith('/api/admin/users/') || pathname === '/api/admin/usage/series') {
+      || pathname === '/api/admin/users' || pathname.startsWith('/api/admin/users/') || pathname === '/api/admin/usage/series'
+      || pathname === '/api/admin/totp/setup' || pathname === '/api/admin/totp/enable' || pathname === '/api/admin/totp/disable') {
       return await handleLocalAdmin(req, res, url)
     }
     if (pathname === '/api/usage/me' && req.method === 'GET') return json(res, 200, { rows: [] })

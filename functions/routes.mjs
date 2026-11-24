@@ -25,7 +25,7 @@ import {
 import { publicSkills, createSkill, updateSkill, removeSkill } from './skills.mjs'
 import {
   createAdminDoc, normalizeAdminDoc, hashAdminPassword, verifyAdminPassword, issueAdminToken, verifyAdminToken,
-  addAdminOwner, removeAdminOwner,
+  addAdminOwner, removeAdminOwner, generateTotpSecret, verifyTotp, buildTotpUri,
 } from './site-admin.mjs'
 import { appendSiteLog, normalizeSiteLogs, querySiteLogs } from './site-logs.mjs'
 import { answerAssessment, createAssessmentProbe, evaluateAssessmentDue, normalizeAssessment, pendingAssessment } from './assessment.mjs'
@@ -1230,7 +1230,8 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
       if (path === '/api/admin/auth' || path === '/api/admin/auth/login' || path === '/api/admin/auth/password'
         || path === '/api/admin/owners' || path.startsWith('/api/admin/owners/')
         || path === '/api/admin/logs' || path === '/api/admin/cache/clear'
-        || path === '/api/admin/site' || path === '/api/admin/site/test' || path === '/api/admin/site/policy') {
+        || path === '/api/admin/site' || path === '/api/admin/site/test' || path === '/api/admin/site/policy'
+        || path === '/api/admin/totp/setup' || path === '/api/admin/totp/enable' || path === '/api/admin/totp/disable') {
         const adminDoc = await loadAdminDoc()
         const requestOrigin = String(request.headers.get('origin') || '')
         if (requestOrigin && new URL(requestOrigin).host !== new URL(request.url).host) {
@@ -1243,6 +1244,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           if (!authenticated) return json({ authenticated: false })
           return json({
             authenticated: true,
+            totpEnabled: Boolean(adminDoc.totp?.enabled),
             owner: adminDoc.owners.find((item) => item.id === ownerId) || null,
             owners: adminDoc.owners,
           })
@@ -1278,10 +1280,52 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
             await appendAdminLog({ level: 'warn', kind: 'admin_login', actorId: ownerId, path, status: 403, message: '账号不在站长名单' })
             return fail(403, '该 Qoder 账号不是站长', 'ADMIN_NOT_OWNER')
           }
+          if (doc.totp?.enabled) {
+            const code = String(body.code || '').replace(/\s+/g, '')
+            if (!code) return fail(401, '请输入两步验证码', 'ADMIN_TOTP_REQUIRED', { totpRequired: true })
+            if (!await verifyTotp(doc.totp.secret, code)) {
+              throttle.failures += 1
+              if (throttle.failures >= 5) throttle.lockedUntil = Date.now() + 10 * 60_000
+              adminLoginAttempts.set(ownerId, throttle)
+              await appendAdminLog({ level: 'warn', kind: 'admin_login', actorId: ownerId, path, status: 403, message: '两步验证码校验失败' })
+              return fail(403, '两步验证码不正确', 'ADMIN_TOTP_INVALID', { totpRequired: true })
+            }
+          }
           adminLoginAttempts.delete(ownerId)
           const token = await issueAdminToken(doc, ownerId)
           await appendAdminLog({ level: 'info', kind: 'admin_login', actorId: ownerId, path, message: '管理员会话已签发' })
           return json({ token, owners: doc.owners })
+        }
+
+        if (path === '/api/admin/totp/setup' && method === 'POST') {
+          const admin = await requireAdminSite(request, ownerId, user)
+          const secret = generateTotpSecret()
+          const next = normalizeAdminDoc({ ...admin.doc, totp: { enabled: false, secret }, updatedAt: new Date().toISOString() })
+          await writeDoc(db, SITE_ADMIN_DOC.ownerId, SITE_ADMIN_DOC.key, next)
+          return json({ secret, uri: buildTotpUri(secret), enabled: false })
+        }
+
+        if (path === '/api/admin/totp/enable' && method === 'POST') {
+          const admin = await requireAdminSite(request, ownerId, user)
+          const body = await readJson(request)
+          if (!admin.doc.totp?.secret) return fail(400, '请先生成两步验证密钥', 'TOTP_NOT_SETUP')
+          if (!await verifyTotp(admin.doc.totp.secret, body.code)) return fail(403, '验证码不正确', 'ADMIN_TOTP_INVALID')
+          const next = normalizeAdminDoc({ ...admin.doc, totp: { enabled: true, secret: admin.doc.totp.secret }, updatedAt: new Date().toISOString() })
+          await writeDoc(db, SITE_ADMIN_DOC.ownerId, SITE_ADMIN_DOC.key, next)
+          await appendAdminLog({ level: 'info', kind: 'admin_totp', actorId: ownerId, path, message: '两步验证已启用' })
+          return json({ enabled: true })
+        }
+
+        if (path === '/api/admin/totp/disable' && method === 'POST') {
+          const admin = await requireAdminSite(request, ownerId, user)
+          const body = await readJson(request)
+          if (admin.doc.totp?.enabled && !await verifyTotp(admin.doc.totp.secret, body.code)) {
+            return fail(403, '验证码不正确', 'ADMIN_TOTP_INVALID')
+          }
+          const next = normalizeAdminDoc({ ...admin.doc, totp: { enabled: false, secret: '' }, updatedAt: new Date().toISOString() })
+          await writeDoc(db, SITE_ADMIN_DOC.ownerId, SITE_ADMIN_DOC.key, next)
+          await appendAdminLog({ level: 'info', kind: 'admin_totp', actorId: ownerId, path, message: '两步验证已关闭' })
+          return json({ enabled: false })
         }
 
         if (path === '/api/admin/auth/password' && method === 'POST') {

@@ -51,6 +51,10 @@ export function normalizeAdminDoc(input) {
       hash: text(raw.password.hash, 128),
     } : null,
     tokenSecret: tokenSecret.length >= 32 ? tokenSecret : '',
+    totp: raw.totp && typeof raw.totp === 'object' ? {
+      enabled: raw.totp.enabled === true,
+      secret: text(raw.totp.secret, 64).toUpperCase(),
+    } : { enabled: false, secret: '' },
     owners,
     updatedAt: text(raw.updatedAt, 40),
   }
@@ -155,4 +159,77 @@ export async function verifyAdminToken(token, input, { now = () => Date.now() } 
   } catch {
     return null
   }
+}
+
+const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
+
+export function base32Encode(bytes) {
+  let bits = 0
+  let value = 0
+  let out = ''
+  for (const byte of bytes) {
+    value = (value << 8) | byte
+    bits += 8
+    while (bits >= 5) {
+      out += BASE32_ALPHABET[(value >>> (bits - 5)) & 31]
+      bits -= 5
+    }
+  }
+  if (bits > 0) out += BASE32_ALPHABET[(value << (5 - bits)) & 31]
+  return out
+}
+
+export function base32Decode(value) {
+  const clean = String(value || '').toUpperCase().replace(/[^A-Z2-7]/g, '')
+  let bits = 0
+  let carry = 0
+  const out = []
+  for (const character of clean) {
+    const index = BASE32_ALPHABET.indexOf(character)
+    if (index < 0) continue
+    carry = (carry << 5) | index
+    bits += 5
+    if (bits >= 8) {
+      out.push((carry >>> (bits - 8)) & 0xff)
+      bits -= 8
+    }
+  }
+  return new Uint8Array(out)
+}
+
+export function generateTotpSecret() {
+  return base32Encode(globalThis.crypto.getRandomValues(new Uint8Array(20)))
+}
+
+export async function totpCode(secret, { at = Date.now(), step = 30, digits = 6 } = {}) {
+  const keyBytes = base32Decode(secret)
+  if (keyBytes.length < 10) throw Object.assign(new Error('两步验证密钥无效'), { statusCode: 400, code: 'BAD_TOTP_SECRET' })
+  const counter = Math.floor(at / 1000 / step)
+  const buffer = new ArrayBuffer(8)
+  const view = new DataView(buffer)
+  view.setUint32(0, Math.floor(counter / 0x100000000))
+  view.setUint32(4, counter >>> 0)
+  const key = await globalThis.crypto.subtle.importKey('raw', keyBytes, { name: 'HMAC', hash: 'SHA-1' }, false, ['sign'])
+  const signature = new Uint8Array(await globalThis.crypto.subtle.sign('HMAC', key, buffer))
+  const offset = signature[signature.length - 1] & 0x0f
+  const binary = ((signature[offset] & 0x7f) << 24) | (signature[offset + 1] << 16) | (signature[offset + 2] << 8) | signature[offset + 3]
+  return String(binary % (10 ** digits)).padStart(digits, '0')
+}
+
+export async function verifyTotp(secret, code, { at = Date.now(), step = 30, digits = 6, window = 1 } = {}) {
+  const supplied = String(code || '').replace(/\s+/g, '')
+  if (!new RegExp(`^\\d{${digits}}$`).test(supplied)) return false
+  for (let offset = -window; offset <= window; offset += 1) {
+    const expected = await totpCode(secret, { at: at + offset * step * 1000, step, digits })
+    let diff = 0
+    for (let index = 0; index < expected.length; index += 1) diff |= expected.charCodeAt(index) ^ supplied.charCodeAt(index)
+    if (diff === 0) return true
+  }
+  return false
+}
+
+export function buildTotpUri(secret, { label = 'COISLE 管理后台', issuer = 'COISLE' } = {}) {
+  const name = `${issuer}:${label}`
+  const params = new URLSearchParams({ secret: String(secret || '').toUpperCase(), issuer, algorithm: 'SHA1', digits: '6', period: '30' })
+  return `otpauth://totp/${encodeURIComponent(name)}?${params.toString()}`
 }

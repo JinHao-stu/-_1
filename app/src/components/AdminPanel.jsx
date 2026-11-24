@@ -3,8 +3,8 @@ import {
   Check, Download, Globe2, KeyRound, Lock, RefreshCw, ScrollText, ShieldAlert, Trash2, Upload, Users, X,
 } from 'lucide-react'
 import {
-  addAdminOwner, clearAdminCache, disableAdminSite, getAdminAuth, getAdminLogs, getAdminOwners, getAdminSite, getAdminUser, getAdminUsers, getHealth,
-  loginAdmin, removeAdminOwner, rotateAdminPassword, saveAdminSite, saveAdminSitePolicy, setAdminToken, testAdminSite,
+  addAdminOwner, clearAdminCache, disableAdminSite, disableAdminTotp, enableAdminTotp, getAdminAuth, getAdminLogs, getAdminOwners, getAdminSite, getAdminUser, getAdminUsers, getHealth,
+  loginAdmin, removeAdminOwner, rotateAdminPassword, setupAdminTotp, saveAdminSite, saveAdminSitePolicy, setAdminToken, testAdminSite,
 } from '../lib/api.js'
 import { useApp } from '../lib/app-context.jsx'
 import Modal from './ui/Modal.jsx'
@@ -73,6 +73,10 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
   const [authBusy, setAuthBusy] = useState(false)
   const [authErr, setAuthErr] = useState('')
   const [setupMode, setSetupMode] = useState(false)
+  const [totpCode, setTotpCode] = useState('')
+  const [totpNeeded, setTotpNeeded] = useState(false)
+  const [totpBusy, setTotpBusy] = useState(false)
+  const [totpSetup, setTotpSetup] = useState(null)
   const [owners, setOwners] = useState([])
   const [ownerBusy, setOwnerBusy] = useState(false)
   const [newOwnerId, setNewOwnerId] = useState('')
@@ -220,9 +224,11 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
     setAuthBusy(true)
     setAuthErr('')
     try {
-      const payload = await loginAdmin(password)
+      const payload = await loginAdmin(password, totpCode)
       setAdminToken(payload.token)
       setPassword('')
+      setTotpCode('')
+      setTotpNeeded(false)
       const status = await getAdminAuth()
       setAuth(status)
       setOwners(status.owners || [])
@@ -232,6 +238,7 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
     } catch (err) {
       setAdminToken('')
       setAuthState('locked')
+      if (/ADMIN_TOTP/.test(String(err.code || ''))) setTotpNeeded(true)
       setAuthErr(err.message || '管理员验证失败')
     } finally {
       setAuthBusy(false)
@@ -522,6 +529,51 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
   const configPath = dataDir ? `${String(dataDir).replace(/\/+$/, '')}/config.json` : '(离线 / 未知)'
   const profiles = config?.profiles || []
 
+  const startTotpSetup = async () => {
+    setTotpBusy(true)
+    try {
+      const payload = await setupAdminTotp()
+      setTotpSetup(payload)
+      setTotpCode('')
+      showToast('已生成两步验证密钥，请用验证器扫码或手动添加', 'success')
+    } catch (err) {
+      showToast(err.message || '无法生成两步验证密钥')
+    } finally {
+      setTotpBusy(false)
+    }
+  }
+
+  const confirmTotpEnable = async () => {
+    if (totpCode.length !== 6) return
+    setTotpBusy(true)
+    try {
+      await enableAdminTotp(totpCode)
+      setAuth((current) => ({ ...(current || {}), totpEnabled: true }))
+      setTotpSetup(null)
+      setTotpCode('')
+      showToast('两步验证已启用', 'success')
+    } catch (err) {
+      showToast(err.message || '验证码不正确')
+    } finally {
+      setTotpBusy(false)
+    }
+  }
+
+  const turnOffTotp = async () => {
+    if (totpCode.length !== 6) { showToast('请输入当前验证器中的 6 位验证码', 'info'); return }
+    setTotpBusy(true)
+    try {
+      await disableAdminTotp(totpCode)
+      setAuth((current) => ({ ...(current || {}), totpEnabled: false }))
+      setTotpCode('')
+      showToast('两步验证已关闭', 'info')
+    } catch (err) {
+      showToast(err.message || '关闭两步验证失败')
+    } finally {
+      setTotpBusy(false)
+    }
+  }
+
   if (authState !== 'authorized') {
     return (
       <div className="ui-card admin-lock" role="region" aria-label="管理员身份验证">
@@ -547,6 +599,20 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
             placeholder={setupMode ? '至少 8 个字符' : '输入管理密码'}
           />
         </label>
+        {totpNeeded ? (
+          <label className="ui-field">
+            <span className="ui-field-label">两步验证码</span>
+            <input
+              className="ui-input"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              value={totpCode}
+              onChange={(event) => setTotpCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
+              onKeyDown={(event) => { if (event.key === 'Enter') authenticate() }}
+              placeholder="6 位验证码"
+            />
+          </label>
+        ) : null}
         {authErr ? <div className="result-line err" role="alert">{authErr}</div> : null}
         <div className="ui-row" style={{ marginTop: 12 }}>
           <Btn variant="primary" onClick={authenticate} disabled={authBusy || password.length < 8} icon={authBusy ? <Spinner size={12} /> : <KeyRound size={12} />}>
@@ -927,6 +993,38 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
           <Btn size="sm" variant="ghost" onClick={unlockSession} icon={<Lock size={12} />}>退出管理会话</Btn>
         </div>
         <div className="ui-muted" style={{ marginTop: 8 }}>添加站长前请确认对方 Qoder 账号 ID；密码轮换会使其他浏览器会话重新登录。</div>
+      </div>
+
+      <div className="ui-card" style={{ padding: 14 }}>
+        <div className="ui-between" style={{ marginBottom: 8, flexWrap: 'wrap', gap: 8 }}>
+          <div className="ui-section-label" style={{ margin: 0 }}>两步验证（TOTP）</div>
+          <Tag tone={auth?.totpEnabled ? 'mastered' : 'outline'}>{auth?.totpEnabled ? '已启用' : '未启用'}</Tag>
+        </div>
+        {auth?.totpEnabled ? (
+          <div className="ui-stack" style={{ gap: 8 }}>
+            <p className="ui-muted" style={{ margin: 0 }}>登录管理后台时需要密码 + 验证器 6 位验证码。关闭需要当前验证码。</p>
+            <div className="ui-row">
+              <input className="ui-input" inputMode="numeric" value={totpCode} onChange={(event) => setTotpCode(event.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="当前 6 位验证码" aria-label="两步验证码" />
+              <Btn size="sm" variant="ghost" onClick={turnOffTotp} disabled={totpBusy || totpCode.length !== 6}>关闭两步验证</Btn>
+            </div>
+          </div>
+        ) : totpSetup ? (
+          <div className="ui-stack" style={{ gap: 8 }}>
+            <p className="ui-muted" style={{ margin: 0 }}>把下面密钥加入验证器（Google Authenticator、1Password 等），再输入当前验证码确认。</p>
+            <div className="ui-mono" style={{ wordBreak: 'break-all', padding: '8px 10px', borderRadius: 10, background: 'var(--bg-2)' }}>{totpSetup.secret}</div>
+            <details><summary className="ui-muted">查看 otpauth 链接</summary><div className="ui-mono" style={{ wordBreak: 'break-all', fontSize: 10.5 }}>{totpSetup.uri}</div></details>
+            <div className="ui-row">
+              <input className="ui-input" inputMode="numeric" value={totpCode} onChange={(event) => setTotpCode(event.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="6 位验证码" aria-label="两步验证码" />
+              <Btn size="sm" variant="primary" onClick={confirmTotpEnable} disabled={totpBusy || totpCode.length !== 6}>确认启用</Btn>
+              <Btn size="sm" variant="ghost" onClick={startTotpSetup} disabled={totpBusy}>重新生成</Btn>
+            </div>
+          </div>
+        ) : (
+          <div className="ui-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            <Btn size="sm" variant="ghost" onClick={startTotpSetup} disabled={totpBusy} icon={<KeyRound size={12} />}>启用两步验证</Btn>
+            <span className="ui-muted">可选。启用后管理登录需要验证器生成的 6 位码。</span>
+          </div>
+        )}
       </div>
 
       <div className="ui-card admin-cache-dashboard" style={{ padding: 14 }}>

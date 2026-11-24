@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   createAdminDoc, hashAdminPassword, verifyAdminPassword, issueAdminToken, verifyAdminToken,
-  addAdminOwner, removeAdminOwner, normalizeAdminDoc,
+  addAdminOwner, removeAdminOwner, normalizeAdminDoc, generateTotpSecret,
 } from '../functions/site-admin.mjs'
 
 const encoder = new TextEncoder()
@@ -42,4 +42,25 @@ test('owner management is bounded and cannot remove the last administrator', () 
   const doc = normalizeAdminDoc({ version: 1, owners: [{ id: 'a', name: 'A' }] })
   assert.deepEqual(addAdminOwner(doc, 'a', 'A').doc.owners.map((owner) => owner.id), ['a'])
   assert.throws(() => removeAdminOwner(doc, 'a', 'a'), /至少保留/)
+})
+
+test('TOTP matches RFC 6238 vectors and supports a one-step window', async () => {
+  const mod = await import('../functions/site-admin.mjs')
+  const secret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'
+  assert.equal(await mod.totpCode(secret, { at: 59_000 }), '287082')
+  assert.equal(await mod.totpCode(secret, { at: 1_111_111_109_000 }), '081804')
+  const code = await mod.totpCode(secret, { at: 59_000 })
+  assert.equal(await mod.verifyTotp(secret, code, { at: 59_000 }), true)
+  assert.equal(await mod.verifyTotp(secret, code, { at: 89_000 }), true)
+  assert.equal(await mod.verifyTotp(secret, code, { at: 119_000 }), false)
+  assert.equal(await mod.verifyTotp(secret, 'abcdef', { at: 59_000 }), false)
+  assert.match(mod.buildTotpUri(secret), /^otpauth:\/\/totp\/COISLE%3A/)
+})
+
+test('admin doc normalizes TOTP state and never enables without a secret', () => {
+  const mod = { normalizeAdminDoc, generateTotpSecret }
+  const doc = mod.normalizeAdminDoc({ totp: { enabled: true, secret: 'gezdgnbvgy3tqojq' } })
+  assert.equal(doc.totp.secret, 'GEZDGNBVGY3TQOJQ')
+  assert.equal(mod.normalizeAdminDoc({}).totp.enabled, false)
+  assert.match(mod.generateTotpSecret(), /^[A-Z2-7]{32}$/)
 })
