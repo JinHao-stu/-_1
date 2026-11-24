@@ -8,6 +8,7 @@ import { runJsonTask, normalizeFlashcards } from '../../lib/ai.js'
 import { GRADES, dueLabel, isDue, previewInterval, localDayKey } from '../../lib/srs.js'
 import { selectReviewCards } from '../../lib/review-scope.js'
 import Markdown from '../../lib/markdown.jsx'
+import { MathText } from '../../lib/math.jsx'
 import Modal from '../../components/ui/Modal.jsx'
 import { Btn, EmptyState, IconBtn, Spinner, Tag } from '../../components/ui/ui.jsx'
 import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
@@ -364,7 +365,7 @@ export default function CardsView({ onNavigate, payload, onConsumePayload }) {
           card={current}
           flipped={flipped}
           onFlip={() => setFlipped((f) => !f)}
-          front={current.front}
+          front={<MathText text={current.front} />}
           back={<Markdown text={current.back} />}
           tags={current.tags || []}
           noteAction={current.notePath ? (
@@ -419,7 +420,7 @@ export default function CardsView({ onNavigate, payload, onConsumePayload }) {
           {scoped.map((c) => (
             <div key={c.id} className="lib-row">
               <div className="lib-main">
-                <div className="lib-front">{c.front}</div>
+                <div className="lib-front"><MathText text={c.front} /></div>
                 <div className="lib-meta">
                   {c.notePath && <button type="button" className="ui-btn ui-btn-text ui-btn-sm" style={{ padding: 0, height: 'auto' }} onClick={() => onNavigate?.('vault', { path: c.notePath })}>{noteTitle(c.notePath)}</button>}
                   {(c.tags || []).map((t) => <Tag key={t}>#{t}</Tag>)}
@@ -575,7 +576,7 @@ export default function CardsView({ onNavigate, payload, onConsumePayload }) {
           </>
         )}
       >
-        <div className="ui-muted">{deleteTarget?.front}</div>
+        <div className="ui-muted"><MathText text={deleteTarget?.front} /></div>
       </Modal>
 
       <Modal
@@ -616,8 +617,8 @@ export default function CardsView({ onNavigate, payload, onConsumePayload }) {
                 <div key={i} className="ui-card" style={{ padding: 12 }}>
                   <div className="ui-row" style={{ alignItems: 'flex-start' }}>
                     <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 4 }}>{c.front}</div>
-                      <div className="ui-muted">{c.back}</div>
+                      <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 4 }}><MathText text={c.front} /></div>
+                      <div className="ui-muted"><MathText text={c.back} /></div>
                     </div>
                     <IconBtn label="移除" onClick={() => setGenCards((list) => list.filter((_, idx2) => idx2 !== i))}><X size={13} /></IconBtn>
                   </div>

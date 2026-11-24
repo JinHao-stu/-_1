@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft, AtSign, Bot, Brain, ChevronDown, ChevronUp, Clock3, Download, FilePlus2, Layers3, Pencil, Play, Plus,
-  Reply, RotateCcw, Search, Send, Sparkles, StickyNote, Trash2, UsersRound, Wand2, Wrench, X,
+  Reply, RotateCcw, Search, Send, Sparkles, StickyNote, Trash2, Wand2, Wrench, X,
 } from 'lucide-react'
 import Markdown from '../../lib/markdown.jsx'
 import Modal from '../../components/ui/Modal.jsx'
@@ -32,7 +32,7 @@ function TeamCard({ team, onRun, onChat, onEdit, onDelete, busy, chatCount, unre
   return (
     <article className="glass team-card">
       <div className="team-card-head">
-        <div className="team-avatar"><UsersRound size={18} /></div>
+        <div className="team-avatar"><Bot size={18} /></div>
         <div className="team-card-id">
           <h3 className="team-name">{team.name}</h3>
           <div className="ui-mono team-meta">
@@ -340,7 +340,7 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
       <div className="tc-topbar glass">
         <div className="ui-row">
           <IconBtn label="返回团队列表" onClick={onBack}><ArrowLeft size={14} /></IconBtn>
-          <div className="team-avatar"><UsersRound size={16} /></div>
+          <div className="team-avatar"><Bot size={16} /></div>
           <div>
             <div className="tc-title">{team.name}</div>
             <div className="ui-mono tc-sub">GROUP CHAT · {historyCount} 条消息 · {team.members.length} 位专家</div>
@@ -658,7 +658,7 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate }) {
       </header>
 
       <div className="plan-tabs">
-        <button type="button" className={`plan-tab${tab === 'teams' ? ' is-on' : ''}`} onClick={() => setTab('teams')}><UsersRound size={13} /> 团队</button>
+        <button type="button" className={`plan-tab${tab === 'teams' ? ' is-on' : ''}`} onClick={() => setTab('teams')}><Bot size={13} /> 团队</button>
         <button type="button" className={`plan-tab${tab === 'runs' ? ' is-on' : ''}`} onClick={() => setTab('runs')}><Clock3 size={13} /> 协作记录</button>
       </div>
 
@@ -699,7 +699,7 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate }) {
             </div>
           ) : (
             <EmptyState
-              icon={<UsersRound size={22} />}
+              icon={<Bot size={22} />}
               title="还没有专家团"
               desc="从预设一键建队，或自己定义专家与职责。每个团队最多 5 位专家。"
               actions={<Btn variant="primary" onClick={() => { setDraft(emptyTeam()); setEditOpen(true) }} icon={<Plus size={13} />}>创建专家团</Btn>}

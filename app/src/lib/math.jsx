@@ -1,4 +1,6 @@
+import React from 'react'
 import { katexRender } from './katex.js'
+import { parseMathSegments } from './math.js'
 
 /**
  * 数学公式渲染：KaTeX 优先；语法不合法时退回「等宽原样显示」，
@@ -21,4 +23,11 @@ export default function Math({ tex, block = false, className = '' }) {
       dangerouslySetInnerHTML={{ __html: html }}
     />
   )
+}
+
+export function MathText({ text, className = '' }) {
+  const segments = parseMathSegments(text)
+  return segments.map((segment, index) => segment.type === 'text'
+    ? <React.Fragment key={`text-${index}`}>{segment.text}</React.Fragment>
+    : <Math key={`${segment.type}-${index}`} tex={segment.tex} block={segment.type === 'block'} className={className} />)
 }

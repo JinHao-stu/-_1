@@ -85,10 +85,13 @@ const handle = application({
   getEnv: (name) => envMap[name],
 })
 
-function ctx(path, { method = 'GET', body, user } = {}) {
+function ctx(path, { method = 'GET', body, user, headers = {} } = {}) {
   const request = new Request(`https://example.test/functions/v1/app${path}`, {
     method,
-    headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+    headers: {
+      ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+      ...headers,
+    },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
   return { request, user }
@@ -191,12 +194,18 @@ envMap.COISLE_DEFAULT_BASE_URL = 'http://127.0.0.1:9/v1'
 await check('config sees site profile', '/api/config', { user: { id: 'u2' } }, 200, (d) => d.profiles.some((p) => p.id === 'site-default'))
 await check('agent empty message', '/api/agent', { user: { id: 'u2' }, method: 'POST', body: { message: '  ' } }, 400, (d) => d.code === 'NO_MESSAGE')
 
-await check('site policy defaults', '/api/admin/site/policy', { user }, 200, (d) => d.policy?.enabled === true && d.policy?.limits?.dailyRequests > 0)
-await check('site policy pause', '/api/admin/site/policy', { user, method: 'PUT', body: { enabled: false } }, 200, (d) => d.policy?.enabled === false)
+const adminLogin = await check('admin bootstrap', '/api/admin/auth/login', {
+  user, method: 'POST', body: { password: 'site-admin-test' },
+}, 200, (d) => Boolean(d.token) && d.bootstrap === true && d.owners.some((owner) => owner.id === 'u1'))
+const adminHeaders = { 'x-coisle-admin-token': adminLogin?.token || '' }
+await check('unauthorized admin site is blocked', '/api/admin/site', { user: { id: 'u2' } }, 401, (d) => d.code === 'ADMIN_REQUIRED')
+await check('site policy defaults', '/api/admin/site/policy', { user, headers: adminHeaders }, 200, (d) => d.policy?.enabled === true && d.policy?.limits?.dailyRequests > 0)
+await check('site policy pause', '/api/admin/site/policy', { user, method: 'PUT', body: { enabled: false }, headers: adminHeaders }, 200, (d) => d.policy?.enabled === false)
 await check('site chat blocked when paused', '/api/chat', { user: { id: 'u2' }, method: 'POST', body: {} }, 403, (d) => d.code === 'site_api_disabled')
 await check('site policy resume', '/api/admin/site/policy', {
   user,
   method: 'PUT',
+  headers: adminHeaders,
   body: { enabled: true, ownerBypass: true, limits: { dailyRequests: 1, dailyTokens: 0, monthlyTokens: 0 } },
 }, 200, (d) => d.policy?.enabled === true && d.policy?.limits?.dailyRequests === 1)
 
@@ -217,7 +226,9 @@ results.push({
   ok: ownerChat.status === 200 && ownerChat.text.includes('"type":"error"'),
   data: ownerChat.status === 200 ? undefined : ownerChat.text.slice(0, 300),
 })
-await check('admin site usage', '/api/admin/site', { user }, 200, (d) => d.usage?.daily?.requests >= 2 && d.usage?.top?.length >= 1)
+await check('admin site usage', '/api/admin/site', { user, headers: adminHeaders }, 200, (d) => d.usage?.daily?.requests >= 2 && d.usage?.top?.length >= 1)
+await check('admin logs visible', '/api/admin/logs', { user, headers: adminHeaders }, 200, (d) => d.events.some((event) => event.kind === 'admin_bootstrap' && event.actorId === 'u1'))
+await check('cache clear is authorized', '/api/admin/cache/clear', { user, method: 'POST', headers: adminHeaders, body: {} }, 200, (d) => d.ok === true && d.cleared.includes('site_profile_cache'))
 
 await check('plan seeded', '/api/plan', { user }, 200, (d) => Array.isArray(d.courses) && Array.isArray(d.assignments) && d.today?.date)
 await check('plan save', '/api/plan', {

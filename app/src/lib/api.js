@@ -24,13 +24,16 @@ export class ApiError extends Error {
   }
 }
 
-export async function api(path, { method = 'GET', body, signal } = {}) {
+export async function api(path, { method = 'GET', body, signal, headers = {} } = {}) {
   let res
   try {
     res = await fetch(apiUrl(path), {
       method,
       credentials: 'same-origin',
-      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+      headers: {
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        ...headers,
+      },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal,
     })
@@ -72,11 +75,41 @@ export async function api(path, { method = 'GET', body, signal } = {}) {
 }
 
 export const getHealth = () => api('/api/health')
-export const getAdminSite = () => api('/api/admin/site')
-export const saveAdminSite = (payload) => api('/api/admin/site', { method: 'PUT', body: payload })
-export const saveAdminSitePolicy = (payload) => api('/api/admin/site/policy', { method: 'PUT', body: payload })
-export const testAdminSite = (payload) => api('/api/admin/site/test', { method: 'POST', body: payload })
-export const disableAdminSite = () => api('/api/admin/site', { method: 'DELETE' })
+const ADMIN_TOKEN_KEY = 'coisle.admin.token'
+export const getAdminToken = () => {
+  try { return sessionStorage.getItem(ADMIN_TOKEN_KEY) || '' } catch { return '' }
+}
+export const setAdminToken = (token) => {
+  try {
+    if (token) sessionStorage.setItem(ADMIN_TOKEN_KEY, token)
+    else sessionStorage.removeItem(ADMIN_TOKEN_KEY)
+  } catch { /* private mode may block storage */ }
+}
+const adminHeaders = () => {
+  const token = getAdminToken()
+  return token ? { 'x-coisle-admin-token': token } : {}
+}
+const adminApi = (path, options = {}) => api(path, { ...options, headers: { ...adminHeaders(), ...(options.headers || {}) } })
+
+export const getAdminAuth = () => api('/api/admin/auth')
+export const loginAdmin = (password) => api('/api/admin/auth/login', { method: 'POST', body: { password } })
+export const rotateAdminPassword = (password) => adminApi('/api/admin/auth/password', { method: 'POST', body: { password } })
+export const getAdminOwners = () => adminApi('/api/admin/owners')
+export const addAdminOwner = (payload) => adminApi('/api/admin/owners', { method: 'POST', body: payload })
+export const removeAdminOwner = (ownerId) => adminApi(`/api/admin/owners/${encodeURIComponent(ownerId)}`, { method: 'DELETE' })
+export const getAdminLogs = ({ level = '', kind = '', limit = 100 } = {}) => {
+  const params = new URLSearchParams()
+  if (level) params.set('level', level)
+  if (kind) params.set('kind', kind)
+  params.set('limit', String(limit))
+  return adminApi(`/api/admin/logs?${params}`)
+}
+export const clearAdminCache = () => adminApi('/api/admin/cache/clear', { method: 'POST', body: {} })
+export const getAdminSite = () => adminApi('/api/admin/site')
+export const saveAdminSite = (payload) => adminApi('/api/admin/site', { method: 'PUT', body: payload })
+export const saveAdminSitePolicy = (payload) => adminApi('/api/admin/site/policy', { method: 'PUT', body: payload })
+export const testAdminSite = (payload) => adminApi('/api/admin/site/test', { method: 'POST', body: payload })
+export const disableAdminSite = () => adminApi('/api/admin/site', { method: 'DELETE' })
 export const getConfig = () => api('/api/config')
 export const saveConfigApi = (patch) => api('/api/config', { method: 'PUT', body: patch })
 export const testProfile = (payload) => api('/api/config/test', { method: 'POST', body: payload })

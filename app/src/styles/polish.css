@@ -758,3 +758,43 @@
   color: var(--ink-0);
   margin-top: 2px;
 }
+
+.admin-lock {
+  max-width: 620px;
+  margin-inline: auto;
+  padding: 24px;
+  display: grid;
+  gap: 12px;
+  justify-items: center;
+  text-align: center;
+}
+.admin-lock-icon {
+  width: 48px; height: 48px; display: grid; place-items: center;
+  border-radius: 16px; color: var(--accent); background: var(--accent-soft);
+}
+.admin-lock h3 { margin: 0; font-size: 24px; color: var(--ink-0); }
+.admin-lock p { margin: 0; max-width: 520px; line-height: 1.7; }
+.admin-lock .ui-field { width: 100%; max-width: 420px; text-align: left; }
+.admin-owner-list { display: grid; gap: 7px; }
+.admin-owner-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 9px 11px; border: 1px solid var(--line); border-radius: 11px; background: var(--bg-1);
+}
+.admin-owner-row > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.admin-log-list {
+  display: grid; gap: 6px; max-height: 360px; overflow: auto;
+  border: 1px solid var(--line); border-radius: 12px; padding: 8px; background: var(--bg-1);
+}
+.admin-log-row {
+  display: grid; grid-template-columns: 165px 105px minmax(0, 1fr) 48px;
+  gap: 8px; align-items: center; padding: 7px 8px; border-radius: 9px; background: var(--bg-2);
+  font-size: 11px;
+}
+.admin-log-row.level-warn { border-left: 3px solid var(--sem-warn); }
+.admin-log-row.level-error { border-left: 3px solid var(--sem-error, var(--sem-warn)); }
+.admin-log-row.level-info { border-left: 3px solid var(--accent); }
+.admin-log-kind { color: var(--ink-2); font-family: var(--font-mono, monospace); }
+.admin-log-message { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-1); }
+@media (max-width: 700px) {
+  .admin-log-row { grid-template-columns: 1fr; gap: 3px; }
+}

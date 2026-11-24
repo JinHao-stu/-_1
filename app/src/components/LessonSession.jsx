@@ -6,6 +6,7 @@ import { buildMasteryLessonContext } from '../lib/mastery.js'
 import { createLessonAssistant, createLessonSession, LESSON_SESSION_LIMITS } from '../lib/lesson-session.js'
 import { GRADES } from '../lib/srs.js'
 import Markdown from '../lib/markdown.jsx'
+import { MathText } from '../lib/math.jsx'
 import { Btn, IconBtn, Spinner, Tag } from './ui/ui.jsx'
 
 const STORAGE_KEY = 'coisle.lesson-session.v1'
@@ -164,10 +165,10 @@ export default function LessonSession({ conceptId = null, dismissedSessionId = n
       {snapshot.phase === 'card-review' && card ? (
         <div className="lesson-session-card-review">
           <span className="ui-mono">TARGETED REVIEW · 先修复薄弱点</span>
-          <h3>{card.front}</h3>
+          <h3><MathText text={card.front} /></h3>
           {!revealed ? <Btn variant="primary" onClick={() => setRevealed(true)}>查看答案并自评</Btn> : (
             <>
-              <div className="lesson-session-card-back">{card.back}</div>
+              <div className="lesson-session-card-back"><MathText text={card.back} /></div>
               <p className="ui-muted">请根据真实回忆评分；评分会通过现有闪卡 API 保存并更新掌握度。</p>
               <div className="ui-row">{GRADES.map((grade) => <Btn key={grade.value} size="sm" variant={grade.value < 2 ? 'ghost' : 'primary'} onClick={() => controller.gradeCard(card.id, grade.value)}>{grade.label} · {grade.key}</Btn>)}</div>
             </>

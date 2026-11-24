@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
 import {
   Home, Network, MessagesSquare, Layers, Users, ReceiptText, Settings, User,
-  Plus, WifiOff, RefreshCw, CalendarDays, UsersRound, Frame, Workflow, Globe2,
+  Bot, Plus, WifiOff, RefreshCw, CalendarDays, Frame, Workflow, Globe2,
 } from 'lucide-react'
 import DriftWall from '../components/bits/comp/DriftWall.jsx'
 import SideRail from '../components/SideRail.jsx'
@@ -26,7 +26,6 @@ import SettingsView from './settings/SettingsView.jsx'
 import ProfileView from './profile/ProfileView.jsx'
 import Stepper from '../components/Stepper.jsx'
 import { useApp } from '../lib/app-context.jsx'
-import { Bot } from 'lucide-react'
 import { cx, useToast } from './shared.js'
 
 const VIEWS = ['chat', 'vault', 'canvas', 'workflows', 'cards', 'plan', 'teams', 'commons', 'community', 'receipt', 'settings', 'profile']
@@ -140,7 +139,7 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
     { id: 'workflows', icon: Workflow, label: '工作流', active: view === 'workflows' },
     { id: 'cards', icon: Layers, label: '闪卡', active: view === 'cards' },
     { id: 'plan', icon: CalendarDays, label: '伴学计划', active: view === 'plan' },
-    { id: 'teams', icon: UsersRound, label: '专家团', active: view === 'teams' },
+    { id: 'teams', icon: Bot, label: '专家团', active: view === 'teams' },
     { id: 'commons', icon: Users, label: '经验', active: view === 'commons' },
     { id: 'community', icon: Globe2, label: '知识社区', active: view === 'community' },
     { id: 'receipt', icon: ReceiptText, label: '学习回执', active: view === 'receipt' },

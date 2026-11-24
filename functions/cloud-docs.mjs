@@ -26,7 +26,7 @@ export const DOC_KEYS = {
   mcp: 'mcp',
 }
 
-export const VERSION = '5.18.0'
+export const VERSION = '5.19.0'
 
 const DEFAULT_CONFIG = {
   version: 4,
@@ -75,6 +75,8 @@ export function normalizeConfig(input) {
 }
 
 export const SITE_DOC = { ownerId: '__coisle_site__', key: 'public-api' }
+export const SITE_ADMIN_DOC = { ownerId: SITE_DOC.ownerId, key: 'admin' }
+export const SITE_LOGS_DOC = { ownerId: SITE_DOC.ownerId, key: 'logs' }
 
 let siteCache = { profile: null, policy: normalizeSitePolicy(), ownerId: '', ownerName: '', at: 0 }
 

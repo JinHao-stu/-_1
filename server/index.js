@@ -23,7 +23,7 @@ const { createLocalAssetStore } = require('./assets')
 const PORT = Number(process.env.PORT || 8787)
 const HOST = '127.0.0.1'
 const DIST = path.join(store.ROOT, 'app', 'dist')
-const VERSION = '5.18.0'
+const VERSION = '5.19.0'
 const LOCAL_RESEARCH_OWNER = 'local-user'
 
 // ---------------------------------------------------------------------------
@@ -1976,6 +1976,81 @@ async function handleAsset(req, res, url) {
   return json(res, 200, assetStore.put(LOCAL_RESEARCH_OWNER, await readBody(req)))
 }
 
+async function handleLocalAdmin(req, res, url) {
+  const admin = await import('../functions/site-admin.mjs')
+  const logs = await import('../functions/site-logs.mjs')
+  const LOCAL_ADMIN_OWNER = 'local-user'
+  const readAdmin = () => admin.createAdminDoc(store.readJSON('site-admin.json', null))
+  const writeAdmin = (doc) => store.writeJSON('site-admin.json', admin.normalizeAdminDoc(doc))
+  const append = (event) => store.writeJSON('site-logs.json', logs.appendSiteLog(store.readJSON('site-logs.json', null), event))
+  const token = String(req.headers['x-coisle-admin-token'] || '').trim()
+  const current = readAdmin()
+  const verified = await admin.verifyAdminToken(token, current)
+  const authorized = Boolean(verified && verified.userId === LOCAL_ADMIN_OWNER)
+
+  if (url.pathname === '/api/admin/auth' && req.method === 'GET') {
+    return json(res, 200, {
+      authenticated: authorized,
+      hasPassword: current.hasPassword,
+      bootstrap: !current.hasPassword,
+      owner: authorized ? current.owners.find((item) => item.id === LOCAL_ADMIN_OWNER) || null : null,
+      owners: authorized ? current.owners : [],
+    })
+  }
+  if (url.pathname === '/api/admin/auth/login' && req.method === 'POST') {
+    const body = await readBody(req)
+    if (!current.hasPassword) {
+      const credential = await admin.hashAdminPassword(body.password)
+      let next = admin.createAdminDoc({ ...current, ...credential })
+      next = admin.addAdminOwner(next, LOCAL_ADMIN_OWNER, '本机站长').doc
+      writeAdmin(next)
+      append({ level: 'info', kind: 'admin_bootstrap', actorId: LOCAL_ADMIN_OWNER, path: url.pathname, message: '首位管理员已创建' })
+      return json(res, 200, { token: await admin.issueAdminToken(next, LOCAL_ADMIN_OWNER), owners: next.owners, bootstrap: true })
+    }
+    if (!await admin.verifyAdminPassword(body.password, current.password)) {
+      append({ level: 'warn', kind: 'admin_login', actorId: LOCAL_ADMIN_OWNER, path: url.pathname, status: 403, message: '管理密码校验失败' })
+      return fail(res, 403, '管理密码不正确', 'ADMIN_PASSWORD_INVALID')
+    }
+    if (!authorized && !current.owners.some((owner) => owner.id === LOCAL_ADMIN_OWNER)) return fail(res, 403, '该账号不是站长', 'ADMIN_NOT_OWNER')
+    append({ level: 'info', kind: 'admin_login', actorId: LOCAL_ADMIN_OWNER, path: url.pathname, message: '管理员会话已签发' })
+    return json(res, 200, { token: await admin.issueAdminToken(current, LOCAL_ADMIN_OWNER), owners: current.owners })
+  }
+  if (!authorized) return fail(res, 401, '需要管理员身份', 'ADMIN_REQUIRED')
+  if (url.pathname === '/api/admin/auth/password' && req.method === 'POST') {
+    const body = await readBody(req)
+    const credential = await admin.hashAdminPassword(body.password)
+    const next = admin.createAdminDoc({ ...current, ...credential })
+    writeAdmin(next)
+    append({ level: 'info', kind: 'admin_password', actorId: LOCAL_ADMIN_OWNER, path: url.pathname, message: '管理密码已轮换' })
+    return json(res, 200, { token: await admin.issueAdminToken(next, LOCAL_ADMIN_OWNER), owners: next.owners })
+  }
+  if (url.pathname === '/api/admin/owners' && req.method === 'GET') return json(res, 200, { owners: current.owners })
+  if (url.pathname === '/api/admin/owners' && req.method === 'POST') {
+    const body = await readBody(req)
+    const result = admin.addAdminOwner(current, LOCAL_ADMIN_OWNER, body.name, body.ownerId)
+    writeAdmin(result.doc)
+    append({ level: 'info', kind: 'admin_owner', actorId: LOCAL_ADMIN_OWNER, path: url.pathname, message: `新增站长 ${body.ownerId || LOCAL_ADMIN_OWNER}` })
+    return json(res, 200, { owners: result.doc.owners, added: result.added })
+  }
+  const ownerMatch = url.pathname.match(/^\/api\/admin\/owners\/([^/]+)$/)
+  if (ownerMatch && req.method === 'DELETE') {
+    const result = admin.removeAdminOwner(current, LOCAL_ADMIN_OWNER, decodeURIComponent(ownerMatch[1]))
+    writeAdmin(result.doc)
+    append({ level: 'warn', kind: 'admin_owner', actorId: LOCAL_ADMIN_OWNER, path: url.pathname, message: `移除站长 ${decodeURIComponent(ownerMatch[1])}` })
+    return json(res, 200, { owners: result.doc.owners, removed: result.removed })
+  }
+  if (url.pathname === '/api/admin/logs' && req.method === 'GET') {
+    return json(res, 200, { events: logs.querySiteLogs(store.readJSON('site-logs.json', null), {
+      level: url.searchParams.get('level') || '', kind: url.searchParams.get('kind') || '', limit: Number(url.searchParams.get('limit')) || 100,
+    }) })
+  }
+  if (url.pathname === '/api/admin/cache/clear' && req.method === 'POST') {
+    append({ level: 'info', kind: 'cache_clear', actorId: LOCAL_ADMIN_OWNER, path: url.pathname, message: '本地运行缓存已失效' })
+    return json(res, 200, { ok: true, cleared: ['local_runtime_cache'] })
+  }
+  return fail(res, 405, '方法不允许')
+}
+
 // ---------------------------------------------------------------------------
 // 路由
 // ---------------------------------------------------------------------------
@@ -2006,6 +2081,11 @@ async function route(req, res) {
     if (pathname === '/api/config') return await handleConfig(req, res, url)
     if (pathname === '/api/config/test') return await handleConfigTest(req, res)
     if (pathname === '/api/config/models') return await handleConfigModels(req, res)
+    if (pathname === '/api/admin/auth' || pathname === '/api/admin/auth/login' || pathname === '/api/admin/auth/password'
+      || pathname === '/api/admin/owners' || pathname.startsWith('/api/admin/owners/')
+      || pathname === '/api/admin/logs' || pathname === '/api/admin/cache/clear') {
+      return await handleLocalAdmin(req, res, url)
+    }
     if (pathname === '/api/assets' || pathname.startsWith('/api/assets/')) return await handleAsset(req, res, url)
     if (pathname === '/api/vault') return handleVault(req, res, url)
     if (pathname === '/api/vault/note') return await handleVaultNote(req, res, url)

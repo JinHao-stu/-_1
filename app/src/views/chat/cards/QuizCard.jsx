@@ -5,6 +5,7 @@ import SpringCheck from '../../../components/bits/micro/SpringCheck.jsx'
 import PeekRating from '../../../components/bits/micro/PeekRating.jsx'
 import StatusMark from '../../../components/bits/micro/StatusMark.jsx'
 import RuntimeBoundary from '../../../components/RuntimeBoundary.js'
+import { MathText } from '../../../lib/math.jsx'
 import { normalizeCardEntries } from '../../../lib/ai.js'
 
 // ============================================================
@@ -106,7 +107,7 @@ function QuizCardContent({ quiz: rawQuiz, onPassed, onTeachMe, onOutcome }) {
 
       {/* 题干（衬线） */}
       <p className="serif-display" style={{ fontSize: 17, lineHeight: 1.5, color: 'var(--ink-0)', marginBottom: 14 }}>
-        {quiz.question}
+        <MathText text={quiz.question} />
       </p>
 
       {/* 选项行（--r-squircle） */}
@@ -146,7 +147,7 @@ function QuizCardContent({ quiz: rawQuiz, onPassed, onTeachMe, onOutcome }) {
               >
                 {LETTERS[i]}
               </span>
-              <span style={{ fontSize: 14, color: 'var(--ink-0)', lineHeight: 1.55 }}>{opt.text}</span>
+              <span style={{ fontSize: 14, color: 'var(--ink-0)', lineHeight: 1.55 }}><MathText text={opt.text} /></span>
             </motion.button>
           )
         })}
@@ -169,7 +170,7 @@ function QuizCardContent({ quiz: rawQuiz, onPassed, onTeachMe, onOutcome }) {
               {quiz.kTag}
             </span>
             <p style={{ fontSize: 13, color: 'var(--ink-1)', marginTop: 2 }}>
-              {quiz.options[picked].feedback}
+              <MathText text={quiz.options[picked].feedback} />
             </p>
           </div>
           <button

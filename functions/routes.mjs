@@ -1,5 +1,5 @@
 import {
-  DOC_KEYS, VERSION, SITE_DOC, normalizeConfig, publicConfig, mergeConfig, getProfile,
+  DOC_KEYS, VERSION, SITE_DOC, SITE_ADMIN_DOC, SITE_LOGS_DOC, normalizeConfig, publicConfig, mergeConfig, getProfile,
   draftProfile, needsKey, maskKey, siteDefaultProfile, ensureSiteProfile,
   setSiteProfileCache, ensureDoc, writeDoc, readDoc, readDocMeta, writeDocIfUnchanged,
   sitePolicy, siteOwner,
@@ -23,6 +23,11 @@ import {
   ensurePlugins, listPlugins, createPlugin, updatePlugin, removePlugin, importPlugins,
 } from './plugins.mjs'
 import { publicSkills, createSkill, updateSkill, removeSkill } from './skills.mjs'
+import {
+  createAdminDoc, normalizeAdminDoc, hashAdminPassword, verifyAdminPassword, issueAdminToken, verifyAdminToken,
+  addAdminOwner, removeAdminOwner,
+} from './site-admin.mjs'
+import { appendSiteLog, normalizeSiteLogs, querySiteLogs } from './site-logs.mjs'
 import {
   ensureMcpDoc, listServers, importMcpServers, updateMcpServer, removeMcpServer, executeMcpOperation,
 } from './mcp.mjs'
@@ -1006,6 +1011,26 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     return json({ chat: { teamId, messages: [] } })
   }
 
+  async function loadAdminDoc() {
+    return createAdminDoc(await readDoc(db, SITE_ADMIN_DOC.ownerId, SITE_ADMIN_DOC.key))
+  }
+
+  async function appendAdminLog(event) {
+    const current = normalizeSiteLogs(await readDoc(db, SITE_LOGS_DOC.ownerId, SITE_LOGS_DOC.key))
+    await writeDoc(db, SITE_LOGS_DOC.ownerId, SITE_LOGS_DOC.key, appendSiteLog(current, event))
+  }
+
+  async function requireAdminSite(request, ownerId, user) {
+    const doc = await loadAdminDoc()
+    const token = String(request.headers.get('x-coisle-admin-token') || '').trim()
+    const verified = await verifyAdminToken(token, doc)
+    if (!verified || verified.userId !== ownerId) {
+      const error = Object.assign(new Error('需要管理员身份'), { statusCode: 401, code: 'ADMIN_REQUIRED' })
+      throw error
+    }
+    return { doc, user: doc.owners.find((owner) => owner.id === ownerId) }
+  }
+
   async function siteOwnerStatus(ownerId) {    const stored = await readDoc(db, SITE_DOC.ownerId, SITE_DOC.key).catch(() => null)
     const claimed = Boolean(stored?.ownerId)
     return { stored, claimed, isOwner: !claimed || stored.ownerId === ownerId }
@@ -1133,7 +1158,109 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     if (!ownerId) return fail(401, '登录 Qoder 后即可使用云端功能', 'login_required')
 
     try {
-      if (path === '/api/admin/site' || path === '/api/admin/site/test' || path === '/api/admin/site/policy') {
+      if (path === '/api/admin/auth' || path === '/api/admin/auth/login' || path === '/api/admin/auth/password'
+        || path === '/api/admin/owners' || path.startsWith('/api/admin/owners/')
+        || path === '/api/admin/logs' || path === '/api/admin/cache/clear'
+        || path === '/api/admin/site' || path === '/api/admin/site/test' || path === '/api/admin/site/policy') {
+        const adminDoc = await loadAdminDoc()
+        if (path === '/api/admin/auth' && method === 'GET') {
+          const token = String(request.headers.get('x-coisle-admin-token') || '').trim()
+          const verified = await verifyAdminToken(token, adminDoc)
+          return json({
+            authenticated: Boolean(verified && verified.userId === ownerId),
+            hasPassword: adminDoc.hasPassword,
+            bootstrap: !adminDoc.hasPassword,
+            owner: verified?.userId === ownerId ? adminDoc.owners.find((item) => item.id === ownerId) || null : null,
+            owners: verified?.userId === ownerId ? adminDoc.owners : [],
+          })
+        }
+
+        if (path === '/api/admin/auth/login' && method === 'POST') {
+          const body = await readJson(request)
+          let doc = adminDoc
+          if (!doc.hasPassword) {
+            const credential = await hashAdminPassword(body.password)
+            doc = createAdminDoc({ ...doc, ...credential })
+            const result = addAdminOwner(doc, ownerId, user.name || ownerId)
+            doc = result.doc
+            await writeDoc(db, SITE_ADMIN_DOC.ownerId, SITE_ADMIN_DOC.key, doc)
+            const token = await issueAdminToken(doc, ownerId)
+            await appendAdminLog({ level: 'info', kind: 'admin_bootstrap', actorId: ownerId, path, message: '首位管理员已创建' })
+            return json({ token, owners: doc.owners, bootstrap: true })
+          }
+          if (!await verifyAdminPassword(body.password, doc.password)) {
+            await appendAdminLog({ level: 'warn', kind: 'admin_login', actorId: ownerId, path, status: 403, message: '管理密码校验失败' })
+            return fail(403, '管理密码不正确', 'ADMIN_PASSWORD_INVALID')
+          }
+          if (!doc.owners.some((owner) => owner.id === ownerId)) {
+            await appendAdminLog({ level: 'warn', kind: 'admin_login', actorId: ownerId, path, status: 403, message: '账号不在站长名单' })
+            return fail(403, '该 Qoder 账号不是站长', 'ADMIN_NOT_OWNER')
+          }
+          const token = await issueAdminToken(doc, ownerId)
+          await appendAdminLog({ level: 'info', kind: 'admin_login', actorId: ownerId, path, message: '管理员会话已签发' })
+          return json({ token, owners: doc.owners })
+        }
+
+        if (path === '/api/admin/auth/password' && method === 'POST') {
+          const admin = await requireAdminSite(request, ownerId, user)
+          const body = await readJson(request)
+          const credential = await hashAdminPassword(body.password)
+          const next = createAdminDoc({ ...admin.doc, ...credential })
+          await writeDoc(db, SITE_ADMIN_DOC.ownerId, SITE_ADMIN_DOC.key, next)
+          const token = await issueAdminToken(next, ownerId)
+          await appendAdminLog({ level: 'info', kind: 'admin_password', actorId: ownerId, path, message: '管理密码已轮换' })
+          return json({ token, owners: next.owners })
+        }
+
+        if (path === '/api/admin/owners' && method === 'GET') {
+          const admin = await requireAdminSite(request, ownerId, user)
+          return json({ owners: admin.doc.owners })
+        }
+
+        if (path === '/api/admin/owners' && method === 'POST') {
+          const admin = await requireAdminSite(request, ownerId, user)
+          const body = await readJson(request)
+          const result = addAdminOwner(admin.doc, ownerId, body.name, body.ownerId)
+          await writeDoc(db, SITE_ADMIN_DOC.ownerId, SITE_ADMIN_DOC.key, result.doc)
+          await appendAdminLog({ level: 'info', kind: 'admin_owner', actorId: ownerId, path, message: `新增站长 ${result.doc.owners.at(-1)?.id || ''}` })
+          return json({ owners: result.doc.owners, added: result.added })
+        }
+
+        const ownerMatch = path.match(/^\/api\/admin\/owners\/([^/]+)$/)
+        if (ownerMatch && method === 'DELETE') {
+          const admin = await requireAdminSite(request, ownerId, user)
+          const result = removeAdminOwner(admin.doc, ownerId, decodeURIComponent(ownerMatch[1]))
+          await writeDoc(db, SITE_ADMIN_DOC.ownerId, SITE_ADMIN_DOC.key, result.doc)
+          await appendAdminLog({ level: 'warn', kind: 'admin_owner', actorId: ownerId, path, message: `移除站长 ${decodeURIComponent(ownerMatch[1])}` })
+          return json({ owners: result.doc.owners, removed: result.removed })
+        }
+
+        if (path === '/api/admin/logs' && method === 'GET') {
+          const admin = await requireAdminSite(request, ownerId, user)
+          void admin
+          const url = new URL(request.url)
+          const events = querySiteLogs(await readDoc(db, SITE_LOGS_DOC.ownerId, SITE_LOGS_DOC.key), {
+            level: url.searchParams.get('level') || '',
+            kind: url.searchParams.get('kind') || '',
+            limit: Number(url.searchParams.get('limit')) || 100,
+          })
+          return json({ events })
+        }
+
+        if (path === '/api/admin/cache/clear' && method === 'POST') {
+          const admin = await requireAdminSite(request, ownerId, user)
+          const stored = await readDoc(db, SITE_DOC.ownerId, SITE_DOC.key).catch(() => null)
+          const storedProfile = stored?.profile && stored.profile.apiKey && stored.profile.model ? stored.profile : null
+          const hasSecrets = Boolean(env('COISLE_DEFAULT_API_KEY') && env('COISLE_DEFAULT_MODEL'))
+          setSiteProfileCache(hasSecrets ? null : storedProfile, sitePolicy(), String(stored?.ownerId || ''), String(stored?.ownerName || ''))
+          await appendAdminLog({ level: 'info', kind: 'cache_clear', actorId: ownerId, path, message: '站点运行缓存已失效' })
+          return json({ ok: true, cleared: ['site_profile_cache'], adminOwners: admin.doc.owners.length })
+        }
+
+        if (path === '/api/admin/site' || path === '/api/admin/site/test' || path === '/api/admin/site/policy') {
+          await requireAdminSite(request, ownerId, user)
+        }
+
         const stored = await readDoc(db, SITE_DOC.ownerId, SITE_DOC.key).catch(() => null)
         const storedProfile = stored?.profile && stored.profile.apiKey && stored.profile.model ? stored.profile : null
         const hasSecrets = Boolean(env('COISLE_DEFAULT_API_KEY') && env('COISLE_DEFAULT_MODEL'))
@@ -1184,6 +1311,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
             updatedAt: nowISO(),
           })
           setSiteProfileCache(active ? { id: 'site-default', ...active, site: true } : null, nextPolicy, nextOwnerId, ownerName)
+          await appendAdminLog({ level: 'info', kind: 'site_policy', actorId: ownerId, path, message: nextPolicy.enabled ? '公共 API 限额已更新' : '公共 API 已暂停' })
           return json({
             ok: true,
             policy: nextPolicy,
@@ -1238,6 +1366,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
             updatedAt: nowISO(),
           })
           setSiteProfileCache({ id: 'site-default', ...nextProfile, site: true }, nextPolicy, nextOwnerId, ownerName)
+          await appendAdminLog({ level: 'info', kind: 'site_profile', actorId: ownerId, path, message: `公共 API 已切换为 ${model}` })
           return json({
             configured: true,
             enabled: nextPolicy.enabled,
@@ -1271,6 +1400,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
             updatedAt: nowISO(),
           })
           setSiteProfileCache(null, nextPolicy, nextOwnerId, ownerName)
+          await appendAdminLog({ level: 'warn', kind: 'site_profile', actorId: ownerId, path, message: '公共 API 已停用' })
           return json({ ok: true, policy: nextPolicy })
         }
 
@@ -2125,6 +2255,12 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
       return fail(404, '接口不存在', 'not_found')
     } catch (error) {
       if (error?.stack) console.error('[coisle]', path, error.stack)
+      if ((error?.statusCode || 500) >= 500) {
+        await appendAdminLog({
+          level: 'error', kind: 'api_error', actorId: ownerId, path,
+          status: error?.statusCode || 500, message: String(error?.message || '云端服务暂时不可用'),
+        }).catch(() => {})
+      }
       return fail(error?.statusCode || 500, String(error?.message || '云端服务暂时不可用').slice(0, 300), error?.code || 'cloud_error')
     }
   }

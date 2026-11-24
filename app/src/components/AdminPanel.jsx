@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  Check, Download, Globe2, KeyRound, RefreshCw, ShieldAlert, Upload, X,
+  Check, Download, Globe2, KeyRound, Lock, RefreshCw, ScrollText, ShieldAlert, Trash2, Upload, Users, X,
 } from 'lucide-react'
 import {
-  disableAdminSite, getAdminSite, getHealth, saveAdminSite, saveAdminSitePolicy, testAdminSite,
+  addAdminOwner, clearAdminCache, disableAdminSite, getAdminAuth, getAdminLogs, getAdminOwners, getAdminSite, getHealth,
+  loginAdmin, removeAdminOwner, rotateAdminPassword, saveAdminSite, saveAdminSitePolicy, setAdminToken, testAdminSite,
 } from '../lib/api.js'
 import { useApp } from '../lib/app-context.jsx'
 import Modal from './ui/Modal.jsx'
@@ -66,6 +67,20 @@ function buildConfigPatch(raw) {
 
 export default function AdminPanel({ showToast = () => {}, children = null }) {
   const { config, saveConfig, addSkill, cloud } = useApp()
+  const [authState, setAuthState] = useState('loading')
+  const [auth, setAuth] = useState(null)
+  const [password, setPassword] = useState('')
+  const [authBusy, setAuthBusy] = useState(false)
+  const [authErr, setAuthErr] = useState('')
+  const [owners, setOwners] = useState([])
+  const [ownerBusy, setOwnerBusy] = useState(false)
+  const [newOwnerId, setNewOwnerId] = useState('')
+  const [newOwnerName, setNewOwnerName] = useState('')
+  const [logs, setLogs] = useState([])
+  const [logsBusy, setLogsBusy] = useState(false)
+  const [logLevel, setLogLevel] = useState('')
+  const [cacheBusy, setCacheBusy] = useState(false)
+  const [cacheResult, setCacheResult] = useState(null)
   const [health, setHealth] = useState(null)
   const [healthBusy, setHealthBusy] = useState(false)
   const [healthErr, setHealthErr] = useState('')
@@ -125,10 +140,145 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
     }
   }, [cloud])
 
-  useEffect(() => {
-    loadHealth()
-    loadSite()
-  }, [loadHealth, loadSite])
+  const loadOwners = useCallback(async () => {
+    setOwnerBusy(true)
+    try {
+      const payload = await getAdminOwners()
+      setOwners(Array.isArray(payload?.owners) ? payload.owners : [])
+    } catch (err) {
+      showToast(err.message || '无法读取站长名单')
+    } finally {
+      setOwnerBusy(false)
+    }
+  }, [showToast])
+
+  const loadLogs = useCallback(async (level = logLevel) => {
+    setLogsBusy(true)
+    try {
+      const payload = await getAdminLogs({ level, limit: 100 })
+      setLogs(Array.isArray(payload?.events) ? payload.events : [])
+    } catch (err) {
+      showToast(err.message || '无法读取管理日志')
+    } finally {
+      setLogsBusy(false)
+    }
+  }, [logLevel, showToast])
+
+  const loadAuth = useCallback(async () => {
+    setAuthErr('')
+    try {
+      const payload = await getAdminAuth()
+      setAuth(payload)
+      setAuthState(payload?.authenticated ? 'authorized' : 'locked')
+      if (payload?.authenticated) {
+        setOwners(payload.owners || [])
+        await Promise.all([loadHealth(), loadSite(), loadOwners(), loadLogs()])
+      }
+    } catch (err) {
+      setAuth(null)
+      setAuthState('locked')
+      setAuthErr(err?.message || '无法验证管理员状态')
+    }
+  }, [loadHealth, loadLogs, loadOwners, loadSite])
+
+  useEffect(() => { loadAuth() }, [loadAuth])
+
+  const authenticate = async () => {
+    if (authBusy || password.length < 8) return
+    setAuthBusy(true)
+    setAuthErr('')
+    try {
+      const payload = await loginAdmin(password)
+      setAdminToken(payload.token)
+      setPassword('')
+      const status = await getAdminAuth()
+      setAuth(status)
+      setOwners(status.owners || [])
+      setAuthState('authorized')
+      await Promise.all([loadHealth(), loadSite(), loadLogs()])
+      showToast(payload.bootstrap ? '管理员已初始化，首位站长已绑定当前账号' : '管理员身份已验证', 'success')
+    } catch (err) {
+      setAdminToken('')
+      setAuthState('locked')
+      setAuthErr(err.message || '管理员验证失败')
+    } finally {
+      setAuthBusy(false)
+    }
+  }
+
+  const changePassword = async () => {
+    if (password.length < 8) { setAuthErr('新管理密码至少 8 个字符'); return }
+    setAuthBusy(true)
+    setAuthErr('')
+    try {
+      const payload = await rotateAdminPassword(password)
+      setAdminToken(payload.token)
+      setOwners(payload.owners || [])
+      setPassword('')
+      await loadLogs()
+      showToast('管理密码已轮换，当前会话仍有效', 'success')
+    } catch (err) {
+      setAuthErr(err.message || '密码轮换失败')
+    } finally {
+      setAuthBusy(false)
+    }
+  }
+
+  const unlockSession = () => {
+    setAdminToken('')
+    setAuth(null)
+    setOwners([])
+    setLogs([])
+    setSite(null)
+    setHealth(null)
+    setAuthState('locked')
+  }
+
+  const inviteOwner = async () => {
+    const ownerId = newOwnerId.trim()
+    if (!ownerId) return
+    setOwnerBusy(true)
+    try {
+      const payload = await addAdminOwner({ ownerId, name: newOwnerName.trim() || ownerId })
+      setOwners(payload.owners || [])
+      setNewOwnerId('')
+      setNewOwnerName('')
+      await loadLogs()
+      showToast(payload.added ? '站长已加入名单' : '该账号已经是站长', 'success')
+    } catch (err) {
+      showToast(err.message || '添加站长失败')
+    } finally {
+      setOwnerBusy(false)
+    }
+  }
+
+  const dropOwner = async (ownerId) => {
+    setOwnerBusy(true)
+    try {
+      const payload = await removeAdminOwner(ownerId)
+      setOwners(payload.owners || [])
+      await loadLogs()
+      showToast('站长已移除', 'info')
+    } catch (err) {
+      showToast(err.message || '移除站长失败')
+    } finally {
+      setOwnerBusy(false)
+    }
+  }
+
+  const clearCache = async () => {
+    setCacheBusy(true)
+    setCacheResult(null)
+    try {
+      const payload = await clearAdminCache()
+      setCacheResult({ ok: true, message: `已清理 ${payload.cleared.length} 类运行缓存` })
+      await Promise.all([loadHealth(), loadSite(), loadLogs()])
+    } catch (err) {
+      setCacheResult({ ok: false, message: err.message || '缓存清理失败' })
+    } finally {
+      setCacheBusy(false)
+    }
+  }
 
   const saveSite = async () => {
     setSiteBusy(true)
@@ -339,6 +489,43 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
   const dataDir = health?.dataDir || config?.dataDir || ''
   const configPath = dataDir ? `${String(dataDir).replace(/\/+$/, '')}/config.json` : '(离线 / 未知)'
   const profiles = config?.profiles || []
+
+  if (authState !== 'authorized') {
+    return (
+      <div className="ui-card admin-lock" role="region" aria-label="管理员身份验证">
+        <div className="admin-lock-icon"><Lock size={20} /></div>
+        <div className="ui-section-label">ADMIN AUTHENTICATION</div>
+        <h3 className="serif-display">{auth?.bootstrap ? '初始化站点管理员' : '解锁高级模式'}</h3>
+        <p className="ui-muted">
+          {auth?.bootstrap
+            ? '此站点尚未设置管理密码。设置密码的当前 Qoder 账号会成为首位站长；之后可添加多个站长，所有管理接口都会校验短期签名会话。'
+            : '请输入管理密码。只有名单中的 Qoder 账号可以进入；会话 12 分钟后自动失效。'}
+        </p>
+        <label className="ui-field">
+          <span className="ui-field-label">{auth?.bootstrap ? '设置管理密码' : '管理密码'}</span>
+          <input
+            className="ui-input"
+            type="password"
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+            onKeyDown={(event) => { if (event.key === 'Enter') authenticate() }}
+            minLength={8}
+            maxLength={512}
+            autoComplete={auth?.bootstrap ? 'new-password' : 'current-password'}
+            placeholder={auth?.bootstrap ? '至少 8 个字符' : '输入管理密码'}
+          />
+        </label>
+        {authErr ? <div className="result-line err" role="alert">{authErr}</div> : null}
+        <div className="ui-row" style={{ marginTop: 12 }}>
+          <Btn variant="primary" onClick={authenticate} disabled={authBusy || password.length < 8} icon={authBusy ? <Spinner size={12} /> : <KeyRound size={12} />}>
+            {authBusy ? '验证中…' : auth?.bootstrap ? '创建管理员' : '进入高级模式'}
+          </Btn>
+          <Btn variant="ghost" onClick={loadAuth} disabled={authBusy}>重新检查</Btn>
+        </div>
+        <div className="ui-muted" style={{ marginTop: 10 }}>密码只用于服务端 PBKDF2 校验；浏览器仅获得短期 HMAC 会话令牌。</div>
+      </div>
+    )
+  }
 
   return (
     <div className="ui-stack" style={{ gap: 16 }}>
@@ -666,8 +853,80 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
         <div className="ui-muted">会调用现有 addSkill；服务端最多保留 50 条技能。</div>
       </div>
 
+      <div className="ui-card admin-operations" style={{ padding: 14 }}>
+        <div className="ui-between" style={{ marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
+          <div>
+            <div className="ui-section-label" style={{ margin: 0 }}>站长与运行治理</div>
+            <div className="ui-muted" style={{ marginTop: 4 }}>多个 Qoder 账号可共同管理站点；日志记录管理动作与 5xx 服务异常。</div>
+          </div>
+          <Tag tone="outline">{owners.length} 位站长</Tag>
+        </div>
+        <div className="admin-owner-list" aria-label="站长名单">
+          {owners.map((owner) => (
+            <div key={owner.id} className="admin-owner-row">
+              <span className="ui-mono" title={owner.id}>{owner.name || owner.id}</span>
+              <Btn size="sm" variant="ghost" onClick={() => dropOwner(owner.id)} disabled={ownerBusy || owners.length <= 1} icon={<Trash2 size={11} />}>移除</Btn>
+            </div>
+          ))}
+        </div>
+        <div className="form-grid" style={{ marginTop: 10 }}>
+          <div className="ui-field">
+            <span className="ui-field-label">Qoder 账号 ID</span>
+            <input className="ui-input" value={newOwnerId} onChange={(e) => setNewOwnerId(e.target.value)} placeholder="粘贴要授权的账号 ID" />
+          </div>
+          <div className="ui-field">
+            <span className="ui-field-label">显示名</span>
+            <input className="ui-input" value={newOwnerName} onChange={(e) => setNewOwnerName(e.target.value)} placeholder="可选" />
+          </div>
+        </div>
+        <div className="ui-row" style={{ marginTop: 10, flexWrap: 'wrap' }}>
+          <Btn size="sm" variant="primary" onClick={inviteOwner} disabled={ownerBusy || !newOwnerId.trim()} icon={<Users size={12} />}>添加站长</Btn>
+          <Btn size="sm" variant="ghost" onClick={loadOwners} disabled={ownerBusy}>刷新名单</Btn>
+          <Btn size="sm" variant="ghost" onClick={changePassword} disabled={authBusy || password.length < 8} icon={<KeyRound size={12} />}>轮换管理密码</Btn>
+          <Btn size="sm" variant="ghost" onClick={unlockSession} icon={<Lock size={12} />}>退出管理会话</Btn>
+        </div>
+        <div className="ui-muted" style={{ marginTop: 8 }}>添加站长前请确认对方 Qoder 账号 ID；密码轮换会使其他浏览器会话重新登录。</div>
+      </div>
+
+      <div className="ui-card admin-cache-dashboard" style={{ padding: 14 }}>
+        <div className="ui-between" style={{ marginBottom: 10 }}>
+          <div>
+            <div className="ui-section-label" style={{ margin: 0 }}>缓存与运维看板</div>
+            <div className="ui-muted" style={{ marginTop: 4 }}>清理站点运行缓存，不会删除用户笔记、闪卡、对话或配置。</div>
+          </div>
+          <Btn size="sm" variant="primary" onClick={clearCache} disabled={cacheBusy} icon={cacheBusy ? <Spinner size={12} /> : <RefreshCw size={12} />}>
+            {cacheBusy ? '清理中…' : '清理站点缓存'}
+          </Btn>
+        </div>
+        {cacheResult ? <div className={`result-line ${cacheResult.ok ? 'ok' : 'err'}`}>{cacheResult.message}</div> : null}
+        <div className="ui-between" style={{ marginTop: 12, marginBottom: 8, flexWrap: 'wrap', gap: 8 }}>
+          <div className="ui-section-label" style={{ margin: 0 }}><ScrollText size={12} /> 管理日志</div>
+          <div className="ui-row">
+            <select className="ui-select" value={logLevel} onChange={(e) => { setLogLevel(e.target.value); loadLogs(e.target.value) }} aria-label="日志级别">
+              <option value="">全部</option>
+              <option value="info">信息</option>
+              <option value="warn">警告</option>
+              <option value="error">错误</option>
+            </select>
+            <Btn size="sm" variant="ghost" onClick={() => loadLogs()} disabled={logsBusy}>刷新</Btn>
+          </div>
+        </div>
+        {logsBusy ? <div className="ui-muted">读取日志中…</div> : logs.length ? (
+          <div className="admin-log-list" role="log">
+            {logs.map((event) => (
+              <div key={event.id} className={`admin-log-row level-${event.level}`}>
+                <span className="ui-mono">{event.at}</span>
+                <span className="admin-log-kind">{event.kind}</span>
+                <span className="admin-log-message" title={event.message}>{event.message}</span>
+                <span className="ui-mono">{event.status || '—'}</span>
+              </div>
+            ))}
+          </div>
+        ) : <div className="ui-muted">暂无管理日志。</div>}
+      </div>
+
       <div className="ui-row" style={{ gap: 8, flexWrap: 'wrap' }}>
-        <Tag tone="outline">Session · sessionStorage.coisle.admin</Tag>
+        <Tag tone="outline">Session · sessionStorage.coisle.admin.token</Tag>
         <Tag tone="warn">{cloud ? '直接写入云端' : '直接写入磁盘'}</Tag>
         <span className="ui-muted">解锁状态在关闭标签页后失效。</span>
       </div>

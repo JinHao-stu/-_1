@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, BellOff, Brain, CalendarClock, ChevronRight, GraduationCap, Layers, ListTodo, Play, ShieldCheck, Target, Upload, UsersRound, X } from 'lucide-react'
+import { AlertTriangle, BellOff, Bot, Brain, CalendarClock, ChevronRight, GraduationCap, Layers, ListTodo, Play, ShieldCheck, Target, Upload, X } from 'lucide-react'
 import BellToggle from './bits/micro/BellToggle.jsx'
 import { useApp } from '../lib/app-context.jsx'
 import './bell.css'
@@ -12,7 +12,7 @@ const SIGNAL_ICONS = {
   consolidate: Layers,
   bootstrap: Upload,
   rigor: ShieldCheck,
-  team: UsersRound,
+  team: Bot,
   resume: Play,
   mastery: Target,
   profile: Brain,
