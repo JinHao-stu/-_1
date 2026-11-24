@@ -73,3 +73,5 @@
 .mindmap-accent button.is-on { border-color: var(--ink-0); box-shadow: 0 0 0 2px var(--bg-1); }
 .mindmap-node.is-drop-target .mindmap-card { stroke: var(--mindmap-accent, var(--accent)); stroke-width: 3; filter: drop-shadow(0 0 14px var(--accent-soft)); }
 .mindmap-node.is-dragging { opacity: .55; }
+.mindmap-inspector { border-radius: 20px 0 0 0; margin-top: 8px; }
+@media (max-width: 900px) { .mindmap-inspector { border-radius: 18px 18px 0 0; } }

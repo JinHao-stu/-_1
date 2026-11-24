@@ -844,3 +844,42 @@
 @media (max-width: 640px) {
   .plan-textbook, .plan-video { padding: 14px; border-radius: 18px; }
 }
+/* shadcn-like segmented tabs */
+.plan-tabs { border-radius: 16px; background: var(--bg-2); border-color: transparent; padding: 5px; gap: 3px; }
+.plan-tab { border-radius: 12px; padding: 7px 13px; }
+.plan-tab.is-on { background: var(--bg-1); color: var(--accent); box-shadow: 0 1px 2px rgba(24,20,30,.08), 0 6px 16px rgba(24,20,30,.06); font-weight: 600; }
+
+/* expert team cards */
+.team-card {
+  position: relative; border-radius: 22px; padding: 20px 22px; gap: 12px;
+  background: linear-gradient(var(--bg-1), var(--bg-1)) padding-box,
+    linear-gradient(135deg, color-mix(in oklab, var(--accent) 26%, transparent), transparent 55%, color-mix(in oklab, var(--accent) 12%, transparent)) border-box;
+  border: 1px solid transparent;
+  box-shadow: 0 10px 30px rgba(36,31,43,.05);
+  transition: transform .22s ease, box-shadow .22s ease;
+}
+.team-card:hover { transform: translateY(-2px); box-shadow: 0 16px 38px rgba(36,31,43,.10); }
+.team-avatar {
+  width: 44px; height: 44px; border-radius: 14px;
+  background: linear-gradient(140deg, var(--accent-soft), var(--bg-1));
+  border: 1px solid color-mix(in oklab, var(--accent) 22%, transparent);
+}
+.team-member-chip { position: relative; padding: 5px 10px 5px 20px; border-radius: 99px; background: var(--bg-glass); }
+.team-member-chip::before { content: ''; position: absolute; left: 9px; top: 50%; width: 6px; height: 6px; margin-top: -3px; border-radius: 50%; background: var(--accent); opacity: .65; }
+.team-card-foot { gap: 8px; }
+
+/* team chat bubbles */
+.tc-bubble { border-radius: 18px; border-top-left-radius: 6px; padding: 10px 14px; }
+.tc-bubble.is-user {
+  background: linear-gradient(135deg, var(--accent), color-mix(in oklab, var(--accent) 78%, #000 6%));
+  color: #fff; border-radius: 18px; border-top-right-radius: 6px; box-shadow: 0 8px 18px color-mix(in oklab, var(--accent) 28%, transparent);
+}
+.tc-bubble.is-user :is(a, strong) { color: #fff; }
+.tc-member { border-radius: 12px; padding: 8px 10px; }
+.tc-composer { border-radius: 18px; }
+.tc-composer:focus-within { box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow-md); }
+.tc-rail { gap: 4px; }
+
+/* mindmap toolbar panel */
+.mindmap-controls { padding: 6px; border: 1px solid var(--line); border-radius: 16px; background: var(--bg-glass); }
+.mindmap-search, .mindmap-mode, .mindmap-zoom, .mindmap-accent { background: var(--bg-1); }
