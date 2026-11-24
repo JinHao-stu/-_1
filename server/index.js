@@ -17,6 +17,7 @@ const { extractText } = require('./extract')
 const experiencesStore = require('./experiences')
 const research = require('./research')
 const { fetchEvidenceUrl, fetchEvidenceContent } = require('./outbound-url')
+const { createNodeMcpRequest } = require('./mcp-transport')
 const { createLocalAssetStore } = require('./assets')
 
 const PORT = Number(process.env.PORT || 8787)
@@ -714,7 +715,7 @@ async function loadLocalMcpCatalog({ refresh = false, signal } = {}) {
   const discovered = []
   for (const server of servers.slice(0, 10)) {
     try {
-      const result = await mod.executeMcpOperation(server, { operation: 'tools' }, { signal, timeoutMs: 15000 })
+      const result = await mod.executeMcpOperation(server, { operation: 'tools' }, { requestImpl: createNodeMcpRequest(), signal, timeoutMs: 15000 })
       discovered.push({ serverId: server.id, status: 'ok', tools: (result.tools || []).slice(0, 20) })
     } catch (err) {
       discovered.push({ serverId: server.id, status: 'error', error: String(err.message || '连接失败').slice(0, 300), tools: [] })
@@ -741,7 +742,7 @@ async function localMcpExecutionBroker(catalog, signal) {
     const server = doc.servers.find((item) => item.id === validated.serverId && item.enabled !== false)
     if (!server) throw Object.assign(new Error('MCP Server 已停用或不存在'), { statusCode: 404, code: 'MCP_NOT_FOUND' })
     const result = await mod.executeMcpOperation(server, { operation: 'call', tool: validated.tool, arguments: validated.args }, {
-      signal, timeoutMs: 30000,
+      requestImpl: createNodeMcpRequest(), signal, timeoutMs: 30000,
     })
     return { hits: result.isError ? 0 : 1, summary: `MCP ${validated.tool}: ${JSON.stringify(result.result).slice(0, 8000)}` }
   }
@@ -775,7 +776,9 @@ async function handleMcp(req, res, kind, match) {
       if (!server) return fail(res, 404, 'MCP Server 不存在', 'MCP_NOT_FOUND')
       const body = await readBody(req)
       try {
-        return json(res, 200, await mod.executeMcpOperation(server, { ...body, operation: action }, { signal: req.signal }))
+        return json(res, 200, await mod.executeMcpOperation(server, { ...body, operation: action }, {
+          requestImpl: createNodeMcpRequest(), signal: req.signal,
+        }))
       } catch (err) {
         return fail(res, err.statusCode || 502, err.message || 'MCP 执行失败', err.code || 'MCP_FAILED')
       }

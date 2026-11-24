@@ -1,6 +1,4 @@
 import { lookup as defaultLookup } from 'node:dns/promises'
-import { request as httpRequest } from 'node:http'
-import { request as httpsRequest } from 'node:https'
 import { isIP } from 'node:net'
 
 const STORE_VERSION = 1
@@ -580,10 +578,6 @@ function sanitizeTools(items) {
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
 
-function defaultMcpRequest(url, options) {
-  return (url.protocol === 'https:' ? httpsRequest : httpRequest)(url, options)
-}
-
 function requestResponse(url, request) {
   return new Promise((resolve, reject) => {
     request.once('response', (incoming) => {
@@ -636,7 +630,7 @@ function requestResponse(url, request) {
   })
 }
 
-function createPinnedTransport(requestImpl = defaultMcpRequest, lookup = defaultLookup, resolver = createPinnedResolver(lookup), timeout = EXECUTION_LIMITS.timeoutMs) {
+function createPinnedTransport(requestImpl, lookup = defaultLookup, resolver = createPinnedResolver(lookup), timeout = EXECUTION_LIMITS.timeoutMs) {
 
   async function sendOnce(url, method, headers, body, signal, timeout) {
     const plainHeaders = Object.fromEntries(headers.entries())
@@ -702,9 +696,11 @@ function createPinnedTransport(requestImpl = defaultMcpRequest, lookup = default
 
 async function remoteClient(server, options = {}) {
   const { lookup = defaultLookup, signal, timeoutMs = EXECUTION_LIMITS.timeoutMs } = options
-  const pinnedTransport = !options.fetchImpl
+  const pinnedTransport = Boolean(options.requestImpl)
   const resolver = pinnedTransport ? createPinnedResolver(lookup) : null
-  const fetchImpl = options.fetchImpl || createPinnedTransport(options.requestImpl, lookup, resolver, timeoutMs)
+  const fetchImpl = options.fetchImpl || (pinnedTransport
+    ? createPinnedTransport(options.requestImpl, lookup, resolver, timeoutMs)
+    : globalThis.fetch)
   const timeout = Math.max(1, Math.min(EXECUTION_LIMITS.maxTimeoutMs, Number(timeoutMs) || EXECUTION_LIMITS.timeoutMs))
   const controller = new AbortController()
   let timedOut = false
