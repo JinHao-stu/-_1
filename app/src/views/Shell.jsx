@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
 import {
   Home, Network, MessagesSquare, Layers, Users, ReceiptText, Settings, User,
-  Bot, Plus, WifiOff, RefreshCw, CalendarDays, Frame, Workflow, Globe2,
+  Bot, Brain, Plus, WifiOff, RefreshCw, CalendarDays, Frame, Workflow, Globe2,
 } from 'lucide-react'
 import DriftWall from '../components/bits/comp/DriftWall.jsx'
 import SideRail from '../components/SideRail.jsx'
@@ -15,6 +15,7 @@ import IslandBar, { DEFAULT_AGENTS } from './IslandBar.jsx'
 import ChatView from './chat/ChatView.jsx'
 import VaultView from './vault/VaultView.jsx'
 import CanvasView from './canvas/CanvasView.jsx'
+import MindMapView from './mindmap/MindMapView.jsx'
 import WorkflowsView from './workflows/WorkflowsView.jsx'
 import CardsView from './cards/CardsView.jsx'
 import PlanView from './plan/PlanView.jsx'
@@ -28,7 +29,7 @@ import Stepper from '../components/Stepper.jsx'
 import { useApp } from '../lib/app-context.jsx'
 import { cx, useToast } from './shared.js'
 
-const VIEWS = ['chat', 'vault', 'canvas', 'workflows', 'cards', 'plan', 'teams', 'commons', 'community', 'receipt', 'settings', 'profile']
+const VIEWS = ['chat', 'vault', 'canvas', 'mindmap', 'workflows', 'cards', 'plan', 'teams', 'commons', 'community', 'receipt', 'settings', 'profile']
 
 export default function Shell({ pendingPrompt = null, onPromptConsumed = null }) {
   const { status, statusError, config, offline, saveConfig, activeProfile, cloud, needsLogin, login } = useApp()
@@ -136,6 +137,7 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
     { id: 'chat', icon: MessagesSquare, label: '对话', active: view === 'chat' },
     { id: 'vault', icon: Network, label: '笔记与图谱', active: view === 'vault' },
     { id: 'canvas', icon: Frame, label: '画布', active: view === 'canvas' },
+    { id: 'mindmap', icon: Brain, label: '思维导图', active: view === 'mindmap' },
     { id: 'workflows', icon: Workflow, label: '工作流', active: view === 'workflows' },
     { id: 'cards', icon: Layers, label: '闪卡', active: view === 'cards' },
     { id: 'plan', icon: CalendarDays, label: '伴学计划', active: view === 'plan' },
@@ -290,6 +292,7 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
       case 'chat': return <ChatView key={chatKey} onNavigate={navigate} agent={selectedAgent} pendingPrompt={chatPrompt || pendingPrompt} onPromptConsumed={() => { setChatPrompt(null); onPromptConsumed?.() }} />
       case 'vault': return <VaultView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />
       case 'canvas': return <CanvasView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />
+      case 'mindmap': return <MindMapView onNavigate={navigate} />
       case 'workflows': return <WorkflowsView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />
       case 'cards': return <CardsView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />
       case 'plan': return <PlanView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />

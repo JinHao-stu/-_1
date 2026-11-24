@@ -1,0 +1,195 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { motion } from 'framer-motion'
+import {
+  ChevronDown, ChevronRight, Download, FolderTree, Maximize2, Plus, Search, Sparkles, X,
+} from 'lucide-react'
+import { useApp } from '../../lib/app-context.jsx'
+import { Btn, EmptyState, IconBtn, Spinner, Tag } from '../../components/ui/ui.jsx'
+import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
+import '../../styles/mindmap.css'
+import { useToast } from '../shared.js'
+import {
+  buildMindTree, collapseMindTree, importMindmapFromMarkdown, layoutMindMap,
+  mindmapToMarkdown, mindmapToOpml, mindmapToSvg,
+} from '../../lib/mindmap.js'
+
+const STORAGE_KEY = 'coisle.mindmap.v1'
+const MODES = [
+  { id: 'tree', label: '纵向大纲' },
+  { id: 'radial', label: '中心放射' },
+]
+
+function readStored() {
+  try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}') } catch { return {} }
+}
+
+function download(name, content, type) {
+  const blob = new Blob([content], { type })
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = name
+  anchor.click()
+  URL.revokeObjectURL(url)
+}
+
+export default function MindMapView({ onNavigate }) {
+  const { canvas, notes, saveCanvas, status } = useApp()
+  const [toast, showToast] = useToast()
+  const stored = useMemo(readStored, [])
+  const [mode, setMode] = useState(MODES.some((item) => item.id === stored.mode) ? stored.mode : 'radial')
+  const [rootId, setRootId] = useState(String(stored.rootId || ''))
+  const [collapsed, setCollapsed] = useState(() => new Set(Array.isArray(stored.collapsed) ? stored.collapsed : []))
+  const [query, setQuery] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [focusId, setFocusId] = useState('')
+  const viewportRef = useRef(null)
+  const [size, setSize] = useState({ width: 1200, height: 760 })
+
+  useEffect(() => {
+    const el = viewportRef.current
+    if (!el) return undefined
+    const update = () => setSize({ width: Math.max(320, el.clientWidth), height: Math.max(320, el.clientHeight) })
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ mode, rootId, collapsed: [...collapsed].slice(0, 240) }))
+    } catch { /* storage may be private */ }
+  }, [mode, rootId, collapsed])
+
+  const graph = useMemo(() => {
+    const doc = canvas?.nodes?.length ? canvas : { nodes: notes.slice(0, 120).map((note, index) => ({
+      id: note.path || `note_${index}`, title: note.title || note.name || '笔记', body: String(note.content || note.body || '').slice(0, 1200), kind: 'note',
+    })), edges: [] }
+    const tree = buildMindTree(doc.nodes, doc.edges, rootId)
+    return { doc, tree }
+  }, [canvas, notes, rootId])
+
+  const filteredTree = useMemo(() => {
+    const needle = query.trim().toLowerCase()
+    if (!needle) return graph.tree
+    const matches = (node) => `${node.title} ${node.body}`.toLowerCase().includes(needle)
+      || node.children.some(matches)
+    const prune = (node) => ({ ...node, children: node.children.filter(matches).map(prune) })
+    return graph.tree?.root && matches(graph.tree.root) ? { ...graph.tree, root: prune(graph.tree.root) } : { ...graph.tree, root: null }
+  }, [graph.tree, query])
+
+  const layout = useMemo(() => layoutMindMap(collapseMindTree(filteredTree, collapsed), { mode, ...size }), [filteredTree, collapsed, mode, size])
+  const visible = layout.nodes.filter((node) => node.visible)
+  const selected = layout.nodes.find((node) => node.id === (focusId || graph.tree.root?.id)) || graph.tree.root
+
+  const toggle = useCallback((id) => {
+    setCollapsed((current) => {
+      const next = new Set(current)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }, [])
+
+  const expandAll = () => setCollapsed(new Set())
+  const collapseAll = () => setCollapsed(new Set(layout.nodes.filter((node) => node.children.length && node.depth > 0).map((node) => node.id)))
+  const fit = () => { setRootId(graph.tree.root?.id || ''); setCollapsed(new Set()); setQuery('') }
+
+  const importNote = async () => {
+    const note = notes.find((item) => item.path === selected?.id || item.title === selected?.title || item.name === selected?.title)
+    if (!note) { showToast('当前节点没有可导入的 Markdown 笔记', 'info'); return }
+    setBusy(true)
+    try {
+      const imported = importMindmapFromMarkdown(note.content || note.body || '', { maxNodes: 120 })
+      const current = canvas || { nodes: [], edges: [] }
+      const existingIds = new Set(current.nodes.map((node) => node.id))
+      const nodes = [...current.nodes, ...imported.nodes.filter((node) => !existingIds.has(node.id))]
+      const edges = [...current.edges, ...imported.edges]
+      await saveCanvas({ ...current, nodes: nodes.slice(0, 600), edges: edges.slice(0, 1200) })
+      setRootId(imported.nodes[0]?.id || current.nodes[0]?.id || '')
+      showToast(`已从「${note.title || note.name}」导入 ${imported.nodes.length} 个层级节点`, 'success')
+    } catch (error) {
+      showToast(error.message || '导入笔记层级失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const exportPayload = (kind) => {
+    if (!graph.tree.root) return
+    const title = graph.tree.root.title || 'COISLE 思维导图'
+    const safeTitle = title.replace(/[^\p{L}\p{N}_-]+/gu, '_').slice(0, 60) || 'mindmap'
+    if (kind === 'md') download(`${safeTitle}.md`, mindmapToMarkdown(graph.tree), 'text/markdown;charset=utf-8')
+    if (kind === 'opml') download(`${safeTitle}.opml`, mindmapToOpml(graph.tree), 'application/opml+xml;charset=utf-8')
+    if (kind === 'svg') download(`${safeTitle}.svg`, mindmapToSvg(layout), 'image/svg+xml;charset=utf-8')
+    showToast('思维导图已导出', 'success')
+  }
+
+  if (status === 'loading') return <div className="mindmap-loading"><Spinner size={18} /> 正在准备思维导图…</div>
+
+  return (
+    <div className="mindmap-view">
+      <header className="mindmap-head">
+        <div>
+          <div className="ui-mono">MIND MAP · 结构化思考</div>
+          <h1 className="serif-display">从中心主题展开知识</h1>
+        </div>
+        <div className="mindmap-controls">
+          <label className="mindmap-search"><Search size={13} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索节点…" aria-label="搜索思维导图节点" /></label>
+          <div className="mindmap-mode" role="group" aria-label="布局模式">
+            {MODES.map((item) => <button key={item.id} type="button" className={mode === item.id ? 'is-on' : ''} onClick={() => setMode(item.id)}>{item.label}</button>)}
+          </div>
+          <IconBtn label="展开全部" onClick={expandAll}><ChevronDown size={14} /></IconBtn>
+          <IconBtn label="折叠分支" onClick={collapseAll}><ChevronRight size={14} /></IconBtn>
+          <IconBtn label="重置视图" onClick={fit}><Maximize2 size={14} /></IconBtn>
+          <Btn size="sm" variant="ghost" onClick={importNote} disabled={busy} icon={busy ? <Spinner size={12} /> : <FolderTree size={12} />}>导入笔记层级</Btn>
+          <Btn size="sm" variant="ghost" onClick={() => exportPayload('md')} icon={<Download size={12} />}>MD</Btn>
+          <Btn size="sm" variant="ghost" onClick={() => exportPayload('opml')}>OPML</Btn>
+          <Btn size="sm" variant="primary" onClick={() => exportPayload('svg')} icon={<Sparkles size={12} />}>SVG</Btn>
+        </div>
+      </header>
+
+      <div className="mindmap-body">
+        <div className="mindmap-viewport" ref={viewportRef}>
+          {!graph.tree.root ? (
+            <EmptyState icon={<Plus size={22} />} title="还没有可展开的知识节点" desc="先在画布或笔记库创建内容，再回到这里生成中心主题。" actions={<Btn variant="primary" onClick={() => onNavigate?.('canvas')}>打开画布</Btn>} />
+          ) : (
+            <svg className="mindmap-svg" width={size.width} height={size.height} role="img" aria-label={`${graph.tree.root.title}思维导图`}>
+              <defs>
+                <radialGradient id="mindmap-center"><stop offset="0%" stopColor="var(--accent-soft)" /><stop offset="100%" stopColor="var(--bg-glass)" /></radialGradient>
+              </defs>
+              {layout.edges.map((edge) => <path key={`${edge.from}-${edge.to}`} className={`mindmap-edge depth-${Math.min(5, edge.depth)}`} d={`M ${edge.x1} ${edge.y1} C ${(edge.x1 + edge.x2) / 2} ${edge.y1}, ${(edge.x1 + edge.x2) / 2} ${edge.y2}, ${edge.x2} ${edge.y2}`} />)}
+              {(layout.crossLinks || []).map((edge) => <path key={edge.id} className="mindmap-cross" d={`M ${edge.x1} ${edge.y1} Q ${(edge.x1 + edge.x2) / 2} ${(edge.y1 + edge.y2) / 2 - 50} ${edge.x2} ${edge.y2}`} />)}
+              {visible.map((node) => {
+                const radius = node.depth === 0 ? 62 : node.children.length ? 42 : 32
+                return (
+                  <g key={node.id} className={`mindmap-node${node.id === selected?.id ? ' is-selected' : ''}`} tabIndex={0} role="button" aria-label={`${node.title}，${node.children.length} 个子节点`} onFocus={() => setFocusId(node.id)} onKeyDown={(event) => { if ((event.key === 'Enter' || event.key === ' ') && node.children.length) { event.preventDefault(); toggle(node.id) } }}>
+                    <motion.circle initial={{ scale: .88, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={{ duration: .22 }} cx={node.x} cy={node.y} r={radius} fill={node.depth === 0 ? 'url(#mindmap-center)' : 'var(--bg-glass-strong)'} />
+                    <text x={node.x} y={node.y - 2} textAnchor="middle" className="mindmap-title">{node.title.slice(0, node.depth === 0 ? 14 : 10)}</text>
+                    <text x={node.x} y={node.y + 14} textAnchor="middle" className="mindmap-count">{node.body ? `${node.body.length} 字` : node.children.length ? `${node.children.length} 支` : ''}</text>
+                    {node.children.length > 0 && <g className="mindmap-toggle" transform={`translate(${node.x + radius - 12}, ${node.y - radius + 12})`} onPointerDown={(event) => event.stopPropagation()} onClick={() => toggle(node.id)}><circle r="11" /><text y="4" textAnchor="middle">{node.collapsed ? '+' : '−'}</text></g>}
+                  </g>
+                )
+              })}
+            </svg>
+          )}
+        </div>
+
+        <aside className="mindmap-inspector" aria-label="节点详情">
+          {selected ? <>
+            <div className="ui-between"><Tag tone="accent">{selected.depth === 0 ? '中心主题' : `第 ${selected.depth} 层`}</Tag><IconBtn label="关闭详情" onClick={() => setFocusId('')}><X size={13} /></IconBtn></div>
+            <h2 className="serif-display">{selected.title}</h2>
+            {selected.body ? <p>{selected.body.slice(0, 1200)}</p> : <div className="ui-muted">这个节点还没有正文。可以在画布或笔记中补充。</div>}
+            <div className="ui-row" style={{ marginTop: 12 }}>
+              <Btn size="sm" variant="ghost" onClick={() => onNavigate?.('canvas', { nodeId: selected.id })}>在画布中定位</Btn>
+              <Btn size="sm" variant="ghost" onClick={() => { setRootId(selected.id); setCollapsed(new Set()) }}>设为中心</Btn>
+            </div>
+            <div className="ui-muted" style={{ marginTop: 10 }}>Tab 聚焦节点，Enter 或空格折叠分支。</div>
+          </> : <EmptyState title="选择一个节点" desc="点击或 Tab 聚焦节点，这里会显示摘要和分支数量。" />}
+        </aside>
+      </div>
+      <SwipeToast toast={toast} />
+    </div>
+  )
+}

@@ -795,6 +795,11 @@
 .admin-log-row.level-info { border-left: 3px solid var(--accent); }
 .admin-log-kind { color: var(--ink-2); font-family: var(--font-mono, monospace); }
 .admin-log-message { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-1); }
+.tc-context-toggle {
+  border: 1px solid var(--line); border-radius: 999px; background: var(--bg-1);
+  color: var(--ink-3); font-size: 10px; padding: 4px 8px; cursor: pointer;
+}
+.tc-context-toggle[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
 @media (max-width: 700px) {
   .admin-log-row { grid-template-columns: 1fr; gap: 3px; }
 }

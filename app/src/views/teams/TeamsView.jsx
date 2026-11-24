@@ -162,6 +162,8 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
   const [error, setError] = useState('')
   const [notice, setNotice] = useState(initialNotice)
   const [clearOpen, setClearOpen] = useState(false)
+  const [useMemory, setUseMemory] = useState(true)
+  const [useLocalSearch, setUseLocalSearch] = useState(true)
   const [replyMember, setReplyMember] = useState(() => initialMemberId
     ? team.members.find((member) => member.id === initialMemberId) || null
     : null)
@@ -249,7 +251,7 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
       setInput('')
       setReplyMember(null)
       setMessages((prev) => [...prev, { id: `local_${Date.now()}`, role: 'user', name: '你', content: text, at: new Date().toISOString() }])
-      const data = await sendTeamChat(team.id, { message: task, memberId })
+      const data = await sendTeamChat(team.id, { message: task, memberId, useMemory, useLocalSearch })
       setMessages(data.chat?.messages || [])
       const failed = (data.messages || []).filter((m) => m.role === 'system')
       if (failed.length) showToast(failed[0].content, 'warn')
@@ -347,8 +349,10 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
           </div>
         </div>
         <div className="ui-row">
-          <Tag tone="info"><Brain size={10} /> 长期记忆</Tag>
-          <Tag tone="outline"><Wrench size={10} /> 可检索本地资料</Tag>
+          <Tag tone={useMemory ? 'info' : 'outline'}><Brain size={10} /> 长期记忆 · {useMemory ? '开' : '关'}</Tag>
+          <button type="button" className="tc-context-toggle" onClick={() => setUseMemory((value) => !value)} aria-pressed={useMemory}>切换记忆</button>
+          <Tag tone={useLocalSearch ? 'outline' : 'warn'}><Wrench size={10} /> 本地资料 · {useLocalSearch ? '开' : '关'}</Tag>
+          <button type="button" className="tc-context-toggle" onClick={() => setUseLocalSearch((value) => !value)} aria-pressed={useLocalSearch}>切换检索</button>
           <IconBtn label="清空群聊" onClick={() => setClearOpen(true)} disabled={!messages.length}><RotateCcw size={13} /></IconBtn>
         </div>
       </div>

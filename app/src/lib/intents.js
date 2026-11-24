@@ -5,6 +5,7 @@ const ROUTES = [
   { keys: ['对话', '聊天'], target: 'chat', label: '打开对话' },
   { keys: ['笔记', '图谱', '知识库'], target: 'vault', label: '打开笔记与图谱' },
   { keys: ['画布', '白板'], target: 'canvas', label: '打开画布' },
+  { keys: ['思维导图', '脑图', '结构图'], target: 'mindmap', label: '打开思维导图' },
   { keys: ['工作流', '科研流程', '学习流程'], target: 'workflows', label: '打开工作流' },
   { keys: ['闪卡', '复习'], target: 'cards', label: '打开闪卡' },
   { keys: ['计划', '课程', '作业', '待办', '伴学'], target: 'plan', label: '打开伴学计划' },
@@ -20,6 +21,7 @@ const PAGE_ALIAS = {
   chat: 'chat', 对话: 'chat', 聊天: 'chat',
   vault: 'vault', 笔记: 'vault', 知识库: 'vault',
   canvas: 'canvas', 画布: 'canvas',
+  mindmap: 'mindmap', 思维导图: 'mindmap', 脑图: 'mindmap',
   workflows: 'workflows', 工作流: 'workflows',
   cards: 'cards', 闪卡: 'cards',
   plan: 'plan', 计划: 'plan', 伴学: 'plan',
@@ -137,7 +139,7 @@ export const COMMAND_HELP = [
   '可用操作（需要执行时，回复第一行必须是 ACTION: key | 参数，第二行起才写说明）：',
   'new_note | 标题；search_notes | 关键词；add_todo | 内容；add_assignment | 标题；',
   'review_cards；add_card；create_team；create_workflow；import_schedule；',
-  'open_page | chat|vault|canvas|workflows|cards|plan|teams|commons|community|receipt|settings|profile',
+  'open_page | chat|vault|canvas|mindmap|workflows|cards|plan|teams|commons|community|receipt|settings|profile',
 ].join('\n')
 
 export function parseAction(reply) {

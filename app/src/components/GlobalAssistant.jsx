@@ -18,11 +18,13 @@ const SHORTCUTS = [
   { label: '今天还有什么没做？', text: '根据我的课程、作业和待办，告诉我今天还剩什么没做，按优先级列出来。' },
   { label: '搜索笔记：梯度', text: '搜索笔记：梯度' },
   { label: '去知识社区看看', text: '打开知识社区' },
+  { label: '诊断全站学习闭环', text: '检查我的笔记、闪卡、计划和回执，指出学习闭环里最薄弱的环节和下一步。' },
+  { label: '打开思维导图', text: '打开思维导图' },
   { label: '让专家团检查学习计划', text: '让合适的专家团检查我的学习计划，指出证据不足和下一步行动' },
 ]
 
 const PAGE_LABEL = {
-  chat: '对话', vault: '笔记与图谱', canvas: '画布', workflows: '工作流', cards: '闪卡', plan: '伴学计划', teams: '专家团',
+  chat: '对话', vault: '笔记与图谱', canvas: '画布', mindmap: '思维导图', workflows: '工作流', cards: '闪卡', plan: '伴学计划', teams: '专家团',
   commons: '经验库', community: '知识社区', receipt: '学习回执', settings: '设置', profile: '个人主页',
 }
 

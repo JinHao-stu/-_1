@@ -1,0 +1,220 @@
+const MAX_NODES = 240
+
+const cleanText = (value, max = 160) => String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max)
+const escapeXml = (value) => cleanText(value, 1000)
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;')
+
+function normalizeNode(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const id = cleanText(raw.id, 100)
+  if (!id) return null
+  return {
+    id,
+    title: cleanText(raw.title || '未命名节点', 160),
+    body: cleanText(raw.body || raw.content || '', 6000),
+    kind: cleanText(raw.kind, 30),
+    children: [],
+    collapsed: false,
+    visible: true,
+    depth: 0,
+  }
+}
+
+export function buildMindTree(nodes = [], edges = [], rootId = '') {
+  const safeNodes = (Array.isArray(nodes) ? nodes : []).slice(0, MAX_NODES).map(normalizeNode).filter(Boolean)
+  const byId = new Map(safeNodes.map((node) => [node.id, node]))
+  const adjacency = new Map(safeNodes.map((node) => [node.id, []]))
+  const usableEdges = (Array.isArray(edges) ? edges : []).filter((edge) => edge
+    && byId.has(String(edge.from || '')) && byId.has(String(edge.to || '')) && edge.from !== edge.to)
+  for (const edge of usableEdges) {
+    adjacency.get(edge.from).push({ id: edge.to, edge })
+    if (edge.bidirectional !== false) adjacency.get(edge.to).push({ id: edge.from, edge })
+  }
+  const root = byId.get(cleanText(rootId, 100)) || safeNodes[0]
+  if (!root) return { root: null, crossLinks: [], nodeCount: 0 }
+  const visited = new Set([root.id])
+  const treeEdges = new Set()
+  const queue = [{ node: root, depth: 0 }]
+  root.depth = 0
+  while (queue.length) {
+    const current = queue.shift()
+    const children = adjacency.get(current.node.id) || []
+    for (const candidate of children) {
+      const child = byId.get(candidate.id)
+      if (!child || visited.has(child.id)) continue
+      visited.add(child.id)
+      treeEdges.add(candidate.edge.id)
+      child.depth = current.depth + 1
+      current.node.children.push(child)
+      queue.push({ node: child, depth: child.depth })
+    }
+  }
+  const crossLinks = usableEdges
+    .filter((edge) => !treeEdges.has(edge.id))
+    .map((edge) => ({ id: edge.id, from: edge.from, to: edge.to, label: cleanText(edge.label, 120) }))
+  return { root, crossLinks, nodeCount: visited.size }
+}
+
+export function collapseMindTree(tree, collapsedIds = new Set()) {
+  if (!tree?.root) return tree
+  const hidden = new Set(collapsedIds)
+  const walk = (node, forced = false) => {
+    const result = { ...node, visible: !forced, collapsed: hidden.has(node.id), children: [] }
+    for (const child of node.children) result.children.push(walk(child, forced || hidden.has(node.id)))
+    return result
+  }
+  return { ...tree, root: walk(tree.root) }
+}
+
+function allTreeNodes(node, out = []) {
+  if (!node) return out
+  out.push(node)
+  for (const child of node.children) allTreeNodes(child, out)
+  return out
+}
+
+export function layoutMindMap(tree, options = {}) {
+  const mode = ['tree', 'radial'].includes(options.mode) ? options.mode : 'tree'
+  const width = Math.max(320, Number(options.width) || 1200)
+  const height = Math.max(240, Number(options.height) || 800)
+  const copyNode = (node) => ({ ...node, x: 0, y: 0, children: node.children.map(copyNode) })
+  const rootCopy = tree?.root ? copyNode(tree.root) : null
+  const nodes = allTreeNodes(rootCopy)
+  const byId = new Map(nodes.map((node) => [node.id, node]))
+  if (!rootCopy) return { mode, width, height, nodes, edges: [] }
+
+  const links = []
+  const collectLinks = (node) => {
+    for (const child of node.children) {
+      if (child.visible) links.push({ from: node.id, to: child.id, depth: child.depth })
+      collectLinks(child)
+    }
+  }
+  collectLinks(rootCopy)
+
+  if (mode === 'tree') {
+    const leaves = []
+    const assignLeaf = (node) => {
+      const children = node.children.filter((child) => child.visible)
+      if (!children.length) {
+        leaves.push(node.id)
+        return leaves.length - 1
+      }
+      const positions = children.map(assignLeaf)
+      node.x = Math.round(positions.reduce((sum, value) => sum + value, 0) / positions.length)
+      return node.x
+    }
+    assignLeaf(rootCopy)
+    const horizontal = Math.max(150, Math.min(260, (width - 180) / Math.max(1, leaves.length)))
+    const vertical = Math.max(72, Math.min(115, (height - 120) / Math.max(1, Math.max(0, ...nodes.map((node) => node.depth)) + 1)))
+    for (const node of nodes) {
+      node.x = Math.round(90 + node.x * horizontal)
+      node.y = Math.round(64 + node.depth * vertical)
+    }
+  } else {
+    const childrenOf = (node) => node.children.filter((child) => child.visible)
+    const place = (node, start, sweep, radius) => {
+      const angle = start + sweep / 2
+      node.x = Math.round(width / 2 + Math.cos(angle) * radius)
+      node.y = Math.round(height / 2 + Math.sin(angle) * radius)
+      const children = childrenOf(node)
+      if (!children.length) return
+      let cursor = start
+      for (const child of children) {
+        const childSweep = sweep / children.length
+        place(child, cursor, childSweep, radius + 170)
+        cursor += childSweep
+      }
+    }
+    rootCopy.x = Math.round(width / 2)
+    rootCopy.y = Math.round(height / 2)
+    const branches = childrenOf(rootCopy)
+    let cursor = -Math.PI / 2
+    for (const child of branches) {
+      const sweep = (Math.PI * 2) / Math.max(1, branches.length)
+      place(child, cursor, sweep, Math.min(230, Math.max(150, Math.min(width, height) / 3)))
+      cursor += sweep
+    }
+  }
+
+  const fillHiddenCoordinates = (source, fallback) => {
+    for (const child of source.children) {
+      if (child.visible) fillHiddenCoordinates(child, child)
+      else {
+        child.x = fallback.x
+        child.y = fallback.y
+        fillHiddenCoordinates(child, fallback)
+      }
+    }
+  }
+  fillHiddenCoordinates(rootCopy, rootCopy)
+
+  const layoutEdges = links.map((link) => {
+    const a = byId.get(link.from)
+    const b = byId.get(link.to)
+    return { from: link.from, to: link.to, depth: link.depth, x1: a.x, y1: a.y, x2: b.x, y2: b.y }
+  })
+  const crossLinks = (tree.crossLinks || []).map((edge) => {
+    const a = byId.get(edge.from)
+    const b = byId.get(edge.to)
+    return a?.visible && b?.visible ? { ...edge, x1: a.x, y1: a.y, x2: b.x, y2: b.y } : null
+  }).filter(Boolean)
+  return { mode, width, height, nodes, edges: layoutEdges, crossLinks }
+}
+
+export function importMindmapFromMarkdown(markdown, options = {}) {
+  const maxNodes = Math.max(2, Math.min(MAX_NODES, Number(options.maxNodes) || 120))
+  const nodes = []
+  const edges = []
+  const stack = []
+  for (const rawLine of String(markdown || '').split(/\r?\n/u)) {
+    const heading = rawLine.match(/^\s*(#{1,6})\s+(.+?)\s*#*\s*$/u)
+    if (!heading) continue
+    const level = heading[1].length
+    const title = cleanText(heading[2], 160)
+    if (!title) continue
+    const id = `mind_${nodes.length + 1}`
+    nodes.push({ id, title, body: '', kind: 'text' })
+    while (stack.length && stack.at(-1).level >= level) stack.pop()
+    const parent = stack.at(-1)
+    if (parent) edges.push({ id: `mind_edge_${edges.length + 1}`, from: parent.id, to: id, type: 'prerequisite', bidirectional: false })
+    stack.push({ id, level })
+    if (nodes.length >= maxNodes) break
+  }
+  return { nodes, edges }
+}
+
+function markdownTree(node, out = []) {
+  if (!node) return out
+  out.push(`${'#'.repeat(Math.min(6, node.depth + 1))} ${node.title}`, '')
+  if (node.body) out.push(node.body, '')
+  for (const child of node.children) markdownTree(child, out)
+  return out
+}
+
+export function mindmapToMarkdown(tree) {
+  if (!tree?.root) return ''
+  return `${markdownTree(tree.root).join('\n').trimEnd()}\n`
+}
+
+function opmlTree(node) {
+  const children = node.children.map(opmlTree).filter(Boolean)
+  const attributes = `text="${escapeXml(node.title)}"` + (node.body ? ` _note="${escapeXml(node.body)}"` : '')
+  return children.length
+    ? `<outline ${attributes}>${children.join('')}</outline>`
+    : `<outline ${attributes} />`
+}
+
+export function mindmapToOpml(tree) {
+  return `<?xml version="1.0" encoding="UTF-8"?><opml version="2.0"><head><title>COISLE Mind Map</title></head><body>${tree?.root ? opmlTree(tree.root) : ''}</body></opml>`
+}
+
+export function mindmapToSvg(layout) {
+  const { width, height, nodes = [], edges = [] } = layout || {}
+  const paths = edges.map((edge) => `<path d="M ${edge.x1} ${edge.y1} C ${(edge.x1 + edge.x2) / 2} ${edge.y1}, ${(edge.x1 + edge.x2) / 2} ${edge.y2}, ${edge.x2} ${edge.y2}" fill="none" stroke="#bc5a7e" stroke-opacity=".45" stroke-width="1.5" />`).join('')
+  const shapes = nodes.map((node) => {
+    const radius = node.depth === 0 ? 58 : 38
+    return `<g><circle cx="${node.x}" cy="${node.y}" r="${radius}" fill="#f6f3ee" stroke="#bc5a7e" stroke-opacity="${node.depth === 0 ? 1 : 0.55}" /><text x="${node.x}" y="${node.y + 4}" text-anchor="middle" font-size="${node.depth === 0 ? 15 : 12}" fill="#241f2b">${escapeXml(node.title.slice(0, 18))}</text></g>`
+  }).join('')
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><rect width="100%" height="100%" fill="#fbf8f3"/>${paths}${shapes}</svg>`
+}
