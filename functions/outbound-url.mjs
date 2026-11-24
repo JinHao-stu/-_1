@@ -1,5 +1,4 @@
-import { lookup as defaultLookup } from 'node:dns/promises'
-import { isIP } from 'node:net'
+import { defaultLookup, isIpAddress as isIP } from './runtime-network.mjs'
 
 const ALLOWED_HOSTS = new Set([
   'doi.org', 'arxiv.org', 'openalex.org', 'semanticscholar.org', 'crossref.org',

@@ -1,5 +1,4 @@
-import { lookup as defaultLookup } from 'node:dns/promises'
-import { isIP } from 'node:net'
+import { defaultLookup, isIpAddress as isIP } from './runtime-network.mjs'
 
 const STORE_VERSION = 1
 const MAX_SERVERS = 50
