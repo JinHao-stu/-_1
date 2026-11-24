@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import {
-  ArrowRight, CalendarDays, Check, Clock3, Coffee, GraduationCap,
+  ArrowRight, BookOpen, CalendarDays, Check, ChevronDown, ChevronRight, Clock3, Coffee, GraduationCap,
   ListTodo, Plus, Route, Sparkles, Target, Trash2, Upload, Wand2, X,
 } from 'lucide-react'
 import Modal from '../../components/ui/Modal.jsx'
@@ -12,7 +12,7 @@ import { useApp } from '../../lib/app-context.jsx'
 import LoopStrip from '../../components/LoopStrip.jsx'
 import MasteryPanel from '../../components/MasteryPanel.jsx'
 import LessonSession from '../../components/LessonSession.jsx'
-import { getJson } from '../../lib/api.js'
+import { deleteTextbook, getJson, getTextbookChapter, getTextbooks, ingestTextbook } from '../../lib/api.js'
 import { parseDocumentFile } from '../../lib/parse-file.js'
 import '../../components/bits/bits.css'
 import '../../styles/plan-teams.css'
@@ -112,6 +112,100 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
   const [checkin, setCheckin] = useState({ mood: 'steady', note: '' })
   const [sessionConceptId, setSessionConceptId] = useState(null)
   const [dismissedSessionId, setDismissedSessionId] = useState(null)
+  const [books, setBooks] = useState([])
+  const [booksBusy, setBooksBusy] = useState(false)
+  const [bookOpen, setBookOpen] = useState(false)
+  const [bookTitle, setBookTitle] = useState('')
+  const [bookText, setBookText] = useState('')
+  const [bookFileBusy, setBookFileBusy] = useState(false)
+  const [openBook, setOpenBook] = useState('')
+  const [teachingChapter, setTeachingChapter] = useState('')
+
+  const loadBooks = async () => {
+    setBooksBusy(true)
+    try {
+      const data = await getTextbooks()
+      setBooks(Array.isArray(data?.books) ? data.books : [])
+    } catch (err) {
+      showToast(err.message || '课本列表读取失败')
+    } finally {
+      setBooksBusy(false)
+    }
+  }
+
+  useEffect(() => {
+    if (tab === 'textbook') loadBooks()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab])
+
+  const ingestBookFile = async (event) => {
+    const files = [...(event.target.files || [])].slice(0, 3)
+    if (event.target) event.target.value = ''
+    if (!files.length) return
+    setBookFileBusy(true)
+    try {
+      const parts = []
+      for (const file of files) {
+        const parsed = await parseDocumentFile(file, { ocr: true })
+        const text = String(parsed?.text || '').trim()
+        if (text) parts.push(`# ${file.name}\n${text}`)
+      }
+      if (!parts.length) throw new Error('没有从文件中识别出文字')
+      setBookText((current) => [current.trim(), ...parts].filter(Boolean).join('\n\n').slice(0, 120000))
+      if (files.length === 1 && !bookTitle) setBookTitle(files[0].name.replace(/\.[^.]+$/, ''))
+      showToast('文件已解析，请检查章节标题与正文', 'success')
+    } catch (err) {
+      showToast(err.message || '文件解析失败')
+    } finally {
+      setBookFileBusy(false)
+    }
+  }
+
+  const submitBook = async () => {
+    if (bookText.trim().length < 200) { showToast('课本正文至少需要 200 个字符', 'info'); return }
+    setBooksBusy(true)
+    try {
+      const data = await ingestTextbook({ title: bookTitle.trim() || '未命名课本', text: bookText })
+      setBooks((current) => [...current, data.book])
+      setBookOpen(false)
+      setBookTitle('')
+      setBookText('')
+      setOpenBook(data.book.id)
+      showToast(`已拆成 ${data.book.chapterCount} 章，可逐章让 AI 讲透`, 'success')
+    } catch (err) {
+      showToast(err.message || '课本导入失败')
+    } finally {
+      setBooksBusy(false)
+    }
+  }
+
+  const teachChapter = async (book, chapter) => {
+    setTeachingChapter(chapter.id)
+    try {
+      const data = await getTextbookChapter(book.id, chapter.id)
+      const body = String(data?.chapter?.body || '').slice(0, 6000)
+      onNavigate?.('chat', {
+        prompt: `我刚上传了课本《${book.title}》的「${chapter.title}」。请不要只做总结：先判断我此刻真正需要什么，再按我偏好的讲解习惯完整讲透这一章，然后出一道我提交答案后才显示解析的检查题。\n\n章节内容：\n${body}`,
+      })
+    } catch (err) {
+      showToast(err.message || '章节读取失败')
+    } finally {
+      setTeachingChapter('')
+    }
+  }
+
+  const removeBook = async (book) => {
+    setBooksBusy(true)
+    try {
+      await deleteTextbook(book.id)
+      setBooks((current) => current.filter((item) => item.id !== book.id))
+      showToast('课本已删除', 'info')
+    } catch (err) {
+      showToast(err.message || '删除失败')
+    } finally {
+      setBooksBusy(false)
+    }
+  }
 
   useEffect(() => {
     refreshSignals?.()
@@ -509,6 +603,7 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
     { id: 'week', label: '课程表', icon: Clock3 },
     { id: 'assignments', label: '作业', icon: GraduationCap },
     { id: 'todos', label: '待办', icon: ListTodo },
+    { id: 'textbook', label: '课本', icon: BookOpen },
     { id: 'mastery', label: '掌握度', icon: Target },
     { id: 'import', label: '导入', icon: Upload },
   ]
@@ -621,6 +716,52 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
           </div>
         </div>
       )}
+      {tab === 'textbook' && (
+        <section className="glass plan-textbook">
+          <div className="plan-card-head">
+            <span className="ui-mono plan-path-overline"><BookOpen size={13} /> TEXTBOOK · 课本逐章精讲</span>
+            <Btn size="sm" variant="primary" onClick={() => setBookOpen(true)} icon={<Upload size={12} />}>导入课本</Btn>
+          </div>
+          <p className="ui-muted">导入后先拆分章节；点「讲这一章」会把章节原文交给 AI，按你的偏好讲透并出一道提交后才揭示答案的检查题。</p>
+          {booksBusy && !books.length ? (
+            <div className="ui-row"><Spinner size={14} /> 读取课本中…</div>
+          ) : books.length ? (
+            <div className="plan-book-list">
+              {books.map((book) => (
+                <div key={book.id} className={`plan-book${openBook === book.id ? ' is-open' : ''}`}>
+                  <button type="button" className="plan-book-head" onClick={() => setOpenBook((current) => current === book.id ? '' : book.id)} aria-expanded={openBook === book.id}>
+                    <BookOpen size={15} />
+                    <span className="plan-book-title">{book.title}</span>
+                    <Tag tone="outline">{book.chapterCount} 章</Tag>
+                    {openBook === book.id ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                  </button>
+                  {openBook === book.id && (
+                    <div className="plan-book-chapters">
+                      {book.chapters.map((chapter) => (
+                        <div key={chapter.id} className="plan-book-chapter">
+                          <div className="plan-book-chapter-text">
+                            <b>{chapter.title}</b>
+                            <small>{chapter.chars} 字{chapter.concepts?.length ? ` · ${chapter.concepts.slice(0, 3).join(' · ')}` : ''}</small>
+                          </div>
+                          <Btn size="sm" variant="ghost" onClick={() => teachChapter(book, chapter)} disabled={teachingChapter === chapter.id} icon={teachingChapter === chapter.id ? <Spinner size={11} /> : <Sparkles size={11} />}>
+                            {teachingChapter === chapter.id ? '准备中…' : '讲这一章'}
+                          </Btn>
+                        </div>
+                      ))}
+                      <button type="button" className="plan-book-remove" onClick={() => removeBook(book)} disabled={booksBusy}><Trash2 size={11} /> 删除这本课本</button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="plan-book-empty">
+              <p>还没有课本。导入 PDF、Word、PPT 或粘贴讲义，系统会按标题拆章。</p>
+              <Btn size="sm" variant="primary" onClick={() => setBookOpen(true)} icon={<Plus size={12} />}>导入第一本</Btn>
+            </div>
+          )}
+        </section>
+      )}
       {tab === 'mastery' && <MasteryPanel mastery={plan?.mastery} cards={cards.items} onSave={saveMastery} onStartSession={(id) => setSessionConceptId(id)} />}
       {tab === 'import' && renderImport()}
 
@@ -676,6 +817,28 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
             <span className="ui-muted">图片 OCR 最多 60 页；只在本机解析。</span>
           </div>
           <textarea className="ui-textarea" rows={10} value={importText} onChange={(e) => setImportText(e.target.value)} placeholder={'周一 08:00-09:40 高等数学 @A101\n作业：实验报告 截止 2026-11-28 课程：物理'} autoFocus />
+        </div>
+      </Modal>
+
+      <Modal open={bookOpen} onClose={() => setBookOpen(false)} title="导入课本" subtitle="文件只在本机解析；章节与概念由本地规则拆分，讲解时才调用模型。" width={680} footer={(
+        <>
+          <Btn size="sm" variant="ghost" onClick={() => setBookOpen(false)}>取消</Btn>
+          <Btn size="sm" variant="primary" onClick={submitBook} disabled={booksBusy || bookText.trim().length < 200} icon={booksBusy ? <Spinner size={12} /> : <BookOpen size={12} />}>{booksBusy ? '导入中…' : '拆分章节'}</Btn>
+        </>
+      )}>
+        <div className="ui-stack">
+          <div className="ui-field">
+            <span className="ui-field-label">课本名称</span>
+            <input className="ui-input" value={bookTitle} onChange={(event) => setBookTitle(event.target.value)} placeholder="例如：高等数学（上册）" maxLength={160} />
+          </div>
+          <div className="ui-row">
+            <label className="ui-btn ui-btn-ghost ui-btn-sm" style={{ cursor: 'pointer' }}>
+              {bookFileBusy ? <Spinner size={12} /> : <Upload size={12} />} {bookFileBusy ? '解析中…' : '选择 PDF / Word / PPT / 图片'}
+              <input type="file" accept="image/png,image/jpeg,image/webp,application/pdf,.docx,.pptx" multiple hidden onChange={ingestBookFile} disabled={bookFileBusy} />
+            </label>
+            <span className="ui-muted">也可以直接粘贴带 # 标题的 Markdown。</span>
+          </div>
+          <textarea className="ui-textarea" rows={12} value={bookText} onChange={(event) => setBookText(event.target.value)} placeholder={'# 第一章 极限\n\n正文…\n\n## 1.1 数列\n\n正文…'} />
         </div>
       </Modal>
 

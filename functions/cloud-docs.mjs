@@ -25,9 +25,10 @@ export const DOC_KEYS = {
   workflows: 'workflows',
   mcp: 'mcp',
   assessment: 'assessment',
+  textbook: 'textbook',
 }
 
-export const VERSION = '5.22.0'
+export const VERSION = '5.23.0'
 
 const DEFAULT_CONFIG = {
   version: 4,
@@ -333,6 +334,7 @@ export function seedDoc(key) {
   if (key === DOC_KEYS.canvas) return seedCanvas()
   if (key === DOC_KEYS.workflows) return seedWorkflows()
   if (key === DOC_KEYS.mcp) return seedMcp()
+  if (key === DOC_KEYS.textbook) return { version: 1, books: [] }
   return null
 }
 

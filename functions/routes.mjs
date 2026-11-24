@@ -40,6 +40,7 @@ import {
 import { callProvider as defaultCallProvider, streamProvider, listModels, testConnection, guessDefaultBase } from './providers.mjs'
 import { assessTextSupport, bindEvidenceRecords, createLiteratureSnapshotStore, search as researchSearch, status as researchStatus, validateLiteratureClaims } from './research.mjs'
 import { adversarialVerify } from './verification.mjs'
+import { ingestTextbook, listTextbooks, normalizeTextbook, removeTextbook, textbookChapter } from './textbook.mjs'
 import { learnGithub } from './learn.mjs'
 import { reviewCardDocument } from './card-review.mjs'
 import { publicPlan, normalizePlan, importPlanItems, applyMasteryAttempt, mergeMasteryEdit } from './plan.mjs'
@@ -2070,6 +2071,45 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           mastery: planDoc?.mastery,
           literature: literature ? [literature] : [],
         }))
+      }
+
+      if (path === '/api/textbook' && method === 'GET') {
+        const doc = normalizeTextbook(await readDoc(db, ownerId, DOC_KEYS.textbook))
+        return json({ books: listTextbooks(doc) })
+      }
+
+      if (path === '/api/textbook/ingest' && method === 'POST') {
+        const body = await readJson(request)
+        const current = normalizeTextbook(await readDoc(db, ownerId, DOC_KEYS.textbook))
+        try {
+          const parsed = ingestTextbook(current, { title: body.title, text: body.text })
+          await writeDoc(db, ownerId, DOC_KEYS.textbook, parsed.doc)
+          return json({ book: parsed.book })
+        } catch (err) {
+          return fail(err.statusCode || 400, err.message, err.code || 'BAD_TEXTBOOK')
+        }
+      }
+
+      const chapterMatch = path.match(/^\/api\/textbook\/([^/]+)\/chapter\/([^/]+)$/)
+      if (chapterMatch && method === 'GET') {
+        const doc = normalizeTextbook(await readDoc(db, ownerId, DOC_KEYS.textbook))
+        try {
+          return json(textbookChapter(doc, {
+            bookId: decodeURIComponent(chapterMatch[1]),
+            chapterId: decodeURIComponent(chapterMatch[2]),
+          }))
+        } catch (err) {
+          return fail(err.statusCode || 404, err.message, err.code || 'TEXTBOOK_NOT_FOUND')
+        }
+      }
+
+      const bookMatch = path.match(/^\/api\/textbook\/([^/]+)$/)
+      if (bookMatch && method === 'DELETE') {
+        const current = normalizeTextbook(await readDoc(db, ownerId, DOC_KEYS.textbook))
+        const result = removeTextbook(current, decodeURIComponent(bookMatch[1]))
+        if (!result.removed) return fail(404, '课本不存在', 'TEXTBOOK_NOT_FOUND')
+        await writeDoc(db, ownerId, DOC_KEYS.textbook, result.doc)
+        return json({ ok: true })
       }
 
       if (path === '/api/assessment/answer' && method === 'POST') {

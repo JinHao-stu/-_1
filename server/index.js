@@ -23,7 +23,7 @@ const { createLocalAssetStore } = require('./assets')
 const PORT = Number(process.env.PORT || 8787)
 const HOST = '127.0.0.1'
 const DIST = path.join(store.ROOT, 'app', 'dist')
-const VERSION = '5.22.0'
+const VERSION = '5.23.0'
 const LOCAL_RESEARCH_OWNER = 'local-user'
 
 // ---------------------------------------------------------------------------
@@ -1865,6 +1865,43 @@ async function handleEvidenceClaims(req, res) {
   }))
 }
 
+async function handleLocalTextbook(req, res, url) {
+  const mod = await import('../functions/textbook.mjs')
+  const read = () => mod.normalizeTextbook(store.readJSON('textbook.json', null))
+  if (url.pathname === '/api/textbook' && req.method === 'GET') {
+    return json(res, 200, { books: mod.listTextbooks(read()) })
+  }
+  if (url.pathname === '/api/textbook/ingest' && req.method === 'POST') {
+    const body = await readBody(req)
+    try {
+      const parsed = mod.ingestTextbook(read(), { title: body.title, text: body.text })
+      store.writeJSON('textbook.json', parsed.doc)
+      return json(res, 200, { book: parsed.book })
+    } catch (err) {
+      return fail(res, err.statusCode || 400, err.message, err.code || 'BAD_TEXTBOOK')
+    }
+  }
+  const chapter = url.pathname.match(/^\/api\/textbook\/([^/]+)\/chapter\/([^/]+)$/)
+  if (chapter && req.method === 'GET') {
+    try {
+      return json(res, 200, mod.textbookChapter(read(), {
+        bookId: decodeURIComponent(chapter[1]),
+        chapterId: decodeURIComponent(chapter[2]),
+      }))
+    } catch (err) {
+      return fail(res, err.statusCode || 404, err.message, err.code || 'TEXTBOOK_NOT_FOUND')
+    }
+  }
+  const book = url.pathname.match(/^\/api\/textbook\/([^/]+)$/)
+  if (book && req.method === 'DELETE') {
+    const result = mod.removeTextbook(read(), decodeURIComponent(book[1]))
+    if (!result.removed) return fail(res, 404, '课本不存在', 'TEXTBOOK_NOT_FOUND')
+    store.writeJSON('textbook.json', result.doc)
+    return json(res, 200, { ok: true })
+  }
+  return fail(res, 405, '方法不允许')
+}
+
 async function handleAdversarialVerify(req, res) {
   if (req.method !== 'POST') return fail(res, 405, '方法不允许')
   const body = await readBody(req)
@@ -2275,6 +2312,7 @@ async function route(req, res) {
     if (pathname === '/api/evidence/claims') return await handleEvidenceClaims(req, res)
     if (pathname === '/api/evidence/check') return await handleEvidenceCheck(req, res)
     if (pathname === '/api/verify/adversarial') return await handleAdversarialVerify(req, res)
+    if (pathname === '/api/textbook' || pathname === '/api/textbook/ingest' || pathname.startsWith('/api/textbook/')) return await handleLocalTextbook(req, res, url)
     if (pathname === '/api/research/search') return await handleResearchSearch(req, res, url)
     if (pathname === '/api/transcribe') return await handleTranscribe(req, res)
     if (pathname === '/api/research/status') return await handleResearchStatus(req, res)
