@@ -6,6 +6,7 @@ import {
 import { useApp } from '../../lib/app-context.jsx'
 import { getJson } from '../../lib/api.js'
 import { ownerScopedKey } from '../../lib/owner-scope.js'
+import { parseXmindFile } from '../../lib/xmind.js'
 import { Btn, EmptyState, IconBtn, Spinner, Tag } from '../../components/ui/ui.jsx'
 import Modal from '../../components/ui/Modal.jsx'
 import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
@@ -258,6 +259,32 @@ export default function MindMapView({ onNavigate }) {
     win.document.close()
   }
 
+  const importXmind = async (event) => {
+    const file = event.target.files?.[0]
+    if (event.target) event.target.value = ''
+    if (!file) return
+    setMermaidBusy(true)
+    try {
+      const imported = await parseXmindFile(file)
+      if (!imported.nodes.length) throw new Error('没有从 XMind 中识别到主题')
+      const current = canvas || { nodes: [], edges: [] }
+      const existing = new Set(current.nodes.map((node) => node.id))
+      await saveCanvas({
+        ...current,
+        nodes: [...current.nodes, ...imported.nodes.filter((node) => !existing.has(node.id))].slice(0, 600),
+        edges: [...current.edges, ...imported.edges].slice(0, 1200),
+      })
+      setRootId(imported.nodes[0]?.id || '')
+      setCollapsed(new Set())
+      setMermaidOpen(false)
+      showToast(`已导入 XMind「${imported.sheetTitle || file.name}」${imported.nodes.length} 个主题`, 'success')
+    } catch (error) {
+      showToast(error.message || 'XMind 导入失败')
+    } finally {
+      setMermaidBusy(false)
+    }
+  }
+
   const exportPayload = (kind) => {
     if (!graph.tree.root) return
     const title = graph.tree.root.title || 'COISLE 思维导图'
@@ -350,6 +377,13 @@ export default function MindMapView({ onNavigate }) {
           <Btn size="sm" variant="primary" onClick={importMermaid} disabled={mermaidBusy} icon={mermaidBusy ? <Spinner size={12} /> : <Sparkles size={12} />}>{mermaidBusy ? '导入中…' : '导入为新分支'}</Btn>
         </>
       )}>
+        <div className="ui-row" style={{ marginBottom: 8 }}>
+          <label className="ui-btn ui-btn-ghost ui-btn-sm" style={{ cursor: 'pointer' }}>
+            {mermaidBusy ? <Spinner size={12} /> : <FolderTree size={12} />} 选择 .xmind
+            <input type="file" accept=".xmind,application/zip" hidden onChange={importXmind} disabled={mermaidBusy} />
+          </label>
+          <span className="ui-muted">也可粘贴 Mermaid 源码。XMind 文件只在本机解析。</span>
+        </div>
         <textarea className="ui-textarea" rows={12} value={mermaidText} onChange={(event) => setMermaidText(event.target.value)} aria-label="Mermaid 源码" />
       </Modal>
       <SwipeToast toast={toast} />
