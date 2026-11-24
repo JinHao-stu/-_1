@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft, AtSign, Bot, Brain, ChevronDown, ChevronUp, Clock3, Download, FilePlus2, Layers3, Pencil, Play, Plus,
-  Reply, RotateCcw, Search, Send, Sparkles, StickyNote, Trash2, Wand2, Wrench, X,
+  Reply, RotateCcw, Search, Send, Sparkles, Square, StickyNote, Trash2, Wand2, Wrench, X,
 } from 'lucide-react'
 import Markdown from '../../lib/markdown.jsx'
 import Modal from '../../components/ui/Modal.jsx'
@@ -170,7 +170,26 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
   const scroller = useRef(null)
   const inputRef = useRef(null)
   const sendingRef = useRef(false)
+  const abortRef = useRef(null)
   const mentionCatalog = useMemo(() => buildMentionCatalog({ conversations, teamsData }), [conversations, teamsData])
+  const mentionMatch = input.match(/(?:^|\s)@([^\s@]{0,20})$/)
+  const mentionOptions = mentionMatch
+    ? ['everyone', ...team.members.map((member) => member.name)]
+      .filter((name) => name.toLowerCase().includes(mentionMatch[1].toLowerCase()))
+      .slice(0, 6)
+    : []
+  const memberStatus = useMemo(() => {
+    const status = {}
+    for (const member of team.members) {
+      const last = [...messages].reverse().find((message) => message.role === 'assistant' && message.name === member.name)
+      if (!last) { status[member.name] = ''; continue }
+      const at = Date.parse(last.at || '')
+      if (!Number.isFinite(at)) { status[member.name] = '已发言'; continue }
+      const minutes = Math.round((Date.now() - at) / 60000)
+      status[member.name] = minutes <= 2 ? '刚刚发言' : minutes < 60 ? `${minutes} 分钟前` : '已发言'
+    }
+    return status
+  }, [messages, team.members])
 
   useEffect(() => {
     let alive = true
@@ -224,6 +243,16 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
     inputRef.current?.focus()
   }
 
+  const completeMention = (name) => {
+    setInput((prev) => prev.replace(/@[^\s@]{0,20}$/, `@${name} `))
+    setReplyMember(team.members.find((member) => member.name === name) || null)
+    inputRef.current?.focus()
+  }
+
+  const stop = () => {
+    abortRef.current?.abort()
+  }
+
   const send = async () => {
     const text = input.trim()
     if (!text || sendingRef.current) return
@@ -250,11 +279,24 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
       setInput('')
       setReplyMember(null)
       setMessages((prev) => [...prev, { id: `local_${Date.now()}`, role: 'user', name: '你', content: text, at: new Date().toISOString() }])
-      const data = await sendTeamChat(team.id, { message: task, memberId, useMemory, useLocalSearch })
-      setMessages(data.chat?.messages || [])
-      const failed = (data.messages || []).filter((m) => m.role === 'system')
-      if (failed.length) showToast(failed[0].content, 'warn')
-      onRefresh?.()
+      const controller = new AbortController()
+      abortRef.current = controller
+      try {
+        const data = await sendTeamChat(team.id, { message: task, memberId, useMemory, useLocalSearch }, { signal: controller.signal })
+        setMessages(data.chat?.messages || [])
+        const failed = (data.messages || []).filter((m) => m.role === 'system')
+        if (failed.length) showToast(failed[0].content, 'warn')
+        onRefresh?.()
+      } catch (err) {
+        if (err?.name === 'AbortError') {
+          setInput(text)
+          showToast('已停止本轮发言 · 已保留当前内容', 'info')
+        } else {
+          throw err
+        }
+      } finally {
+        if (abortRef.current === controller) abortRef.current = null
+      }
     } catch (err) {
       setInput(text)
       setError(err.message || '群聊失败')
@@ -362,7 +404,7 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
               <span className={`tc-avatar ${memberTone(m.name)}`}>{m.name.slice(0, 1)}</span>
               <span className="tc-member-id">
                 <b>{m.name}</b>
-                <small>{m.role}</small>
+                <small>{m.role}{memberStatus[m.name] ? ` · ${memberStatus[m.name]}` : ''}</small>
               </span>
             </button>
           ))}
@@ -453,6 +495,15 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
                 <button key={m.id} type="button" className="tc-mention" onClick={() => mention(m.name)}>@{m.name}</button>
               ))}
             </div>
+            {mentionOptions.length > 0 && (
+              <div className="tc-suggest" role="listbox" aria-label="成员补全">
+                {mentionOptions.map((name) => (
+                  <button key={name} type="button" role="option" aria-selected="false" className="tc-suggest-item" onClick={() => completeMention(name)}>
+                    <AtSign size={10} /> {name}
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="tc-input-row">
               <textarea
                 ref={inputRef}
@@ -468,6 +519,9 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
               <Btn type="submit" variant="primary" size="sm" disabled={sending || !input.trim()} icon={sending ? <Spinner size={12} /> : <Send size={12} />}>
                 {sending ? '发言中' : '发送'}
               </Btn>
+              {sending ? (
+                <Btn type="button" variant="ghost" size="sm" onClick={stop} icon={<Square size={11} />}>停止</Btn>
+              ) : null}
             </div>
           </form>
           </ElectricBorder>

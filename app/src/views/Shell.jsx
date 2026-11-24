@@ -29,6 +29,8 @@ import SettingsView from './settings/SettingsView.jsx'
 import ProfileView from './profile/ProfileView.jsx'
 import Stepper from '../components/Stepper.jsx'
 import { useApp } from '../lib/app-context.jsx'
+import { api } from '../lib/api.js'
+import { focusTimer } from '../lib/focus-timer.js'
 import { cx, useToast } from './shared.js'
 
 const VIEWS = ['chat', 'vault', 'canvas', 'mindmap', 'workflows', 'cards', 'plan', 'teams', 'commons', 'community', 'receipt', 'settings', 'profile']
@@ -76,6 +78,14 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
       if (backdrop) { backdrop.scrollLeft = 0; backdrop.scrollTop = 0 }
     })
   }, [view, payload])
+
+  useEffect(() => {
+    let alive = true
+    api('/api/me')
+      .then((data) => { if (alive) focusTimer.setOwner(data?.user?.id || '') })
+      .catch(() => {})
+    return () => { alive = false }
+  }, [])
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme)

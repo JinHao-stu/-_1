@@ -793,3 +793,17 @@
 .plan-book-remove:hover { color: var(--sem-warn); background: var(--sem-warn-soft); }
 .plan-book-empty { display: grid; gap: 10px; padding: 18px; border: 1px dashed var(--line-strong); border-radius: 16px; justify-items: start; }
 .plan-book-empty p { margin: 0; color: var(--ink-2); font-size: 12.5px; }
+.tc-suggest {
+  position: absolute; bottom: calc(100% + 6px); left: 12px; z-index: 6;
+  display: flex; flex-wrap: wrap; gap: 4px; padding: 6px;
+  border-radius: 12px; border: 1px solid var(--line-strong); background: var(--bg-glass-strong);
+  box-shadow: var(--shadow-md); backdrop-filter: blur(16px); max-width: calc(100% - 24px);
+}
+.tc-suggest-item {
+  display: inline-flex; align-items: center; gap: 4px; border: 0; border-radius: 8px;
+  background: var(--bg-1); color: var(--ink-1); font: inherit; font-size: 11.5px;
+  padding: 5px 9px; cursor: pointer;
+}
+.tc-suggest-item:hover { background: var(--accent-soft); color: var(--accent); }
+.tc-composer { position: relative; }
+@media (max-width: 900px) { .tc-suggest { left: 8px; } }

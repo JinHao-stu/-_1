@@ -93,6 +93,7 @@ const adminApi = (path, options = {}) => api(path, { ...options, headers: { ...a
 
 export const getMyUsage = () => api('/api/usage/me')
 export const getAdminUsers = () => adminApi('/api/admin/users')
+export const getAdminUser = (ownerId) => adminApi(`/api/admin/users/${encodeURIComponent(ownerId)}`)
 export const getAdminUsageSeries = () => adminApi('/api/admin/usage/series')
 export const getAdminAuth = () => adminApi('/api/admin/auth')
 export const loginAdmin = (password) => api('/api/admin/auth/login', { method: 'POST', body: { password } })
@@ -199,7 +200,7 @@ export const updateTeamApi = (id, patch) => api(`/api/teams/${encodeURIComponent
 export const deleteTeamApi = (id) => api(`/api/teams/${encodeURIComponent(id)}`, { method: 'DELETE' })
 export const runTeamApi = (payload) => api('/api/teams/run', { method: 'POST', body: payload })
 export const getTeamChat = (id) => api(`/api/teams/${encodeURIComponent(id)}/chat`)
-export const sendTeamChat = (id, payload) => api(`/api/teams/${encodeURIComponent(id)}/chat`, { method: 'POST', body: payload })
+export const sendTeamChat = (id, payload, { signal } = {}) => api(`/api/teams/${encodeURIComponent(id)}/chat`, { method: 'POST', body: payload, signal })
 export const clearTeamChat = (id) => api(`/api/teams/${encodeURIComponent(id)}/chat`, { method: 'DELETE' })
 
 export const getSocial = () => api('/api/social')

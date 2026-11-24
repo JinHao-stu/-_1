@@ -73,8 +73,10 @@ function allTreeNodes(node, out = []) {
   return out
 }
 
+const LAYOUT_MODES = ['tree', 'radial', 'left', 'org', 'timeline']
+
 export function layoutMindMap(tree, options = {}) {
-  const mode = ['tree', 'radial'].includes(options.mode) ? options.mode : 'tree'
+  const mode = LAYOUT_MODES.includes(options.mode) ? options.mode : 'tree'
   const width = Math.max(320, Number(options.width) || 1200)
   const height = Math.max(240, Number(options.height) || 800)
   const copyNode = (node) => ({ ...node, x: 0, y: 0, children: node.children.map(copyNode) })
@@ -92,7 +94,7 @@ export function layoutMindMap(tree, options = {}) {
   }
   collectLinks(rootCopy)
 
-  if (mode === 'tree') {
+  if (mode !== 'radial') {
     const leaves = []
     const assignLeaf = (node) => {
       const children = node.children.filter((child) => child.visible)
@@ -105,11 +107,27 @@ export function layoutMindMap(tree, options = {}) {
       return node.x
     }
     assignLeaf(rootCopy)
-    const horizontal = Math.max(150, Math.min(260, (width - 180) / Math.max(1, leaves.length)))
-    const vertical = Math.max(72, Math.min(115, (height - 120) / Math.max(1, Math.max(0, ...nodes.map((node) => node.depth)) + 1)))
-    for (const node of nodes) {
-      node.x = Math.round(90 + node.x * horizontal)
-      node.y = Math.round(64 + node.depth * vertical)
+    const maxDepth = Math.max(0, ...nodes.map((node) => node.depth))
+    if (mode === 'timeline') {
+      const vertical = Math.max(58, Math.min(100, (height - 100) / Math.max(1, leaves.length)))
+      const horizontal = Math.max(170, Math.min(250, (width - 160) / Math.max(1, maxDepth + 1)))
+      for (const node of nodes) {
+        node.y = Math.round(60 + node.x * vertical)
+        node.x = Math.round(80 + node.depth * horizontal)
+      }
+    } else {
+      const horizontal = Math.max(150, Math.min(260, (width - 180) / Math.max(1, leaves.length)))
+      const vertical = Math.max(72, Math.min(115, (height - 120) / Math.max(1, maxDepth + 1)))
+      for (const node of nodes) {
+        node.x = Math.round(90 + node.x * horizontal)
+        node.y = Math.round(64 + node.depth * vertical)
+      }
+      if (mode === 'left') {
+        for (const node of nodes) node.x = Math.round(width - node.x)
+      } else if (mode === 'org') {
+        const offset = Math.round(width / 2 - rootCopy.x)
+        for (const node of nodes) node.x = Math.round(node.x + offset)
+      }
     }
   } else {
     const childrenOf = (node) => node.children.filter((child) => child.visible)
@@ -182,6 +200,86 @@ export function importMindmapFromMarkdown(markdown, options = {}) {
     if (nodes.length >= maxNodes) break
   }
   return { nodes, edges }
+}
+
+function cleanMermaidLabel(value) {
+  let label = String(value || '').trim()
+  const idPrefix = label.match(/^[A-Za-z0-9_-]+\s*/u)
+  if (idPrefix && idPrefix[0].length < label.length) label = label.slice(idPrefix[0].length).trim()
+  const first = label.charAt(0)
+  const last = label.charAt(label.length - 1)
+  if ('[({'.includes(first) && ']})'.includes(last)) label = label.slice(1, -1).trim()
+  if (label.startsWith('|') && label.endsWith('|')) label = label.slice(1, -1).trim()
+  return cleanText(label, 160)
+}
+
+export function importMindmapFromMermaid(source, options = {}) {
+  const maxNodes = Math.max(2, Math.min(MAX_NODES, Number(options.maxNodes) || 120))
+  const lines = String(source || '').split(/\r?\n/u)
+  const nodes = []
+  const edges = []
+  const byId = new Map()
+  const ensure = (key, label) => {
+    if (byId.has(key)) {
+      const node = byId.get(key)
+      if (label && (!node.title || node.title === key)) node.title = label
+      return node
+    }
+    const node = { id: `mm_${nodes.length + 1}`, title: label || key, body: '', kind: 'text' }
+    byId.set(key, node)
+    nodes.push(node)
+    return node
+  }
+  if (lines.some((line) => /^\s*mindmap\s*$/iu.test(line))) {
+    const stack = []
+    for (const raw of lines) {
+      if (/^\s*mindmap\s*$/iu.test(raw)) continue
+      if (!raw.trim() || /^\s*%%/u.test(raw)) continue
+      const indent = raw.match(/^\s*/u)[0].replace(/\t/gu, '  ').length
+      const title = cleanText(raw.trim().replace(/^[-+*]\s*/u, ''), 160)
+      if (!title) continue
+      const node = ensure(`indent_${nodes.length + 1}`, title)
+      while (stack.length && stack.at(-1).indent >= indent) stack.pop()
+      if (stack.length) edges.push({ id: `mm_edge_${edges.length + 1}`, from: stack.at(-1).node.id, to: node.id, type: 'prerequisite', bidirectional: false })
+      stack.push({ indent, node })
+      if (nodes.length >= maxNodes) break
+    }
+    return { nodes, edges }
+  }
+  for (const raw of lines) {
+    const line = raw.trim()
+    if (!line || /^(?:graph|flowchart)\b/iu.test(line) || line.startsWith('%%')) continue
+    const match = line.match(/^(.+?)\s*--+>?\s*(?:\|([^|]*)\|\s*)?(.+)$/u)
+    if (!match) continue
+    const fromToken = match[1].trim()
+    const toToken = match[3].trim()
+    const keyOf = (token) => token.match(/^[A-Za-z0-9_-]+/u)?.[0] || token
+    const from = ensure(keyOf(fromToken), cleanMermaidLabel(fromToken))
+    const to = ensure(keyOf(toToken), cleanMermaidLabel(toToken))
+    if (from.id === to.id) continue
+    edges.push({
+      id: `mm_edge_${edges.length + 1}`,
+      from: from.id,
+      to: to.id,
+      label: cleanText(match[2] || '', 60),
+      type: 'related',
+      bidirectional: false,
+    })
+    if (nodes.length >= maxNodes) break
+  }
+  return { nodes, edges }
+}
+
+function mermaidTree(node, depth, out) {
+  if (!node) return out
+  out.push(`${'  '.repeat(depth)}${node.title}`)
+  for (const child of node.children) mermaidTree(child, depth + 1, out)
+  return out
+}
+
+export function mindmapToMermaid(tree) {
+  if (!tree?.root) return 'mindmap\n'
+  return `${['mindmap', ...mermaidTree(tree.root, 1, [])].join('\n')}\n`
 }
 
 function markdownTree(node, out = []) {

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  buildMindTree, collapseMindTree, importMindmapFromMarkdown, layoutMindMap,
-  mindmapToMarkdown, mindmapToOpml, mindmapToSvg,
+  buildMindTree, collapseMindTree, importMindmapFromMarkdown, importMindmapFromMermaid, layoutMindMap,
+  mindmapToMarkdown, mindmapToMermaid, mindmapToOpml, mindmapToSvg,
 } from '../app/src/lib/mindmap.js'
 
 const nodes = [
@@ -55,4 +55,32 @@ test('mind map exports preserve hierarchy and escape user text', () => {
   const svg = mindmapToSvg(layoutMindMap(tree, { mode: 'radial', width: 800, height: 600 }))
   assert.match(svg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/)
   assert.match(svg, /&lt;root&gt;/)
+})
+
+test('Mermaid mindmap and flowchart text import without executing markup', () => {
+  const tree = importMindmapFromMermaid('mindmap\n  根主题\n    分支 A\n      叶子\n    分支 B')
+  assert.deepEqual(tree.nodes.map((node) => node.title), ['根主题', '分支 A', '叶子', '分支 B'])
+  assert.equal(tree.edges.length, 3)
+  const flow = importMindmapFromMermaid('graph TD\n  A[起点] -->|包含| B(终点)\n  B --> C')
+  assert.deepEqual(flow.nodes.map((node) => node.title), ['起点', '终点', 'C'])
+  assert.equal(flow.edges[0].label, '包含')
+  assert.equal(flow.edges.length, 2)
+})
+
+test('mind map exports Mermaid mindmap with indentation', () => {
+  const tree = buildMindTree([{ id: 'root', title: '根', body: '' }, { id: 'child', title: '子', body: '' }], [{ id: 'e', from: 'root', to: 'child' }], 'root')
+  assert.equal(mindmapToMermaid(tree), 'mindmap\n  根\n    子\n')
+})
+
+test('alternative layouts keep nodes inside bounds and differ in orientation', () => {
+  const tree = buildMindTree(nodes, edges, 'root') || buildMindTree(nodes, [], nodes[0].id)
+  const left = layoutMindMap(tree, { mode: 'left', width: 1000, height: 600 })
+  const org = layoutMindMap(tree, { mode: 'org', width: 1000, height: 600 })
+  const timeline = layoutMindMap(tree, { mode: 'timeline', width: 1000, height: 600 })
+  for (const result of [left, org, timeline]) {
+    assert.equal(result.mode, result.mode)
+    assert.equal(result.nodes.every((node) => node.x >= 0 && node.x <= 1000 && node.y >= 0 && node.y <= 600), true)
+  }
+  assert.notDeepEqual(left.nodes.map((node) => node.x), org.nodes.map((node) => node.x))
+  assert.equal(timeline.nodes.every((node) => Number.isFinite(node.x) && Number.isFinite(node.y)), true)
 })

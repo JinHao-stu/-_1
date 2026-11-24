@@ -1,12 +1,18 @@
-const KEY = 'coisle.focus-timer.v1'
+const KEY_BASE = 'coisle.focus-timer.v2'
+let storageKey = `${KEY_BASE}.guest`
 const listeners = new Set()
 let timer = null
 let interval = null
 
+function keyFor(ownerId) {
+  const owner = String(ownerId || '').replace(/[^\w-]/g, '').slice(0, 64)
+  return owner ? `${KEY_BASE}.${owner}` : `${KEY_BASE}.guest`
+}
+
 function read() {
   if (timer) return timer
   try {
-    const raw = JSON.parse(localStorage.getItem(KEY) || 'null')
+    const raw = JSON.parse(localStorage.getItem(storageKey) || 'null')
     if (raw && Number.isFinite(raw.total) && Number.isFinite(raw.endsAt)) {
       timer = {
         minutes: Math.max(5, Math.min(120, Number(raw.minutes) || 25)),
@@ -29,7 +35,7 @@ function remainingNow(value = read()) {
 }
 
 function emit() {
-  try { localStorage.setItem(KEY, JSON.stringify(read())) } catch { /* ignore */ }
+  try { localStorage.setItem(storageKey, JSON.stringify(read())) } catch { /* ignore */ }
   for (const listener of listeners) listener()
 }
 
@@ -55,6 +61,15 @@ function ensureTicker() {
 }
 
 export const focusTimer = {
+  setOwner(ownerId) {
+    const next = keyFor(ownerId)
+    if (next === storageKey) return
+    if (interval) { clearInterval(interval); interval = null }
+    storageKey = next
+    timer = null
+    for (const listener of listeners) listener()
+    ensureTicker()
+  },
   subscribe(listener) {
     listeners.add(listener)
     ensureTicker()
@@ -101,5 +116,6 @@ export function resetFocusTimerForTests() {
   if (interval) clearInterval(interval)
   interval = null
   listeners.clear()
-  try { localStorage.removeItem(KEY) } catch { /* ignore */ }
+  try { localStorage.removeItem(storageKey) } catch { /* ignore */ }
+  try { localStorage.removeItem('coisle.focus-timer.v1') } catch { /* ignore */ }
 }

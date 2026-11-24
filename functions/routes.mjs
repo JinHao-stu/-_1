@@ -2162,6 +2162,23 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         return json({ users: [...byOwner.values()].sort((a, b) => b.tokens - a.tokens).slice(0, 200) })
       }
 
+      const adminUserMatch = path.match(/^\/api\/admin\/users\/([^/]+)$/)
+      if (adminUserMatch && method === 'GET') {
+        await requireAdminSite(request, ownerId, user)
+        const target = decodeURIComponent(adminUserMatch[1]).slice(0, 200)
+        if (!target) return fail(404, '用户不存在', 'not_found')
+        const summary = await getUsageSummary(db, { ownerId: target, isOwner: false })
+        const { data } = await db
+          .from('coisle_api_usage')
+          .select('period,requests,prompt_tokens,completion_tokens,chars,updated_at')
+          .eq('owner_id', target)
+        return json({
+          user: { ownerId: target },
+          summary,
+          rows: (Array.isArray(data) ? data : []).sort((a, b) => String(b.period).localeCompare(String(a.period))),
+        })
+      }
+
       if (path === '/api/admin/usage/series' && method === 'GET') {
         await requireAdminSite(request, ownerId, user)
         const { data } = await db.from('coisle_api_usage').select('owner_id,period,requests,prompt_tokens,completion_tokens,chars,updated_at')

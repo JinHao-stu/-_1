@@ -846,3 +846,11 @@
 @media (max-width: 700px) {
   .admin-log-row { grid-template-columns: 1fr; gap: 3px; }
 }
+.admin-user-row.is-clickable { cursor: pointer; }
+.admin-user-row.is-clickable:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.admin-user-row.is-active { border-color: var(--accent); background: var(--accent-soft); }
+.admin-user-detail {
+  margin-top: 10px; padding: 12px; border: 1px solid var(--line-strong); border-radius: 14px;
+  background: var(--bg-glass-strong); display: grid; gap: 6px;
+}
+.admin-user-periods { display: grid; gap: 4px; max-height: 180px; overflow-y: auto; padding-top: 4px; border-top: 1px dashed var(--line); }

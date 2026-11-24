@@ -3,7 +3,7 @@ import {
   Check, Download, Globe2, KeyRound, Lock, RefreshCw, ScrollText, ShieldAlert, Trash2, Upload, Users, X,
 } from 'lucide-react'
 import {
-  addAdminOwner, clearAdminCache, disableAdminSite, getAdminAuth, getAdminLogs, getAdminOwners, getAdminSite, getAdminUsers, getHealth,
+  addAdminOwner, clearAdminCache, disableAdminSite, getAdminAuth, getAdminLogs, getAdminOwners, getAdminSite, getAdminUser, getAdminUsers, getHealth,
   loginAdmin, removeAdminOwner, rotateAdminPassword, saveAdminSite, saveAdminSitePolicy, setAdminToken, testAdminSite,
 } from '../lib/api.js'
 import { useApp } from '../lib/app-context.jsx'
@@ -80,6 +80,8 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
   const [logs, setLogs] = useState([])
   const [logChain, setLogChain] = useState(null)
   const [users, setUsers] = useState([])
+  const [userDetail, setUserDetail] = useState(null)
+  const [detailBusy, setDetailBusy] = useState('')
   const [usersBusy, setUsersBusy] = useState(false)
   const [userQuery, setUserQuery] = useState('')
   const [logsBusy, setLogsBusy] = useState(false)
@@ -181,6 +183,18 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
       setUsersBusy(false)
     }
   }, [showToast])
+
+  const openUser = async (ownerId) => {
+    if (userDetail?.user?.ownerId === ownerId) { setUserDetail(null); return }
+    setDetailBusy(ownerId)
+    try {
+      setUserDetail(await getAdminUser(ownerId))
+    } catch (err) {
+      showToast(err.message || '无法读取该用户用量')
+    } finally {
+      setDetailBusy('')
+    }
+  }
 
   const loadAuth = useCallback(async () => {
     setAuthErr('')
@@ -969,14 +983,41 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
         <div className="admin-user-table" role="table" aria-label="用户用量">
           <div role="row" className="admin-user-head"><span>用户</span><span>请求</span><span>Token</span><span>最后活跃</span></div>
           {users.filter((item) => !userQuery.trim() || item.ownerId.includes(userQuery.trim())).slice(0, 50).map((item) => (
-            <div key={item.ownerId} role="row" className="admin-user-row">
-              <span className="ui-mono" title={item.ownerId}>{item.ownerId}</span>
+            <div
+              key={item.ownerId}
+              role="row"
+              tabIndex={0}
+              className={`admin-user-row is-clickable${userDetail?.user?.ownerId === item.ownerId ? ' is-active' : ''}`}
+              onClick={() => openUser(item.ownerId)}
+              onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openUser(item.ownerId) } }}
+              title="查看该用户的逐日用量"
+            >
+              <span className="ui-mono" title={item.ownerId}>{item.ownerId}{detailBusy === item.ownerId ? ' …' : ''}</span>
               <span>{item.requests}</span>
               <span>{item.tokens}</span>
               <span className="ui-mono">{String(item.lastActive || '').slice(0, 16).replace('T', ' ') || '—'}</span>
             </div>
           ))}
         </div>
+        {userDetail ? (
+          <div className="admin-user-detail" aria-label="用户用量详情">
+            <div className="ui-between">
+              <b className="ui-mono">{userDetail.user?.ownerId}</b>
+              <button type="button" className="admin-setup-link" onClick={() => setUserDetail(null)}>收起</button>
+            </div>
+            <div className="side-kv"><span>今日</span><span className="ui-mono">{userDetail.summary?.daily?.requests ?? 0} 次 · {userDetail.summary?.daily?.tokens ?? 0} tokens</span></div>
+            <div className="side-kv"><span>本月</span><span className="ui-mono">{userDetail.summary?.monthly?.requests ?? 0} 次 · {userDetail.summary?.monthly?.tokens ?? 0} tokens</span></div>
+            <div className="admin-user-periods">
+              {(userDetail.rows || []).slice(0, 8).map((row) => (
+                <div key={row.period} className="side-kv">
+                  <span className="ui-mono">{row.period}</span>
+                  <span>{row.requests} 次 · {(Number(row.prompt_tokens) || 0) + (Number(row.completion_tokens) || 0)} tokens</span>
+                </div>
+              ))}
+              {!userDetail.rows?.length ? <div className="ui-muted">还没有逐日记录。</div> : null}
+            </div>
+          </div>
+        ) : null}
       </div>
 
       <div className="ui-row" style={{ gap: 8, flexWrap: 'wrap' }}>

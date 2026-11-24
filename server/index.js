@@ -23,7 +23,7 @@ const { createLocalAssetStore } = require('./assets')
 const PORT = Number(process.env.PORT || 8787)
 const HOST = '127.0.0.1'
 const DIST = path.join(store.ROOT, 'app', 'dist')
-const VERSION = '5.23.0'
+const VERSION = '5.24.0'
 const LOCAL_RESEARCH_OWNER = 'local-user'
 
 // ---------------------------------------------------------------------------
@@ -2100,6 +2100,16 @@ async function handleLocalAdmin(req, res, url) {
   if (url.pathname === '/api/admin/users' && req.method === 'GET') {
     return json(res, 200, { users: [{ ownerId: LOCAL_ADMIN_OWNER, requests: 0, tokens: 0, lastActive: '', rows: 0 }] })
   }
+  const localUserMatch = url.pathname.match(/^\/api\/admin\/users\/([^/]+)$/)
+  if (localUserMatch && req.method === 'GET') {
+    const target = decodeURIComponent(localUserMatch[1])
+    if (target !== LOCAL_ADMIN_OWNER) return fail(res, 404, '用户不存在', 'not_found')
+    return json(res, 200, {
+      user: { ownerId: target },
+      summary: { scope: 'self', daily: { requests: 0, tokens: 0, chars: 0 }, monthly: { requests: 0, tokens: 0, chars: 0 } },
+      rows: [],
+    })
+  }
   if (url.pathname === '/api/admin/usage/series' && req.method === 'GET') {
     return json(res, 200, { rows: [] })
   }
@@ -2198,13 +2208,16 @@ async function route(req, res) {
         hasProfile: store.loadConfig().profiles.length > 0,
       })
     }
+    if (pathname === '/api/me' && req.method === 'GET') {
+      return json(res, 200, { user: { id: 'local-user', name: '本地用户', picture: '' }, cloud: false })
+    }
     if (pathname === '/api/config') return await handleConfig(req, res, url)
     if (pathname === '/api/config/test') return await handleConfigTest(req, res)
     if (pathname === '/api/config/models') return await handleConfigModels(req, res)
     if (pathname === '/api/admin/auth' || pathname === '/api/admin/auth/login' || pathname === '/api/admin/auth/password'
       || pathname === '/api/admin/owners' || pathname.startsWith('/api/admin/owners/')
       || pathname === '/api/admin/logs' || pathname === '/api/admin/cache/clear'
-      || pathname === '/api/admin/users' || pathname === '/api/admin/usage/series') {
+      || pathname === '/api/admin/users' || pathname.startsWith('/api/admin/users/') || pathname === '/api/admin/usage/series') {
       return await handleLocalAdmin(req, res, url)
     }
     if (pathname === '/api/usage/me' && req.method === 'GET') return json(res, 200, { rows: [] })

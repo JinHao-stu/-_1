@@ -6,18 +6,19 @@ import {
 import { useApp } from '../../lib/app-context.jsx'
 import { getJson } from '../../lib/api.js'
 import { Btn, EmptyState, IconBtn, Spinner, Tag } from '../../components/ui/ui.jsx'
+import Modal from '../../components/ui/Modal.jsx'
 import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
 import '../../styles/mindmap.css'
 import { useToast } from '../shared.js'
-import {
-  buildMindTree, collapseMindTree, importMindmapFromMarkdown, layoutMindMap,
-  mindmapToMarkdown, mindmapToOpml, mindmapToSvg,
-} from '../../lib/mindmap.js'
+import { buildMindTree, collapseMindTree, importMindmapFromMarkdown, importMindmapFromMermaid, layoutMindMap, mindmapToMarkdown, mindmapToMermaid, mindmapToOpml, mindmapToSvg } from '../../lib/mindmap.js'
 
 const STORAGE_KEY = 'coisle.mindmap.v1'
 const MODES = [
-  { id: 'tree', label: '纵向大纲' },
   { id: 'radial', label: '中心放射' },
+  { id: 'tree', label: '纵向大纲' },
+  { id: 'left', label: '左右树' },
+  { id: 'org', label: '组织架构' },
+  { id: 'timeline', label: '时间轴' },
 ]
 
 function readStored() {
@@ -44,6 +45,9 @@ export default function MindMapView({ onNavigate }) {
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState(false)
   const [aiBusy, setAiBusy] = useState(false)
+  const [mermaidOpen, setMermaidOpen] = useState(false)
+  const [mermaidText, setMermaidText] = useState('mindmap\n  中心主题\n    分支一\n    分支二')
+  const [mermaidBusy, setMermaidBusy] = useState(false)
   const [zoom, setZoom] = useState(1)
   const [pan, setPan] = useState({ x: 0, y: 0 })
   const [panning, setPanning] = useState(false)
@@ -190,6 +194,69 @@ export default function MindMapView({ onNavigate }) {
     }
   }
 
+  const importMermaid = async () => {
+    setMermaidBusy(true)
+    try {
+      const imported = importMindmapFromMermaid(mermaidText, { maxNodes: 240 })
+      if (!imported.nodes.length) throw new Error('没有从 Mermaid 文本中识别到节点')
+      const current = canvas || { nodes: [], edges: [] }
+      const existingIds = new Set(current.nodes.map((node) => node.id))
+      const nodes = [...current.nodes, ...imported.nodes.filter((node) => !existingIds.has(node.id))]
+      const edges = [...current.edges, ...imported.edges]
+      await saveCanvas({ ...current, nodes: nodes.slice(0, 600), edges: edges.slice(0, 1200) })
+      setRootId(imported.nodes[0]?.id || '')
+      setCollapsed(new Set())
+      setMermaidOpen(false)
+      showToast(`已导入 ${imported.nodes.length} 个节点`, 'success')
+    } catch (error) {
+      showToast(error.message || 'Mermaid 导入失败')
+    } finally {
+      setMermaidBusy(false)
+    }
+  }
+
+  const exportPng = async () => {
+    if (!graph.tree.root) return
+    try {
+      const svg = mindmapToSvg(layout)
+      const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }))
+      const image = new Image()
+      await new Promise((resolve, reject) => {
+        image.onload = resolve
+        image.onerror = () => reject(new Error('无法渲染导图'))
+        image.src = url
+      })
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.min(6000, layout.width * 2)
+      canvas.height = Math.min(6000, layout.height * 2)
+      const context = canvas.getContext('2d')
+      context.scale(2, 2)
+      context.drawImage(image, 0, 0)
+      URL.revokeObjectURL(url)
+      canvas.toBlob((blob) => {
+        if (!blob) { showToast('PNG 导出失败'); return }
+        const href = URL.createObjectURL(blob)
+        const anchor = document.createElement('a')
+        anchor.href = href
+        anchor.download = 'mindmap.png'
+        anchor.click()
+        URL.revokeObjectURL(href)
+        showToast('PNG 已导出', 'success')
+      }, 'image/png')
+    } catch (error) {
+      showToast(error.message || 'PNG 导出失败')
+    }
+  }
+
+  const exportPrintPdf = () => {
+    if (!graph.tree.root) return
+    const svg = mindmapToSvg(layout)
+    const win = window.open('', '_blank')
+    if (!win) { showToast('浏览器拦截了打印窗口', 'warn'); return }
+    win.document.write(`<!doctype html><title>思维导图</title><body style="margin:0">${svg}<script>window.onload=()=>setTimeout(()=>window.print(),200)<\/script></body>`)
+    win.document.close()
+  }
+
   const exportPayload = (kind) => {
     if (!graph.tree.root) return
     const title = graph.tree.root.title || 'COISLE 思维导图'
@@ -197,6 +264,7 @@ export default function MindMapView({ onNavigate }) {
     if (kind === 'md') download(`${safeTitle}.md`, mindmapToMarkdown(graph.tree), 'text/markdown;charset=utf-8')
     if (kind === 'opml') download(`${safeTitle}.opml`, mindmapToOpml(graph.tree), 'application/opml+xml;charset=utf-8')
     if (kind === 'svg') download(`${safeTitle}.svg`, mindmapToSvg(layout), 'image/svg+xml;charset=utf-8')
+    if (kind === 'mmd') download(`${safeTitle}.mmd`, mindmapToMermaid(graph.tree), 'text/plain;charset=utf-8')
     showToast('思维导图已导出', 'success')
   }
 
@@ -226,7 +294,11 @@ export default function MindMapView({ onNavigate }) {
           <Btn size="sm" variant="ghost" onClick={importNote} disabled={busy} icon={busy ? <Spinner size={12} /> : <FolderTree size={12} />}>导入笔记层级</Btn>
           <Btn size="sm" variant="ghost" onClick={() => exportPayload('md')} icon={<Download size={12} />}>MD</Btn>
           <Btn size="sm" variant="ghost" onClick={() => exportPayload('opml')}>OPML</Btn>
+          <Btn size="sm" variant="ghost" onClick={() => setMermaidOpen(true)}>Mermaid</Btn>
+          <Btn size="sm" variant="ghost" onClick={() => exportPayload('mmd')}>MMD</Btn>
           <Btn size="sm" variant="primary" onClick={() => exportPayload('svg')} icon={<Sparkles size={12} />}>SVG</Btn>
+          <Btn size="sm" variant="ghost" onClick={exportPng}>PNG</Btn>
+          <Btn size="sm" variant="ghost" onClick={exportPrintPdf}>PDF</Btn>
         </div>
       </header>
 
@@ -271,6 +343,14 @@ export default function MindMapView({ onNavigate }) {
           </> : <EmptyState title="选择一个节点" desc="点击或 Tab 聚焦节点，这里会显示摘要和分支数量。" />}
         </aside>
       </div>
+      <Modal open={mermaidOpen} onClose={() => setMermaidOpen(false)} title="导入 Mermaid" subtitle="支持 mindmap 缩进语法与 flowchart/graph 的 A --> B 连线；文本只在本机解析。" width={620} footer={(
+        <>
+          <Btn size="sm" variant="ghost" onClick={() => setMermaidOpen(false)}>取消</Btn>
+          <Btn size="sm" variant="primary" onClick={importMermaid} disabled={mermaidBusy} icon={mermaidBusy ? <Spinner size={12} /> : <Sparkles size={12} />}>{mermaidBusy ? '导入中…' : '导入为新分支'}</Btn>
+        </>
+      )}>
+        <textarea className="ui-textarea" rows={12} value={mermaidText} onChange={(event) => setMermaidText(event.target.value)} aria-label="Mermaid 源码" />
+      </Modal>
       <SwipeToast toast={toast} />
     </div>
   )
