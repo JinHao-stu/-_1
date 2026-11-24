@@ -6,8 +6,8 @@
 
 | 项目 | 值 |
 |---|---|
-| 线上版本（整改前） | 5.40.0 |
-| 本批次目标版本 | 5.41.0 |
+| 线上版本（整改前） | 5.41.0 |
+| 本批次目标版本 | 5.42.0 |
 | 生产构建 | `npm run build`（Vite 8 / rolldown） |
 | 全量测试 | `node --test --test-concurrency=1 --experimental-test-isolation=process dev/*-test.mjs dev/*-test.js` |
 | 云端契约测试 | `node dev/cloud-harness.mjs` |
@@ -33,7 +33,7 @@
 | 13 | 导图节点拖拽重排与自定义主题色 | `MindMapView.jsx` | 5 | 已完成：拖动改层级 + 5 色分支主题 |
 | 14 | DeepTutor 沉浸观看/Book/Partners/CLI 等外围模块 | `PlanView.jsx` | 4 | 部分完成：沉浸观看（本地视频+时间戳笔记+问 AI）已加入；Book/Partners/CLI 仍待做 |
 | 15 | 长列表虚拟化与图谱布局 memo | 列表页 | 7 | 已改善：闪卡库按 80 张渐进渲染；完整窗口化仍待做 |
-| 16 | TeamsView 拆分为独立子组件 | `TeamsView.jsx` | 3 | 未完成：行为已完整，文件仍较大 |
+| 16 | TeamsView 拆分为独立子组件 | `teams/` | 3 | 已完成主体：List 363 行、TeamChat 444 行、卡片/产出 135 行 |
 
 ## 已知一次性事故
 
