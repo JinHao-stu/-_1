@@ -317,6 +317,8 @@ const chatTeamId = teamsForChat?.teams?.[0]?.id || ''
 await check('team chat empty', `/api/teams/${encodeURIComponent(chatTeamId)}/chat`, { user }, 200, (d) => Array.isArray(d.chat?.messages) && d.chat.messages.length === 0)
 await check('team chat empty message rejected', `/api/teams/${encodeURIComponent(chatTeamId)}/chat`, { user, method: 'POST', body: { message: '' } }, 400, (d) => d.code === 'NO_MESSAGE')
 await writeDoc(db, user.id, 'teams', { teams: teamsForChat.teams, chats: [{ teamId: chatTeamId, messages: [{ id: 'failed-message', role: 'system', content: '成员调用失败', at: new Date().toISOString() }] }] })
+await check('focus session records and lists', '/api/focus/session', { user, method: 'POST', body: { id: 'focus_test_1', task: '读论文', minutes: 25, completed: true } }, 200, (d) => d.session?.id === 'focus_test_1' && d.session.completed === true)
+await check('focus sessions are scoped to the user', '/api/focus/session', { user }, 200, (d) => Array.isArray(d.sessions) && d.sessions.some((session) => session.id === 'focus_test_1'))
 await check('signals expose failed team chat', '/api/signals', { user }, 200, (d) => d.signals.some((signal) => signal.id === 'team-stalled' && signal.action.payload.teamId === chatTeamId))
 await check('team chat clear', `/api/teams/${encodeURIComponent(chatTeamId)}/chat`, { user, method: 'DELETE' }, 200, (d) => d.chat.messages.length === 0)
 const mentionSpeakers = pickSpeakers({ members: [{ name: '甲', role: 'a' }, { name: '乙', role: 'b' }, { name: '丙', role: 'c' }] }, '@乙 你怎么看')

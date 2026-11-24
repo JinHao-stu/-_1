@@ -23,7 +23,7 @@ const { createLocalAssetStore } = require('./assets')
 const PORT = Number(process.env.PORT || 8787)
 const HOST = '127.0.0.1'
 const DIST = path.join(store.ROOT, 'app', 'dist')
-const VERSION = '5.48.0'
+const VERSION = '5.49.0'
 const LOCAL_RESEARCH_OWNER = 'local-user'
 
 // ---------------------------------------------------------------------------
@@ -1926,6 +1926,17 @@ async function handleEvidenceClaims(req, res) {
   }))
 }
 
+async function handleLocalFocus(req, res) {
+  const mod = await import('../functions/focus.mjs')
+  const read = () => mod.normalizeFocus(store.readJSON('focus.json', null))
+  if (req.method === 'GET') return json(res, 200, { sessions: read().sessions.slice(-30).reverse() })
+  if (req.method !== 'POST') return fail(res, 405, '方法不允许')
+  const body = await readBody(req)
+  const result = mod.recordFocusSession(read(), body)
+  store.writeJSON('focus.json', result.doc)
+  return json(res, 200, { session: result.session, sessions: result.doc.sessions.slice(-30).reverse() })
+}
+
 async function handleLocalTextbook(req, res, url) {
   const mod = await import('../functions/textbook.mjs')
   const read = () => mod.normalizeTextbook(store.readJSON('textbook.json', null))
@@ -1940,6 +1951,31 @@ async function handleLocalTextbook(req, res, url) {
       return json(res, 200, { book: parsed.book })
     } catch (err) {
       return fail(res, err.statusCode || 400, err.message, err.code || 'BAD_TEXTBOOK')
+    }
+  }
+  const lesson = url.pathname.match(/^\/api\/textbook\/([^/]+)\/lesson$/)
+  if (lesson && req.method === 'POST') {
+    const body = await readBody(req)
+    let found
+    try {
+      found = mod.textbookChapter(read(), { bookId: decodeURIComponent(lesson[1]), chapterId: body.chapterId })
+    } catch (err) {
+      return fail(res, err.statusCode || 404, err.message, err.code || 'CHAPTER_NOT_FOUND')
+    }
+    const cfg = store.loadConfig()
+    const profile = store.getProfile(cfg, body.profileId)
+    if (!profile) return fail(res, 400, '尚未配置模型', 'NO_PROFILE')
+    if (needsKey(profile) && !profile.apiKey) return fail(res, 400, '该配置缺少 API Key', 'NO_KEY')
+    try {
+      const lessonText = await providers.callProvider(profile, {
+        messages: [{ role: 'user', content: `课本：《${found.book.title}》\n章节：${found.chapter.title}\n\n${String(found.chapter.body || '').slice(0, 8000)}` }],
+        system: `你是学习者自己的 tutor。先判断意图，再完整讲解：直觉、关键步骤、例子、反例与边界。${String(body.persona || '').slice(0, 2000)}`,
+        temperature: 0.5,
+        maxTokens: 1600,
+      }, withTimeout(120000))
+      return json(res, 200, { lesson: String(lessonText || '').slice(0, 12000), chapter: { id: found.chapter.id, title: found.chapter.title, bookId: found.book.id } })
+    } catch (err) {
+      return fail(res, 502, String(err?.message || '讲解生成失败').slice(0, 300), 'AI_FAILED')
     }
   }
   const chapter = url.pathname.match(/^\/api\/textbook\/([^/]+)\/chapter\/([^/]+)$/)
@@ -2237,7 +2273,7 @@ async function handleLocalAssessment(req, res, url) {
       literature: [],
     }))
   }
-  if (url.pathname === '/api/assessment/create' && req.method === 'POST') {
+  if ((url.pathname === '/api/assessment/create' || url.pathname === '/api/assessment/next') && req.method === 'POST') {
     const body = await readBody(req)
     try {
       const created = mod.createAssessmentProbe(doc, body.quiz, { conceptId: body.conceptId })
@@ -2330,7 +2366,7 @@ async function route(req, res) {
       return await handleLocalAdmin(req, res, url)
     }
     if (pathname === '/api/usage/me' && req.method === 'GET') return json(res, 200, { rows: [] })
-    if (pathname === '/api/assessment/pending' || pathname === '/api/assessment/due' || pathname === '/api/assessment/create' || pathname === '/api/assessment/answer') {
+    if (pathname === '/api/assessment/pending' || pathname === '/api/assessment/due' || pathname === '/api/assessment/create' || pathname === '/api/assessment/next' || pathname === '/api/assessment/answer') {
       return await handleLocalAssessment(req, res, url)
     }
     if (pathname === '/api/assets' || pathname.startsWith('/api/assets/')) return await handleAsset(req, res, url)
@@ -2436,6 +2472,7 @@ async function route(req, res) {
     if (pathname === '/api/evidence/claims') return await handleEvidenceClaims(req, res)
     if (pathname === '/api/evidence/check') return await handleEvidenceCheck(req, res)
     if (pathname === '/api/verify/adversarial') return await handleAdversarialVerify(req, res)
+    if (pathname === '/api/focus/session') return await handleLocalFocus(req, res)
     if (pathname === '/api/textbook' || pathname === '/api/textbook/ingest' || pathname.startsWith('/api/textbook/')) return await handleLocalTextbook(req, res, url)
     if (pathname === '/api/research/search') return await handleResearchSearch(req, res, url)
     if (pathname === '/api/transcribe') return await handleTranscribe(req, res)

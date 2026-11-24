@@ -3,7 +3,7 @@ import { Brain, ChevronDown, Pause, Play, RotateCcw, Sparkles, Timer, X } from '
 import { useApp } from '../lib/app-context.jsx'
 import { focusTimer } from '../lib/focus-timer.js'
 import { runJsonTask } from '../lib/ai.js'
-import { createAssessment, getAssessmentDue, getPendingAssessment } from '../lib/api.js'
+import { createAssessment, getAssessmentDue, getPendingAssessment, recordFocusSession } from '../lib/api.js'
 import GradedProbeCard from './GradedProbeCard.jsx'
 
 const PRESETS = [15, 25, 45]
@@ -50,7 +50,15 @@ export default function GlobalFocusDock() {
   }
 
   useEffect(() => {
-    const onComplete = () => {
+    const onComplete = (event) => {
+      recordFocusSession({
+        id: `focus_${Date.now().toString(36)}`,
+        task: event?.detail?.task || '',
+        minutes: event?.detail?.minutes || state.minutes,
+        completed: true,
+        startedAt: new Date(Date.now() - (event?.detail?.minutes || state.minutes) * 60_000).toISOString(),
+        endedAt: new Date().toISOString(),
+      }).catch(() => {})
       setPulse(true)
       setOpen(true)
       const timeout = setTimeout(() => setPulse(false), 4200)

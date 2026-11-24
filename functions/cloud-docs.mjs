@@ -26,9 +26,10 @@ export const DOC_KEYS = {
   mcp: 'mcp',
   assessment: 'assessment',
   textbook: 'textbook',
+  focus: 'focus',
 }
 
-export const VERSION = '5.48.0'
+export const VERSION = '5.49.0'
 
 const DEFAULT_CONFIG = {
   version: 4,
@@ -335,6 +336,7 @@ export function seedDoc(key) {
   if (key === DOC_KEYS.workflows) return seedWorkflows()
   if (key === DOC_KEYS.mcp) return seedMcp()
   if (key === DOC_KEYS.textbook) return { version: 1, books: [] }
+  if (key === DOC_KEYS.focus) return { version: 1, sessions: [] }
   return null
 }
 

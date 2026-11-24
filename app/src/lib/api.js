@@ -271,6 +271,7 @@ export const toggleStarApi = () => api('/api/social/star', { method: 'POST', bod
 export const rateSocialApi = (value) => api('/api/social/rating', { method: 'POST', body: { value } })
 export const saveDonateApi = (payload) => api('/api/social/donate', { method: 'PUT', body: payload })
 
+export const recordFocusSession = (payload) => api('/api/focus/session', { method: 'POST', body: payload })
 export const getPendingAssessment = () => api('/api/assessment/pending')
 export const getAssessmentDue = () => api('/api/assessment/due')
 export const createAssessment = (payload) => api('/api/assessment/create', { method: 'POST', body: payload })

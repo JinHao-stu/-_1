@@ -41,6 +41,7 @@ import { callProvider as defaultCallProvider, streamProvider, listModels, testCo
 import { assessTextSupport, bindEvidenceRecords, createLiteratureSnapshotStore, search as researchSearch, status as researchStatus, validateLiteratureClaims } from './research.mjs'
 import { adversarialVerify } from './verification.mjs'
 import { ingestTextbook, listTextbooks, normalizeTextbook, removeTextbook, textbookChapter } from './textbook.mjs'
+import { normalizeFocus, recordFocusSession } from './focus.mjs'
 import { learnGithub } from './learn.mjs'
 import { reviewCardDocument } from './card-review.mjs'
 import { publicPlan, normalizePlan, importPlanItems, applyMasteryAttempt, mergeMasteryEdit } from './plan.mjs'
@@ -1228,9 +1229,12 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           '/api/ai/json': { post: { summary: '结构化模型调用' } },
           '/api/assessment/due': { get: { summary: '主动考核节奏' } },
           '/api/assessment/create': { post: { summary: '创建服务端保管答案的题目' } },
+          '/api/assessment/next': { post: { summary: '创建下一道主动考核题' } },
+          '/api/focus/session': { get: { summary: '专注记录' }, post: { summary: '写入专注记录' } },
           '/api/assessment/answer': { post: { summary: '提交作答并评分' } },
           '/api/verify/adversarial': { post: { summary: '多路由对抗核验' } },
           '/api/textbook/ingest': { post: { summary: '课本拆章' } },
+          '/api/textbook/{id}/lesson': { post: { summary: '按章节生成讲解' } },
           '/api/teams/{id}/chat/stream': { post: { summary: '专家团 SSE 群聊' } },
         },
         components: { securitySchemes: { qoderSession: { type: 'apiKey', in: 'cookie', name: 'qoder_session' } } },
@@ -2161,7 +2165,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         return json({ probe: pendingAssessment(await readDoc(db, ownerId, DOC_KEYS.assessment)) })
       }
 
-      if (path === '/api/assessment/create' && method === 'POST') {
+      if ((path === '/api/assessment/create' || path === '/api/assessment/next') && method === 'POST') {
         const body = await readJson(request)
         const current = normalizeAssessment(await readDoc(db, ownerId, DOC_KEYS.assessment))
         const created = createAssessmentProbe(current, body.quiz, { conceptId: body.conceptId })
@@ -2196,6 +2200,52 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           mastery: planDoc?.mastery,
           literature: literature ? [literature] : [],
         }))
+      }
+
+      if (path === '/api/focus/session' && (method === 'GET' || method === 'POST')) {
+        const doc = normalizeFocus(await readDoc(db, ownerId, DOC_KEYS.focus))
+        if (method === 'GET') return json({ sessions: doc.sessions.slice(-30).reverse() })
+        const body = await readJson(request)
+        const result = recordFocusSession(doc, body)
+        await writeDoc(db, ownerId, DOC_KEYS.focus, result.doc)
+        return json({ session: result.session, sessions: result.doc.sessions.slice(-30).reverse() })
+      }
+
+      const lessonMatch = path.match(/^\/api\/textbook\/([^/]+)\/lesson$/)
+      if (lessonMatch && method === 'POST') {
+        const body = await readJson(request)
+        const doc = normalizeTextbook(await readDoc(db, ownerId, DOC_KEYS.textbook))
+        let chapter
+        try {
+          chapter = textbookChapter(doc, { bookId: decodeURIComponent(lessonMatch[1]), chapterId: body.chapterId }).chapter
+        } catch (err) {
+          return fail(err.statusCode || 404, err.message, err.code || 'CHAPTER_NOT_FOUND')
+        }
+        const cfg = await loadConfigDoc(ownerId)
+        const profile = getProfile(cfg, body.profileId, env)
+        if (!profile) return fail(400, '尚未配置模型', 'NO_PROFILE')
+        if (needsKey(profile) && !profile.apiKey) return fail(400, '该配置缺少 API Key', 'NO_KEY')
+        const access = await guardSiteAccess(ownerId, profile)
+        if (access instanceof Response) return access
+        const persona = String(body.persona || '').slice(0, 2000)
+        try {
+          const lesson = await callProvider(profile, {
+            messages: [{ role: 'user', content: `课本：《${body.bookTitle || ''}》\n章节：${chapter.title}\n\n${String(chapter.body || '').slice(0, 8000)}` }],
+            system: `你是学习者自己的 tutor。先判断这段材料的意图与学习者当前最需要的一步，再完整讲解：直觉、关键步骤、例子、反例与边界。${persona ? `学习者偏好：${persona}` : ''}`,
+            temperature: 0.5,
+            maxTokens: 1600,
+          }, withRequestTimeout(request, 120000))
+          if (profile.site) {
+            await trackUsage(ownerId, {
+              promptTokens: estimatePromptTokens({ messages: [{ role: 'user', content: chapter.body }] }),
+              completionTokens: estimateTokens(lesson),
+              chars: String(lesson || '').length,
+            })
+          }
+          return json({ lesson: String(lesson || '').slice(0, 12000), chapter: { id: chapter.id, title: chapter.title, bookId: chapter.bookId } })
+        } catch (error) {
+          return fail(502, String(error?.message || '讲解生成失败').slice(0, 300), 'AI_FAILED')
+        }
       }
 
       if (path === '/api/textbook' && method === 'GET') {
