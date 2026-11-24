@@ -105,6 +105,7 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
   const [importText, setImportText] = useState('')
   const [importBusy, setImportBusy] = useState(false)
   const [fileBusy, setFileBusy] = useState(false)
+  const [importPreview, setImportPreview] = useState(null)
   const [todoText, setTodoText] = useState('')
   const [aiBusy, setAiBusy] = useState(false)
   const [aiText, setAiText] = useState('')
@@ -377,10 +378,24 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
         }
       }
       if (!items.length) { showToast('没有识别到可导入的条目，检查格式后可重试', 'warn'); return }
-      const result = await importPlan(items)
-      const count = result?.imported ? (result.imported.courses + result.imported.assignments + result.imported.todos) : items.length
+      setImportPreview(items.map((item, index) => ({ ...item, key: `imp_${index}` })))
+      showToast('已识别条目，请检查并修改后再确认导入', 'success')
+    } catch (err) {
+      showToast(err.message || '导入失败', 'warn')
+    } finally {
+      setImportBusy(false)
+    }
+  }
+
+  const confirmImport = async () => {
+    if (!importPreview?.length) return
+    setImportBusy(true)
+    try {
+      const result = await importPlan(importPreview)
+      const count = result?.imported ? (result.imported.courses + result.imported.assignments + result.imported.todos) : importPreview.length
       setImportOpen(false)
       setImportText('')
+      setImportPreview(null)
       showToast(`已导入 ${count} 条（课程 ${result?.imported?.courses ?? '—'} · 作业 ${result?.imported?.assignments ?? '—'} · 待办 ${result?.imported?.todos ?? '—'}）`, 'success')
     } catch (err) {
       showToast(err.message || '导入失败', 'warn')
@@ -388,6 +403,9 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
       setImportBusy(false)
     }
   }
+
+  const updatePreview = (key, patch) => setImportPreview((current) => (current || []).map((item) => item.key === key ? { ...item, ...patch } : item))
+  const removePreview = (key) => setImportPreview((current) => (current || []).filter((item) => item.key !== key))
 
   const importFile = async (event) => {
     const files = [...(event.target.files || [])].slice(0, 3)
@@ -814,13 +832,42 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
         </div>
       </Modal>
 
-      <Modal open={importOpen} onClose={() => setImportOpen(false)} title="快速导入清单" subtitle="本地解析不会调用模型；AI 解析更适合杂乱的教务文本。" width={680} footer={(
-        <>
-          <Btn size="sm" variant="ghost" onClick={() => setImportOpen(false)}>取消</Btn>
-          <Btn size="sm" variant="ghost" onClick={() => runImport(true)} disabled={importBusy || !canChat}>AI 解析</Btn>
-          <Btn size="sm" variant="primary" onClick={() => runImport(false)} disabled={importBusy} icon={importBusy ? <Spinner size={12} /> : <Upload size={12} />}>导入</Btn>
-        </>
+      <Modal open={importOpen} onClose={() => { setImportOpen(false); setImportPreview(null) }} title="快速导入清单" subtitle="本地解析不会调用模型；AI 解析更适合杂乱的教务文本。" width={680} footer={(
+        importPreview ? (
+          <>
+            <Btn size="sm" variant="ghost" onClick={() => setImportPreview(null)}>返回修改文本</Btn>
+            <Btn size="sm" variant="primary" onClick={confirmImport} disabled={importBusy || !importPreview.length} icon={importBusy ? <Spinner size={12} /> : <Upload size={12} />}>确认导入 {importPreview.length} 条</Btn>
+          </>
+        ) : (
+          <>
+            <Btn size="sm" variant="ghost" onClick={() => setImportOpen(false)}>取消</Btn>
+            <Btn size="sm" variant="ghost" onClick={() => runImport(true)} disabled={importBusy || !canChat}>AI 解析</Btn>
+            <Btn size="sm" variant="primary" onClick={() => runImport(false)} disabled={importBusy} icon={importBusy ? <Spinner size={12} /> : <Upload size={12} />}>识别条目</Btn>
+          </>
+        )
       )}>
+        {importPreview ? (
+          <div className="plan-import-preview">
+            <p className="ui-muted">这些是识别结果，可以直接修改课程、截止日与待办，再确认写入。</p>
+            {importPreview.map((item) => (
+              <div key={item.key} className="plan-import-row">
+                <Tag tone="outline">{item.kind === 'course' ? '课程' : item.kind === 'assignment' ? '作业' : '待办'}</Tag>
+                <input className="ui-input" value={item.kind === 'course' ? (item.name || '') : item.kind === 'assignment' ? (item.title || '') : (item.text || '')} onChange={(event) => updatePreview(item.key, item.kind === 'course' ? { name: event.target.value } : item.kind === 'assignment' ? { title: event.target.value } : { text: event.target.value })} aria-label="条目标题" />
+                {item.kind === 'course' ? (
+                  <>
+                    <input className="ui-input" value={item.start || ''} onChange={(event) => updatePreview(item.key, { start: event.target.value })} placeholder="08:00" aria-label="开始时间" />
+                    <input className="ui-input" value={item.end || ''} onChange={(event) => updatePreview(item.key, { end: event.target.value })} placeholder="09:40" aria-label="结束时间" />
+                  </>
+                ) : null}
+                {item.kind === 'assignment' ? (
+                  <input className="ui-input" value={item.due || ''} onChange={(event) => updatePreview(item.key, { due: event.target.value })} placeholder="2026-11-30" aria-label="截止日期" />
+                ) : null}
+                <IconBtn label="移除这一条" onClick={() => removePreview(item.key)}><X size={12} /></IconBtn>
+              </div>
+            ))}
+            {!importPreview.length ? <div className="ui-muted">所有条目都已移除，返回修改文本或取消。</div> : null}
+          </div>
+        ) : (
         <div className="ui-stack">
           <p className="ui-muted">支持直接粘贴，也支持课程表照片、截图、PDF、Word 与 PPT。文件会先在浏览器内 OCR/解析，再让你确认文本。</p>
           <div className="ui-row">
@@ -832,6 +879,7 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
           </div>
           <textarea className="ui-textarea" rows={10} value={importText} onChange={(e) => setImportText(e.target.value)} placeholder={'周一 08:00-09:40 高等数学 @A101\n作业：实验报告 截止 2026-11-28 课程：物理'} autoFocus />
         </div>
+        )}
       </Modal>
 
       <Modal open={bookOpen} onClose={() => setBookOpen(false)} title="导入课本" subtitle="文件只在本机解析；章节与概念由本地规则拆分，讲解时才调用模型。" width={680} footer={(

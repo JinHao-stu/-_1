@@ -6,8 +6,8 @@
 
 | 项目 | 值 |
 |---|---|
-| 线上版本（整改前） | 5.34.0 |
-| 本批次目标版本 | 5.35.0 |
+| 线上版本（整改前） | 5.35.0 |
+| 本批次目标版本 | 5.36.0 |
 | 生产构建 | `npm run build`（Vite 8 / rolldown） |
 | 全量测试 | `node --test --test-concurrency=1 --experimental-test-isolation=process dev/*-test.mjs dev/*-test.js` |
 | 云端契约测试 | `node dev/cloud-harness.mjs` |

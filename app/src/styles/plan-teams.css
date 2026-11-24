@@ -823,3 +823,7 @@
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .tc-quote:hover { color: var(--accent); }
+.plan-import-preview { display: grid; gap: 6px; max-height: 52vh; overflow-y: auto; }
+.plan-import-row { display: grid; grid-template-columns: 56px minmax(0, 1fr) 90px 90px 32px; align-items: center; gap: 6px; padding: 6px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg-1); }
+.plan-import-row .ui-input { height: 32px; }
+@media (max-width: 640px) { .plan-import-row { grid-template-columns: 48px minmax(0, 1fr) 32px; } .plan-import-row .ui-input:nth-of-type(n+2) { grid-column: 2 / 3; } }
