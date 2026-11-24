@@ -5,21 +5,35 @@ import Math from './math.jsx'
 // 标题 / 段落 / 列表 / 表格 / 引用 / 代码 / 图片 / 双链 / 标签 / 行内公式。
 // 目标是与 Obsidian 的常见写法兼容，而不是完整实现 CommonMark。
 
-// 模型常写 \(..\) 与 \[..]：统一成 $ 语法，但不改动代码围栏内部
+// 模型常写 \(..\) 与 \[..]：统一成 $ 语法，但不改动代码围栏内部。
+// 逐行处理会漏掉跨行的 \[ ... \]，因此按围栏切块、块内整体替换。
 function normalizeMathDelimiters(raw) {
   const source = String(raw ?? '')
   if (!/\\\(|\\\[/.test(source)) return source
   const out = []
+  let buf = []
   let inFence = false
-  for (const line of source.split('\n')) {
-    if (/^\s*```/.test(line)) { inFence = !inFence; out.push(line); continue }
-    if (inFence) { out.push(line); continue }
+  const flush = () => {
+    if (!buf.length) return
+    const chunk = buf.join('\n')
     out.push(
-      line
-        .replace(/\\\[([\s\S]*?)\\\]/g, (_m, body) => `$${body}$`)
+      chunk
+        .replace(/\\\[([\s\S]*?)\\\]/g, (_m, body) => `$$${body}$$`)
         .replace(/\\\(([\s\S]*?)\\\)/g, (_m, body) => `$${body}$`),
     )
+    buf = []
   }
+  for (const line of source.split('\n')) {
+    if (/^\s*```/.test(line)) {
+      flush()
+      inFence = !inFence
+      out.push(line)
+      continue
+    }
+    if (inFence) out.push(line)
+    else buf.push(line)
+  }
+  flush()
   return out.join('\n')
 }
 
@@ -31,7 +45,7 @@ function safeUrl(raw) {
   return null
 }
 
-const INLINE_SOURCE = /!\[\[([^\]]+)\]\]|\[\[([^\]]+)\]\]|!\[([^\]]*)\]\(([^)\s]+)\)|\[([^\]]+)\]\(([^)\s]+)\)|`([^`]+)`|\*\*([^*]+)\*\*|__([^_]+)__|~~([^~]+)~~|==([^=]+)==|\*([^*\n]+)\*|_([^_\n]+)_|\$([^$\n]+)\$|(^|[\s(（])#([\p{L}\p{N}_/-]{1,40})/gu.source
+const INLINE_SOURCE = /!\[\[([^\]]+)\]\]|\[\[([^\]]+)\]\]|!\[([^\]]*)\]\(([^)\s]+)\)|\[([^\]]+)\]\(([^)\s]+)\)|`([^`]+)`|\*\*([^*]+)\*\*|__([^_]+)__|~~([^~]+)~~|==([^=]+)==|\*([^*\n]+)\*|_([^_\n]+)_|\$([^\s$](?:[^$\n]*[^\s$])?)\$|(^|[\s(（])#([\p{L}\p{N}_/-]{1,40})/gu.source
 
 function renderInline(text, ctx, depth = 0) {
   const str = String(text ?? '')
