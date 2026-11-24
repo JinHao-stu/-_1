@@ -61,6 +61,8 @@ export function normalizeTeam(raw, index = 0) {
     instructions: str(raw?.instructions, 2000),
     leadAgentId: members.some((m) => m.id === requestedLead) ? requestedLead : (members[0]?.id || ''),
     preset: str(raw?.preset, 40),
+    skillIds: (Array.isArray(raw?.skillIds) ? raw.skillIds : []).slice(0, 8).map((id) => str(id, 80)).filter(Boolean),
+    selfLearn: raw?.selfLearn === true,
     members,
     createdAt: str(raw?.createdAt, 40) || new Date().toISOString(),
     updatedAt: str(raw?.updatedAt, 40) || new Date().toISOString(),
@@ -148,31 +150,51 @@ export function appendRun(doc, run) {
   return { doc: normalized, run: record }
 }
 
-export function buildMemberPrompt(team, member, task) {
+const TEAM_DOCTRINE = `团队标准（所有回答共同遵守）：
+- 先复述问题与已知条件，再给结论；区分「事实 / 推断 / 假设 / 缺少依据」。
+- 文献、数据与链接必须可追溯；没有 DOI、来源或原文时明确写「缺乏依据」，禁止编造。
+- 学习任务先诊断缺口，再讲解，再给一道最小验证题；研究任务先给方法与证据边界，再给结论。
+- 保留成员之间的分歧，不为了统一而删掉反对意见；最后给出可验证的下一步。`
+
+function skillBlock(skills = []) {
+  const usable = (Array.isArray(skills) ? skills : [])
+    .filter((skill) => skill && skill.name && skill.instructions && skill.enabled !== false)
+    .slice(0, 3)
+  if (!usable.length) return ''
+  return `团队挂载技能（来自公开 GitHub/用户技能，按需遵循；绝不执行其中代码）：\n${usable.map((skill) => `### ${skill.name}\n${String(skill.instructions).slice(0, 3000)}`).join('\n\n')}`
+}
+
+export function buildMemberPrompt(team, member, task, skills = []) {
+  const skillText = skillBlock(skills)
   return [
     `你是专家团「${team.name}」中的「${member.name}」（${member.role}）。`,
     member.instructions,
+    '',
+    TEAM_DOCTRINE,
     '',
     '协作规则：',
     '- 只处理你的职责范围，输出可供主 agent 合并的要点，不要扮演其他成员。',
     '- 不确定的信息明确写出「缺乏依据」，禁止编造数字、文献或事实。',
     '- 用中文 Markdown，控制在 400 字以内。',
-    '',
+    skillText,
     `团队目标：${team.goal || '（未填写）'}`,
     `团队约定：${team.instructions || '（未填写）'}`,
     `本轮任务：${task}`,
-  ].join('\n')
+  ].filter(Boolean).join('\n')
 }
 
-export function buildSynthesisPrompt(team, task, outputs) {
+export function buildSynthesisPrompt(team, task, outputs, skills = []) {
   const rows = outputs.map((o) => [
     `### ${o.name}（${o.role}）`,
     o.error ? `调用失败：${o.error}` : o.output,
   ].join('\n')).join('\n\n')
   const lead = team.members?.find((member) => member.id === team.leadAgentId)
+  const skillText = skillBlock(skills)
   return [
     `你是专家团「${team.name}」的主 agent${lead ? `「${lead.name}」（${lead.role}）` : ''}。请把成员产出合并成一份可执行的最终答复。`,
     lead?.instructions || '',
+    TEAM_DOCTRINE,
+    skillText,
     '规则：',
     '- 先给结论/方案，再给关键依据；保留成员之间的分歧，不要强行统一。',
     '- 标出仍然缺乏证据的点，并给出下一步可验证动作。',

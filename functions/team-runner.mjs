@@ -1,13 +1,13 @@
 import { buildMemberPrompt, buildSynthesisPrompt } from './teams.mjs'
 
-const MEMBER_SYSTEM = '你是专家团中的协作专家。只处理职责范围内的内容，不编造事实、数字或文献。'
-const SYNTHESIS_SYSTEM = '你是专家团的主 agent，负责合并成员意见，保留分歧并标出仍缺乏证据的点。'
+const MEMBER_SYSTEM = '你是专家团中的协作专家。只处理职责范围内的内容；区分事实、推断与假设；不编造事实、数字、DOI 或文献；没有依据就明确写「缺乏依据」。'
+const SYNTHESIS_SYSTEM = '你是专家团的主 agent。合并成员意见时保留分歧，标出仍缺乏证据的点；不得引入成员产出之外的新事实或数字；给出可验证的下一步。'
 
 /** Shared cloud/local team execution. Persistence and provider credentials stay with the caller. */
-export async function executeTeam({ profile, team, task, callProvider, timeout }) {
+export async function executeTeam({ profile, team, task, callProvider, timeout, skills = [] }) {
   if (typeof callProvider !== 'function') throw new Error('专家团执行缺少模型调用器')
   const outputs = await Promise.all(team.members.map(async (member) => {
-    const prompt = buildMemberPrompt(team, member, task)
+    const prompt = buildMemberPrompt(team, member, task, skills)
     try {
       const text = await callProvider(profile, {
         messages: [{ role: 'user', content: prompt }],
@@ -24,7 +24,7 @@ export async function executeTeam({ profile, team, task, callProvider, timeout }
   let status = 'done'
   let synthesis = ''
   if (usable.length) {
-    const prompt = buildSynthesisPrompt(team, task, outputs)
+    const prompt = buildSynthesisPrompt(team, task, outputs, skills)
     try {
       synthesis = String(await callProvider(profile, {
         messages: [{ role: 'user', content: prompt }],

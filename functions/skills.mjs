@@ -19,6 +19,11 @@ export function createSkill(doc, input) {
     description: String(input.description || '').trim().slice(0, 200),
     instructions: String(input.instructions || '').trim().slice(0, 8000),
     enabled: input.enabled !== false,
+    source: String(input.source || '').trim().slice(0, 40),
+    repo: String(input.repo || '').trim().slice(0, 200),
+    url: String(input.url || '').trim().slice(0, 300),
+    license: String(input.license || '').trim().slice(0, 80),
+    kind: String(input.kind || '').trim().slice(0, 40),
     createdAt: now,
     updatedAt: now,
   }

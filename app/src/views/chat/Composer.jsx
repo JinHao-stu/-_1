@@ -6,6 +6,7 @@ import { extractFileApi } from '../../lib/api.js'
 import { parseDocumentFile } from '../../lib/parse-file.js'
 import { filterMentionItems, findMentionQuery, insertMention } from '../../lib/mentions.js'
 import VoicePill from '../../components/bits/micro/VoicePill.jsx'
+import ModelPill from '../ModelPill.jsx'
 import '../../styles/chat-tools.css'
 
 // 统一入口输入框：首页 hero 与对话底部 dock 共用。
@@ -37,6 +38,14 @@ export default function Composer({
   hint,
   hintTone,
   profileLabel,
+  profiles = [],
+  activeProfileId,
+  onSelectProfile,
+  onManageModels,
+  onCreateProfile,
+  sttProfileId,
+  sttModel = 'whisper-1',
+  offline = false,
   autoFocus = false,
   strict = false,
   onToggleStrict,
@@ -339,16 +348,29 @@ export default function Composer({
           </span>
         )}
         <span className="ui-spacer" />
-        {profileLabel && (
+        {profiles.length ? (
+          <ModelPill
+            profiles={profiles}
+            activeId={activeProfileId}
+            onSelect={onSelectProfile}
+            onManage={onManageModels}
+            onCreate={onCreateProfile}
+            offline={offline}
+          />
+        ) : profileLabel ? (
           <span className="ui-mono" style={{ marginRight: 4, maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {profileLabel}
           </span>
-        )}
+        ) : null}
         <VoicePill
           size={30}
           accentColor="var(--accent)"
           iconColor="var(--ink-2)"
           background="var(--bg-glass)"
+          reactive="mic"
+          profileId={sttProfileId}
+          model={sttModel}
+          onError={(message) => setError(message)}
           onTranscript={(t) => {
           const q = String(t || '').trim()
           if (!q) return

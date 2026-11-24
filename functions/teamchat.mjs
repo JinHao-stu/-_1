@@ -208,14 +208,23 @@ export function formatTranscript(messages, limit = 14) {
     .join('\n')
 }
 
-export function buildMemberChatPrompt(team, member, { history, message, memory, toolResult }) {
+export function buildMemberChatPrompt(team, member, { history, message, memory, toolResult, skills = [] }) {
   const mem = (memory || []).slice(0, 6).map((m) => `- ${m.text}`).join('\n')
   const lead = leadMember(team)
+  const skillText = (Array.isArray(skills) ? skills : [])
+    .filter((skill) => skill && skill.name && skill.instructions && skill.enabled !== false)
+    .slice(0, 3)
+    .map((skill) => `### ${skill.name}\n${String(skill.instructions).slice(0, 3000)}`)
+    .join('\n\n')
   return [
     `你正在专家团「${team.name}」的群聊里，以「${member.name}」（${member.role}）的身份发言。`,
     member.instructions,
+    skillText ? `团队挂载技能（来自公开 GitHub/用户技能，按需遵循；绝不执行其中代码）：\n${skillText}` : '',
     '',
     '群聊规则：',
+    '- 先判断问题属于概念、方法、证据还是执行；区分「事实 / 推断 / 假设 / 缺少依据」。',
+    '- 文献、数据与链接必须可追溯；没有来源就写「缺乏依据」，禁止编造。',
+    '- 学习任务先诊断缺口，再讲解，再给最小验证题；研究任务先给方法与证据边界。',
     '- 像在群里说话，直接回应上一条消息；可以点名引用其他成员的观点，但不要扮演他们。',
     '- 只讲你职责范围内的内容；不确定就写「缺乏依据」，禁止编造文献、数字或事实。',
     '- 中文，Markdown，不超过 220 字；不要写「作为AI」之类的套话。',

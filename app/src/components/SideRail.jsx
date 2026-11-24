@@ -2,7 +2,6 @@ import React from 'react'
 import { motion } from 'framer-motion'
 import { ChevronsLeft, ChevronsRight, Moon, Pin, PinOff, Sun } from 'lucide-react'
 import CoisleMark from './CoisleMark.jsx'
-import GlobalFocusDock from './GlobalFocusDock.jsx'
 
 function renderIcon(icon) {
   if (!icon) return null
@@ -58,8 +57,6 @@ export default function SideRail({
           ))}
         </div>
       </motion.nav>
-
-      <div className="side-rail-timer"><GlobalFocusDock /></div>
 
       <div className="side-rail-actions">
         <button

@@ -72,6 +72,16 @@ export const focusTimer = {
   setOwner(ownerId) {
     const next = keyFor(ownerId)
     if (next === storageKey) return
+    const current = read()
+    if (current.running) {
+      // 登录/切换账号时若正在计时，保留当前 session 并迁移到新 key，不能把倒计时清零。
+      storageKey = next
+      timer = current
+      snapshot = buildSnapshot()
+      for (const listener of listeners) listener()
+      ensureTicker()
+      return
+    }
     if (interval) { clearInterval(interval); interval = null }
     storageKey = next
     timer = null

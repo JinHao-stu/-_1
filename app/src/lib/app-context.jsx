@@ -89,7 +89,7 @@ function writeLocal(payload) {
 function offlineDefaults() {
   return {
     config: {
-      version: 'offline', profiles: [], activeProfileId: null, vaultPath: '', prefs: { defaultMode: 'guide', style: 'balanced', temperature: 0.7, maxTokens: 2048 },
+      version: 'offline', profiles: [], activeProfileId: null, vaultPath: '', prefs: { defaultMode: 'guide', style: 'balanced', explainStyle: 'auto', sttProfileId: '', sttModel: 'whisper-1', temperature: 0.7, maxTokens: 2048 },
       dataDir: '(未连接本地服务)', vaultRoot: '(本地降级数据)', versionLabel: 'offline',
     },
     notes: fallbackNotes,
@@ -201,6 +201,8 @@ export function AppProvider({ children }) {
   const offlineRef = useRef(false)
   const localRef = useRef(null)
   const snapshotRef = useRef({})
+  const configRef = useRef(config)
+  const configSaveRef = useRef(Promise.resolve())
   const conversationSavesRef = useRef(null)
   const reviewRequestsRef = useRef(new Map())
   const masteryRequestsRef = useRef({ sequence: 0, appliedRevision: -1, appliedSequence: 0 })
@@ -429,19 +431,30 @@ export function AppProvider({ children }) {
     setPlugins(normalizeCollectionPayload(data, 'plugins').map(normalizePlugin))
   }, [])
 
-  const saveConfig = useCallback(async (patch) => {
-    if (offlineRef.current) {
-      const next = normalizeAppConfig({ ...config, ...patch, profiles: patch.profiles || config.profiles }, config)
-      setConfig(next)
-      return next
+  // 配置保存串行化：模型切换、设置页保存与新增配置并发时，后到的旧快照不会覆盖新的 activeProfileId。
+  const saveConfig = useCallback((patch) => {
+    const run = async () => {
+      const base = configRef.current
+      if (offlineRef.current) {
+        const next = normalizeAppConfig({ ...base, ...patch, profiles: patch.profiles || base?.profiles }, base)
+        configRef.current = next
+        setConfig(next)
+        return next
+      }
+      const saved = normalizeAppConfig(await api.saveConfigApi(patch), base)
+      configRef.current = saved
+      setConfig(saved)
+      if (patch.vaultPath !== undefined) {
+        try { await refreshVault() } catch { /* surfaced by settings */ }
+      }
+      return saved
     }
-    const saved = normalizeAppConfig(await api.saveConfigApi(patch), config)
-    setConfig(saved)
-    if (patch.vaultPath !== undefined) {
-      try { await refreshVault() } catch { /* surfaced by settings */ }
-    }
-    return saved
-  }, [config, refreshVault])
+    const next = configSaveRef.current.then(run, run)
+    configSaveRef.current = next.catch(() => {})
+    return next
+  }, [refreshVault])
+
+  useEffect(() => { configRef.current = config }, [config])
 
   const saveNote = useCallback(async ({ path, oldPath, content, folder, title }) => {
     if (offlineRef.current) {

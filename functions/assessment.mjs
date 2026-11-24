@@ -42,6 +42,8 @@ export function normalizeAssessment(input) {
       evidenceRefs: (Array.isArray(item?.evidenceRefs) ? item.evidenceRefs : []).slice(0, 8).map((ref) => text(ref, 300)),
       createdAt: Number.isFinite(Number(item?.createdAt)) ? Number(item.createdAt) : Date.now(),
       expiresAt: Number.isFinite(Number(item?.expiresAt)) ? Number(item.expiresAt) : Date.now() + DEFAULT_TTL_MS,
+      timeLimitSec: clampInt(item?.timeLimitSec, 30, 1800, 0),
+      deadlineAt: Number.isFinite(Number(item?.deadlineAt)) ? Number(item.deadlineAt) : 0,
       usedAt: Number.isFinite(Number(item?.usedAt)) ? Number(item.usedAt) : 0,
     })
     return out
@@ -77,6 +79,8 @@ export function publicProbe(probe) {
     options: probe.options.map((option) => ({ id: option.id, text: option.text })),
     evidenceRefs: probe.evidenceRefs,
     expiresAt: probe.expiresAt,
+    timeLimitSec: probe.timeLimitSec || 0,
+    deadlineAt: probe.deadlineAt || 0,
   }
 }
 
@@ -93,6 +97,7 @@ export function createAssessmentProbe(input, quiz, { now = () => Date.now(), ttl
     throw Object.assign(new Error('题目必须包含题干、至少两个选项且恰有一个正确答案'), { statusCode: 400, code: 'BAD_ASSESSMENT' })
   }
   const at = now()
+  const timeLimitSec = clampInt(quiz?.timeLimitSec, 30, 1800, 0)
   const probe = {
     quizId: id(),
     question,
@@ -103,6 +108,8 @@ export function createAssessmentProbe(input, quiz, { now = () => Date.now(), ttl
     evidenceRefs: Array.isArray(quiz?.evidenceRefs) ? quiz.evidenceRefs.slice(0, 8).map((ref) => text(ref, 300)) : [],
     createdAt: at,
     expiresAt: at + Math.max(60_000, Math.min(2 * 60 * 60_000, Number(ttlMs) || DEFAULT_TTL_MS)),
+    timeLimitSec,
+    deadlineAt: timeLimitSec ? at + timeLimitSec * 1000 : 0,
     usedAt: 0,
   }
   const period = dayKey(at)
@@ -202,7 +209,7 @@ export function assessmentCadence(input) {
 export function pendingAssessment(input, { now = () => Date.now() } = {}) {
   const doc = normalizeAssessment(input)
   const at = now()
-  const probe = doc.probes.find((item) => !item.usedAt && item.expiresAt > at)
+  const probe = doc.probes.find((item) => !item.usedAt && item.expiresAt > at && (!item.deadlineAt || item.deadlineAt > at))
   return probe ? publicProbe(probe) : null
 }
 
@@ -226,6 +233,7 @@ export function answerAssessment(input, { quizId, optionId, requestId }, { now =
   const at = now()
   if (!probe) throw Object.assign(new Error('题目不存在或已失效'), { statusCode: 404, code: 'ASSESSMENT_NOT_FOUND' })
   if (probe.usedAt) throw Object.assign(new Error('这道题已经提交过'), { statusCode: 409, code: 'ASSESSMENT_USED' })
+  if (probe.deadlineAt && probe.deadlineAt <= at) throw Object.assign(new Error('答题时间已到，这次未计入'), { statusCode: 410, code: 'ASSESSMENT_EXPIRED' })
   if (probe.expiresAt <= at) throw Object.assign(new Error('这道题已经过期'), { statusCode: 410, code: 'ASSESSMENT_EXPIRED' })
   const chosen = probe.options.find((option) => option.id === oid)
   if (!chosen) throw Object.assign(new Error('选项无效'), { statusCode: 400, code: 'BAD_ASSESSMENT_OPTION' })

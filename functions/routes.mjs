@@ -419,10 +419,19 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
   async function handleTranscribe(request, ownerId) {
     const body = await readJson(request)
     const cfg = await loadConfigDoc(ownerId)
-    const profile = getProfile(cfg, body.profileId, env)
+    const supported = (item) => Boolean(item) && (item.site || item.type === 'site-default' || ['openai', 'custom'].includes(item.type))
+    let profile = getProfile(cfg, body.profileId || cfg.prefs?.sttProfileId, env)
     if (!profile) return fail(400, '尚未配置模型，无法调用语音转写', 'NO_PROFILE')
-    if (!['openai', 'custom', 'site-default'].includes(profile.type) && !profile.site) {
-      return fail(400, '语音转写需要 OpenAI 兼容的 /audio/transcriptions 端点', 'STT_UNSUPPORTED')
+    if (!supported(profile)) {
+      const fallback = cfg.profiles.find((item) => supported(item) && (!needsKey(item) || item.apiKey))
+      if (fallback) profile = fallback
+      else {
+        const site = siteDefaultProfile(env)
+        if (site) profile = { ...site, type: 'site-default' }
+      }
+    }
+    if (!supported(profile)) {
+      return fail(400, '当前模型不支持语音转写；请在设置里选择 OpenAI 兼容模型，或单独配置语音转写模型', 'STT_UNSUPPORTED')
     }
     if (needsKey(profile) && !profile.apiKey) return fail(400, '当前配置缺少 API Key', 'NO_KEY')
     const access = await guardSiteAccess(ownerId, profile)
@@ -439,7 +448,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     const base = String(profile.baseUrl || '').replace(/\/+$/, '')
     if (!base) return fail(400, '当前模型配置缺少 Base URL', 'NO_BASE')
     const url = /\/audio\/transcriptions$/i.test(base) ? base : `${base}/audio/transcriptions`
-    const model = String(body.model || 'whisper-1').slice(0, 80)
+    const model = String(body.model || cfg.prefs?.sttModel || 'whisper-1').slice(0, 80)
     try {
       const form = new FormData()
       form.append('file', new Blob([bytes], { type: mime }), `voice.${ext}`)
@@ -760,6 +769,13 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     throw Object.assign(new Error('团队文档更新太频繁，请稍后重试'), { statusCode: 409, code: 'TEAMS_CONFLICT' })
   }
 
+  async function teamSkillList(ownerId, team) {
+  const ids = new Set(Array.isArray(team?.skillIds) ? team.skillIds : [])
+  if (!ids.size) return []
+  const doc = await ensureDoc(db, ownerId, DOC_KEYS.skills)
+  return publicSkills(doc).filter((skill) => ids.has(skill.id) && skill.enabled !== false).slice(0, 3)
+}
+
   async function executeTeamRun(ownerId, profile, body) {
     const task = String(body.task || '').trim().slice(0, 3000)
     if (!task) return fail(400, '请填写要交给专家团的任务', 'NO_TASK')
@@ -768,8 +784,9 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     const team = teamsDoc.teams.find((t) => t.id === String(body.teamId || ''))
     if (!team) return fail(404, '专家团不存在', 'NO_TEAM')
     if (!team.members.length) return fail(400, '这个专家团还没有成员', 'NO_MEMBERS')
+    const skills = await teamSkillList(ownerId, team)
     const { outputs, status, synthesis } = await executeTeam({
-      profile, team, task, callProvider, timeout: withTimeout,
+      profile, team, task, callProvider, timeout: withTimeout, skills,
     })
     if (profile.site) {
       const promptText = outputs.map((o) => o.prompt).join('\n') + synthesis
@@ -864,6 +881,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
       experiences: useMemory && useLocalSearch ? docs.experiences : [],
     }
     const chat = getChat(teamsDoc, team.id)
+    const teamSkills = await teamSkillList(ownerId, team)
     let mcpCatalog = null
     try { mcpCatalog = await loadMcpCatalog(ownerId, { signal: withTimeout(20000) }) } catch { /* unavailable tools are not invented */ }
     const callMcp = mcpCatalog?.tools?.length ? await mcpExecutionBroker(ownerId, mcpCatalog, withTimeout(60000)) : undefined
@@ -933,7 +951,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     const runSpeaker = async (member) => {
       const toolCalls = []
       try {
-        const first = buildMemberChatPrompt(team, member, { history: memberHistoryFor(member), message, memory: scopedDocs.memory })
+        const first = buildMemberChatPrompt(team, member, { history: memberHistoryFor(member), message, memory: scopedDocs.memory, skills: teamSkills })
         const turn = await runAgentTurn(profile, {
           callProvider,
           system: speakerSystem,
@@ -945,7 +963,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           followupPrompt: ({ result }) => [{
             role: 'user',
             content: buildMemberChatPrompt(team, member, {
-              history: transcript, message, memory: scopedDocs.memory, toolResult: result.summary,
+              history: transcript, message, memory: scopedDocs.memory, toolResult: result.summary, skills: teamSkills,
             }),
           }],
           searchLiterature: literatureSearchTool(ownerId),

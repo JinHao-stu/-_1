@@ -21,6 +21,11 @@ function create(input) {
     description: String(input.description || '').trim().slice(0, 200),
     instructions: String(input.instructions || '').trim().slice(0, 8000),
     enabled: input.enabled !== false,
+    source: String(input.source || '').trim().slice(0, 40),
+    repo: String(input.repo || '').trim().slice(0, 200),
+    url: String(input.url || '').trim().slice(0, 300),
+    license: String(input.license || '').trim().slice(0, 80),
+    kind: String(input.kind || '').trim().slice(0, 40),
     createdAt: now,
     updatedAt: now,
   }
@@ -38,6 +43,9 @@ function update(id, patch) {
   if (patch.description != null) item.description = String(patch.description).slice(0, 200)
   if (patch.instructions != null) item.instructions = String(patch.instructions).slice(0, 8000)
   if (patch.enabled != null) item.enabled = Boolean(patch.enabled)
+  for (const field of ['source', 'repo', 'url', 'license', 'kind']) {
+    if (patch[field] != null) item[field] = String(patch[field]).slice(0, field === 'url' ? 300 : 200)
+  }
   item.updatedAt = new Date().toISOString()
   save(list)
   return item

@@ -8,8 +8,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { application } from '../functions/routes.mjs'
-import { pickSpeakers, parseToolCall, executeTool, parseRouting, routingKeys, leadMember, buildRoutingPrompt, mergeConcurrentChats, memberHandoffs } from '../functions/teamchat.mjs'
-import { normalizeTeam } from '../functions/teams.mjs'
+import { pickSpeakers, parseToolCall, executeTool, parseRouting, routingKeys, leadMember, buildRoutingPrompt, mergeConcurrentChats, memberHandoffs, buildMemberChatPrompt } from '../functions/teamchat.mjs'
+import { normalizeTeam, buildMemberPrompt, buildSynthesisPrompt } from '../functions/teams.mjs'
 import { matchIntent, parseAction, runIntentKey } from '../app/src/lib/intents.js'
 import { buildPath, computeSignals } from '../functions/signals.mjs'
 import { readDocMeta, readDoc, writeDocIfUnchanged, writeDoc } from '../functions/cloud-docs.mjs'
@@ -178,7 +178,7 @@ await check('quiz outcome records mastery', '/api/mastery/attempt', { user, meth
 await check('quiz outcome retry records once', '/api/mastery/attempt', { user, method: 'POST', body: { conceptId: 'concept_other', correct: false, requestId: 'quiz-attempt-1' } }, 200, (d) => d.mastery?.concepts.find((c) => c.id === 'concept_other')?.attempts === 1)
 await check('experiences', '/api/experiences', { user }, 200, (d) => d.cards.length === 2)
 await check('experience create', '/api/experiences', { user, method: 'POST', body: { title: '测试经验', solution: '先验证再发布' } }, 200, (d) => d.status === 'candidate')
-await check('skills create', '/api/skills', { user, method: 'POST', body: { name: '测试技能', instructions: '做一件事' } }, 200, (d) => d.id)
+await check('skills create', '/api/skills', { user, method: 'POST', body: { name: '测试技能', instructions: '做一件事', source: 'github', repo: 'owner/repo', url: 'https://github.com/owner/repo', kind: 'github-skill' } }, 200, (d) => d.id && d.source === 'github' && d.repo === 'owner/repo')
 await check('skills list', '/api/skills', { user }, 200, (d) => d.skills.length === 1)
 await check('plugins', '/api/plugins', { user }, 200, (d) => Array.isArray(d.plugins))
 await check('conversations empty', '/api/conversations', { user }, 200, (d) => d.conversations.length === 0)
@@ -356,6 +356,25 @@ results.push({ name: 'assistant llm action protocol', status: 200, expected: 200
       results.push({ name, status: 200, expected: 200, ok: false, data: String(error?.message || error) })
     }
   }
+  checkPure('team skill ids are normalized and injected into prompts', () => {
+    const team = normalizeTeam({
+      name: '技能组',
+      goal: '读懂论文',
+      instructions: '保留分歧',
+      skillIds: ['s1', 's2', ''],
+      members: [{ name: '甲', role: '精读', instructions: '只读方法' }],
+    })
+    const skill = { id: 's1', name: '文献精读法', instructions: '先看研究问题，再看方法、证据与边界。', enabled: true }
+    const disabled = { id: 's2', name: '禁用技能', instructions: '不应出现', enabled: false }
+    const memberPrompt = buildMemberPrompt(team, team.members[0], '任务', [skill, disabled])
+    const synthesis = buildSynthesisPrompt(team, '任务', [{ name: '甲', role: '精读', output: '结论' }], [skill, disabled])
+    const chat = buildMemberChatPrompt(team, team.members[0], { history: [], message: '继续', memory: [], skills: [skill, disabled] })
+    return team.skillIds.length === 2
+      && memberPrompt.includes('文献精读法') && !memberPrompt.includes('禁用技能')
+      && synthesis.includes('文献精读法')
+      && chat.includes('文献精读法') && !chat.includes('禁用技能')
+  })
+
   const items = [
     { kind: 'team', id: 't1', name: '考研攻坚组', label: '考研攻坚组', members: [{ id: 'm1', name: '知识架构师', role: '梳理框架' }] },
     { kind: 'team', id: 't2', name: '论文精读组', label: '论文精读组', members: [] },

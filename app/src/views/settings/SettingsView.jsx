@@ -13,7 +13,7 @@ import Modal from '../../components/ui/Modal.jsx'
 import { Btn, EmptyState, IconBtn, Spinner, Switch, Tag } from '../../components/ui/ui.jsx'
 import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
 import { useToast } from '../shared.js'
-import { MODES, STYLES } from '../../lib/ai.js'
+import { EXPLAIN_STYLES, MODES, STYLES } from '../../lib/ai.js'
 import SkillsSection from './SkillsSection.jsx'
 import PluginsSection from './PluginsSection.jsx'
 import MCPSection from './MCPSection.jsx'
@@ -990,6 +990,28 @@ export default function SettingsView({ payload, onConsumePayload }) {
                 <div className="ui-field">
                   <span className="ui-field-label">最大输出 token</span>
                   <input className="ui-input" type="number" min="128" max="32000" value={prefs.maxTokens} onChange={(e) => setPrefs({ ...prefs, maxTokens: Number(e.target.value) })} />
+                </div>
+                <div className="ui-field">
+                  <span className="ui-field-label">讲解习惯</span>
+                  <select className="ui-select" value={prefs.explainStyle || 'auto'} onChange={(e) => setPrefs({ ...prefs, explainStyle: e.target.value })}>
+                    {EXPLAIN_STYLES.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+                  </select>
+                  <span className="ui-field-hint">AI 会优先按这个顺序组织讲解，再结合记忆与对话历史微调。</span>
+                </div>
+                <div className="ui-field">
+                  <span className="ui-field-label">语音转写配置</span>
+                  <select className="ui-select" value={prefs.sttProfileId || ''} onChange={(e) => setPrefs({ ...prefs, sttProfileId: e.target.value })}>
+                    <option value="">自动 · 当前模型不可用时找 OpenAI 兼容配置</option>
+                    {profiles.filter((p) => p.site || p.type === 'openai' || p.type === 'custom').map((p) => (
+                      <option key={p.id} value={p.id}>{p.name} · {p.model}</option>
+                    ))}
+                  </select>
+                  <span className="ui-field-hint">语音转写需要 OpenAI 兼容的 /audio/transcriptions；Anthropic / Gemini 不提供该端点。</span>
+                </div>
+                <div className="ui-field">
+                  <span className="ui-field-label">语音转写模型</span>
+                  <input className="ui-input" value={prefs.sttModel || 'whisper-1'} onChange={(e) => setPrefs({ ...prefs, sttModel: e.target.value })} placeholder="whisper-1" />
+                  <span className="ui-field-hint">默认 whisper-1；你的中转站若提供其他转写模型可直接填写。</span>
                 </div>
               </div>
               <div className="ui-row settings-action-row">

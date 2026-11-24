@@ -1,5 +1,5 @@
-import React, { useState } from 'react'
-import { CheckCircle2, XCircle } from 'lucide-react'
+import React, { useEffect, useState } from 'react'
+import { CheckCircle2, Timer, XCircle } from 'lucide-react'
 import { answerAssessment } from '../lib/api.js'
 import { MathText } from '../lib/math.jsx'
 
@@ -10,10 +10,23 @@ export default function GradedProbeCard({ probe, onResult, onTeachMe }) {
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState(null)
   const [error, setError] = useState('')
+  const deadline = Number(probe?.deadlineAt) || 0
+  const [remaining, setRemaining] = useState(() => deadline ? Math.max(0, Math.ceil((deadline - Date.now()) / 1000)) : 0)
+  const expired = Boolean(deadline && remaining <= 0 && !result)
+
+  useEffect(() => {
+    if (!deadline || result) return undefined
+    const tick = () => setRemaining(Math.max(0, Math.ceil((deadline - Date.now()) / 1000)))
+    tick()
+    const timer = setInterval(tick, 1000)
+    return () => clearInterval(timer)
+  }, [deadline, result])
 
   if (!probe) return null
+  const mm = String(Math.floor(remaining / 60)).padStart(2, '0')
+  const ss = String(remaining % 60).padStart(2, '0')
   const submit = async (optionId) => {
-    if (busy || result) return
+    if (busy || result || expired) return
     setPicked(optionId)
     setBusy(true)
     setError('')
@@ -24,6 +37,7 @@ export default function GradedProbeCard({ probe, onResult, onTeachMe }) {
       onResult?.(answered)
     } catch (err) {
       setError(err.message || '提交失败，请重试')
+      if (err?.code === 'ASSESSMENT_EXPIRED') setRemaining(0)
       setPicked('')
     } finally {
       setBusy(false)
@@ -31,8 +45,14 @@ export default function GradedProbeCard({ probe, onResult, onTeachMe }) {
   }
 
   return (
-    <section className="graded-probe" aria-label="主动考核">
-      <header><span className="ui-mono">ACTIVE RECALL · 主动考核</span>{probe.topic ? <small>{probe.topic}</small> : null}</header>
+    <section className={`graded-probe${expired ? ' is-expired' : ''}`} aria-label="主动考核">
+      <header>
+        <span className="ui-mono">ACTIVE RECALL · 主动考核</span>
+        <span className="graded-head-meta">
+          {deadline ? <span className="graded-timer" aria-live="polite"><Timer size={11} /> {mm}:{ss}</span> : null}
+          {probe.topic ? <small>{probe.topic}</small> : null}
+        </span>
+      </header>
       <p className="serif-display"><MathText text={probe.question} /></p>
       <div className="graded-options">
         {probe.options.map((option, index) => {
@@ -42,7 +62,7 @@ export default function GradedProbeCard({ probe, onResult, onTeachMe }) {
             <button
               key={option.id}
               type="button"
-              disabled={busy || Boolean(result)}
+              disabled={busy || Boolean(result) || expired}
               className={`graded-option${correct ? ' is-correct' : ''}${chosenWrong ? ' is-wrong' : ''}${picked === option.id ? ' is-picked' : ''}`}
               onClick={() => submit(option.id)}
             >
@@ -62,7 +82,9 @@ export default function GradedProbeCard({ probe, onResult, onTeachMe }) {
           {result.explain ? <details><summary>查看解析</summary><p><MathText text={result.explain} /></p></details> : null}
           {!result.correct && onTeachMe ? <button type="button" onClick={onTeachMe}>讲给我</button> : null}
         </div>
-      ) : <div className="graded-hint">先选择答案，提交后才会显示反馈与解析。</div>}
+      ) : expired ? (
+        <div className="graded-hint">答题时间已到。为防止偷看答案，本题不会直接揭示解析；告诉 AI「再来一道」即可换题。</div>
+      ) : <div className="graded-hint">先选择答案，提交后才会显示反馈与解析{deadline ? '；计时结束前提交才有效' : ''}。</div>}
     </section>
   )
 }

@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ArrowLeft, AtSign, Bot, Brain, ChevronDown, ChevronUp, Clock3, Download, FilePlus2, Layers3, Pencil, Play, Plus,
-  Reply, RotateCcw, Search, Send, Sparkles, Square, StickyNote, Trash2, Wand2, Wrench, X,
+  ArrowLeft, AtSign, Bot, Brain, ChevronDown, ChevronUp, Clock3, Download, ExternalLink, FilePlus2, Github, Layers3, Pencil, Play, Plus,
+  Reply, RotateCcw, Search, Send, Sparkles, Square, Star, StickyNote, Trash2, Wand2, Wrench, X,
 } from 'lucide-react'
 import Markdown from '../../lib/markdown.jsx'
 import Modal from '../../components/ui/Modal.jsx'
@@ -12,7 +12,7 @@ import { useToast } from '../shared.js'
 import { useApp } from '../../lib/app-context.jsx'
 import { buildMentionCatalog, buildMentionTask, prepareMentionRoute } from '../../lib/mentions.js'
 import { exportDoc, exportMarkdown, exportPdf } from '../../lib/exporters.js'
-import { clearTeamChat, getTeamChat, sendTeamChat, streamTeamChat } from '../../lib/api.js'
+import { clearTeamChat, getJson, getTeamChat, learnGithub, sendTeamChat, streamTeamChat } from '../../lib/api.js'
 import { TeamCard } from './team-cards.jsx'
 import TeamChat from './TeamChat.jsx'
 import '../../components/bits/bits.css'
@@ -23,6 +23,8 @@ const emptyTeam = () => ({
   goal: '',
   instructions: '',
   leadAgentId: '',
+  skillIds: [],
+  selfLearn: false,
   members: [{ id: `m_${Date.now().toString(36)}_0`, name: '', role: '', instructions: '' }],
 })
 
@@ -30,8 +32,8 @@ const emptyMember = (i) => ({ id: `m_${Date.now().toString(36)}_${i}`, name: '',
 
 export { RunCard } from './team-cards.jsx'
 
-export default function TeamsView({ payload, onConsumePayload, onNavigate }) {
-  const { teams, runTeam, saveTeam, updateTeam, deleteTeam, canChat, refreshTeams, offline } = useApp()
+export default function TeamsView({ payload, onConsumePayload, onNavigate, agents = [], onOpenAgent }) {
+  const { teams, runTeam, saveTeam, updateTeam, deleteTeam, canChat, refreshTeams, offline, skills = [], addSkill } = useApp()
   const [toast, showToast] = useToast()
   const [tab, setTab] = useState('teams')
   const [chatTeam, setChatTeam] = useState(null)
@@ -43,6 +45,13 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate }) {
   const [runTask, setRunTask] = useState('')
   const [busyTeam, setBusyTeam] = useState(null)
   const [lastRun, setLastRun] = useState(null)
+  const [ghUrl, setGhUrl] = useState('')
+  const [ghBusy, setGhBusy] = useState(false)
+  const [ghPreview, setGhPreview] = useState(null)
+  const [ghSkill, setGhSkill] = useState(null)
+  const [ghError, setGhError] = useState('')
+  const [ghCandidates, setGhCandidates] = useState([])
+  const [rsiBusy, setRsiBusy] = useState(false)
 
   useEffect(() => {
     if (payload?.create) {
@@ -92,6 +101,8 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate }) {
       instructions: preset.instructions || '',
       leadAgentId: members[0]?.id || '',
       preset: preset.key,
+      skillIds: [],
+      selfLearn: false,
       members,
     })
     setEditOpen(true)
@@ -116,8 +127,133 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate }) {
     setDraft((d) => ({ ...d, members: d.members.filter((_, idx) => idx !== i) }))
   }
 
+  const attachedSkills = (draft.skillIds || [])
+    .map((id) => (skills || []).find((skill) => skill.id === id))
+    .filter(Boolean)
+
+  const readGithubSkill = async (urlOverride = '') => {
+    const url = String(urlOverride || ghUrl).trim()
+    if (!url) { showToast('请粘贴 GitHub 仓库地址', 'warn'); return }
+    setGhBusy(true)
+    setGhError('')
+    setGhPreview(null)
+    setGhSkill(null)
+    try {
+      const data = await learnGithub(url)
+      setGhPreview(data)
+      const readme = String(data?.readme || '').trim()
+      if (!readme) throw new Error('这个仓库没有可用的 README')
+      let refined = null
+      if (canChat) {
+        try {
+          const json = await getJson({
+            system: '你是学习技能编译器。只输出 JSON。把公开 GitHub README 提炼成专家团可挂载的技能：只提炼方法、流程与边界，不复制代码、不编造作者没写的功能。',
+            messages: [{
+              role: 'user',
+              content: `仓库：${data.repo}\n标题：${data.title}\n描述：${data.description || ''}\nREADME：\n${readme.slice(0, 12000)}\n\n输出 JSON：{"name":"技能名","description":"一句话用途","instructions":"给专家团的可执行说明，最多 3000 字","triggers":["何时使用"],"boundaries":["不要做什么"]}`,
+            }],
+            temperature: 0.2,
+            maxTokens: 1600,
+          })
+          const obj = json?.json
+          if (obj?.instructions) {
+            refined = {
+              name: String(obj.name || data.title || data.repo).slice(0, 60),
+              description: String(obj.description || data.description || '').slice(0, 200),
+              instructions: String(obj.instructions).slice(0, 8000),
+            }
+          }
+        } catch { /* 模型不可用时退回 README */ }
+      }
+      setGhSkill(refined || {
+        name: String(data.title || data.repo || 'GitHub 技能').slice(0, 60),
+        description: String(data.description || `从 ${data.repo} 的 README 学习`).slice(0, 200),
+        instructions: readme.slice(0, 8000),
+      })
+      showToast(canChat && refined ? '已由 AI 提炼为技能，请审阅后挂载' : '已读取 README，请审阅后挂载', 'success')
+    } catch (err) {
+      setGhError(err.message || '读取 GitHub 失败')
+      showToast(err.message || '读取 GitHub 失败', 'warn')
+    } finally {
+      setGhBusy(false)
+    }
+  }
+
+  const mountGithubSkill = async () => {
+    if (!ghSkill || !ghPreview) return
+    try {
+      const saved = await addSkill({
+        ...ghSkill,
+        enabled: true,
+        source: 'github',
+        repo: ghPreview.repo,
+        url: ghPreview.sourceUrl,
+        kind: 'github-skill',
+      })
+      setDraft((current) => ({
+        ...current,
+        skillIds: Array.from(new Set([...(current.skillIds || []), saved.id])).slice(0, 8),
+      }))
+      setGhSkill(null)
+      setGhUrl('')
+      setGhPreview(null)
+      showToast('已挂载到团队技能，下一轮群聊会读取', 'success')
+    } catch (err) {
+      showToast(err.message || '挂载技能失败', 'warn')
+    }
+  }
+
+  const discoverGithubSkills = async () => {
+    if (!canChat) { showToast('先配置模型，团队才能自学生成检索词', 'warn'); return }
+    setRsiBusy(true)
+    setGhError('')
+    setGhCandidates([])
+    try {
+      const seed = [draft.name, draft.goal, draft.instructions].filter(Boolean).join('\n') || '学习与科研方法'
+      const json = await getJson({
+        system: '只输出 JSON。你是专家团的技能侦察员：根据团队目标给出最多 3 个英文 GitHub 搜索词，寻找可复用的学习方法、研究流程、文献工具或教学框架。',
+        messages: [{ role: 'user', content: seed.slice(0, 2000) }],
+        temperature: 0.3,
+        maxTokens: 300,
+      })
+      const queries = Array.isArray(json?.json?.queries) ? json.json.queries.slice(0, 3) : []
+      if (!queries.length) throw new Error('模型没有返回可用检索词')
+      const found = []
+      for (const query of queries) {
+        const res = await fetch(`https://api.github.com/search/repositories?q=${encodeURIComponent(String(query).slice(0, 100))}&sort=stars&order=desc&per_page=3`, {
+          headers: { Accept: 'application/vnd.github+json' },
+        })
+        if (!res.ok) continue
+        const data = await res.json()
+        for (const item of data.items || []) {
+          found.push({
+            full_name: item.full_name,
+            description: item.description || '',
+            stars: item.stargazers_count || 0,
+            url: item.html_url,
+          })
+        }
+      }
+      const unique = [...new Map(found.map((item) => [item.full_name, item])).values()]
+        .sort((a, b) => b.stars - a.stars)
+        .slice(0, 6)
+      setGhCandidates(unique)
+      showToast(unique.length ? `找到 ${unique.length} 个候选仓库，选一个继续提炼` : '没有找到合适仓库，可直接粘贴地址', unique.length ? 'success' : 'info')
+    } catch (err) {
+      setGhError(err.message || 'GitHub 技能发现失败')
+      showToast(err.message || 'GitHub 技能发现失败', 'warn')
+    } finally {
+      setRsiBusy(false)
+    }
+  }
+
+  const unmountSkill = (id) => {
+    setDraft((current) => ({ ...current, skillIds: (current.skillIds || []).filter((skillId) => skillId !== id) }))
+  }
+
   const saveDraft = async () => {
     const name = draft.name.trim()
+    const skillIds = (Array.isArray(draft.skillIds) ? draft.skillIds : []).slice(0, 8)
     const members = draft.members
       .map((m) => ({ ...m, name: m.name.trim(), role: m.role.trim(), instructions: m.instructions.trim() }))
       .filter((m) => m.name && m.instructions)
@@ -125,10 +261,10 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate }) {
     if (!members.length) { showToast('至少保留一位有名字和职责说明的专家', 'warn'); return }
     try {
       if (draft.id) {
-        await updateTeam(draft.id, { ...draft, name, members })
+        await updateTeam(draft.id, { ...draft, name, members, skillIds })
         showToast('专家团已更新', 'success')
       } else {
-        await saveTeam({ ...draft, name, members })
+        await saveTeam({ ...draft, name, members, skillIds })
         showToast('专家团已创建', 'success')
       }
       setEditOpen(false)
@@ -211,6 +347,14 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate }) {
         </div>
       </header>
 
+      <div className="team-flow-strip glass" aria-label="专家团协作流程">
+        <span><b>主 agent</b> 接任务与路由</span>
+        <i>→</i>
+        <span><b>专家团</b> 按职责独立发言</span>
+        <i>→</i>
+        <span><b>合并</b> 分歧与可验证结论</span>
+      </div>
+
       <div className="plan-tabs">
         <button type="button" className={`plan-tab${tab === 'teams' ? ' is-on' : ''}`} onClick={() => setTab('teams')}><Bot size={13} /> 团队</button>
         <button type="button" className={`plan-tab${tab === 'runs' ? ' is-on' : ''}`} onClick={() => setTab('runs')}><Clock3 size={13} /> 协作记录</button>
@@ -218,6 +362,27 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate }) {
 
       {tab === 'teams' && (
         <>
+          {agents.length > 0 && (
+            <div className="glass team-bots">
+              <div className="plan-card-head">
+                <span className="ui-mono">BOTS · 单 Agent 私聊</span>
+                <Bot size={13} style={{ color: 'var(--accent)' }} />
+              </div>
+              <div className="team-bot-row">
+                {agents.slice(0, 8).map((item) => (
+                  <button key={item.id} type="button" className="team-bot" onClick={() => onOpenAgent?.(item)} title={item.desc}>
+                    <span className="team-bot-avatar">{React.createElement(item.icon || Bot, { size: 16, strokeWidth: 1.6 })}</span>
+                    <span className="team-bot-info">
+                      <b>{item.name}</b>
+                      <small>{item.desc || '随时可以开始一段对话'}</small>
+                    </span>
+                    <span className="team-bot-go">私聊 →</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {presets.length > 0 && (
             <div className="glass team-presets">
               <div className="plan-card-head">
@@ -319,6 +484,63 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate }) {
               placeholder="所有成员每一轮都要遵守的规则：证据分层、输出格式、分歧怎么处理、什么情况必须说「缺乏依据」。"
             />
           </div>
+          <div className="team-skill-panel">
+            <div className="team-skill-head">
+              <span><Github size={14} /> 团队技能 · GITHUB</span>
+              <span className="ui-mono">{attachedSkills.length} 挂载</span>
+            </div>
+            <div className="ui-muted" style={{ fontSize: 11, lineHeight: 1.6 }}>
+              挂载的技能会进入所有成员的提示词；只读取公开 README，不执行仓库代码。RSI 自学只给候选，必须你批准才挂载。
+            </div>
+            {attachedSkills.length ? (
+              <div className="team-skill-chips">
+                {attachedSkills.map((skill) => (
+                  <button key={skill.id} type="button" className="team-skill-chip" onClick={() => unmountSkill(skill.id)} title="点击移除">
+                    <b>{skill.name}</b><span>{skill.source === 'github' ? 'GitHub' : '本地'}</span><X size={10} />
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            <div className="team-skill-import">
+              <input
+                className="ui-input"
+                value={ghUrl}
+                onChange={(e) => setGhUrl(e.target.value)}
+                placeholder="https://github.com/owner/repo"
+                aria-label="GitHub 仓库地址"
+              />
+              <Btn size="sm" variant="primary" onClick={() => readGithubSkill()} disabled={ghBusy} icon={ghBusy ? <Spinner size={11} /> : <Github size={11} />}>{ghBusy ? '读取中…' : '读取并提炼'}</Btn>
+              <Btn size="sm" variant="ghost" onClick={discoverGithubSkills} disabled={rsiBusy} icon={rsiBusy ? <Spinner size={11} /> : <Sparkles size={11} />}>{rsiBusy ? '搜索中…' : 'RSI 自学'}</Btn>
+            </div>
+            {ghError ? <div className="team-skill-error" role="alert">{ghError}</div> : null}
+            {ghCandidates.length ? (
+              <div className="team-gh-candidates">
+                {ghCandidates.map((item) => (
+                  <button key={item.full_name} type="button" className="team-gh-candidate" onClick={() => readGithubSkill(item.url)}>
+                    <span><b>{item.full_name}</b><small>{item.description || '没有描述'}</small></span>
+                    <span className="ui-mono"><Star size={9} /> {item.stars}</span>
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            {ghSkill ? (
+              <div className="team-skill-preview">
+                <div className="ui-between">
+                  <b>{ghSkill.name}</b>
+                  <span className="ui-mono">{ghPreview?.repo || ''}</span>
+                </div>
+                <p>{ghSkill.description}</p>
+                <div className="ui-between">
+                  <span className="ui-mono">{ghSkill.instructions.length} 字</span>
+                  <span className="ui-row" style={{ gap: 6 }}>
+                    {ghPreview?.sourceUrl ? <a className="team-gh-link" href={ghPreview.sourceUrl} target="_blank" rel="noreferrer"><ExternalLink size={10} /> 仓库</a> : null}
+                    <Btn size="sm" variant="primary" onClick={mountGithubSkill}>挂载到团队</Btn>
+                  </span>
+                </div>
+              </div>
+            ) : null}
+          </div>
+
           <div className="team-member-editor">
             {draft.members.map((m, i) => (
               <div key={m.id} className="team-member-form">

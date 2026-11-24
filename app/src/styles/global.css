@@ -2659,6 +2659,18 @@ body, #root { overflow: clip; }
 .island-quick-model small { font-size: 8.5px; color: var(--ink-3); max-width: 128px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .island-quick-model:hover { background: var(--bg-2); }
 .island-quick-model.is-on { background: var(--bg-1); border-color: var(--line); box-shadow: 0 2px 6px -4px rgba(55,42,30,.3); }
+.island-quick-model.is-preview { border-color: var(--line); background: var(--bg-glass); }
+.island-quick-model-text { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; }
+.island-model-dots { display: inline-flex; align-items: center; gap: 3px; padding: 0 4px; flex: none; }
+.island-model-dot {
+  width: 5px; height: 5px; padding: 0; border: none; border-radius: 99px;
+  background: var(--line-strong); cursor: pointer; transition: width .2s, background .2s;
+}
+.island-model-dot.is-preview { background: var(--ink-3); }
+.island-model-dot.is-on { width: 14px; background: var(--accent); }
+.island-model-list { display: grid; grid-template-columns: 1fr; gap: 6px; }
+.island-model-list .island-tab { flex: none; min-width: 0; }
+.island-model-list .island-tab-add { flex-direction: row; justify-content: center; gap: 6px; min-height: 36px; }
 .island-divider { width: 1px; height: 20px; background: var(--line); flex: none; }
 .island-agent {
   display: inline-flex; align-items: center; gap: 5px; border: none; background: transparent;
@@ -2948,6 +2960,7 @@ button { color: inherit; }
 
 /* ScrollExpand 展开按钮 */
 .scroll-expand-btn { backdrop-filter: blur(8px); }
+
 /* Long lists: defer offscreen paint/layout without changing markup */
 .card-library .lib-row,
 .admin-user-row,
@@ -2958,3 +2971,77 @@ button { color: inherit; }
   contain-intrinsic-size: 56px;
 }
 .deck-item, .tree-file { contain: layout paint; }
+
+
+/* ===== Agent 灵动岛内置计时器（ReactBits Counter + PillNav） ===== */
+.island-focus { position: relative; display: flex; align-items: center; }
+.island-timer {
+  display: inline-flex; align-items: center; gap: 5px; height: 28px;
+  padding: 0 9px; border-radius: 999px; border: 1px solid transparent;
+  background: transparent; color: var(--ink-2); cursor: pointer;
+  font: 10.5px var(--font-mono); transition: background .2s, color .2s, border-color .2s;
+}
+.island-timer:hover { background: var(--bg-2); color: var(--ink-0); }
+.island-timer.is-running { color: var(--accent); background: var(--accent-soft); border-color: var(--accent); }
+.island-timer.is-done { color: var(--sem-mastered); background: var(--sem-mastered-soft); }
+.island-timer.has-quiz::after {
+  content: ''; width: 5px; height: 5px; border-radius: 50%; margin-left: 1px;
+  background: var(--sem-warn); box-shadow: 0 0 0 2px var(--sem-warn-soft);
+}
+.island-timer-digits { display: inline-flex; align-items: center; gap: 1px; font-variant-numeric: tabular-nums; }
+.island-focus.is-pulse .island-timer { animation: islandPulse 1.2s ease-in-out infinite; }
+@keyframes islandPulse { 50% { transform: scale(1.05); box-shadow: 0 0 0 6px var(--accent-soft); } }
+.island-focus-pop {
+  position: absolute; top: calc(100% + 14px); right: -96px;
+  width: min(340px, calc(100vw - 32px)); padding: 14px; border-radius: 22px;
+  background: var(--bg-glass-strong); border: 1px solid var(--line-strong);
+  box-shadow: 0 30px 80px -32px rgba(36, 31, 43, .5); z-index: 340;
+  backdrop-filter: blur(26px) saturate(1.2); -webkit-backdrop-filter: blur(26px) saturate(1.2);
+}
+.island-focus-pop header { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.island-focus-pop header div { display: grid; gap: 2px; min-width: 0; }
+.island-focus-pop header .ui-mono { font-size: 8.5px; letter-spacing: .16em; color: var(--ink-3); }
+.island-focus-pop header b { font-size: 12.5px; color: var(--ink-0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.island-focus-pop header button { border: 0; background: transparent; color: var(--ink-3); cursor: pointer; padding: 2px; }
+.island-focus-clock { display: flex; align-items: baseline; justify-content: space-between; margin: 10px 0 4px; }
+.island-focus-clock .ui-mono { font-size: 30px; color: var(--ink-0); letter-spacing: .04em; }
+.island-focus-clock small { font-size: 10px; color: var(--accent); }
+.island-focus-presets { margin: 8px 0; }
+.island-focus-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.island-focus-actions > button {
+  display: inline-flex; align-items: center; gap: 4px; padding: 7px 10px;
+  border: 1px solid var(--line); border-radius: 11px; background: var(--bg-1);
+  color: var(--ink-1); font-size: 11px; cursor: pointer;
+}
+.island-focus-actions > button:hover { border-color: var(--accent); color: var(--accent); }
+.island-focus-actions .island-focus-quiz { margin-left: auto; border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 650; }
+.island-focus-actions button:disabled { opacity: .55; cursor: wait; }
+.island-mini-spinner { width: 12px; height: 12px; border: 2px solid var(--accent); border-top-color: transparent; border-radius: 50%; animation: islandSpinner .7s linear infinite; }
+@keyframes islandSpinner { to { transform: rotate(360deg); } }
+.island-focus-error { margin-top: 8px; color: var(--sem-warn); font-size: 11px; }
+.island-focus-probe { margin-top: 10px; }
+.island-focus-probe .graded-probe { padding: 10px; border-radius: 16px; }
+.island-focus-pop footer { margin-top: 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--ink-3); font-size: 9.5px; }
+.island-auto { border: 1px solid var(--line-strong); background: var(--bg-1); color: var(--ink-3); font: inherit; font-size: 10px; padding: 4px 8px; border-radius: 99px; cursor: pointer; white-space: nowrap; }
+.island-auto.is-on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+@media (max-width: 760px) {
+  .island-focus-pop { right: -64px; width: min(320px, calc(100vw - 20px)); }
+}
+
+/* ===== 圆角收口：容器与内容块统一使用设计 token ===== */
+.ui-card, .ui-card-glass, .settings-card, .profile-row, .bento-cell, .receipt-run,
+.chat-side, .team-card, .team-presets, .team-run, .focus-card, .graded-probe,
+.literature-card, .plan-card, .sediment-card, .result-line {
+  border-radius: var(--r-card);
+}
+.settings-stat, .side-kv, .tc-team-info-grid > div, .tc-member, .tc-bubble, .tc-ecomposer .tc-composer {
+  border-radius: var(--r-squircle);
+}
+pre { border-radius: 14px; }
+.timer-inline-note {
+  display: inline-flex; align-items: center; margin-top: 8px; padding: 8px 12px;
+  border: 1px solid var(--accent); border-radius: 999px;
+  background: var(--accent-soft); color: var(--accent); font-size: 11.5px;
+}
+
+

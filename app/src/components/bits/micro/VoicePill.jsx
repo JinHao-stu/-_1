@@ -153,6 +153,8 @@ export default function VoicePill({
   disabled = false,
   ariaLabel = '语音输入',
   language = 'zh-CN',
+  profileId = '',
+  model = '',
   onStart,
   onStop,
   onTranscript,
@@ -213,7 +215,9 @@ export default function VoicePill({
     onStop,
     onTranscript,
     onError,
-    language
+    language,
+    profileId,
+    model
   };
 
   const frame = now => {
@@ -318,7 +322,13 @@ export default function VoicePill({
         }
         try {
           const audio = await blobToBase64(blob);
-          const res = await transcribeAudio({ audio, mimeType: mime, language });
+          const res = await transcribeAudio({
+            audio,
+            mimeType: mime,
+            language,
+            profileId: cfg.current.profileId || undefined,
+            model: cfg.current.model || undefined,
+          });
           deliver(res?.text);
         } catch (err) {
           fail(err?.message || '语音转写失败，请稍后重试');

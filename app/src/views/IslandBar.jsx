@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { BookOpen, Bot, ChartLine, ChevronDown, FlaskConical, Plus, Settings2, ShieldCheck, Sparkles, Stethoscope, Upload } from 'lucide-react'
 import CoisleMark from '../components/CoisleMark.jsx'
+import IslandFocus from '../components/IslandFocus.jsx'
 
 export const DEFAULT_AGENTS = [
   { id: 'general', name: '通用助手', icon: Sparkles, desc: '什么问题都可以开始' },
@@ -23,6 +24,26 @@ export default function IslandBar({
   const activeModel = profiles.find((p) => p.id === activeId) || profiles[0]
   const activeAgent = agent || agents[0]
   const ready = Boolean(activeModel && (activeModel.hasKey || activeModel.type === 'ollama' || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(activeModel.baseUrl || '')))
+  const [previewId, setPreviewId] = useState(() => activeId || profiles[0]?.id || '')
+  const [paused, setPaused] = useState(false)
+  const previewModel = profiles.find((p) => p.id === previewId) || activeModel
+
+  useEffect(() => {
+    if (!profiles.length) { setPreviewId(''); return }
+    setPreviewId((current) => (current && profiles.some((p) => p.id === current) ? current : (activeId || profiles[0].id)))
+  }, [profiles, activeId])
+
+  // 多模型时只轮替显示一个；悬停或展开面板时暂停，点击圆点可直接切换。
+  useEffect(() => {
+    if (open || paused || profiles.length < 2) return undefined
+    const timer = setInterval(() => {
+      setPreviewId((current) => {
+        const index = profiles.findIndex((p) => p.id === current)
+        return profiles[(index + 1) % profiles.length]?.id || current
+      })
+    }, 4200)
+    return () => clearInterval(timer)
+  }, [open, paused, profiles])
 
   useEffect(() => {
     if (!open) return undefined
@@ -61,24 +82,56 @@ export default function IslandBar({
         </span>
         <span className="island-divider island-divider-brand" />
         <span className={`island-status${offline || !ready ? ' is-warn' : ''}`} />
-        <div className="island-quick-models">
-          {profiles.length ? profiles.slice(0, 3).map((p) => (
+        <div
+          className="island-quick-models"
+          onMouseEnter={() => setPaused(true)}
+          onMouseLeave={() => setPaused(false)}
+        >
+          {previewModel ? (
             <button
-              key={p.id}
               type="button"
-              className={`island-quick-model${p.id === activeId ? ' is-on' : ''}`}
-              onClick={() => onSelectModel?.(p.id)}
-              title={`${p.name} · ${p.type}`}
+              className={`island-quick-model${previewModel.id === activeId ? ' is-on' : ' is-preview'}`}
+              onClick={() => {
+                if (previewModel.id === activeId) setOpen((value) => !value)
+                else onSelectModel?.(previewModel.id)
+              }}
+              title={previewModel.id === activeId ? `${previewModel.name} · ${previewModel.type}` : `点击切换到 ${previewModel.name}`}
             >
-              <b>{p.model}</b>
-              <small>{p.name}</small>
+              <AnimatePresence mode="wait" initial={false}>
+                <motion.span
+                  key={previewModel.id}
+                  className="island-quick-model-text"
+                  initial={{ opacity: 0, y: 4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.18 }}
+                >
+                  <b>{previewModel.model}</b>
+                  <small>{previewModel.name}{previewModel.id === activeId ? '' : ' · 点击切换'}</small>
+                </motion.span>
+              </AnimatePresence>
             </button>
-          )) : (
+          ) : (
             <button type="button" className="island-quick-model" onClick={() => { setOpen(false); onCreate?.() }}>
               <b>添加模型</b><small>OpenAI / Claude / Gemini</small>
             </button>
           )}
+          {profiles.length > 1 ? (
+            <span className="island-model-dots" aria-label="模型轮替">
+              {profiles.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  className={`island-model-dot${p.id === activeId ? ' is-on' : ''}${p.id === previewModel?.id ? ' is-preview' : ''}`}
+                  aria-label={`切换到 ${p.model}`}
+                  onClick={(event) => { event.stopPropagation(); onSelectModel?.(p.id) }}
+                />
+              ))}
+            </span>
+          ) : null}
         </div>
+        <span className="island-divider" />
+        <IslandFocus />
         <span className="island-divider" />
         <button
           type="button"
@@ -113,16 +166,16 @@ export default function IslandBar({
               <span>MODEL · 模型</span>
               <button type="button" onClick={() => { setOpen(false); onManage?.() }}><Settings2 size={13} /> 管理</button>
             </div>
-            <div className="island-tabs">
-              {profiles.length ? profiles.slice(0, 4).map((p) => (
+            <div className="island-tabs island-model-list">
+              {profiles.length ? profiles.map((p) => (
                 <button
                   key={p.id}
                   type="button"
                   className={`island-tab${p.id === activeId ? ' is-on' : ''}`}
-                  onClick={() => { onSelectModel?.(p.id) }}
+                  onClick={() => { onSelectModel?.(p.id); setOpen(false) }}
                 >
                   <b>{p.model}</b>
-                  <small>{p.name} · {p.type}</small>
+                  <small>{p.name} · {p.type}{p.id === activeId ? ' · 当前' : ' · 点击切换'}</small>
                 </button>
               )) : (
                 <button type="button" className="island-tab is-on" onClick={() => { setOpen(false); onCreate?.() }}>

@@ -23,7 +23,7 @@ const { createLocalAssetStore } = require('./assets')
 const PORT = Number(process.env.PORT || 8787)
 const HOST = '127.0.0.1'
 const DIST = path.join(store.ROOT, 'app', 'dist')
-const VERSION = '5.49.0'
+const VERSION = '5.50.0'
 const LOCAL_RESEARCH_OWNER = 'local-user'
 
 // ---------------------------------------------------------------------------
@@ -878,6 +878,13 @@ async function handleCommunity(req, res, kind, match) {
   return fail(res, 405, '方法不允许')
 }
 
+function localTeamSkills(team) {
+  const raw = store.readJSON('skills.json', [])
+  const list = Array.isArray(raw) ? raw : (Array.isArray(raw?.skills) ? raw.skills : [])
+  const ids = new Set(Array.isArray(team?.skillIds) ? team.skillIds : [])
+  return list.filter((skill) => ids.has(skill.id) && skill.enabled !== false).slice(0, 3)
+}
+
 async function executeLocalTeamRun(profile, body) {
   const mod = await import('../functions/teams.mjs')
   const tc = await import('../functions/teamchat.mjs')
@@ -895,7 +902,7 @@ async function executeLocalTeamRun(profile, body) {
   if (!team) reject(404, '专家团不存在', 'NO_TEAM')
   if (!team.members.length) reject(400, '这个专家团还没有成员', 'NO_MEMBERS')
   const { outputs, status, synthesis } = await executeTeam({
-    profile, team, task, callProvider: providers.callProvider, timeout: withTimeout,
+    profile, team, task, callProvider: providers.callProvider, timeout: withTimeout, skills: localTeamSkills(team),
   })
   const runMsgs = [
     tc.normalizeChatMessage({ role: 'user', name: '你', content: `【并行协作】${task}` }),
@@ -1098,10 +1105,11 @@ async function handleTeamChat(req, res, teamId, { emit = null } = {}) {
   })
 
   const memberHistoryFor = (member) => chat.messages.filter((m) => String(m.memberId || m.name) !== String(member.id || member.name))
+  const teamSkills = localTeamSkills(team)
   const runSpeaker = async (member) => {
     const toolCalls = []
     try {
-      const first = tc.buildMemberChatPrompt(team, member, { history: memberHistoryFor(member), message, memory: scopedDocs.memory })
+      const first = tc.buildMemberChatPrompt(team, member, { history: memberHistoryFor(member), message, memory: scopedDocs.memory, skills: teamSkills })
       const turn = await ar.runAgentTurn(profile, {
         callProvider: providers.callProvider,
         system: speakerSystem,
@@ -1112,7 +1120,7 @@ async function handleTeamChat(req, res, teamId, { emit = null } = {}) {
         signal: withTimeout(60000),
         followupPrompt: ({ result }) => [{
           role: 'user',
-          content: tc.buildMemberChatPrompt(team, member, { history: transcript, message, memory: scopedDocs.memory, toolResult: result.summary }),
+          content: tc.buildMemberChatPrompt(team, member, { history: transcript, message, memory: scopedDocs.memory, toolResult: result.summary, skills: teamSkills }),
         }],
         searchLiterature: literatureSearchTool(),
         mcpCatalog,
@@ -1588,10 +1596,15 @@ async function handleTranscribe(req, res) {
   if (req.method !== 'POST') return fail(res, 405, '方法不允许')
   const body = await readBody(req)
   const cfg = store.loadConfig()
-  const profile = store.getProfile(cfg, body.profileId)
+  const supported = (item) => item && ['openai', 'custom'].includes(item.type)
+  let profile = store.getProfile(cfg, body.profileId || cfg.prefs?.sttProfileId)
   if (!profile) return fail(res, 400, '尚未配置模型，无法调用语音转写', 'NO_PROFILE')
-  if (!['openai', 'custom'].includes(profile.type)) {
-    return fail(res, 400, '语音转写需要 OpenAI 兼容的 /audio/transcriptions 端点', 'STT_UNSUPPORTED')
+  if (!supported(profile)) {
+    const fallback = cfg.profiles.find((item) => supported(item) && (!needsKey(item) || item.apiKey))
+    if (fallback) profile = fallback
+  }
+  if (!supported(profile)) {
+    return fail(res, 400, '当前模型不支持语音转写；请在设置里选择 OpenAI 兼容模型，或单独配置语音转写模型', 'STT_UNSUPPORTED')
   }
   if (needsKey(profile) && !profile.apiKey) {
     return fail(res, 400, '当前配置缺少 API Key', 'NO_KEY')
@@ -1612,7 +1625,7 @@ async function handleTranscribe(req, res) {
   const base = String(profile.baseUrl || '').replace(/\/+$/, '')
   if (!base) return fail(res, 400, '当前模型配置缺少 Base URL', 'NO_BASE')
   const url = /\/audio\/transcriptions$/i.test(base) ? base : `${base}/audio/transcriptions`
-  const model = String(body.model || 'whisper-1').slice(0, 80)
+  const model = String(body.model || cfg.prefs?.sttModel || 'whisper-1').slice(0, 80)
   try {
     const form = new FormData()
     form.append('file', new Blob([buffer], { type: mime }), `voice.${ext}`)
