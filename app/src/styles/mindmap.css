@@ -62,3 +62,7 @@
 .mindmap-viewport { cursor: grab; touch-action: none; }
 .mindmap-viewport.is-panning { cursor: grabbing; }
 .mindmap-viewport .mindmap-node { cursor: pointer; }
+.mindmap-node.depth-1 circle { stroke: #bc5a7e; }
+.mindmap-node.depth-2 circle { stroke: #4a7ba7; }
+.mindmap-node.depth-3 circle { stroke: #6d8a5b; }
+.mindmap-node.depth-4 circle { stroke: #8b6aa7; }

@@ -55,6 +55,7 @@ export default function MindMapView({ onNavigate }) {
   const [pan, setPan] = useState({ x: 0, y: 0 })
   const [panning, setPanning] = useState(false)
   const [focusId, setFocusId] = useState('')
+  const [history, setHistory] = useState([])
   const viewportRef = useRef(null)
   const viewRef = useRef({ zoom: 1, pan: { x: 0, y: 0 } })
   const dragRef = useRef(null)
@@ -133,6 +134,19 @@ export default function MindMapView({ onNavigate }) {
   const visible = layout.nodes.filter((node) => node.visible)
   const selected = layout.nodes.find((node) => node.id === (focusId || graph.tree.root?.id)) || graph.tree.root
 
+  const remember = (doc) => setHistory((current) => [...current, doc].slice(-20))
+  const undo = async () => {
+    if (!history.length) return
+    const previous = history[history.length - 1]
+    setHistory((current) => current.slice(0, -1))
+    try {
+      await saveCanvas(previous)
+      showToast('已撤销上一步导图操作', 'info')
+    } catch (error) {
+      showToast(error.message || '撤销失败')
+    }
+  }
+
   const toggle = useCallback((id) => {
     setCollapsed((current) => {
       const next = new Set(current)
@@ -156,6 +170,7 @@ export default function MindMapView({ onNavigate }) {
       const existingIds = new Set(current.nodes.map((node) => node.id))
       const nodes = [...current.nodes, ...imported.nodes.filter((node) => !existingIds.has(node.id))]
       const edges = [...current.edges, ...imported.edges]
+      remember(current)
       await saveCanvas({ ...current, nodes: nodes.slice(0, 600), edges: edges.slice(0, 1200) })
       setRootId(imported.nodes[0]?.id || current.nodes[0]?.id || '')
       showToast(`已从「${note.title || note.name}」导入 ${imported.nodes.length} 个层级节点`, 'success')
@@ -187,6 +202,7 @@ export default function MindMapView({ onNavigate }) {
       const edges = (Array.isArray(raw.edges) ? raw.edges : []).slice(0, 120).map((edge, index) => ({
         id: `ai_edge_${index + 1}`, from: String(edge.from || ''), to: String(edge.to || ''), label: String(edge.label || '包含').slice(0, 80), type: 'related', manual: true, auto: false, bidirectional: false,
       })).filter((edge) => ids.has(edge.from) && ids.has(edge.to) && edge.from !== edge.to)
+      remember(current)
       await saveCanvas({ ...current, nodes: [...current.nodes, ...nodes].slice(-600), edges: [...current.edges, ...edges].slice(-1200) })
       setRootId(nodes[0]?.id || '')
       showToast(`已生成 ${nodes.length} 个节点，可继续拖拽与折叠`, 'success')
@@ -206,6 +222,7 @@ export default function MindMapView({ onNavigate }) {
       const existingIds = new Set(current.nodes.map((node) => node.id))
       const nodes = [...current.nodes, ...imported.nodes.filter((node) => !existingIds.has(node.id))]
       const edges = [...current.edges, ...imported.edges]
+      remember(current)
       await saveCanvas({ ...current, nodes: nodes.slice(0, 600), edges: edges.slice(0, 1200) })
       setRootId(imported.nodes[0]?.id || '')
       setCollapsed(new Set())
@@ -270,6 +287,7 @@ export default function MindMapView({ onNavigate }) {
       if (!imported.nodes.length) throw new Error('没有从 XMind 中识别到主题')
       const current = canvas || { nodes: [], edges: [] }
       const existing = new Set(current.nodes.map((node) => node.id))
+      remember(current)
       await saveCanvas({
         ...current,
         nodes: [...current.nodes, ...imported.nodes.filter((node) => !existing.has(node.id))].slice(0, 600),
@@ -319,6 +337,7 @@ export default function MindMapView({ onNavigate }) {
           <IconBtn label="展开全部" onClick={expandAll}><ChevronDown size={14} /></IconBtn>
           <IconBtn label="折叠分支" onClick={collapseAll}><ChevronRight size={14} /></IconBtn>
           <IconBtn label="重置视图" onClick={fit}><Maximize2 size={14} /></IconBtn>
+          <Btn size="sm" variant="ghost" onClick={undo} disabled={!history.length}>撤销</Btn>
           <Btn size="sm" variant="primary" onClick={generateMindmap} disabled={aiBusy} icon={aiBusy ? <Spinner size={12} /> : <Sparkles size={12} />}>{aiBusy ? '生成中…' : 'AI 生成'}</Btn>
           <Btn size="sm" variant="ghost" onClick={importNote} disabled={busy} icon={busy ? <Spinner size={12} /> : <FolderTree size={12} />}>导入笔记层级</Btn>
           <Btn size="sm" variant="ghost" onClick={() => exportPayload('md')} icon={<Download size={12} />}>MD</Btn>
@@ -346,10 +365,17 @@ export default function MindMapView({ onNavigate }) {
               {visible.map((node) => {
                 const radius = node.depth === 0 ? 62 : node.children.length ? 42 : 32
                 return (
-                  <g key={node.id} className={`mindmap-node${node.id === selected?.id ? ' is-selected' : ''}`} tabIndex={0} role="button" aria-label={`${node.title}，${node.children.length} 个子节点`} onFocus={() => setFocusId(node.id)} onKeyDown={(event) => { if ((event.key === 'Enter' || event.key === ' ') && node.children.length) { event.preventDefault(); toggle(node.id) } }}>
+                  <g key={node.id} className={`mindmap-node depth-${Math.min(4, node.depth)}${node.id === selected?.id ? ' is-selected' : ''}`} tabIndex={0} role="button" aria-label={`${node.title}，${node.children.length} 个子节点`} onFocus={() => setFocusId(node.id)} onKeyDown={(event) => { if ((event.key === 'Enter' || event.key === ' ') && node.children.length) { event.preventDefault(); toggle(node.id) } }}>
                     <motion.circle initial={{ scale: .88, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={{ duration: .22 }} cx={node.x} cy={node.y} r={radius} fill={node.depth === 0 ? 'url(#mindmap-center)' : 'var(--bg-glass-strong)'} />
-                    <text x={node.x} y={node.y - 2} textAnchor="middle" className="mindmap-title">{node.title.slice(0, node.depth === 0 ? 14 : 10)}</text>
-                    <text x={node.x} y={node.y + 14} textAnchor="middle" className="mindmap-count">{node.body ? `${node.body.length} 字` : node.children.length ? `${node.children.length} 支` : ''}</text>
+                    {(() => {
+                      const limit = node.depth === 0 ? 12 : 9
+                      const lines = node.title.length > limit ? [node.title.slice(0, limit), node.title.slice(limit, limit * 2)] : [node.title.slice(0, limit)]
+                      const startY = lines.length > 1 ? node.y - 8 : node.y - 2
+                      return lines.map((line, lineIndex) => (
+                        <text key={lineIndex} x={node.x} y={startY + lineIndex * 14} textAnchor="middle" className="mindmap-title">{line}</text>
+                      ))
+                    })()}
+                    <text x={node.x} y={node.y + 16} textAnchor="middle" className="mindmap-count">{node.body ? `${node.body.length} 字` : node.children.length ? `${node.children.length} 支` : ''}</text>
                     {node.children.length > 0 && <g className="mindmap-toggle" transform={`translate(${node.x + radius - 12}, ${node.y - radius + 12})`} onPointerDown={(event) => event.stopPropagation()} onClick={() => toggle(node.id)}><circle r="11" /><text y="4" textAnchor="middle">{node.collapsed ? '+' : '−'}</text></g>}
                   </g>
                 )
