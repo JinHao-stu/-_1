@@ -437,20 +437,20 @@ export default function MindMapView({ onNavigate }) {
               {layout.edges.map((edge) => <path key={`${edge.from}-${edge.to}`} className={`mindmap-edge depth-${Math.min(5, edge.depth)}`} d={`M ${edge.x1} ${edge.y1} C ${(edge.x1 + edge.x2) / 2} ${edge.y1}, ${(edge.x1 + edge.x2) / 2} ${edge.y2}, ${edge.x2} ${edge.y2}`} />)}
               {(layout.crossLinks || []).map((edge) => <path key={edge.id} className="mindmap-cross" d={`M ${edge.x1} ${edge.y1} Q ${(edge.x1 + edge.x2) / 2} ${(edge.y1 + edge.y2) / 2 - 50} ${edge.x2} ${edge.y2}`} />)}
               {visible.map((node) => {
-                const radius = node.depth === 0 ? 62 : node.children.length ? 42 : 32
+                const box = node.depth === 0 ? { w: 196, h: 70, r: 22 } : node.depth === 1 ? { w: 166, h: 54, r: 17 } : { w: 148, h: 48, r: 15 }
                 return (
                   <g key={node.id} className={`mindmap-node depth-${Math.min(4, node.depth)}${node.id === selected?.id ? ' is-selected' : ''}${dragTarget === node.id ? ' is-drop-target' : ''}${nodeDragRef.current?.id === node.id ? ' is-dragging' : ''}`} tabIndex={0} onPointerDown={(event) => onNodeDown(event, node)} role="button" aria-label={`${node.title}，${node.children.length} 个子节点`} onFocus={() => setFocusId(node.id)} onKeyDown={(event) => { if ((event.key === 'Enter' || event.key === ' ') && node.children.length) { event.preventDefault(); toggle(node.id) } }}>
-                    <motion.circle initial={{ scale: .88, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={{ duration: .22 }} cx={node.x} cy={node.y} r={radius} fill={node.depth === 0 ? 'url(#mindmap-center)' : 'var(--bg-glass-strong)'} />
+                    <motion.rect initial={{ scale: .9, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={{ duration: .22 }} x={node.x - box.w / 2} y={node.y - box.h / 2} width={box.w} height={box.h} rx={box.r} className="mindmap-card" fill={node.depth === 0 ? 'url(#mindmap-center)' : 'var(--bg-glass-strong)'} />
                     {(() => {
-                      const limit = node.depth === 0 ? 12 : 9
-                      const lines = node.title.length > limit ? [node.title.slice(0, limit), node.title.slice(limit, limit * 2)] : [node.title.slice(0, limit)]
-                      const startY = lines.length > 1 ? node.y - 8 : node.y - 2
+                      const limit = node.depth === 0 ? 13 : 10
+                      const lines = node.title.length > limit ? [node.title.slice(0, limit), `${node.title.slice(limit, limit * 2)}${node.title.length > limit * 2 ? '…' : ''}`] : [node.title.slice(0, limit)]
+                      const startY = lines.length > 1 ? node.y - 6 : node.y + 1
                       return lines.map((line, lineIndex) => (
-                        <text key={lineIndex} x={node.x} y={startY + lineIndex * 14} textAnchor="middle" className="mindmap-title">{line}</text>
+                        <text key={lineIndex} x={node.x} y={startY + lineIndex * 13} textAnchor="middle" className={`mindmap-title${node.depth === 0 ? ' is-root' : ''}`}>{line}</text>
                       ))
                     })()}
-                    <text x={node.x} y={node.y + 16} textAnchor="middle" className="mindmap-count">{node.body ? `${node.body.length} 字` : node.children.length ? `${node.children.length} 支` : ''}</text>
-                    {node.children.length > 0 && <g className="mindmap-toggle" transform={`translate(${node.x + radius - 12}, ${node.y - radius + 12})`} onPointerDown={(event) => event.stopPropagation()} onClick={() => toggle(node.id)}><circle r="11" /><text y="4" textAnchor="middle">{node.collapsed ? '+' : '−'}</text></g>}
+                    <text x={node.x} y={node.y + (node.depth === 0 ? 22 : 18)} textAnchor="middle" className="mindmap-count">{node.body ? `${node.body.length} 字` : node.children.length ? `${node.children.length} 支` : ''}</text>
+                    {node.children.length > 0 && <g className="mindmap-toggle" transform={`translate(${node.x + box.w / 2 - 8}, ${node.y - box.h / 2 + 8})`} onPointerDown={(event) => event.stopPropagation()} onClick={() => toggle(node.id)}><circle r="10" /><text y="3.5" textAnchor="middle">{node.collapsed ? '+' : '−'}</text></g>}
                   </g>
                 )
               })}

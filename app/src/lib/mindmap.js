@@ -324,8 +324,10 @@ export function mindmapToSvg(layout) {
   const { width, height, nodes = [], edges = [] } = layout || {}
   const paths = edges.map((edge) => `<path d="M ${edge.x1} ${edge.y1} C ${(edge.x1 + edge.x2) / 2} ${edge.y1}, ${(edge.x1 + edge.x2) / 2} ${edge.y2}, ${edge.x2} ${edge.y2}" fill="none" stroke="#bc5a7e" stroke-opacity=".45" stroke-width="1.5" />`).join('')
   const shapes = nodes.map((node) => {
-    const radius = node.depth === 0 ? 58 : 38
-    return `<g><circle cx="${node.x}" cy="${node.y}" r="${radius}" fill="#f6f3ee" stroke="#bc5a7e" stroke-opacity="${node.depth === 0 ? 1 : 0.55}" /><text x="${node.x}" y="${node.y + 4}" text-anchor="middle" font-size="${node.depth === 0 ? 15 : 12}" fill="#241f2b">${escapeXml(node.title.slice(0, 18))}</text></g>`
+    const box = node.depth === 0 ? { w: 196, h: 70, r: 22 } : node.depth === 1 ? { w: 166, h: 54, r: 17 } : { w: 148, h: 48, r: 15 }
+    const limit = node.depth === 0 ? 13 : 10
+    const label = node.title.length > limit ? `${node.title.slice(0, limit)}…` : node.title.slice(0, limit)
+    return `<g><rect x="${node.x - box.w / 2}" y="${node.y - box.h / 2}" width="${box.w}" height="${box.h}" rx="${box.r}" fill="#fbf9f5" stroke="#bc5a7e" stroke-opacity="${node.depth === 0 ? 1 : 0.6}" stroke-width="${node.depth === 0 ? 1.6 : 1.2}" /><text x="${node.x}" y="${node.y + 4}" text-anchor="middle" font-size="${node.depth === 0 ? 14 : 12}" font-weight="${node.depth === 0 ? 700 : 600}" fill="#241f2b">${escapeXml(label)}</text></g>`
   }).join('')
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><rect width="100%" height="100%" fill="#fbf8f3"/>${paths}${shapes}</svg>`
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><rect width="100%" height="100%" fill="#fbf8f3"/><pattern id="mm-grid" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="#e8e1d6"/></pattern><rect width="100%" height="100%" fill="url(#mm-grid)"/>${paths}${shapes}</svg>`
 }

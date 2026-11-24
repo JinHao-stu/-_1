@@ -6,11 +6,11 @@ import {
 } from 'lucide-react'
 import DriftWall from '../components/bits/comp/DriftWall.jsx'
 import SideRail from '../components/SideRail.jsx'
+import GlobalFocusDock from '../components/GlobalFocusDock.jsx'
 import MobileDock from '../components/MobileDock.jsx'
 import CoisleMark from '../components/CoisleMark.jsx'
 import NotificationBell from '../components/NotificationBell.jsx'
 import GlobalAssistant from '../components/GlobalAssistant.jsx'
-import GlobalFocusDock from '../components/GlobalFocusDock.jsx'
 import '../styles/global-focus.css'
 import SwipeToast from '../components/bits/micro/SwipeToast.jsx'
 import IslandBar, { DEFAULT_AGENTS } from './IslandBar.jsx'
@@ -481,7 +481,7 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
       <SwipeToast toast={toast} />
 
       <GlobalAssistant view={view} onNavigate={navigate} openSignal={assistantSignal} />
-      <GlobalFocusDock />
+      <div className="focus-mobile-only"><GlobalFocusDock /></div>
     </div>
   )
 }

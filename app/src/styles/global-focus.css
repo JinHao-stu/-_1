@@ -109,3 +109,20 @@
   font: inherit; font-size: 10.5px; padding: 4px 8px; border-radius: 99px; cursor: pointer; white-space: nowrap;
 }
 .focus-auto.is-on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+/* Dock inside the left rail instead of a floating orb */
+.side-rail-timer { padding: 6px 10px 4px; }
+.side-rail-timer .global-focus { position: relative; }
+.side-rail-timer .focus-orb {
+  width: 100%; justify-content: flex-start; border-radius: 14px; height: 38px;
+  background: var(--bg-1); box-shadow: none;
+}
+.side-rail-timer .focus-orb .ui-mono { font-variant-numeric: tabular-nums; }
+.side-rail-timer .focus-popover {
+  position: fixed; left: 18px; right: auto; bottom: 86px; top: auto; width: 304px; z-index: 90;
+}
+.is-collapsed .side-rail-timer .focus-orb .ui-mono { display: none; }
+.focus-mobile-only { display: none; }
+@media (max-width: 900px) {
+  .focus-mobile-only { display: block; }
+  .side-rail-timer { display: none; }
+}

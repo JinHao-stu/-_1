@@ -832,3 +832,15 @@
 .plan-video-notes { display: grid; gap: 6px; max-height: 220px; overflow-y: auto; }
 .plan-video-notes button { display: grid; grid-template-columns: 54px minmax(0, 1fr); gap: 10px; text-align: left; padding: 7px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg-1); color: var(--ink-1); font: inherit; cursor: pointer; }
 .plan-video-notes button:hover { border-color: var(--accent); color: var(--accent); }
+.plan-textbook, .plan-video {
+  padding: 18px 20px;
+  border-radius: 22px;
+}
+.plan-textbook .plan-card-head, .plan-video .plan-card-head { margin-bottom: 6px; gap: 12px; }
+.plan-textbook .ui-muted, .plan-video .ui-muted { margin: 0; }
+.plan-book { border-radius: 18px; }
+.plan-import-row { border-radius: 14px; }
+.plan-import-row .ui-input, .plan-video .ui-input { border-radius: 12px; }
+@media (max-width: 640px) {
+  .plan-textbook, .plan-video { padding: 14px; border-radius: 18px; }
+}
