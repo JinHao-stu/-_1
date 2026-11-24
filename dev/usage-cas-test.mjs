@@ -72,5 +72,6 @@ test('usage CAS retries when another writer wins the update slot', async () => {
   daily.updated_at = '2000-01-01T00:00:00.000Z'
   await recordUsage(db, 'u2', { requests: 1, promptTokens: 1, completionTokens: 1, chars: 1 })
   assert.equal(daily.requests, 2)
-  assert.notEqual(daily.updated_at, stale)
+  assert.notEqual(daily.updated_at, '2000-01-01T00:00:00.000Z')
+  assert.ok(Date.parse(daily.updated_at) >= Date.parse(stale))
 })
