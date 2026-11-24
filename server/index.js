@@ -23,7 +23,7 @@ const { createLocalAssetStore } = require('./assets')
 const PORT = Number(process.env.PORT || 8787)
 const HOST = '127.0.0.1'
 const DIST = path.join(store.ROOT, 'app', 'dist')
-const VERSION = '5.26.0'
+const VERSION = '5.27.0'
 const LOCAL_RESEARCH_OWNER = 'local-user'
 
 // ---------------------------------------------------------------------------
@@ -1059,7 +1059,13 @@ async function handleTeamChat(req, res, teamId) {
   }
   if (!speakers.length) return fail(res, 400, '没有可发言的专家', 'NO_MEMBERS')
 
-  const userMsg = tc.normalizeChatMessage({ role: 'user', name: '你', content: message })
+  const replyTo = body.replyTo && typeof body.replyTo === 'object' ? {
+    id: String(body.replyTo.id || '').slice(0, 80),
+    name: String(body.replyTo.name || '').slice(0, 40),
+    excerpt: String(body.replyTo.excerpt || '').slice(0, 240),
+  } : null
+  const threadId = String(body.threadId || replyTo?.id || '').slice(0, 80)
+  const userMsg = tc.normalizeChatMessage({ role: 'user', name: '你', content: message, threadId, replyTo })
   const appended = [userMsg]
   const transcript = [...chat.messages, userMsg]
   if (routingNote) {

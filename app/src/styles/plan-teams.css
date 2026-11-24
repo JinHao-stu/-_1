@@ -807,3 +807,19 @@
 .tc-suggest-item:hover { background: var(--accent-soft); color: var(--accent); }
 .tc-composer { position: relative; }
 @media (max-width: 900px) { .tc-suggest { left: 8px; } }
+.tc-thread-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 6px 12px; border-bottom: 1px solid var(--line); background: var(--accent-soft);
+  color: var(--accent); font-size: 11px;
+}
+.tc-thread-bar button {
+  display: inline-flex; align-items: center; gap: 4px; border: 0; background: transparent;
+  color: var(--accent); font: inherit; cursor: pointer;
+}
+.tc-quote {
+  display: block; width: 100%; text-align: left; border: 0; border-left: 2px solid var(--accent);
+  background: var(--bg-2); color: var(--ink-2); font: inherit; font-size: 11px;
+  padding: 5px 8px; margin-bottom: 6px; border-radius: 0 8px 8px 0; cursor: pointer;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.tc-quote:hover { color: var(--accent); }

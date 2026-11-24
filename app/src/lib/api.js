@@ -201,6 +201,66 @@ export const deleteTeamApi = (id) => api(`/api/teams/${encodeURIComponent(id)}`,
 export const runTeamApi = (payload) => api('/api/teams/run', { method: 'POST', body: payload })
 export const getTeamChat = (id) => api(`/api/teams/${encodeURIComponent(id)}/chat`)
 export const sendTeamChat = (id, payload, { signal } = {}) => api(`/api/teams/${encodeURIComponent(id)}/chat`, { method: 'POST', body: payload, signal })
+
+export async function streamTeamChat(id, payload, { signal, onEvent } = {}) {
+  let res
+  try {
+    res = await fetch(apiUrl(`/api/teams/${encodeURIComponent(id)}/chat/stream`), {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+      body: JSON.stringify(payload),
+      signal,
+    })
+  } catch (err) {
+    if (err?.name === 'AbortError') throw err
+    throw new ApiError('无法连接群聊流式服务', { code: 'OFFLINE' })
+  }
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    throw new ApiError(text || `群聊失败（${res.status}）`, { status: res.status, code: res.status === 404 ? 'STREAM_UNSUPPORTED' : undefined })
+  }
+  if (!String(res.headers.get('content-type') || '').includes('text/event-stream') || !res.body) {
+    throw new ApiError('服务端未启用流式群聊', { code: 'STREAM_UNSUPPORTED', status: res.status })
+  }
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let final = null
+  const handleBlock = (block) => {
+    let event = 'message'
+    const dataLines = []
+    for (const line of block.split('\n')) {
+      if (line.startsWith('event:')) event = line.slice(6).trim()
+      else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim())
+    }
+    if (!dataLines.length) return
+    let data = null
+    try { data = JSON.parse(dataLines.join('\n')) } catch { return }
+    if (event === 'error') throw new ApiError(data?.message || '群聊流式失败', { code: data?.code || 'TEAM_STREAM_FAILED' })
+    if (event === 'done') final = data
+    else onEvent?.(event, data)
+  }
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      let index = buffer.indexOf('\n\n')
+      while (index >= 0) {
+        const block = buffer.slice(0, index)
+        buffer = buffer.slice(index + 2)
+        if (block.trim()) handleBlock(block)
+        index = buffer.indexOf('\n\n')
+      }
+    }
+    if (buffer.trim()) handleBlock(buffer)
+  } finally {
+    try { reader.releaseLock() } catch { /* ignore */ }
+  }
+  if (!final) throw new ApiError('流式群聊没有返回最终结果', { code: 'STREAM_INCOMPLETE' })
+  return final
+}
 export const clearTeamChat = (id) => api(`/api/teams/${encodeURIComponent(id)}/chat`, { method: 'DELETE' })
 
 export const getSocial = () => api('/api/social')

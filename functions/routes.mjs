@@ -838,7 +838,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     }
   }
 
-  async function handleTeamChat(request, ownerId, teamId) {
+  async function handleTeamChat(request, ownerId, teamId, { emit = null } = {}) {
     const body = await readJson(request)
     const cfg = await loadConfigDoc(ownerId)
     const profile = getProfile(cfg, body.profileId, env)
@@ -902,7 +902,13 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     }
     if (!speakers.length) return fail(400, '没有可发言的专家', 'NO_MEMBERS')
 
-    const userMsg = normalizeChatMessage({ role: 'user', name: '你', content: message })
+    const replyTo = body.replyTo && typeof body.replyTo === 'object' ? {
+      id: String(body.replyTo.id || '').slice(0, 80),
+      name: String(body.replyTo.name || '').slice(0, 40),
+      excerpt: String(body.replyTo.excerpt || '').slice(0, 240),
+    } : null
+    const threadId = String(body.threadId || replyTo?.id || '').slice(0, 80)
+    const userMsg = normalizeChatMessage({ role: 'user', name: '你', content: message, threadId, replyTo })
     const appended = [userMsg]
     const transcript = [...chat.messages, userMsg]
     if (routingNote) {
@@ -915,6 +921,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
       chats: mergeConcurrentChats(teamsDoc.chats, latest.chats, additions, team.id),
     }))
     teamsDoc = await persistChats(appended)
+    if (emit) emit('status', { team: { id: team.id, name: team.name }, speakers: speakers.map((m) => ({ id: m.id, name: m.name, role: m.role })), note: routingNote })
     const speakerSystem = buildAgentSystem({
       base: '你是专家团群聊里的一位专家。直接以群聊口吻发言，不扮演他人，不编造事实。',
       toolHint: mcpToolHint(mcpCatalog),
@@ -952,11 +959,45 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
       }
     }
 
+    const appendResults = (items) => {
+      const created = []
+      for (const { member, out } of items) {
+        if (out.error) {
+          created.push(normalizeChatMessage({ role: 'system', name: '系统', content: `「${member.name}」调用失败：${out.error}` }))
+          continue
+        }
+        if (!out.text) {
+          created.push(normalizeChatMessage({ role: 'system', name: '系统', content: `「${member.name}」返回了空内容，先跳过这一条。` }))
+          continue
+        }
+        created.push(normalizeChatMessage({
+          role: 'member',
+          memberId: out.recovered ? lead.id : member.id,
+          name: out.recovered ? `${lead.name}（主 agent 兜底）` : member.name,
+          roleLabel: out.recovered ? lead.role : member.role,
+          threadId,
+          content: out.recovered ? `「${member.name}」本轮调用失败，由主 agent 基于原任务兜底：\n\n${out.text}` : out.text,
+          toolCalls: out.toolCalls,
+        }))
+      }
+      appended.push(...created)
+      transcript.push(...created)
+      return created
+    }
     const results = []
+    const deferred = []
     for (let i = 0; i < speakers.length; i += CHANNEL_SPEAKER_LIMIT) {
       const batch = speakers.slice(i, i + CHANNEL_SPEAKER_LIMIT)
       const settled = await Promise.all(batch.map(async (member) => ({ member, out: await runSpeaker(member) })))
       results.push(...settled)
+      const ready = settled.filter(({ out }) => !out.error && out.text)
+      const waiting = settled.filter(({ out }) => out.error || !out.text)
+      deferred.push(...waiting)
+      if (ready.length) {
+        const created = appendResults(ready)
+        teamsDoc = await persistChats(created)
+        if (emit) created.forEach((message) => emit('message', { message }))
+      }
     }
 
     const lead = leadMember(team)
@@ -966,42 +1007,20 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         if (result.out.text) result.out.recovered = true
       }
     }
-
-    const appendResults = (items) => {
-      for (const { member, out } of items) {
-        if (out.error) {
-          const failed = normalizeChatMessage({ role: 'system', name: '系统', content: `「${member.name}」调用失败：${out.error}` })
-          appended.push(failed)
-          transcript.push(failed)
-          continue
-        }
-        if (!out.text) {
-          const empty = normalizeChatMessage({ role: 'system', name: '系统', content: `「${member.name}」返回了空内容，先跳过这一条。` })
-          appended.push(empty)
-          transcript.push(empty)
-          continue
-        }
-        const reply = normalizeChatMessage({
-          role: 'member',
-          memberId: out.recovered ? lead.id : member.id,
-          name: out.recovered ? `${lead.name}（主 agent 兜底）` : member.name,
-          roleLabel: out.recovered ? lead.role : member.role,
-          content: out.recovered ? `「${member.name}」本轮调用失败，由主 agent 基于原任务兜底：\n\n${out.text}` : out.text,
-          toolCalls: out.toolCalls,
-        })
-        appended.push(reply)
-        transcript.push(reply)
-      }
+    if (deferred.length) {
+      const created = appendResults(deferred)
+      teamsDoc = await persistChats(created)
+      if (emit) created.forEach((message) => emit('message', { message }))
     }
-    const responseStart = appended.length
-    appendResults(results)
+
     const handoffs = memberHandoffs(team, results.map((result) => ({ ...result, text: result.out.text })), explicitRouting ? speakers : [])
     for (const member of handoffs) {
       const out = await runSpeaker(member)
-      appendResults([{ member, out }])
+      const created = appendResults([{ member, out }])
+      teamsDoc = await persistChats(created)
+      if (emit) created.forEach((message) => emit('message', { message }))
     }
 
-    teamsDoc = await persistChats(appended.slice(responseStart))
     if (profile.site) {
       await trackUsage(ownerId, {
         promptTokens: estimatePromptTokens({ messages: [{ role: 'user', content: 'x'.repeat(promptChars) }] }),
@@ -1013,6 +1032,42 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
       team: { id: team.id, name: team.name, members: team.members, instructions: team.instructions, leadAgentId: team.leadAgentId },
       messages: appended,
       chat: { teamId: team.id, messages: transcript, lastReadAt: new Date().toISOString() },
+    })
+  }
+
+  async function handleTeamChatStream(request, ownerId, teamId) {
+    const encoder = new TextEncoder()
+    let closed = false
+    const stream = new ReadableStream({
+      async start(controller) {
+        const send = (event, data) => {
+          if (closed) return
+          try { controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)) } catch { closed = true }
+        }
+        try {
+          const response = await handleTeamChat(request, ownerId, teamId, { emit: send })
+          const data = await response.json().catch(() => null)
+          if (!response.ok || !data) {
+            send('error', { message: (data && (data.error || data.message)) || `群聊失败（${response.status}）`, code: data?.code || 'TEAM_STREAM_FAILED' })
+          } else {
+            send('done', data)
+          }
+        } catch (error) {
+          send('error', { message: String(error?.message || error).slice(0, 300), code: error?.code || 'TEAM_STREAM_FAILED' })
+        } finally {
+          closed = true
+          try { controller.close() } catch { /* already closed */ }
+        }
+      },
+      cancel() { closed = true },
+    })
+    return new Response(stream, {
+      headers: {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache, no-transform',
+        connection: 'keep-alive',
+        'x-accel-buffering': 'no',
+      },
     })
   }
 
@@ -2260,6 +2315,11 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           return await handleTeamChatClear(ownerId, id)
         }
         return fail(405, '方法不允许')
+      }
+
+      const chatStreamMatch = path.match(/^\/api\/teams\/([^/]+)\/chat\/stream$/)
+      if (chatStreamMatch && method === 'POST') {
+        return await handleTeamChatStream(request, ownerId, decodeURIComponent(chatStreamMatch[1]))
       }
 
       const teamMatch = path.match(/^\/api\/teams\/([^/]+)$/)

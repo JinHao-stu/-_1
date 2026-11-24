@@ -25,6 +25,12 @@ export function normalizeChatMessage(raw) {
     memberId: str(raw?.memberId, 80),
     name: str(raw?.name, 40) || (role === 'user' ? '你' : '系统'),
     roleLabel: str(raw?.roleLabel, 60),
+    threadId: str(raw?.threadId, 80),
+    replyTo: raw?.replyTo && typeof raw.replyTo === 'object' ? {
+      id: str(raw.replyTo.id, 80),
+      name: str(raw.replyTo.name, 40),
+      excerpt: str(raw.replyTo.excerpt, 240),
+    } : null,
     content: str(raw?.content, MAX_MESSAGE_CHARS),
     toolCalls: (Array.isArray(raw?.toolCalls) ? raw.toolCalls : []).slice(0, 3).map((t) => ({
       tool: str(t?.tool, 40),

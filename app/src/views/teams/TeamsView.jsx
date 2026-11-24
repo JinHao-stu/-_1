@@ -12,7 +12,7 @@ import { useToast } from '../shared.js'
 import { useApp } from '../../lib/app-context.jsx'
 import { buildMentionCatalog, buildMentionTask, prepareMentionRoute } from '../../lib/mentions.js'
 import { exportDoc, exportMarkdown, exportPdf } from '../../lib/exporters.js'
-import { clearTeamChat, getTeamChat, sendTeamChat } from '../../lib/api.js'
+import { clearTeamChat, getTeamChat, sendTeamChat, streamTeamChat } from '../../lib/api.js'
 import '../../components/bits/bits.css'
 import '../../styles/plan-teams.css'
 
@@ -163,6 +163,7 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
   const [clearOpen, setClearOpen] = useState(false)
   const [useMemory, setUseMemory] = useState(true)
   const [useLocalSearch, setUseLocalSearch] = useState(true)
+  const [threadFilter, setThreadFilter] = useState('')
   const [replyMember, setReplyMember] = useState(() => initialMemberId
     ? team.members.find((member) => member.id === initialMemberId) || null
     : null)
@@ -237,8 +238,8 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
     inputRef.current?.focus()
   }
 
-  const replyTo = (member) => {
-    setReplyMember(member)
+  const replyTo = (member, message = null) => {
+    setReplyMember(message ? { ...member, excerpt: String(message.content || '').slice(0, 160), threadId: message.threadId || message.id } : member)
     setInput((prev) => `${prev.trim()}${prev.trim() ? '\n' : ''}@${member.name} `)
     inputRef.current?.focus()
   }
@@ -282,7 +283,29 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
       const controller = new AbortController()
       abortRef.current = controller
       try {
-        const data = await sendTeamChat(team.id, { message: task, memberId, useMemory, useLocalSearch }, { signal: controller.signal })
+        let data
+        try {
+          const threadPayload = replyMember?.excerpt ? {
+            replyTo: { id: replyMember.threadId || '', name: replyMember.name, excerpt: replyMember.excerpt },
+            threadId: replyMember.threadId || '',
+          } : {}
+          data = await streamTeamChat(team.id, { message: task, memberId, useMemory, useLocalSearch, ...threadPayload }, {
+            signal: controller.signal,
+            onEvent: (event, payload) => {
+              if (event === 'status' && payload?.note) setNotice(payload.note)
+              if (event === 'message' && payload?.message) {
+                setMessages((prev) => prev.some((message) => message.id === payload.message.id) ? prev : [...prev, payload.message])
+              }
+            },
+          })
+        } catch (streamErr) {
+          if (streamErr?.name === 'AbortError' || streamErr?.code !== 'STREAM_UNSUPPORTED') throw streamErr
+          const threadPayload = replyMember?.excerpt ? {
+            replyTo: { id: replyMember.threadId || '', name: replyMember.name, excerpt: replyMember.excerpt },
+            threadId: replyMember.threadId || '',
+          } : {}
+          data = await sendTeamChat(team.id, { message: task, memberId, useMemory, useLocalSearch, ...threadPayload }, { signal: controller.signal })
+        }
         setMessages(data.chat?.messages || [])
         const failed = (data.messages || []).filter((m) => m.role === 'system')
         if (failed.length) showToast(failed[0].content, 'warn')
@@ -412,11 +435,19 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
 
         <div className="tc-main">
           {messages.length > 0 && <OutputActions title={`${team.name}群聊记录`} markdown={chatMarkdown} onNavigate={onNavigate} />}
+          {threadFilter ? (
+            <div className="tc-thread-bar">
+              <span>正在查看线程 · {messages.filter((m) => (m.threadId || '') === threadFilter || m.id === threadFilter || m.replyTo?.id === threadFilter).length} 条</span>
+              <button type="button" onClick={() => setThreadFilter('')}><X size={10} /> 退出线程</button>
+            </div>
+          ) : null}
           <div className="tc-scroll" ref={scroller}>
             {loading ? (
               <div className="tc-loading"><Spinner size={16} /> 正在读取群聊…</div>
             ) : messages.length ? (
-              messages.map((m) => {
+              (threadFilter
+                ? messages.filter((m) => (m.threadId || '') === threadFilter || m.id === threadFilter || m.replyTo?.id === threadFilter)
+                : messages).map((m) => {
                 if (m.role === 'system') {
                   if (m.kind === 'coordinator' || m.kind === 'synthesis') {
                     return (
@@ -431,7 +462,10 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
                 if (m.role === 'user') {
                   return (
                     <div key={m.id} className="tc-msg is-user">
-                      <div className="tc-bubble is-user">{m.content}</div>
+                      <div className="tc-bubble is-user">
+                        {m.replyTo?.excerpt ? <button type="button" className="tc-quote" onClick={() => setThreadFilter(m.threadId || m.id)}>回复 {m.replyTo.name}：{m.replyTo.excerpt}</button> : null}
+                        {m.content}
+                      </div>
                       <span className="tc-who">你</span>
                     </div>
                   )
@@ -440,8 +474,9 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
                   <div key={m.id} className="tc-msg">
                     <span className={`tc-avatar ${memberTone(m.name)}`}>{m.name.slice(0, 1)}</span>
                     <div className="tc-msg-main">
-                      <div className="tc-who"><b>{m.name}</b><span>{m.roleLabel || '专家'}</span><button type="button" onClick={() => replyTo(team.members.find((member) => member.name === m.name) || { name: m.name })} title={`回复 ${m.name}`}><Reply size={11} /> 回复</button></div>
+                      <div className="tc-who"><b>{m.name}</b><span>{m.roleLabel || '专家'}</span><button type="button" onClick={() => replyTo(team.members.find((member) => member.name === m.name) || { name: m.name }, m)} title={`回复 ${m.name}`}><Reply size={11} /> 回复</button></div>
                       <div className="tc-bubble">
+                        {m.replyTo?.excerpt ? <button type="button" className="tc-quote" onClick={() => setThreadFilter(m.threadId || m.id)}>回复 {m.replyTo.name}：{m.replyTo.excerpt}</button> : null}
                         <Markdown text={m.content} />
                         {m.toolCalls?.length ? (
                           <div className="tc-tools">
