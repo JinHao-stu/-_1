@@ -2,7 +2,7 @@ import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, use
 import {
   Bold, ChevronDown, ChevronRight, Code2, Compass, FilePlus2, FileText, Folder, FolderClosed,
   FolderOpen, GitBranch, Heading2, Import, Italic, Layers, Link2, Maximize2, Minimize2, Network, Plus, RefreshCw,
-  Search, StickyNote, Trash2, Wand2, X,
+  Search, Star, StickyNote, Trash2, Wand2, X,
 } from 'lucide-react'
 import ReactMarkdown from '../../lib/markdown.jsx'
 import GraphView from './GraphView.jsx'
@@ -10,6 +10,7 @@ import Modal from '../../components/ui/Modal.jsx'
 import { Btn, EmptyState, IconBtn, Spinner, Tag } from '../../components/ui/ui.jsx'
 import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
 import PillNav from '../../components/bits/comp/PillNav.jsx'
+import { readFavorites, toggleFavorite } from '../../lib/favorites.js'
 import BorderGlow from '../../components/bits/comp/BorderGlow.jsx'
 import { useToast } from '../shared.js'
 import { useApp } from '../../lib/app-context.jsx'
@@ -281,6 +282,8 @@ export default function VaultView({ payload, onConsumePayload, onNavigate }) {
   })
   const [query, setQuery] = useState('')
   const [tagFilter, setTagFilter] = useState(null)
+  const [favorites, setFavorites] = useState(readFavorites)
+  const [favoriteOnly, setFavoriteOnly] = useState(false)
   const [openFolders, setOpenFolders] = useState({})
   const [newOpen, setNewOpen] = useState(false)
   const [newTitle, setNewTitle] = useState('')
@@ -364,6 +367,7 @@ export default function VaultView({ payload, onConsumePayload, onNavigate }) {
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
     return notes.filter((n) => {
+      if (favoriteOnly && !favorites.has(n.path)) return false
       if (tagFilter && !(n.tags || []).includes(tagFilter)) return false
       if (!q) return true
       return String(n.title).toLowerCase().includes(q)
@@ -371,7 +375,7 @@ export default function VaultView({ payload, onConsumePayload, onNavigate }) {
         || String(n.body || n.content || '').toLowerCase().includes(q)
         || (n.tags || []).some((t) => String(t).toLowerCase().includes(q))
     })
-  }, [notes, query, tagFilter])
+  }, [notes, query, tagFilter, favoriteOnly, favorites])
 
   const tree = useMemo(() => buildTree(filtered), [filtered])
 
@@ -711,6 +715,7 @@ export default function VaultView({ payload, onConsumePayload, onNavigate }) {
             <Btn size="sm" variant="primary" onClick={() => { setNewTitle(''); setNewFolder(active?.folder || ''); setNewOpen(true) }} icon={<FilePlus2 size={12} />}>新建</Btn>
             <Btn size="sm" variant="ghost" onClick={() => importRef.current?.click()} disabled={Boolean(importProgress)} icon={<Import size={12} />}>导入</Btn>
             <input ref={importRef} type="file" accept=".md,.markdown,.txt,.csv,.tsv,.json,.pdf,.docx,.html,.htm,.png,.jpg,.jpeg,.webp,text/markdown,text/plain,text/csv,application/json,image/png,image/jpeg,image/webp,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" multiple hidden onChange={(e) => doImport(e.target.files)} />
+            <Btn size="sm" variant={favoriteOnly ? 'primary' : 'ghost'} onClick={() => setFavoriteOnly((value) => !value)} icon={<Star size={12} fill={favoriteOnly ? 'currentColor' : 'none'} />}>收藏 {favorites.size}</Btn>
             <span className="ui-spacer" />
             <IconBtn label="连接 Obsidian 库" onClick={() => onNavigate?.('settings')}><Folder size={13} /></IconBtn>
           </div>
@@ -821,6 +826,18 @@ export default function VaultView({ payload, onConsumePayload, onNavigate }) {
                   <Btn size="sm" variant="primary" onClick={openGenerateCards} icon={<Wand2 size={12} />}>AI 生成闪卡</Btn>
                   <Btn size="sm" variant="ghost" onClick={() => onNavigate?.('cards')} icon={<Layers size={12} />}>去复习</Btn>
                 </div>
+              </div>
+
+              <div className="inspector-block">
+                <div className="inspector-label">收藏</div>
+                <Btn
+                  size="sm"
+                  variant={favorites.has(active.path) ? 'primary' : 'ghost'}
+                  onClick={() => { setFavorites(toggleFavorite(active.path)); showToast(favorites.has(active.path) ? '已取消收藏' : '已收藏这篇笔记', 'success') }}
+                  icon={<Star size={12} fill={favorites.has(active.path) ? 'currentColor' : 'none'} />}
+                >
+                  {favorites.has(active.path) ? '已收藏' : '收藏这篇笔记'}
+                </Btn>
               </div>
 
               <div className="inspector-block">
