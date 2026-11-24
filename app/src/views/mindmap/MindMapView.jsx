@@ -56,6 +56,10 @@ export default function MindMapView({ onNavigate }) {
   const [panning, setPanning] = useState(false)
   const [focusId, setFocusId] = useState('')
   const [history, setHistory] = useState([])
+  const [dragTarget, setDragTarget] = useState('')
+  const [accent, setAccent] = useState(() => stored.accent || '#bc5a7e')
+  const nodeDragRef = useRef(null)
+  const svgRef = useRef(null)
   const viewportRef = useRef(null)
   const viewRef = useRef({ zoom: 1, pan: { x: 0, y: 0 } })
   const dragRef = useRef(null)
@@ -111,7 +115,7 @@ export default function MindMapView({ onNavigate }) {
     try {
       localStorage.setItem(ownerScopedKey(STORAGE_BASE), JSON.stringify({ mode, rootId, collapsed: [...collapsed].slice(0, 240) }))
     } catch { /* storage may be private */ }
-  }, [mode, rootId, collapsed])
+  }, [mode, rootId, collapsed, accent])
 
   const graph = useMemo(() => {
     const doc = canvas?.nodes?.length ? canvas : { nodes: notes.slice(0, 120).map((note, index) => ({
@@ -146,6 +150,71 @@ export default function MindMapView({ onNavigate }) {
       showToast(error.message || '撤销失败')
     }
   }
+
+  const isDescendant = (candidate, ancestor, edges) => {
+    let cursor = candidate
+    const seen = new Set()
+    while (cursor && !seen.has(cursor)) {
+      if (cursor === ancestor) return true
+      seen.add(cursor)
+      cursor = edges.find((edge) => edge.to === cursor)?.from || ''
+    }
+    return false
+  }
+
+  const localPoint = (event) => {
+    const svg = svgRef.current
+    if (!svg?.createSVGPoint) return null
+    const point = svg.createSVGPoint()
+    point.x = event.clientX
+    point.y = event.clientY
+    const matrix = svg.getScreenCTM()
+    if (!matrix) return null
+    const svgPoint = point.matrixTransform(matrix.inverse())
+    return { x: (svgPoint.x - pan.x) / zoom, y: (svgPoint.y - pan.y) / zoom }
+  }
+
+  const onNodeDown = (event, node) => {
+    if (event.button !== 0 || node.depth === 0) return
+    event.stopPropagation()
+    nodeDragRef.current = { id: node.id, moved: false }
+    const move = (moveEvent) => {
+      const point = localPoint(moveEvent)
+      if (!point) return
+      nodeDragRef.current.moved = true
+      let best = ''
+      let bestDistance = Infinity
+      for (const candidate of visible) {
+        if (candidate.id === node.id) continue
+        const distance = Math.hypot(candidate.x - point.x, candidate.y - point.y)
+        if (distance < 72 && distance < bestDistance) { best = candidate.id; bestDistance = distance }
+      }
+      setDragTarget(best)
+    }
+    const up = async () => {
+      window.removeEventListener('pointermove', move)
+      const target = dragTargetRef.current
+      nodeDragRef.current = null
+      setDragTarget('')
+      if (!target) return
+      const current = canvas || { nodes: [], edges: [] }
+      if (isDescendant(target, node.id, current.edges)) { showToast('不能把节点拖到自己的子节点里', 'warn'); return }
+      const edges = current.edges.filter((edge) => edge.to !== node.id)
+      edges.push({ id: `edge_${Date.now().toString(36)}`, from: target, to: node.id, type: 'related', bidirectional: false, manual: true, auto: false })
+      remember(current)
+      try {
+        await saveCanvas({ ...current, edges })
+        showToast('已调整层级', 'success')
+      } catch (error) {
+        showToast(error.message || '调整层级失败')
+      }
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up, { once: true })
+  }
+  const dragTargetRef = useRef('')
+  useEffect(() => { dragTargetRef.current = dragTarget }, [dragTarget])
+  useEffect(() => () => { document.body.classList.remove('is-mind-dragging') }, [])
 
   const toggle = useCallback((id) => {
     setCollapsed((current) => {
@@ -334,6 +403,11 @@ export default function MindMapView({ onNavigate }) {
             <button type="button" className="mindmap-zoom-value" onClick={resetView} title="恢复 100%">{Math.round(zoom * 100)}%</button>
             <IconBtn label="放大" onClick={() => zoomBy(1.16)}><ZoomIn size={14} /></IconBtn>
           </div>
+          <div className="mindmap-accent" role="group" aria-label="分支颜色">
+            {['#bc5a7e', '#4a7ba7', '#6d8a5b', '#8b6aa7', '#b07a3f'].map((color) => (
+              <button key={color} type="button" className={accent === color ? 'is-on' : ''} style={{ background: color }} onClick={() => setAccent(color)} aria-label={`分支颜色 ${color}`} />
+            ))}
+          </div>
           <IconBtn label="展开全部" onClick={expandAll}><ChevronDown size={14} /></IconBtn>
           <IconBtn label="折叠分支" onClick={collapseAll}><ChevronRight size={14} /></IconBtn>
           <IconBtn label="重置视图" onClick={fit}><Maximize2 size={14} /></IconBtn>
@@ -355,7 +429,7 @@ export default function MindMapView({ onNavigate }) {
           {!graph.tree.root ? (
             <EmptyState icon={<Plus size={22} />} title="还没有可展开的知识节点" desc="先在画布或笔记库创建内容，再回到这里生成中心主题。" actions={<Btn variant="primary" onClick={() => onNavigate?.('canvas')}>打开画布</Btn>} />
           ) : (
-            <svg className="mindmap-svg" width={size.width} height={size.height} role="img" aria-label={`${graph.tree.root.title}思维导图`}>
+            <svg className="mindmap-svg" ref={svgRef} style={{ '--mindmap-accent': accent }} width={size.width} height={size.height} role="img" aria-label={`${graph.tree.root.title}思维导图`}>
               <defs>
                 <radialGradient id="mindmap-center"><stop offset="0%" stopColor="var(--accent-soft)" /><stop offset="100%" stopColor="var(--bg-glass)" /></radialGradient>
               </defs>
@@ -365,7 +439,7 @@ export default function MindMapView({ onNavigate }) {
               {visible.map((node) => {
                 const radius = node.depth === 0 ? 62 : node.children.length ? 42 : 32
                 return (
-                  <g key={node.id} className={`mindmap-node depth-${Math.min(4, node.depth)}${node.id === selected?.id ? ' is-selected' : ''}`} tabIndex={0} role="button" aria-label={`${node.title}，${node.children.length} 个子节点`} onFocus={() => setFocusId(node.id)} onKeyDown={(event) => { if ((event.key === 'Enter' || event.key === ' ') && node.children.length) { event.preventDefault(); toggle(node.id) } }}>
+                  <g key={node.id} className={`mindmap-node depth-${Math.min(4, node.depth)}${node.id === selected?.id ? ' is-selected' : ''}${dragTarget === node.id ? ' is-drop-target' : ''}${nodeDragRef.current?.id === node.id ? ' is-dragging' : ''}`} tabIndex={0} onPointerDown={(event) => onNodeDown(event, node)} role="button" aria-label={`${node.title}，${node.children.length} 个子节点`} onFocus={() => setFocusId(node.id)} onKeyDown={(event) => { if ((event.key === 'Enter' || event.key === ' ') && node.children.length) { event.preventDefault(); toggle(node.id) } }}>
                     <motion.circle initial={{ scale: .88, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={{ duration: .22 }} cx={node.x} cy={node.y} r={radius} fill={node.depth === 0 ? 'url(#mindmap-center)' : 'var(--bg-glass-strong)'} />
                     {(() => {
                       const limit = node.depth === 0 ? 12 : 9
@@ -394,7 +468,7 @@ export default function MindMapView({ onNavigate }) {
               <Btn size="sm" variant="ghost" onClick={() => onNavigate?.('canvas', { nodeId: selected.id })}>在画布中定位</Btn>
               <Btn size="sm" variant="ghost" onClick={() => { setRootId(selected.id); setCollapsed(new Set()) }}>设为中心</Btn>
             </div>
-            <div className="ui-muted" style={{ marginTop: 10 }}>Tab 聚焦节点，Enter 或空格折叠分支。</div>
+            <div className="ui-muted" style={{ marginTop: 10 }}>Tab 聚焦节点，Enter 或空格折叠分支；拖动非中心节点到另一个节点可改层级。</div>
           </> : <EmptyState title="选择一个节点" desc="点击或 Tab 聚焦节点，这里会显示摘要和分支数量。" />}
         </aside>
       </div>
