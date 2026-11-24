@@ -50,6 +50,7 @@ export default function CardsView({ onNavigate, payload, onConsumePayload }) {
   const [tab, setTab] = useState('review')
   const [deck, setDeck] = useState({ type: 'all', value: '' })
   const [query, setQuery] = useState('')
+  const [visibleCount, setVisibleCount] = useState(80)
   const [queue, setQueue] = useState([])
   const [idx, setIdx] = useState(0)
   const [flipped, setFlipped] = useState(false)
@@ -99,6 +100,8 @@ export default function CardsView({ onNavigate, payload, onConsumePayload }) {
   const dueCards = useMemo(() => scoped.filter((c) => isDue(c)), [scoped])
   const current = queue.length && !done ? cards.items.find((c) => c.id === queue[idx]) : null
   const heat = useMemo(() => heatmapDays(cards.stats.heatmap), [cards.stats.heatmap])
+
+  useEffect(() => { setVisibleCount(80) }, [deck.type, deck.value, query])
 
   useEffect(() => {
     if (tab === 'review' && queue.length && !done && !current) {
@@ -417,7 +420,7 @@ export default function CardsView({ onNavigate, payload, onConsumePayload }) {
       </div>
       {scoped.length ? (
         <div className="card-library">
-          {scoped.map((c) => (
+          {scoped.slice(0, visibleCount).map((c) => (
             <div key={c.id} className="lib-row">
               <div className="lib-main">
                 <div className="lib-front"><MathText text={c.front} /></div>
@@ -432,6 +435,11 @@ export default function CardsView({ onNavigate, payload, onConsumePayload }) {
               <IconBtn label="删除" onClick={() => setDeleteTarget(c)}><Trash2 size={13} /></IconBtn>
             </div>
           ))}
+          {scoped.length > visibleCount ? (
+            <div className="ui-row" style={{ justifyContent: 'center', padding: 10 }}>
+              <Btn size="sm" variant="ghost" onClick={() => setVisibleCount((count) => count + 80)}>再显示 80 张（还剩 {scoped.length - visibleCount} 张）</Btn>
+            </div>
+          ) : null}
         </div>
       ) : (
         <EmptyState
