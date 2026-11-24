@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import {
-  ArrowRight, BookOpen, CalendarDays, Check, ChevronDown, ChevronRight, Clock3, Coffee, GraduationCap,
-  ListTodo, Plus, Route, Sparkles, Target, Trash2, Upload, Wand2, X,
+  ArrowRight, BookOpen, CalendarDays, Check, ChevronDown, ChevronRight, Clapperboard, Clock3, Coffee, GraduationCap,
+  ListTodo, Plus, Route, Sparkles, StickyNote, Target, Trash2, Upload, Wand2, X,
 } from 'lucide-react'
 import Modal from '../../components/ui/Modal.jsx'
 import { Btn, EmptyState, IconBtn, Spinner, Tag } from '../../components/ui/ui.jsx'
@@ -106,6 +106,12 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
   const [importBusy, setImportBusy] = useState(false)
   const [fileBusy, setFileBusy] = useState(false)
   const [importPreview, setImportPreview] = useState(null)
+  const [videoUrl, setVideoUrl] = useState('')
+  const [videoName, setVideoName] = useState('')
+  const [videoTime, setVideoTime] = useState(0)
+  const [videoNote, setVideoNote] = useState('')
+  const [videoNotes, setVideoNotes] = useState([])
+  const videoRef = React.useRef(null)
   const [todoText, setTodoText] = useState('')
   const [aiBusy, setAiBusy] = useState(false)
   const [aiText, setAiText] = useState('')
@@ -630,12 +636,65 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
     </div>
   )
 
+  const pickVideo = (event) => {
+    const file = event.target.files?.[0]
+    if (event.target) event.target.value = ''
+    if (!file) return
+    if (videoUrl) URL.revokeObjectURL(videoUrl)
+    setVideoUrl(URL.createObjectURL(file))
+    setVideoName(file.name.replace(/\.[^.]+$/, ''))
+    setVideoNotes([])
+    setVideoTime(0)
+  }
+
+  const stamp = (seconds) => {
+    const m = Math.floor(seconds / 60)
+    const s = Math.floor(seconds % 60)
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+  }
+
+  const seek = (seconds) => {
+    const video = videoRef.current
+    if (!video) return
+    video.currentTime = seconds
+    video.play().catch(() => {})
+  }
+
+  const saveVideoNote = async () => {
+    const text = videoNote.trim()
+    if (!text || !videoName) { showToast('先播放视频并写一句笔记', 'info'); return }
+    const at = stamp(videoTime)
+    const record = { at, text, id: `vn_${Date.now().toString(36)}` }
+    setVideoNotes((current) => [record, ...current])
+    setVideoNote('')
+    try {
+      await createNote({
+        title: `${videoName} · ${at}`,
+        folder: '视频笔记',
+        content: `---\ntitle: ${videoName} · ${at}\ntags: [视频笔记, 观看]\ncreated: ${new Date().toISOString().slice(0, 10)}\n---\n\n# ${videoName} · ${at}\n\n来源视频：${videoName}\n\n${text}\n\n> 打开原视频后跳到 ${at} 复盘。\n`,
+      })
+      showToast('已写入视频笔记', 'success')
+    } catch (err) {
+      showToast(err.message || '视频笔记保存失败')
+    }
+  }
+
+  const askVideoAi = () => {
+    if (!videoName) { showToast('先选择一个本地视频', 'info'); return }
+    const at = stamp(videoTime)
+    const note = videoNote.trim() || videoNotes[0]?.text || ''
+    onNavigate?.('chat', {
+      prompt: `我正在看视频《${videoName}》的 ${at}。${note ? `我在这里记下：${note}。` : ''}请先判断这段内容最可能想讲什么，再按我偏好的讲解习惯拆解关键概念，并给我一道提交答案后才显示解析的检查题。不要假装看过视频，只根据我提供的描述推理。`,
+    })
+  }
+
   const tabs = [
     { id: 'today', label: '今日', icon: CalendarDays },
     { id: 'week', label: '课程表', icon: Clock3 },
     { id: 'assignments', label: '作业', icon: GraduationCap },
     { id: 'todos', label: '待办', icon: ListTodo },
     { id: 'textbook', label: '课本', icon: BookOpen },
+    { id: 'video', label: '观看', icon: Clapperboard },
     { id: 'mastery', label: '掌握度', icon: Target },
     { id: 'import', label: '导入', icon: Upload },
   ]
@@ -790,6 +849,53 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
             <div className="plan-book-empty">
               <p>还没有课本。导入 PDF、Word、PPT 或粘贴讲义，系统会按标题拆章。</p>
               <Btn size="sm" variant="primary" onClick={() => setBookOpen(true)} icon={<Plus size={12} />}>导入第一本</Btn>
+            </div>
+          )}
+        </section>
+      )}
+      {tab === 'video' && (
+        <section className="glass plan-video">
+          <div className="plan-card-head">
+            <span className="ui-mono plan-path-overline"><Clapperboard size={13} /> IMMERSIVE WATCH · 沉浸观看</span>
+            <label className="ui-btn ui-btn-ghost ui-btn-sm" style={{ cursor: 'pointer' }}>
+              <Upload size={12} /> 选择本地视频
+              <input type="file" accept="video/mp4,video/webm,video/quicktime" hidden onChange={pickVideo} />
+            </label>
+          </div>
+          <p className="ui-muted">视频只在本机播放；在关键位置写下自己的话，或就地问 AI，不会假装看过视频。</p>
+          {videoUrl ? (
+            <div className="plan-video-body">
+              <video
+                ref={videoRef}
+                src={videoUrl}
+                controls
+                onTimeUpdate={(event) => setVideoTime(event.currentTarget.currentTime)}
+                className="plan-video-player"
+              />
+              <div className="ui-row" style={{ flexWrap: 'wrap' }}>
+                <span className="ui-mono">{stamp(videoTime)}</span>
+                <input className="ui-input" style={{ flex: 1, minWidth: 200 }} value={videoNote} onChange={(event) => setVideoNote(event.target.value)} placeholder="这一刻在讲什么？写一句自己的话" />
+                <Btn size="sm" variant="primary" onClick={saveVideoNote} icon={<StickyNote size={12} />}>记入笔记</Btn>
+                <Btn size="sm" variant="ghost" onClick={askVideoAi} icon={<Sparkles size={12} />}>问 AI</Btn>
+              </div>
+              {videoNotes.length ? (
+                <div className="plan-video-notes">
+                  {videoNotes.map((note) => (
+                    <button key={note.id} type="button" onClick={() => seek(Number(note.at.split(':')[0]) * 60 + Number(note.at.split(':')[1]))}>
+                      <span className="ui-mono">{note.at}</span>
+                      <span>{note.text}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : <div className="ui-muted">还没有时间戳笔记；暂停在关键处，写一句再继续。</div>}
+            </div>
+          ) : (
+            <div className="plan-book-empty">
+              <p>选择 mp4 / webm / mov 文件开始。适合网课、讲座与实验录像。</p>
+              <label className="ui-btn ui-btn-primary ui-btn-sm" style={{ cursor: 'pointer' }}>
+                <Plus size={12} /> 导入视频
+                <input type="file" accept="video/mp4,video/webm,video/quicktime" hidden onChange={pickVideo} />
+              </label>
             </div>
           )}
         </section>

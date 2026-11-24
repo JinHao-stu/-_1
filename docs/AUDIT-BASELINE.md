@@ -6,8 +6,8 @@
 
 | 项目 | 值 |
 |---|---|
-| 线上版本（整改前） | 5.37.0 |
-| 本批次目标版本 | 5.38.0 |
+| 线上版本（整改前） | 5.38.0 |
+| 本批次目标版本 | 5.39.0 |
 | 生产构建 | `npm run build`（Vite 8 / rolldown） |
 | 全量测试 | `node --test --test-concurrency=1 --experimental-test-isolation=process dev/*-test.mjs dev/*-test.js` |
 | 云端契约测试 | `node dev/cloud-harness.mjs` |
@@ -31,7 +31,7 @@
 | 11 | 浏览器存储未按 owner 命名空间 | `focus-timer.js` 等 | 7 | 已完成：计时、课程会话、导图偏好按 owner 隔离 |
 | 12 | 开屏与首包体积偏大 | `index-*.js` ≈ 1.5MB | 7 | 已改善：非对话视图懒加载，首包约 0.89MB |
 | 13 | 导图节点拖拽重排与自定义主题色 | `MindMapView.jsx` | 5 | 已完成：拖动改层级 + 5 色分支主题 |
-| 14 | DeepTutor 沉浸观看/Book/Partners/CLI 等外围模块 | — | 4 | 未完成：核心学习、科研与团队链路已吸收 |
+| 14 | DeepTutor 沉浸观看/Book/Partners/CLI 等外围模块 | `PlanView.jsx` | 4 | 部分完成：沉浸观看（本地视频+时间戳笔记+问 AI）已加入；Book/Partners/CLI 仍待做 |
 | 15 | 长列表虚拟化与图谱布局 memo | 列表页 | 7 | 已改善：闪卡库按 80 张渐进渲染；完整窗口化仍待做 |
 | 16 | TeamsView 拆分为独立子组件 | `TeamsView.jsx` | 3 | 未完成：行为已完整，文件仍较大 |
 
