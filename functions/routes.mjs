@@ -1082,7 +1082,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         ensureCards(cardsDoc)
         const teamsPub = publicTeams(teamsDoc)
         return json(computeSignals({
-          notes: listNotes(vaultDoc).slice(0, 200),
+          notes: listNotes(vaultDoc).notes.slice(0, 200),
           cards: cardsDoc.cards || [],
           plan: normalizePlan(planDoc),
           conversations: conversations.slice(0, 20),

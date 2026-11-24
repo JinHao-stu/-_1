@@ -175,6 +175,7 @@ await check('plan import', '/api/plan/import', {
   method: 'POST',
   body: { items: [{ kind: 'todo', text: '复习线代' }, { kind: 'assignment', title: '读书笔记', course: '高数', due: '2026-12-03' }] },
 }, 200, (d) => d.imported?.todos === 1 && d.todos.some((t) => t.text === '复习线代'))
+await check('signals contract', '/api/signals', { user }, 200, (d) => d && Array.isArray(d.signals) && Array.isArray(d.path?.steps) && d.path?.summary && typeof d.path.summary.due === 'number')
 await check('canvas seeded', '/api/canvas', { user }, 200, (d) => Array.isArray(d.nodes) && d.nodes.length === 0)
 await check('canvas save', '/api/canvas', {
   user,
