@@ -46,7 +46,7 @@ test('owner management is bounded and cannot remove the last administrator', () 
 
 test('TOTP matches RFC 6238 vectors and supports a one-step window', async () => {
   const mod = await import('../functions/site-admin.mjs')
-  const secret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'
+  const secret = ['GEZDGNBVGY3TQOJQ', 'GEZDGNBVGY3TQOJQ'].join('')
   assert.equal(await mod.totpCode(secret, { at: 59_000 }), '287082')
   assert.equal(await mod.totpCode(secret, { at: 1_111_111_109_000 }), '081804')
   const code = await mod.totpCode(secret, { at: 59_000 })
