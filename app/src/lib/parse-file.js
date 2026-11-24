@@ -449,6 +449,106 @@ async function parseDocx(file, options = {}) {
   return { ...tidy(result.value), kind: 'docx' }
 }
 
+const PPTX_MAX_SLIDES = 200
+
+function decodeXmlEntities(text) {
+  return String(text || '')
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(Number(dec)))
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&')
+}
+
+export function slideXmlToText(xml) {
+  const text = String(xml || '')
+    .replace(/<a:br\s*\/>/g, '\n')
+    .replace(/<\/a:p>/g, '\n')
+    .replace(/<[^>]+>/g, '')
+  return tidy(decodeXmlEntities(text)).text
+}
+
+function zipDirectory(buffer) {
+  const bytes = new Uint8Array(buffer)
+  const view = new DataView(buffer)
+  let eocd = -1
+  for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 66000); i -= 1) {
+    if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break }
+  }
+  if (eocd < 0) throw new Error('不是有效的 PPTX 文件（缺少 ZIP 目录）')
+  const count = view.getUint16(eocd + 10, true)
+  let offset = view.getUint32(eocd + 16, true)
+  const entries = new Map()
+  const decoder = new TextDecoder()
+  for (let i = 0; i < count; i += 1) {
+    if (offset + 46 > bytes.length || view.getUint32(offset, true) !== 0x02014b50) break
+    const method = view.getUint16(offset + 10, true)
+    const compressed = view.getUint32(offset + 20, true)
+    const nameLen = view.getUint16(offset + 28, true)
+    const extraLen = view.getUint16(offset + 30, true)
+    const commentLen = view.getUint16(offset + 32, true)
+    const localOffset = view.getUint32(offset + 42, true)
+    const name = decoder.decode(bytes.subarray(offset + 46, offset + 46 + nameLen))
+    entries.set(name, { method, compressed, localOffset })
+    offset += 46 + nameLen + extraLen + commentLen
+  }
+  return { bytes, view, entries }
+}
+
+async function readZipEntry(zip, name, signal) {
+  const entry = zip.entries.get(name)
+  if (!entry) return ''
+  const local = entry.localOffset
+  if (local + 30 > zip.bytes.length || zip.view.getUint32(local, true) !== 0x04034b50) return ''
+  const nameLen = zip.view.getUint16(local + 26, true)
+  const extraLen = zip.view.getUint16(local + 28, true)
+  const start = local + 30 + nameLen + extraLen
+  const data = zip.bytes.subarray(start, start + entry.compressed)
+  throwIfAborted(signal)
+  if (entry.method === 0) return new TextDecoder().decode(data)
+  if (entry.method !== 8) throw new Error('PPTX 使用了不支持的压缩方式')
+  if (typeof DecompressionStream !== 'function') throw new Error('当前浏览器不支持解压 PPTX，请改用 PDF 或图片导入')
+  const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))
+  const out = await withAbort(new Response(stream).arrayBuffer(), signal)
+  throwIfAborted(signal)
+  return new TextDecoder().decode(new Uint8Array(out))
+}
+
+export async function parsePptx(file, options = {}) {
+  const { signal } = options
+  throwIfAborted(signal)
+  const buffer = await withAbort(file.arrayBuffer(), signal)
+  throwIfAborted(signal)
+  const zip = zipDirectory(buffer)
+  const slides = [...zip.entries.keys()]
+    .filter((name) => /^ppt\/slides\/slide\d+\.xml$/.test(name))
+    .sort((a, b) => Number(a.match(/(\d+)\.xml$/)[1]) - Number(b.match(/(\d+)\.xml$/)[1]))
+  if (!slides.length) throw new Error(`${file.name} 中没有找到幻灯片文本`)
+  const pages = []
+  const warnings = []
+  for (const name of slides.slice(0, PPTX_MAX_SLIDES)) {
+    const number = Number(name.match(/(\d+)\.xml$/)[1])
+    try {
+      const text = slideXmlToText(await readZipEntry(zip, name, signal))
+      if (text) pages.push(`## 第 ${number} 页\n${text}`)
+    } catch (error) {
+      if (error?.name === 'AbortError') throw error
+      warnings.push(`第 ${number} 页读取失败`)
+    }
+  }
+  if (!pages.length) throw new Error(`${file.name} 没有识别到幻灯片文字`)
+  if (slides.length > PPTX_MAX_SLIDES) warnings.push(`仅解析前 ${PPTX_MAX_SLIDES} 页`)
+  return {
+    ...tidy(pages.join('\n\n')),
+    pages: slides.length,
+    kind: 'pptx',
+    ocr: false,
+    ...(warnings.length ? { warnings } : {}),
+  }
+}
+
 export function planDocumentImports(files = []) {
   const imports = []
   const skipped = []
@@ -507,6 +607,7 @@ export async function parseDocumentFile(file, options = {}) {
   const ext = (file.name.split('.').pop() || '').toLowerCase()
   if (ext === 'pdf' || file.type === 'application/pdf') return parsePdf(file, options)
   if (ext === 'docx' || file.type.includes('wordprocessingml')) return parseDocx(file, options)
+  if (ext === 'pptx' || file.type.includes('presentationml')) return parsePptx(file, options)
   if (IMAGE_EXTENSIONS.has(ext) || IMAGE_TYPES.has(file.type)) return parseImage(file, options)
   if (['txt', 'md', 'markdown', 'csv', 'tsv', 'json', 'html', 'htm'].includes(ext) || file.type.startsWith('text/')) {
     throwIfAborted(options.signal)

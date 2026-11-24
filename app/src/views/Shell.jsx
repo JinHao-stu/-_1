@@ -10,6 +10,8 @@ import MobileDock from '../components/MobileDock.jsx'
 import CoisleMark from '../components/CoisleMark.jsx'
 import NotificationBell from '../components/NotificationBell.jsx'
 import GlobalAssistant from '../components/GlobalAssistant.jsx'
+import GlobalFocusDock from '../components/GlobalFocusDock.jsx'
+import '../styles/global-focus.css'
 import SwipeToast from '../components/bits/micro/SwipeToast.jsx'
 import IslandBar, { DEFAULT_AGENTS } from './IslandBar.jsx'
 import ChatView from './chat/ChatView.jsx'
@@ -468,6 +470,7 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
       <SwipeToast toast={toast} />
 
       <GlobalAssistant view={view} onNavigate={navigate} openSignal={assistantSignal} />
+      <GlobalFocusDock />
     </div>
   )
 }

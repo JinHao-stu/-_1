@@ -7,6 +7,7 @@ import { createLessonAssistant, createLessonSession, LESSON_SESSION_LIMITS } fro
 import { GRADES } from '../lib/srs.js'
 import Markdown from '../lib/markdown.jsx'
 import { MathText } from '../lib/math.jsx'
+import { buildPersona, loadProfileSettings, personaPrompt } from './personalization.js'
 import { Btn, IconBtn, Spinner, Tag } from './ui/ui.jsx'
 
 const STORAGE_KEY = 'coisle.lesson-session.v1'
@@ -52,7 +53,10 @@ export default function LessonSession({ conceptId = null, dismissedSessionId = n
     })
   }, [conceptId])
   const profileId = config?.profiles?.find((profile) => profile.id === config.activeProfileId)?.id || config?.profiles?.[0]?.id
-  const assistant = useMemo(() => createLessonAssistant(requestJson, { profileId }), [profileId])
+  const assistant = useMemo(() => createLessonAssistant(requestJson, {
+    profileId,
+    persona: personaPrompt(buildPersona(loadProfileSettings())),
+  }), [profileId])
 
   const controller = useMemo(() => {
     if (!conceptId && !initialStored) return null

@@ -91,6 +91,9 @@ const adminHeaders = () => {
 }
 const adminApi = (path, options = {}) => api(path, { ...options, headers: { ...adminHeaders(), ...(options.headers || {}) } })
 
+export const getMyUsage = () => api('/api/usage/me')
+export const getAdminUsers = () => adminApi('/api/admin/users')
+export const getAdminUsageSeries = () => adminApi('/api/admin/usage/series')
 export const getAdminAuth = () => adminApi('/api/admin/auth')
 export const loginAdmin = (password) => api('/api/admin/auth/login', { method: 'POST', body: { password } })
 export const rotateAdminPassword = (password) => adminApi('/api/admin/auth/password', { method: 'POST', body: { password } })
@@ -204,6 +207,9 @@ export const toggleStarApi = () => api('/api/social/star', { method: 'POST', bod
 export const rateSocialApi = (value) => api('/api/social/rating', { method: 'POST', body: { value } })
 export const saveDonateApi = (payload) => api('/api/social/donate', { method: 'PUT', body: payload })
 
+export const getPendingAssessment = () => api('/api/assessment/pending')
+export const createAssessment = (payload) => api('/api/assessment/create', { method: 'POST', body: payload })
+export const answerAssessment = (payload) => api('/api/assessment/answer', { method: 'POST', body: payload })
 export const checkEvidence = (urls, claims = []) => api('/api/evidence/check', { method: 'POST', body: { urls, claims } })
 export const getJson = ({ signal, ...payload }) => api('/api/ai/json', { method: 'POST', body: payload, signal })
 export const synthesizeBoundResearch = ({ signal, ...payload }) => api('/api/research/summarize', { method: 'POST', body: payload, signal })

@@ -3,7 +3,7 @@ import {
   Check, Download, Globe2, KeyRound, Lock, RefreshCw, ScrollText, ShieldAlert, Trash2, Upload, Users, X,
 } from 'lucide-react'
 import {
-  addAdminOwner, clearAdminCache, disableAdminSite, getAdminAuth, getAdminLogs, getAdminOwners, getAdminSite, getHealth,
+  addAdminOwner, clearAdminCache, disableAdminSite, getAdminAuth, getAdminLogs, getAdminOwners, getAdminSite, getAdminUsers, getHealth,
   loginAdmin, removeAdminOwner, rotateAdminPassword, saveAdminSite, saveAdminSitePolicy, setAdminToken, testAdminSite,
 } from '../lib/api.js'
 import { useApp } from '../lib/app-context.jsx'
@@ -72,11 +72,15 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
   const [password, setPassword] = useState('')
   const [authBusy, setAuthBusy] = useState(false)
   const [authErr, setAuthErr] = useState('')
+  const [setupMode, setSetupMode] = useState(false)
   const [owners, setOwners] = useState([])
   const [ownerBusy, setOwnerBusy] = useState(false)
   const [newOwnerId, setNewOwnerId] = useState('')
   const [newOwnerName, setNewOwnerName] = useState('')
   const [logs, setLogs] = useState([])
+  const [users, setUsers] = useState([])
+  const [usersBusy, setUsersBusy] = useState(false)
+  const [userQuery, setUserQuery] = useState('')
   const [logsBusy, setLogsBusy] = useState(false)
   const [logLevel, setLogLevel] = useState('')
   const [cacheBusy, setCacheBusy] = useState(false)
@@ -164,6 +168,18 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
     }
   }, [logLevel, showToast])
 
+  const loadUsers = useCallback(async () => {
+    setUsersBusy(true)
+    try {
+      const payload = await getAdminUsers()
+      setUsers(Array.isArray(payload?.users) ? payload.users : [])
+    } catch (err) {
+      showToast(err.message || '无法读取用户用量')
+    } finally {
+      setUsersBusy(false)
+    }
+  }, [showToast])
+
   const loadAuth = useCallback(async () => {
     setAuthErr('')
     try {
@@ -172,7 +188,7 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
       setAuthState(payload?.authenticated ? 'authorized' : 'locked')
       if (payload?.authenticated) {
         setOwners(payload.owners || [])
-        await Promise.all([loadHealth(), loadSite(), loadOwners(), loadLogs()])
+        await Promise.all([loadHealth(), loadSite(), loadOwners(), loadLogs(), loadUsers()])
       }
     } catch (err) {
       setAuth(null)
@@ -495,14 +511,14 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
       <div className="ui-card admin-lock" role="region" aria-label="管理员身份验证">
         <div className="admin-lock-icon"><Lock size={20} /></div>
         <div className="ui-section-label">ADMIN AUTHENTICATION</div>
-        <h3 className="serif-display">{auth?.bootstrap ? '初始化站点管理员' : '解锁高级模式'}</h3>
+        <h3 className="serif-display">{setupMode ? '创建站长密码' : '解锁高级模式'}</h3>
         <p className="ui-muted">
-          {auth?.bootstrap
-            ? '此站点尚未设置管理密码。设置密码的当前 Qoder 账号会成为首位站长；之后可添加多个站长，所有管理接口都会校验短期签名会话。'
+          {setupMode
+            ? '仅在站点尚未设置管理密码时可用。创建后，当前 Qoder 账号会成为首位站长；之后可添加多个站长，所有管理接口都会校验短期签名会话。'
             : '请输入管理密码。只有名单中的 Qoder 账号可以进入；会话 12 分钟后自动失效。'}
         </p>
         <label className="ui-field">
-          <span className="ui-field-label">{auth?.bootstrap ? '设置管理密码' : '管理密码'}</span>
+          <span className="ui-field-label">{setupMode ? '设置管理密码' : '管理密码'}</span>
           <input
             className="ui-input"
             type="password"
@@ -511,17 +527,26 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
             onKeyDown={(event) => { if (event.key === 'Enter') authenticate() }}
             minLength={8}
             maxLength={512}
-            autoComplete={auth?.bootstrap ? 'new-password' : 'current-password'}
-            placeholder={auth?.bootstrap ? '至少 8 个字符' : '输入管理密码'}
+            autoComplete={setupMode ? 'new-password' : 'current-password'}
+            placeholder={setupMode ? '至少 8 个字符' : '输入管理密码'}
           />
         </label>
         {authErr ? <div className="result-line err" role="alert">{authErr}</div> : null}
         <div className="ui-row" style={{ marginTop: 12 }}>
           <Btn variant="primary" onClick={authenticate} disabled={authBusy || password.length < 8} icon={authBusy ? <Spinner size={12} /> : <KeyRound size={12} />}>
-            {authBusy ? '验证中…' : auth?.bootstrap ? '创建管理员' : '进入高级模式'}
+            {authBusy ? '验证中…' : setupMode ? '创建管理员' : '进入高级模式'}
           </Btn>
           <Btn variant="ghost" onClick={loadAuth} disabled={authBusy}>重新检查</Btn>
         </div>
+        {!setupMode ? (
+          <button type="button" className="admin-setup-link" onClick={() => { setSetupMode(true); setAuthErr('') }}>
+            首次部署？创建站长密码
+          </button>
+        ) : (
+          <button type="button" className="admin-setup-link" onClick={() => { setSetupMode(false); setAuthErr('') }}>
+            已有密码，返回登录
+          </button>
+        )}
         <div className="ui-muted" style={{ marginTop: 10 }}>密码只用于服务端 PBKDF2 校验；浏览器仅获得短期 HMAC 会话令牌。</div>
       </div>
     )
@@ -923,6 +948,32 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
             ))}
           </div>
         ) : <div className="ui-muted">暂无管理日志。</div>}
+      </div>
+
+      <div className="ui-card admin-users-dashboard" style={{ padding: 14 }}>
+        <div className="ui-between" style={{ marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
+          <div>
+            <div className="ui-section-label" style={{ margin: 0 }}>用户与公共 Token 看板</div>
+            <div className="ui-muted" style={{ marginTop: 4 }}>按真实 coisle_api_usage 聚合；不展示密钥或用户笔记内容。</div>
+          </div>
+          <div className="ui-row">
+            <input className="ui-input" value={userQuery} onChange={(event) => setUserQuery(event.target.value)} placeholder="搜索用户 ID…" aria-label="搜索用户" />
+            <Btn size="sm" variant="ghost" onClick={loadUsers} disabled={usersBusy}>刷新</Btn>
+          </div>
+        </div>
+        <div className="side-kv"><span>公共 Token</span><span className="ui-mono">{site?.usage?.monthly?.tokens ?? 0} / 月 · {site?.usage?.daily?.tokens ?? 0} / 日</span></div>
+        <div className="side-kv"><span>用户数</span><span className="ui-mono">{users.length}</span></div>
+        <div className="admin-user-table" role="table" aria-label="用户用量">
+          <div role="row" className="admin-user-head"><span>用户</span><span>请求</span><span>Token</span><span>最后活跃</span></div>
+          {users.filter((item) => !userQuery.trim() || item.ownerId.includes(userQuery.trim())).slice(0, 50).map((item) => (
+            <div key={item.ownerId} role="row" className="admin-user-row">
+              <span className="ui-mono" title={item.ownerId}>{item.ownerId}</span>
+              <span>{item.requests}</span>
+              <span>{item.tokens}</span>
+              <span className="ui-mono">{String(item.lastActive || '').slice(0, 16).replace('T', ' ') || '—'}</span>
+            </div>
+          ))}
+        </div>
       </div>
 
       <div className="ui-row" style={{ gap: 8, flexWrap: 'wrap' }}>

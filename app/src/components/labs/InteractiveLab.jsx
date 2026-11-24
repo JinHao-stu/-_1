@@ -1746,8 +1746,10 @@ function LabQuestions({ questions, onEvent, labId }) {
               <button
                 type="button"
                 className="lab-reveal-btn"
+                disabled={!isRevealed && pick == null && !isOpen}
                 onClick={() => {
                   if (!isRevealed) {
+                    if (pick == null && !isOpen) return
                     setRevealed((prev) => ({ ...prev, [question.id]: true }))
                     onEvent?.('quiz-reveal', {
                       labId,

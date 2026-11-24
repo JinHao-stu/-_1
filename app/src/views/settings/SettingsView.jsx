@@ -43,6 +43,38 @@ const PRESETS = [
 
 const TYPE_LABEL = { openai: 'OpenAI 兼容', anthropic: 'Anthropic', gemini: 'Gemini', ollama: 'Ollama' }
 const KIND_COLOR = { Fact: 'var(--sem-info)', Lesson: 'var(--accent)', Pattern: 'var(--accent-2)' }
+
+function SettingsSectionPicker({ sections, value, onChange }) {
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const filtered = sections.filter((section) => section.label.toLowerCase().includes(query.trim().toLowerCase()))
+  const current = sections.find((section) => section.id === value) || sections[0]
+  return (
+    <div className="settings-picker">
+      <button type="button" className="settings-picker-trigger" aria-haspopup="listbox" aria-expanded={open} onClick={() => setOpen((next) => !next)}>
+        <span><SlidersHorizontal size={13} />{current?.label || '选择设置分区'}</span>
+        <span className="ui-mono">{open ? 'ESC' : '⌘K'}</span>
+      </button>
+      {open && (
+        <>
+          <button type="button" className="settings-picker-scrim" aria-label="关闭分区选择" onClick={() => setOpen(false)} />
+          <div className="settings-picker-panel" role="dialog" aria-label="选择设置分区">
+            <input className="ui-input" autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索设置…" />
+            <div role="listbox" aria-label="设置分区列表">
+              {filtered.map((section) => (
+                <button key={section.id} type="button" role="option" aria-selected={section.id === current?.id} className={section.id === current?.id ? 'is-active' : ''} onClick={() => { onChange(section.id); setOpen(false); setQuery('') }}>
+                  <span>{section.label}</span>
+                  {section.id === current?.id ? <Check size={12} /> : null}
+                </button>
+              ))}
+              {!filtered.length ? <div className="ui-muted">没有匹配的分区</div> : null}
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
 const LOCAL_ENDPOINT = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i
 
 const EMPTY_DRAFT = { name: '', type: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: '', model: '' }
@@ -57,7 +89,6 @@ const SECTIONS = [
   { id: 'plugins', icon: Package, label: '插件与学习' },
   { id: 'prefs', icon: SlidersHorizontal, label: '交互偏好' },
   { id: 'notice', icon: Bell, label: '通知' },
-  { id: 'admin', icon: ShieldCheck, label: '系统管理 / 高级' },
 ]
 
 const profileReady = (p, cloud = false) => Boolean(p) && (p.hasKey || (!cloud && (p.type === 'ollama' || LOCAL_ENDPOINT.test(p.baseUrl || ''))))
@@ -104,6 +135,23 @@ export default function SettingsView({ payload, onConsumePayload }) {
     addMemory, updateMemory, deleteMemory, vault, cloud, social, saveDonate,
   } = useApp()
   const [activeSection, setActiveSection] = useState('appearance')
+  const [showAdmin, setShowAdmin] = useState(() => typeof window !== 'undefined' && window.location.hash === '#admin')
+  useEffect(() => {
+    const sync = () => setShowAdmin(window.location.hash === '#admin')
+    const shortcut = (event) => {
+      if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'a') {
+        event.preventDefault()
+        window.location.hash = 'admin'
+        setShowAdmin(true)
+      }
+    }
+    window.addEventListener('hashchange', sync)
+    window.addEventListener('keydown', shortcut)
+    return () => {
+      window.removeEventListener('hashchange', sync)
+      window.removeEventListener('keydown', shortcut)
+    }
+  }, [])
   const [editing, setEditing] = useState(null)
   const [deleteProfile, setDeleteProfile] = useState(null)
   const [models, setModels] = useState([])
@@ -513,13 +561,9 @@ export default function SettingsView({ payload, onConsumePayload }) {
 
       <div className="settings-scroll" ref={scrollRef}>
         <div className="settings-inner">
-          <label className="settings-compact-nav">
-            <span>设置分区</span>
-            <select className="ui-select" defaultValue="" onChange={(event) => { if (event.target.value) scrollTo(event.target.value) }}>
-              <option value="" disabled>跳转到设置</option>
-              {SECTIONS.map((section) => <option key={section.id} value={section.id}>{section.label}</option>)}
-            </select>
-          </label>
+          <div className="settings-compact-nav">
+            <SettingsSectionPicker sections={SECTIONS} value={activeSection} onChange={scrollTo} />
+          </div>
           {/* Hero：身份 / 模型就绪 / 真实计数 */}
           <motion.div
             className="glass settings-hero"
@@ -953,7 +997,8 @@ export default function SettingsView({ payload, onConsumePayload }) {
               </div>
             </SettingsCard>
 
-            {/* 系统管理 / 高级 */}
+            {/* 系统管理 / 高级：#admin 私有入口 */}
+            {showAdmin ? (
             <SettingsCard id="s-admin" register={registerRef('admin')} span={12} index={6}>
               <SettingsHead
                 overline="ADVANCED"
@@ -1029,6 +1074,7 @@ export default function SettingsView({ payload, onConsumePayload }) {
               />
               </AdminPanel>
             </SettingsCard>
+            ) : null}
 
             {/* 数据与关于 */}
             <SettingsCard id="s-data" register={registerRef('data')} span={12} index={8} className="settings-colophon">

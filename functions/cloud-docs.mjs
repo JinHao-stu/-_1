@@ -24,9 +24,10 @@ export const DOC_KEYS = {
   canvas: 'canvas',
   workflows: 'workflows',
   mcp: 'mcp',
+  assessment: 'assessment',
 }
 
-export const VERSION = '5.20.1'
+export const VERSION = '5.21.0'
 
 const DEFAULT_CONFIG = {
   version: 4,

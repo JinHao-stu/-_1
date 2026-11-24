@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
 import {
-  ChevronDown, ChevronRight, Download, FolderTree, Maximize2, Plus, Search, Sparkles, X,
+  ChevronDown, ChevronRight, Download, FolderTree, Maximize2, Plus, Search, Sparkles, X, ZoomIn, ZoomOut,
 } from 'lucide-react'
 import { useApp } from '../../lib/app-context.jsx'
+import { getJson } from '../../lib/api.js'
 import { Btn, EmptyState, IconBtn, Spinner, Tag } from '../../components/ui/ui.jsx'
 import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
 import '../../styles/mindmap.css'
@@ -42,9 +43,51 @@ export default function MindMapView({ onNavigate }) {
   const [collapsed, setCollapsed] = useState(() => new Set(Array.isArray(stored.collapsed) ? stored.collapsed : []))
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState(false)
+  const [aiBusy, setAiBusy] = useState(false)
+  const [zoom, setZoom] = useState(1)
+  const [pan, setPan] = useState({ x: 0, y: 0 })
+  const [panning, setPanning] = useState(false)
   const [focusId, setFocusId] = useState('')
   const viewportRef = useRef(null)
+  const viewRef = useRef({ zoom: 1, pan: { x: 0, y: 0 } })
+  const dragRef = useRef(null)
   const [size, setSize] = useState({ width: 1200, height: 760 })
+
+  useEffect(() => { viewRef.current = { zoom, pan } }, [zoom, pan])
+
+  useEffect(() => {
+    const el = viewportRef.current
+    if (!el) return undefined
+    const onWheel = (event) => {
+      if (event.target.closest?.('.mindmap-node') || event.target.closest?.('.mindmap-toggle')) return
+      event.preventDefault()
+      const rect = el.getBoundingClientRect()
+      const cx = event.clientX - rect.left
+      const cy = event.clientY - rect.top
+      const { zoom: currentZoom, pan: currentPan } = viewRef.current
+      const next = Math.min(2.4, Math.max(0.35, currentZoom * (event.deltaY < 0 ? 1.12 : 0.89)))
+      const ratio = next / currentZoom
+      setZoom(next)
+      setPan({ x: cx - (cx - currentPan.x) * ratio, y: cy - (cy - currentPan.y) * ratio })
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [])
+
+  const panStart = (event) => {
+    if (event.button !== 0 || event.target.closest?.('.mindmap-node')) return
+    dragRef.current = { x: event.clientX, y: event.clientY, panX: pan.x, panY: pan.y }
+    setPanning(true)
+    event.currentTarget.setPointerCapture?.(event.pointerId)
+  }
+  const panMove = (event) => {
+    const drag = dragRef.current
+    if (!drag) return
+    setPan({ x: drag.panX + event.clientX - drag.x, y: drag.panY + event.clientY - drag.y })
+  }
+  const panEnd = () => { dragRef.current = null; setPanning(false) }
+  const zoomBy = (factor) => setZoom((current) => Math.min(2.4, Math.max(0.35, current * factor)))
+  const resetView = () => { setZoom(1); setPan({ x: 0, y: 0 }) }
 
   useEffect(() => {
     const el = viewportRef.current
@@ -94,7 +137,7 @@ export default function MindMapView({ onNavigate }) {
 
   const expandAll = () => setCollapsed(new Set())
   const collapseAll = () => setCollapsed(new Set(layout.nodes.filter((node) => node.children.length && node.depth > 0).map((node) => node.id)))
-  const fit = () => { setRootId(graph.tree.root?.id || ''); setCollapsed(new Set()); setQuery('') }
+  const fit = () => { setRootId(graph.tree.root?.id || ''); setCollapsed(new Set()); setQuery(''); resetView() }
 
   const importNote = async () => {
     const note = notes.find((item) => item.path === selected?.id || item.title === selected?.title || item.name === selected?.title)
@@ -113,6 +156,37 @@ export default function MindMapView({ onNavigate }) {
       showToast(error.message || '导入笔记层级失败')
     } finally {
       setBusy(false)
+    }
+  }
+
+  const generateMindmap = async () => {
+    setAiBusy(true)
+    try {
+      const seed = [selected?.title, selected?.body].filter(Boolean).join('\n') || notes.slice(0, 3).map((note) => `${note.title}: ${String(note.body || note.content || '').slice(0, 300)}`).join('\n')
+      if (!seed.trim()) throw new Error('还没有可用于生成的主题或笔记')
+      const data = await getJson({
+        system: '你是知识结构设计师。只输出 JSON。把主题拆成 8-18 个层级节点，必须有方向：from 是父节点 id，to 是子节点 id。不要编造无关事实。格式：{"title":"中心主题","nodes":[{"id":"n1","title":"分支","body":"一句解释"}],"edges":[{"from":"n1","to":"n2","label":"包含"}]}',
+        messages: [{ role: 'user', content: seed.slice(0, 6000) }],
+        temperature: 0.3,
+        maxTokens: 1800,
+      })
+      const raw = data?.json
+      if (!raw?.nodes?.length) throw new Error('模型没有返回有效的导图节点')
+      const current = canvas || { nodes: [], edges: [] }
+      const nodes = raw.nodes.slice(0, 60).map((node, index) => ({
+        id: String(node.id || `ai_${index + 1}`), kind: 'text', title: String(node.title || '节点').slice(0, 160), body: String(node.body || '').slice(0, 3000), x: 0, y: 0, w: 224, tone: 'neutral', roomId: null,
+      }))
+      const ids = new Set(nodes.map((node) => node.id))
+      const edges = (Array.isArray(raw.edges) ? raw.edges : []).slice(0, 120).map((edge, index) => ({
+        id: `ai_edge_${index + 1}`, from: String(edge.from || ''), to: String(edge.to || ''), label: String(edge.label || '包含').slice(0, 80), type: 'related', manual: true, auto: false, bidirectional: false,
+      })).filter((edge) => ids.has(edge.from) && ids.has(edge.to) && edge.from !== edge.to)
+      await saveCanvas({ ...current, nodes: [...current.nodes, ...nodes].slice(-600), edges: [...current.edges, ...edges].slice(-1200) })
+      setRootId(nodes[0]?.id || '')
+      showToast(`已生成 ${nodes.length} 个节点，可继续拖拽与折叠`, 'success')
+    } catch (error) {
+      showToast(error.message || 'AI 生成思维导图失败')
+    } finally {
+      setAiBusy(false)
     }
   }
 
@@ -140,9 +214,15 @@ export default function MindMapView({ onNavigate }) {
           <div className="mindmap-mode" role="group" aria-label="布局模式">
             {MODES.map((item) => <button key={item.id} type="button" className={mode === item.id ? 'is-on' : ''} onClick={() => setMode(item.id)}>{item.label}</button>)}
           </div>
+          <div className="mindmap-zoom" role="group" aria-label="缩放与平移">
+            <IconBtn label="缩小" onClick={() => zoomBy(0.86)}><ZoomOut size={14} /></IconBtn>
+            <button type="button" className="mindmap-zoom-value" onClick={resetView} title="恢复 100%">{Math.round(zoom * 100)}%</button>
+            <IconBtn label="放大" onClick={() => zoomBy(1.16)}><ZoomIn size={14} /></IconBtn>
+          </div>
           <IconBtn label="展开全部" onClick={expandAll}><ChevronDown size={14} /></IconBtn>
           <IconBtn label="折叠分支" onClick={collapseAll}><ChevronRight size={14} /></IconBtn>
           <IconBtn label="重置视图" onClick={fit}><Maximize2 size={14} /></IconBtn>
+          <Btn size="sm" variant="primary" onClick={generateMindmap} disabled={aiBusy} icon={aiBusy ? <Spinner size={12} /> : <Sparkles size={12} />}>{aiBusy ? '生成中…' : 'AI 生成'}</Btn>
           <Btn size="sm" variant="ghost" onClick={importNote} disabled={busy} icon={busy ? <Spinner size={12} /> : <FolderTree size={12} />}>导入笔记层级</Btn>
           <Btn size="sm" variant="ghost" onClick={() => exportPayload('md')} icon={<Download size={12} />}>MD</Btn>
           <Btn size="sm" variant="ghost" onClick={() => exportPayload('opml')}>OPML</Btn>
@@ -151,7 +231,7 @@ export default function MindMapView({ onNavigate }) {
       </header>
 
       <div className="mindmap-body">
-        <div className="mindmap-viewport" ref={viewportRef}>
+        <div className={`mindmap-viewport${panning ? ' is-panning' : ''}`} ref={viewportRef} onPointerDown={panStart} onPointerMove={panMove} onPointerUp={panEnd} onPointerLeave={panEnd}>
           {!graph.tree.root ? (
             <EmptyState icon={<Plus size={22} />} title="还没有可展开的知识节点" desc="先在画布或笔记库创建内容，再回到这里生成中心主题。" actions={<Btn variant="primary" onClick={() => onNavigate?.('canvas')}>打开画布</Btn>} />
           ) : (
@@ -159,6 +239,7 @@ export default function MindMapView({ onNavigate }) {
               <defs>
                 <radialGradient id="mindmap-center"><stop offset="0%" stopColor="var(--accent-soft)" /><stop offset="100%" stopColor="var(--bg-glass)" /></radialGradient>
               </defs>
+              <g transform={`translate(${pan.x} ${pan.y}) scale(${zoom})`}>
               {layout.edges.map((edge) => <path key={`${edge.from}-${edge.to}`} className={`mindmap-edge depth-${Math.min(5, edge.depth)}`} d={`M ${edge.x1} ${edge.y1} C ${(edge.x1 + edge.x2) / 2} ${edge.y1}, ${(edge.x1 + edge.x2) / 2} ${edge.y2}, ${edge.x2} ${edge.y2}`} />)}
               {(layout.crossLinks || []).map((edge) => <path key={edge.id} className="mindmap-cross" d={`M ${edge.x1} ${edge.y1} Q ${(edge.x1 + edge.x2) / 2} ${(edge.y1 + edge.y2) / 2 - 50} ${edge.x2} ${edge.y2}`} />)}
               {visible.map((node) => {
@@ -172,6 +253,7 @@ export default function MindMapView({ onNavigate }) {
                   </g>
                 )
               })}
+              </g>
             </svg>
           )}
         </div>

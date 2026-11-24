@@ -198,7 +198,7 @@ const adminLogin = await check('admin bootstrap', '/api/admin/auth/login', {
   user, method: 'POST', body: { password: 'site-admin-test' },
 }, 200, (d) => Boolean(d.token) && d.bootstrap === true && d.owners.some((owner) => owner.id === 'u1'))
 const adminHeaders = { 'x-coisle-admin-token': adminLogin?.token || '' }
-await check('unauthorized admin site is blocked', '/api/admin/site', { user: { id: 'u2' } }, 401, (d) => d.code === 'ADMIN_REQUIRED')
+await check('unauthorized admin site is hidden', '/api/admin/site', { user: { id: 'u2' } }, 404, (d) => d.code === 'not_found')
 await check('site policy defaults', '/api/admin/site/policy', { user, headers: adminHeaders }, 200, (d) => d.policy?.enabled === true && d.policy?.limits?.dailyRequests > 0)
 await check('site policy pause', '/api/admin/site/policy', { user, method: 'PUT', body: { enabled: false }, headers: adminHeaders }, 200, (d) => d.policy?.enabled === false)
 await check('site chat blocked when paused', '/api/chat', { user: { id: 'u2' }, method: 'POST', body: {} }, 403, (d) => d.code === 'site_api_disabled')

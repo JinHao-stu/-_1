@@ -8,7 +8,6 @@ import Modal from '../../components/ui/Modal.jsx'
 import { Btn, EmptyState, IconBtn, Spinner, Tag } from '../../components/ui/ui.jsx'
 import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
 import ElectricBorder from '../../components/bits/anim/ElectricBorder.jsx'
-import MagicBento from '../../components/bits/comp/MagicBento.jsx'
 import { useToast } from '../shared.js'
 import { useApp } from '../../lib/app-context.jsx'
 import { buildMentionCatalog, buildMentionTask, prepareMentionRoute } from '../../lib/mentions.js'
@@ -348,11 +347,9 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
             <div className="ui-mono tc-sub">GROUP CHAT · {historyCount} 条消息 · {team.members.length} 位专家</div>
           </div>
         </div>
-        <div className="ui-row">
-          <Tag tone={useMemory ? 'info' : 'outline'}><Brain size={10} /> 长期记忆 · {useMemory ? '开' : '关'}</Tag>
-          <button type="button" className="tc-context-toggle" onClick={() => setUseMemory((value) => !value)} aria-pressed={useMemory}>切换记忆</button>
-          <Tag tone={useLocalSearch ? 'outline' : 'warn'}><Wrench size={10} /> 本地资料 · {useLocalSearch ? '开' : '关'}</Tag>
-          <button type="button" className="tc-context-toggle" onClick={() => setUseLocalSearch((value) => !value)} aria-pressed={useLocalSearch}>切换检索</button>
+        <div className="ui-row tc-top-actions">
+          <button type="button" className="tc-context-toggle" onClick={() => setUseMemory((value) => !value)} aria-pressed={useMemory} title="让专家读取你的长期记忆"><Brain size={10} /> 记忆{useMemory ? '·开' : '·关'}</button>
+          <button type="button" className="tc-context-toggle" onClick={() => setUseLocalSearch((value) => !value)} aria-pressed={useLocalSearch} title="允许检索你的笔记、闪卡与经验"><Wrench size={10} /> 资料{useLocalSearch ? '·开' : '·关'}</button>
           <IconBtn label="清空群聊" onClick={() => setClearOpen(true)} disabled={!messages.length}><RotateCcw size={13} /></IconBtn>
         </div>
       </div>
@@ -434,7 +431,18 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
 
           {(error || notice) && <div className="tc-error">{error || notice}</div>}
 
-          <MagicBento compact className="tc-bento" cells={bentoCells} />
+          <details className="tc-team-info">
+            <summary><span>团队信息与提示词</span><span className="ui-mono">{teamRuns.length} 次协作 · 主 agent {leadName}</span></summary>
+            <div className="tc-team-info-grid">
+              <div><span className="ui-mono">TEAM GOAL</span><p>{team.goal || '还没有写团队目标'}</p></div>
+              <div><span className="ui-mono">INSTRUCTIONS</span><p>{team.instructions || '还没有团队约定；编辑团队时补充一次即可。'}</p></div>
+            </div>
+            <div className="tc-team-prompts">
+              <button type="button" onClick={() => insertPrompt('请精读下面的材料，让每位专家独立给出结论，再交叉验证分歧：')}>精读 · 交叉验证</button>
+              <button type="button" onClick={() => insertPrompt('请找出这些观点之间的矛盾，并指出哪一方证据更弱：')}>找矛盾</button>
+              <button type="button" onClick={() => insertPrompt('把刚才的结论整理成 5 张问答闪卡，只保留可验证的部分。')}>生成复习卡</button>
+            </div>
+          </details>
 
           <ElectricBorder speed={4} className="tc-ecomposer" style={{ borderRadius: 18 }}>
           <form className="tc-composer" onSubmit={(e) => { e.preventDefault(); send() }}>

@@ -50,3 +50,15 @@
   .mindmap-head { padding: 14px 14px 10px; }
   .mindmap-controls { justify-content: flex-start; }
 }
+.mindmap-zoom {
+  display: flex; align-items: center; gap: 2px; padding: 3px;
+  border-radius: 11px; background: var(--bg-2); border: 1px solid var(--line);
+}
+.mindmap-zoom-value {
+  border: 0; background: transparent; color: var(--ink-2); font: inherit;
+  font-size: 11px; min-width: 46px; padding: 6px 4px; border-radius: 7px; cursor: pointer;
+}
+.mindmap-zoom-value:hover { background: var(--bg-1); color: var(--accent); }
+.mindmap-viewport { cursor: grab; touch-action: none; }
+.mindmap-viewport.is-panning { cursor: grabbing; }
+.mindmap-viewport .mindmap-node { cursor: pointer; }

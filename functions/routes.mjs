@@ -28,6 +28,7 @@ import {
   addAdminOwner, removeAdminOwner,
 } from './site-admin.mjs'
 import { appendSiteLog, normalizeSiteLogs, querySiteLogs } from './site-logs.mjs'
+import { answerAssessment, createAssessmentProbe, normalizeAssessment, pendingAssessment } from './assessment.mjs'
 import {
   ensureMcpDoc, listServers, importMcpServers, updateMcpServer, removeMcpServer, executeMcpOperation,
 } from './mcp.mjs'
@@ -1020,6 +1021,8 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     return json({ chat: { teamId, messages: [] } })
   }
 
+  const adminLoginAttempts = new Map()
+
   async function loadAdminDoc() {
     return createAdminDoc(await readDoc(db, SITE_ADMIN_DOC.ownerId, SITE_ADMIN_DOC.key))
   }
@@ -1034,7 +1037,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     const token = String(request.headers.get('x-coisle-admin-token') || '').trim()
     const verified = await verifyAdminToken(token, doc)
     if (!verified || verified.userId !== ownerId) {
-      const error = Object.assign(new Error('需要管理员身份'), { statusCode: 401, code: 'ADMIN_REQUIRED' })
+      const error = Object.assign(new Error('接口不存在'), { statusCode: 404, code: 'not_found' })
       throw error
     }
     return { doc, user: doc.owners.find((owner) => owner.id === ownerId) }
@@ -1172,19 +1175,27 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         || path === '/api/admin/logs' || path === '/api/admin/cache/clear'
         || path === '/api/admin/site' || path === '/api/admin/site/test' || path === '/api/admin/site/policy') {
         const adminDoc = await loadAdminDoc()
+        const requestOrigin = String(request.headers.get('origin') || '')
+        if (requestOrigin && new URL(requestOrigin).host !== new URL(request.url).host) {
+          return fail(404, '接口不存在', 'not_found')
+        }
         if (path === '/api/admin/auth' && method === 'GET') {
           const token = String(request.headers.get('x-coisle-admin-token') || '').trim()
           const verified = await verifyAdminToken(token, adminDoc)
+          const authenticated = Boolean(verified && verified.userId === ownerId)
+          if (!authenticated) return json({ authenticated: false })
           return json({
-            authenticated: Boolean(verified && verified.userId === ownerId),
-            hasPassword: adminDoc.hasPassword,
-            bootstrap: !adminDoc.hasPassword,
-            owner: verified?.userId === ownerId ? adminDoc.owners.find((item) => item.id === ownerId) || null : null,
-            owners: verified?.userId === ownerId ? adminDoc.owners : [],
+            authenticated: true,
+            owner: adminDoc.owners.find((item) => item.id === ownerId) || null,
+            owners: adminDoc.owners,
           })
         }
 
         if (path === '/api/admin/auth/login' && method === 'POST') {
+          const throttle = adminLoginAttempts.get(ownerId) || { failures: 0, lockedUntil: 0 }
+          if (throttle.lockedUntil > Date.now()) {
+            return fail(429, '管理登录尝试过多，请稍后再试', 'ADMIN_RATE_LIMITED')
+          }
           const body = await readJson(request)
           let doc = adminDoc
           if (!doc.hasPassword) {
@@ -1198,13 +1209,19 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
             return json({ token, owners: doc.owners, bootstrap: true })
           }
           if (!await verifyAdminPassword(body.password, doc.password)) {
+            throttle.failures += 1
+            if (throttle.failures >= 5) throttle.lockedUntil = Date.now() + 10 * 60_000
+            adminLoginAttempts.set(ownerId, throttle)
             await appendAdminLog({ level: 'warn', kind: 'admin_login', actorId: ownerId, path, status: 403, message: '管理密码校验失败' })
             return fail(403, '管理密码不正确', 'ADMIN_PASSWORD_INVALID')
           }
           if (!doc.owners.some((owner) => owner.id === ownerId)) {
+            throttle.failures += 1
+            adminLoginAttempts.set(ownerId, throttle)
             await appendAdminLog({ level: 'warn', kind: 'admin_login', actorId: ownerId, path, status: 403, message: '账号不在站长名单' })
             return fail(403, '该 Qoder 账号不是站长', 'ADMIN_NOT_OWNER')
           }
+          adminLoginAttempts.delete(ownerId)
           const token = await issueAdminToken(doc, ownerId)
           await appendAdminLog({ level: 'info', kind: 'admin_login', actorId: ownerId, path, message: '管理员会话已签发' })
           return json({ token, owners: doc.owners })
@@ -2010,6 +2027,74 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           return json(publicPlan(next))
         }
         return fail(405, '方法不允许')
+      }
+
+      if (path === '/api/assessment/pending' && method === 'GET') {
+        return json({ probe: pendingAssessment(await readDoc(db, ownerId, DOC_KEYS.assessment)) })
+      }
+
+      if (path === '/api/assessment/create' && method === 'POST') {
+        const body = await readJson(request)
+        const current = normalizeAssessment(await readDoc(db, ownerId, DOC_KEYS.assessment))
+        const created = createAssessmentProbe(current, body.quiz, { conceptId: body.conceptId })
+        await writeDoc(db, ownerId, DOC_KEYS.assessment, created.doc)
+        return json({ probe: created.probe })
+      }
+
+      if (path === '/api/assessment/answer' && method === 'POST') {
+        const body = await readJson(request)
+        const current = normalizeAssessment(await readDoc(db, ownerId, DOC_KEYS.assessment))
+        const answered = answerAssessment(current, {
+          quizId: body.quizId, optionId: body.optionId, requestId: body.requestId,
+        })
+        await writeDoc(db, ownerId, DOC_KEYS.assessment, answered.doc)
+        let mastery = null
+        if (answered.result.conceptId) {
+          await ensureDoc(db, ownerId, DOC_KEYS.plan)
+          for (let attempt = 0; attempt < 6; attempt += 1) {
+            const meta = await readDocMeta(db, ownerId, DOC_KEYS.plan)
+            const result = applyMasteryAttempt(meta?.content, {
+              conceptId: answered.result.conceptId,
+              correct: answered.result.correct,
+              requestId: `assessment:${body.requestId}`,
+            })
+            if (!result.duplicate && result.recorded) {
+              const written = await writeDocIfUnchanged(db, ownerId, DOC_KEYS.plan, result.plan, meta?.updated_at || null)
+              if (!written) continue
+            }
+            mastery = publicPlan(result.plan).mastery
+            break
+          }
+        }
+        return json({ ...answered.result, mastery, duplicate: answered.duplicate })
+      }
+
+      if (path === '/api/usage/me' && method === 'GET') {
+        const { data } = await db.from('coisle_api_usage').select('owner_id,period,requests,prompt_tokens,completion_tokens,chars,updated_at').eq('owner_id', ownerId)
+        return json({ rows: Array.isArray(data) ? data : [] })
+      }
+
+      if (path === '/api/admin/users' && method === 'GET') {
+        await requireAdminSite(request, ownerId, user)
+        const { data } = await db.from('coisle_api_usage').select('owner_id,period,requests,prompt_tokens,completion_tokens,chars,updated_at')
+        const byOwner = new Map()
+        for (const row of Array.isArray(data) ? data : []) {
+          const id = String(row.owner_id || '')
+          if (!id) continue
+          const entry = byOwner.get(id) || { ownerId: id, requests: 0, tokens: 0, lastActive: '', rows: 0 }
+          entry.requests += Number(row.requests) || 0
+          entry.tokens += (Number(row.prompt_tokens) || 0) + (Number(row.completion_tokens) || 0)
+          entry.rows += 1
+          if (String(row.updated_at || '') > entry.lastActive) entry.lastActive = String(row.updated_at || '')
+          byOwner.set(id, entry)
+        }
+        return json({ users: [...byOwner.values()].sort((a, b) => b.tokens - a.tokens).slice(0, 200) })
+      }
+
+      if (path === '/api/admin/usage/series' && method === 'GET') {
+        await requireAdminSite(request, ownerId, user)
+        const { data } = await db.from('coisle_api_usage').select('owner_id,period,requests,prompt_tokens,completion_tokens,chars,updated_at')
+        return json({ rows: Array.isArray(data) ? data : [] })
       }
 
       if (path === '/api/mastery/attempt' && method === 'POST') {

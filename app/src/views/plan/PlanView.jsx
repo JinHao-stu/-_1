@@ -13,6 +13,7 @@ import LoopStrip from '../../components/LoopStrip.jsx'
 import MasteryPanel from '../../components/MasteryPanel.jsx'
 import LessonSession from '../../components/LessonSession.jsx'
 import { getJson } from '../../lib/api.js'
+import { parseDocumentFile } from '../../lib/parse-file.js'
 import '../../components/bits/bits.css'
 import '../../styles/plan-teams.css'
 
@@ -103,6 +104,7 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
   const [importOpen, setImportOpen] = useState(false)
   const [importText, setImportText] = useState('')
   const [importBusy, setImportBusy] = useState(false)
+  const [fileBusy, setFileBusy] = useState(false)
   const [todoText, setTodoText] = useState('')
   const [aiBusy, setAiBusy] = useState(false)
   const [aiText, setAiText] = useState('')
@@ -276,6 +278,28 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
       showToast(err.message || '导入失败', 'warn')
     } finally {
       setImportBusy(false)
+    }
+  }
+
+  const importFile = async (event) => {
+    const files = [...(event.target.files || [])].slice(0, 3)
+    if (event.target) event.target.value = ''
+    if (!files.length) return
+    setFileBusy(true)
+    try {
+      const parts = []
+      for (const file of files) {
+        const parsed = await parseDocumentFile(file, { ocr: true })
+        const text = String(parsed?.text || '').trim()
+        if (text) parts.push(`# ${file.name}\n${text}`)
+      }
+      if (!parts.length) throw new Error('没有从文件中识别出文字')
+      setImportText((current) => [current.trim(), ...parts].filter(Boolean).join('\n\n').slice(0, 12000))
+      showToast(`已识别 ${files.length} 个文件，请检查文本后再导入`, 'success')
+    } catch (err) {
+      showToast(err.message || '文件识别失败', 'warn')
+    } finally {
+      setFileBusy(false)
     }
   }
 
@@ -643,7 +667,14 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
         </>
       )}>
         <div className="ui-stack">
-          <p className="ui-muted">支持一行一条：课程 / 作业 / 待办。导入会追加到现有计划，不会覆盖。</p>
+          <p className="ui-muted">支持直接粘贴，也支持课程表照片、截图、PDF、Word 与 PPT。文件会先在浏览器内 OCR/解析，再让你确认文本。</p>
+          <div className="ui-row">
+            <label className="ui-btn ui-btn-ghost ui-btn-sm" style={{ cursor: 'pointer' }}>
+              {fileBusy ? <Spinner size={12} /> : <Upload size={12} />} {fileBusy ? '识别中…' : '拍照 / 选择文件'}
+              <input type="file" accept="image/png,image/jpeg,image/webp,application/pdf,.docx,.pptx" multiple hidden onChange={importFile} disabled={fileBusy} />
+            </label>
+            <span className="ui-muted">图片 OCR 最多 60 页；只在本机解析。</span>
+          </div>
           <textarea className="ui-textarea" rows={10} value={importText} onChange={(e) => setImportText(e.target.value)} placeholder={'周一 08:00-09:40 高等数学 @A101\n作业：实验报告 截止 2026-11-28 课程：物理'} autoFocus />
         </div>
       </Modal>

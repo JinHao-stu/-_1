@@ -23,7 +23,7 @@ const { createLocalAssetStore } = require('./assets')
 const PORT = Number(process.env.PORT || 8787)
 const HOST = '127.0.0.1'
 const DIST = path.join(store.ROOT, 'app', 'dist')
-const VERSION = '5.20.1'
+const VERSION = '5.21.0'
 const LOCAL_RESEARCH_OWNER = 'local-user'
 
 // ---------------------------------------------------------------------------
@@ -1998,12 +1998,11 @@ async function handleLocalAdmin(req, res, url) {
   const authorized = Boolean(verified && verified.userId === LOCAL_ADMIN_OWNER)
 
   if (url.pathname === '/api/admin/auth' && req.method === 'GET') {
+    if (!authorized) return json(res, 200, { authenticated: false })
     return json(res, 200, {
-      authenticated: authorized,
-      hasPassword: current.hasPassword,
-      bootstrap: !current.hasPassword,
-      owner: authorized ? current.owners.find((item) => item.id === LOCAL_ADMIN_OWNER) || null : null,
-      owners: authorized ? current.owners : [],
+      authenticated: true,
+      owner: current.owners.find((item) => item.id === LOCAL_ADMIN_OWNER) || null,
+      owners: current.owners,
     })
   }
   if (url.pathname === '/api/admin/auth/login' && req.method === 'POST') {
@@ -2048,6 +2047,12 @@ async function handleLocalAdmin(req, res, url) {
     append({ level: 'warn', kind: 'admin_owner', actorId: LOCAL_ADMIN_OWNER, path: url.pathname, message: `移除站长 ${decodeURIComponent(ownerMatch[1])}` })
     return json(res, 200, { owners: result.doc.owners, removed: result.removed })
   }
+  if (url.pathname === '/api/admin/users' && req.method === 'GET') {
+    return json(res, 200, { users: [{ ownerId: LOCAL_ADMIN_OWNER, requests: 0, tokens: 0, lastActive: '', rows: 0 }] })
+  }
+  if (url.pathname === '/api/admin/usage/series' && req.method === 'GET') {
+    return json(res, 200, { rows: [] })
+  }
   if (url.pathname === '/api/admin/logs' && req.method === 'GET') {
     return json(res, 200, { events: logs.querySiteLogs(store.readJSON('site-logs.json', null), {
       level: url.searchParams.get('level') || '', kind: url.searchParams.get('kind') || '', limit: Number(url.searchParams.get('limit')) || 100,
@@ -2056,6 +2061,47 @@ async function handleLocalAdmin(req, res, url) {
   if (url.pathname === '/api/admin/cache/clear' && req.method === 'POST') {
     append({ level: 'info', kind: 'cache_clear', actorId: LOCAL_ADMIN_OWNER, path: url.pathname, message: '本地运行缓存已失效' })
     return json(res, 200, { ok: true, cleared: ['local_runtime_cache'] })
+  }
+  return fail(res, 405, '方法不允许')
+}
+
+async function handleLocalAssessment(req, res, url) {
+  const mod = await import('../functions/assessment.mjs')
+  const planMod = await import('../functions/plan.mjs')
+  const doc = mod.normalizeAssessment(store.readJSON('assessment.json', null))
+  if (url.pathname === '/api/assessment/pending' && req.method === 'GET') {
+    return json(res, 200, { probe: mod.pendingAssessment(doc) })
+  }
+  if (url.pathname === '/api/assessment/create' && req.method === 'POST') {
+    const body = await readBody(req)
+    try {
+      const created = mod.createAssessmentProbe(doc, body.quiz, { conceptId: body.conceptId })
+      store.writeJSON('assessment.json', created.doc)
+      return json(res, 200, { probe: created.probe })
+    } catch (err) {
+      return fail(res, err.statusCode || 400, err.message, err.code || 'BAD_ASSESSMENT')
+    }
+  }
+  if (url.pathname === '/api/assessment/answer' && req.method === 'POST') {
+    const body = await readBody(req)
+    try {
+      const answered = mod.answerAssessment(doc, { quizId: body.quizId, optionId: body.optionId, requestId: body.requestId })
+      store.writeJSON('assessment.json', answered.doc)
+      let mastery = null
+      if (answered.result.conceptId) {
+        const plan = store.readJSON('plan.json', planMod.seedPlan())
+        const result = planMod.applyMasteryAttempt(plan, {
+          conceptId: answered.result.conceptId,
+          correct: answered.result.correct,
+          requestId: `assessment:${body.requestId}`,
+        })
+        if (result.recorded) store.writeJSON('plan.json', result.plan)
+        mastery = planMod.publicPlan(result.plan).mastery
+      }
+      return json(res, 200, { ...answered.result, mastery, duplicate: answered.duplicate })
+    } catch (err) {
+      return fail(res, err.statusCode || 400, err.message, err.code || 'BAD_ASSESSMENT_ANSWER')
+    }
   }
   return fail(res, 405, '方法不允许')
 }
@@ -2092,8 +2138,13 @@ async function route(req, res) {
     if (pathname === '/api/config/models') return await handleConfigModels(req, res)
     if (pathname === '/api/admin/auth' || pathname === '/api/admin/auth/login' || pathname === '/api/admin/auth/password'
       || pathname === '/api/admin/owners' || pathname.startsWith('/api/admin/owners/')
-      || pathname === '/api/admin/logs' || pathname === '/api/admin/cache/clear') {
+      || pathname === '/api/admin/logs' || pathname === '/api/admin/cache/clear'
+      || pathname === '/api/admin/users' || pathname === '/api/admin/usage/series') {
       return await handleLocalAdmin(req, res, url)
+    }
+    if (pathname === '/api/usage/me' && req.method === 'GET') return json(res, 200, { rows: [] })
+    if (pathname === '/api/assessment/pending' || pathname === '/api/assessment/create' || pathname === '/api/assessment/answer') {
+      return await handleLocalAssessment(req, res, url)
     }
     if (pathname === '/api/assets' || pathname.startsWith('/api/assets/')) return await handleAsset(req, res, url)
     if (pathname === '/api/vault') return handleVault(req, res, url)

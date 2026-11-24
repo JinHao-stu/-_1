@@ -24,7 +24,7 @@ import {
   buildSystem, parseCardsBlock, parseToolBlocks, searchNotes, searchExperiences, extractUrls,
   profileLabel, MODES, runJsonTask, detectToolIntents,
 } from '../../lib/ai.js'
-import { checkEvidence, importNotesApi } from '../../lib/api.js'
+import { checkEvidence, createAssessment, importNotesApi } from '../../lib/api.js'
 import { extractEvidenceClaims } from '../../lib/evidence-claims.js'
 import { searchResearch, buildContextBlock } from '../../lib/research.js'
 import { buildConversationContext, buildMentionTask, prepareMentionRoute } from '../../lib/mentions.js'
@@ -32,6 +32,7 @@ import { buildFailedAssistantMessage } from '../../lib/chat-output.js'
 import { createMessageStore, createThreadCoordinator } from '../../lib/chat-concurrency.js'
 import { RunCard } from '../teams/TeamsView.jsx'
 import QuizCard from './cards/QuizCard.jsx'
+import GradedProbeCard from '../../components/GradedProbeCard.jsx'
 import { Btn, IconBtn, Spinner, Tag } from '../../components/ui/ui.jsx'
 import Modal from '../../components/ui/Modal.jsx'
 import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
@@ -159,6 +160,41 @@ function ThinkingLine() {
   )
 }
 
+function ChatQuizCard({ quiz, onPassed, onTeachMe, onOutcome }) {
+  const [probe, setProbe] = useState(null)
+  const [error, setError] = useState('')
+  const signature = `${quiz?.question || ''}|${(quiz?.options || []).map((option) => option.text).join('~')}`
+
+  useEffect(() => {
+    let cancelled = false
+    if (!quiz?.question || !Array.isArray(quiz.options) || quiz.options.length < 2) return undefined
+    setProbe(null)
+    setError('')
+    createAssessment({ quiz, conceptId: quiz.conceptId || '' })
+      .then((created) => { if (!cancelled && created?.probe) setProbe(created.probe) })
+      .catch((err) => { if (!cancelled) setError(err.message || '答案暂时无法交给服务端保管') })
+    return () => { cancelled = true }
+  }, [signature])
+
+  if (error) {
+    return <QuizCard quiz={quiz} onPassed={onPassed} onTeachMe={onTeachMe} onOutcome={onOutcome} />
+  }
+  if (!probe) {
+    return (
+      <div className="ui-card ui-row" role="status" style={{ gap: 10, color: 'var(--ink-2)', fontSize: 12.5 }}>
+        <Spinner size={13} /> 正在把本题的答案交给服务端保管…
+      </div>
+    )
+  }
+  return (
+    <GradedProbeCard
+      probe={probe}
+      onTeachMe={onTeachMe}
+      onResult={(result) => { if (result?.correct) onPassed?.() }}
+    />
+  )
+}
+
 function DiagnosisCard({ data, onTeachMe, onPassed, onOutcome }) {
   const h = data?.hypothesis || {}
   const conf = Math.max(0, Math.min(1, Number(h.confidence) || 0))
@@ -180,7 +216,7 @@ function DiagnosisCard({ data, onTeachMe, onPassed, onOutcome }) {
       </div>
       {h.reason && <div className="ui-muted">{h.reason}</div>}
       {quiz?.question && (
-        <QuizCard
+        <ChatQuizCard
           quiz={{
             ...quiz,
             conceptId: quiz.conceptId || data.conceptId,
@@ -1305,7 +1341,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
         {msg.cards.map((card, i) => {
           if (card?.type === 'quiz') {
             return (
-              <QuizCard
+              <ChatQuizCard
                 key={i}
                 quiz={{
                   ...card,

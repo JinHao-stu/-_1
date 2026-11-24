@@ -14,6 +14,7 @@ import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
 import LanyardProfile from '../../components/LanyardProfile.jsx'
 import SocialStrip from '../../components/SocialStrip.jsx'
 import Stepper from '../../components/Stepper.jsx'
+import UsageDashboard from '../../components/UsageDashboard.jsx'
 import StatusMark from '../../components/StatusMark.jsx'
 import {
   ACCENT_OPTIONS, STATUS_PRESETS, fileToAvatarDataUrl, loadProfileSettings, saveProfileField,
@@ -432,6 +433,8 @@ export default function ProfileView({ onNavigate }) {
           </div>
         </div>
       </Modal>
+
+      <UsageDashboard />
 
       <Stepper
         open={onboardOpen}

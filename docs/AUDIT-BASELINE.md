@@ -1,0 +1,47 @@
+# COISLE 审计基线（v5.21.0）
+
+本文件记录整改计划 Phase 0 的可复现基线。每次发布前更新，禁止只写“已完成”而无命令输出。
+
+## 当前状态
+
+| 项目 | 值 |
+|---|---|
+| 线上版本（整改前） | 5.20.1 |
+| 本批次目标版本 | 5.21.0 |
+| 生产构建 | `npm run build`（Vite 8 / rolldown） |
+| 全量测试 | `node --test --test-concurrency=1 --experimental-test-isolation=process dev/*-test.mjs dev/*-test.js` |
+| 云端契约测试 | `node dev/cloud-harness.mjs` |
+| 站点审计 | `node dev/audit.mjs` |
+| API 基址 | `/functions/v1/app` |
+
+## 已知缺陷与整改阶段
+
+| # | 缺陷 | 证据位置 | 阶段 | 状态 |
+|---|---|---|---|---|
+| 1 | 计时器离开页面即停、不主动考核 | `focus-timer.js`、`GlobalFocusDock.jsx`、`Shell.jsx` | 1–2 | 已修复：全局 store + dock + 完成即出题 |
+| 2 | 小测答案随题目提前下发 | `QuizCard`、`GradedProbeCard`、`assessment.mjs` | 1 | 已修复：服务端保管 + 提交后揭示 |
+| 3 | 实验室未作答即可揭晓 | `InteractiveLab.jsx` | 2 | 已修复：未选择答案禁用揭晓 |
+| 4 | 任务导入只支持文本 | `PlanView.jsx`、`parse-file.js` | 5 | 已修复：图片/PDF/DOCX/PPTX 本机解析 |
+| 5 | 思维导图无缩放/平移/AI 生成 | `MindMapView.jsx`、`mindmap.js` | 5 | 已修复：滚轮缩放、拖拽平移、AI 生成、导出 MD/OPML/SVG |
+| 6 | 管理员入口暴露、状态可探测 | `SettingsView.jsx`、`routes.mjs`、`AdminPanel.jsx` | 6 | 已修复：`#admin` 深链；未认证 `GET /api/admin/auth` 仅返回 `authenticated:false` |
+| 7 | 无逐用户 token 看板 | `UsageDashboard.jsx`、`/api/usage/me` | 6 | 已实现：个人用量 + 站长用户表 |
+| 8 | 学习结果不进入掌握度 | `routes.mjs`、`server/index.js` | 2 | 已实现：`/api/assessment/answer` 幂等写一次 mastery |
+| 9 | 团队聊天无流式/停止/线程 | `TeamsView.jsx`、`teamchat.mjs` | 3 | 未完成 |
+| 10 | DeepTutor 课本/对抗证据链未全量吸收 | `research.mjs`、`agent-runtime.mjs` | 4 | 部分完成（个性化教学已接入） |
+| 11 | 浏览器存储未按 owner 命名空间 | `focus-timer.js` 等 | 7 | 未完成 |
+| 12 | 开屏与首包体积偏大 | `index-*.js` ≈ 1.5MB | 7 | 未完成 |
+
+## 已知一次性事故
+
+- 本地验收时一次空 `PUT /api/canvas` 覆盖了本地画布数据；9 个笔记节点与 32 条自动边已恢复，1 个自定义节点无法恢复。已向用户披露。
+
+## 复现命令
+
+```bash
+node dev/audit.mjs
+node dev/cloud-harness.mjs
+node --test --test-concurrency=1 --experimental-test-isolation=process dev/*-test.mjs dev/*-test.js
+npm run build
+npm --prefix app audit --omit=dev
+git diff --check
+```
