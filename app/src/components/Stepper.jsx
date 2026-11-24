@@ -45,10 +45,12 @@ export default function Stepper({ open, onClose, onNavigate }) {
   const [vaultBusy, setVaultBusy] = useState(false)
   const [vaultMsg, setVaultMsg] = useState('')
   const [vaultErr, setVaultErr] = useState('')
+  const [dismissed, setDismissed] = useState(false)
   const fileRef = useRef(null)
 
   useEffect(() => {
     if (!open) return
+    setDismissed(false)
     setStep(0)
     setVaultMsg('')
     setVaultErr('')
@@ -60,11 +62,13 @@ export default function Stepper({ open, onClose, onNavigate }) {
 
   const finish = () => {
     markOnboarded()
+    setDismissed(true)
     onClose?.()
   }
 
   const startDiagnosis = () => {
     markOnboarded()
+    setDismissed(true)
     onClose?.()
     onNavigate?.('chat')
   }
@@ -97,7 +101,7 @@ export default function Stepper({ open, onClose, onNavigate }) {
 
   return (
     <Modal
-      open={open}
+      open={open && !dismissed}
       onClose={finish}
       title="新手引导"
       subtitle="四步完成首跑配置；随时可以跳过，之后在个人主页或设置里重新打开。"
