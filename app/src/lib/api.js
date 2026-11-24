@@ -208,9 +208,11 @@ export const rateSocialApi = (value) => api('/api/social/rating', { method: 'POS
 export const saveDonateApi = (payload) => api('/api/social/donate', { method: 'PUT', body: payload })
 
 export const getPendingAssessment = () => api('/api/assessment/pending')
+export const getAssessmentDue = () => api('/api/assessment/due')
 export const createAssessment = (payload) => api('/api/assessment/create', { method: 'POST', body: payload })
 export const answerAssessment = (payload) => api('/api/assessment/answer', { method: 'POST', body: payload })
 export const checkEvidence = (urls, claims = []) => api('/api/evidence/check', { method: 'POST', body: { urls, claims } })
+export const verifyAdversarial = (claim, sources, options = {}) => api('/api/verify/adversarial', { method: 'POST', body: { claim, sources, ...options } })
 export const getJson = ({ signal, ...payload }) => api('/api/ai/json', { method: 'POST', body: payload, signal })
 export const synthesizeBoundResearch = ({ signal, ...payload }) => api('/api/research/summarize', { method: 'POST', body: payload, signal })
 export const extractFileApi = (payload) => api('/api/extract', { method: 'POST', body: payload })

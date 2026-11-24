@@ -78,6 +78,7 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
   const [newOwnerId, setNewOwnerId] = useState('')
   const [newOwnerName, setNewOwnerName] = useState('')
   const [logs, setLogs] = useState([])
+  const [logChain, setLogChain] = useState(null)
   const [users, setUsers] = useState([])
   const [usersBusy, setUsersBusy] = useState(false)
   const [userQuery, setUserQuery] = useState('')
@@ -161,6 +162,7 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
     try {
       const payload = await getAdminLogs({ level, limit: 100 })
       setLogs(Array.isArray(payload?.events) ? payload.events : [])
+      setLogChain(payload?.chain || null)
     } catch (err) {
       showToast(err.message || '无法读取管理日志')
     } finally {
@@ -927,6 +929,7 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
         <div className="ui-between" style={{ marginTop: 12, marginBottom: 8, flexWrap: 'wrap', gap: 8 }}>
           <div className="ui-section-label" style={{ margin: 0 }}><ScrollText size={12} /> 管理日志</div>
           <div className="ui-row">
+            {logChain ? <Tag tone={logChain.ok ? 'outline' : 'warn'}>{logChain.ok ? '哈希链完整' : '哈希链异常'}</Tag> : null}
             <select className="ui-select" value={logLevel} onChange={(e) => { setLogLevel(e.target.value); loadLogs(e.target.value) }} aria-label="日志级别">
               <option value="">全部</option>
               <option value="info">信息</option>

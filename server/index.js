@@ -23,7 +23,7 @@ const { createLocalAssetStore } = require('./assets')
 const PORT = Number(process.env.PORT || 8787)
 const HOST = '127.0.0.1'
 const DIST = path.join(store.ROOT, 'app', 'dist')
-const VERSION = '5.21.0'
+const VERSION = '5.22.0'
 const LOCAL_RESEARCH_OWNER = 'local-user'
 
 // ---------------------------------------------------------------------------
@@ -1865,6 +1865,19 @@ async function handleEvidenceClaims(req, res) {
   }))
 }
 
+async function handleAdversarialVerify(req, res) {
+  if (req.method !== 'POST') return fail(res, 405, '方法不允许')
+  const body = await readBody(req)
+  try {
+    const mod = await import('../functions/verification.mjs')
+    return json(res, 200, mod.adversarialVerify(String(body.claim || ''), {
+      sources: body.sources, rounds: body.rounds, localNotes: body.localNotes,
+    }))
+  } catch (err) {
+    return fail(res, err.statusCode || 400, err.message, err.code || 'BAD_CLAIM')
+  }
+}
+
 async function handleEvidenceCheck(req, res) {
   if (req.method !== 'POST') return fail(res, 405, '方法不允许')
   const body = await readBody(req)
@@ -2054,9 +2067,13 @@ async function handleLocalAdmin(req, res, url) {
     return json(res, 200, { rows: [] })
   }
   if (url.pathname === '/api/admin/logs' && req.method === 'GET') {
-    return json(res, 200, { events: logs.querySiteLogs(store.readJSON('site-logs.json', null), {
-      level: url.searchParams.get('level') || '', kind: url.searchParams.get('kind') || '', limit: Number(url.searchParams.get('limit')) || 100,
-    }) })
+    const doc = logs.normalizeSiteLogs(store.readJSON('site-logs.json', null))
+    return json(res, 200, {
+      events: logs.querySiteLogs(doc, {
+        level: url.searchParams.get('level') || '', kind: url.searchParams.get('kind') || '', limit: Number(url.searchParams.get('limit')) || 100,
+      }),
+      chain: doc.chain,
+    })
   }
   if (url.pathname === '/api/admin/cache/clear' && req.method === 'POST') {
     append({ level: 'info', kind: 'cache_clear', actorId: LOCAL_ADMIN_OWNER, path: url.pathname, message: '本地运行缓存已失效' })
@@ -2071,6 +2088,17 @@ async function handleLocalAssessment(req, res, url) {
   const doc = mod.normalizeAssessment(store.readJSON('assessment.json', null))
   if (url.pathname === '/api/assessment/pending' && req.method === 'GET') {
     return json(res, 200, { probe: mod.pendingAssessment(doc) })
+  }
+  if (url.pathname === '/api/assessment/due' && req.method === 'GET') {
+    const cardsDoc = store.readJSON('cards.json', { cards: [] })
+    const plan = planMod.normalizePlan(store.readJSON('plan.json', planMod.seedPlan()))
+    const notes = vault.listNotes(store.loadConfig()).notes || []
+    return json(res, 200, mod.evaluateAssessmentDue(doc, {
+      notes,
+      cards: Array.isArray(cardsDoc.cards) ? cardsDoc.cards : [],
+      mastery: plan.mastery,
+      literature: [],
+    }))
   }
   if (url.pathname === '/api/assessment/create' && req.method === 'POST') {
     const body = await readBody(req)
@@ -2143,7 +2171,7 @@ async function route(req, res) {
       return await handleLocalAdmin(req, res, url)
     }
     if (pathname === '/api/usage/me' && req.method === 'GET') return json(res, 200, { rows: [] })
-    if (pathname === '/api/assessment/pending' || pathname === '/api/assessment/create' || pathname === '/api/assessment/answer') {
+    if (pathname === '/api/assessment/pending' || pathname === '/api/assessment/due' || pathname === '/api/assessment/create' || pathname === '/api/assessment/answer') {
       return await handleLocalAssessment(req, res, url)
     }
     if (pathname === '/api/assets' || pathname.startsWith('/api/assets/')) return await handleAsset(req, res, url)
@@ -2246,6 +2274,7 @@ async function route(req, res) {
     if (pathname === '/api/extract') return await handleExtract(req, res)
     if (pathname === '/api/evidence/claims') return await handleEvidenceClaims(req, res)
     if (pathname === '/api/evidence/check') return await handleEvidenceCheck(req, res)
+    if (pathname === '/api/verify/adversarial') return await handleAdversarialVerify(req, res)
     if (pathname === '/api/research/search') return await handleResearchSearch(req, res, url)
     if (pathname === '/api/transcribe') return await handleTranscribe(req, res)
     if (pathname === '/api/research/status') return await handleResearchStatus(req, res)

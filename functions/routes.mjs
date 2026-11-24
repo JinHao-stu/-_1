@@ -28,7 +28,7 @@ import {
   addAdminOwner, removeAdminOwner,
 } from './site-admin.mjs'
 import { appendSiteLog, normalizeSiteLogs, querySiteLogs } from './site-logs.mjs'
-import { answerAssessment, createAssessmentProbe, normalizeAssessment, pendingAssessment } from './assessment.mjs'
+import { answerAssessment, createAssessmentProbe, evaluateAssessmentDue, normalizeAssessment, pendingAssessment } from './assessment.mjs'
 import {
   ensureMcpDoc, listServers, importMcpServers, updateMcpServer, removeMcpServer, executeMcpOperation,
 } from './mcp.mjs'
@@ -38,7 +38,8 @@ import {
   voteCommunityPost, markCommunityImport, removeCommunityPost,
 } from './community.mjs'
 import { callProvider as defaultCallProvider, streamProvider, listModels, testConnection, guessDefaultBase } from './providers.mjs'
-import { search as researchSearch, status as researchStatus, bindEvidenceRecords, validateLiteratureClaims, createLiteratureSnapshotStore, assessTextSupport } from './research.mjs'
+import { assessTextSupport, bindEvidenceRecords, createLiteratureSnapshotStore, search as researchSearch, status as researchStatus, validateLiteratureClaims } from './research.mjs'
+import { adversarialVerify } from './verification.mjs'
 import { learnGithub } from './learn.mjs'
 import { reviewCardDocument } from './card-review.mjs'
 import { publicPlan, normalizePlan, importPlanItems, applyMasteryAttempt, mergeMasteryEdit } from './plan.mjs'
@@ -1265,12 +1266,13 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           const admin = await requireAdminSite(request, ownerId, user)
           void admin
           const url = new URL(request.url)
-          const events = querySiteLogs(await readDoc(db, SITE_LOGS_DOC.ownerId, SITE_LOGS_DOC.key), {
+          const doc = normalizeSiteLogs(await readDoc(db, SITE_LOGS_DOC.ownerId, SITE_LOGS_DOC.key))
+          const events = querySiteLogs(doc, {
             level: url.searchParams.get('level') || '',
             kind: url.searchParams.get('kind') || '',
             limit: Number(url.searchParams.get('limit')) || 100,
           })
-          return json({ events })
+          return json({ events, chain: doc.chain })
         }
 
         if (path === '/api/admin/cache/clear' && method === 'POST') {
@@ -2041,6 +2043,35 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         return json({ probe: created.probe })
       }
 
+      if (path === '/api/assessment/due' && method === 'GET') {
+        const [vaultDoc, cardsDoc, planDoc, assessmentDoc] = await Promise.all([
+          ensureDoc(db, ownerId, DOC_KEYS.vault).catch(() => ({})),
+          ensureDoc(db, ownerId, DOC_KEYS.cards).catch(() => ({})),
+          ensureDoc(db, ownerId, DOC_KEYS.plan).catch(() => ({})),
+          readDoc(db, ownerId, DOC_KEYS.assessment).catch(() => null),
+        ])
+        let literature = null
+        try {
+          const found = await literatureSnapshots.search({ ownerId, query: '', limit: 1 })
+          const record = found?.items?.[0]
+          const result = record?.results?.[0]
+          if (record && result) {
+            literature = {
+              title: result.title,
+              snippet: result.snippet || result.summary || '',
+              snapshotId: record.snapshotId,
+              resultId: result.resultId,
+            }
+          }
+        } catch { /* 文献快照不可用时只依赖其他证据 */ }
+        return json(evaluateAssessmentDue(assessmentDoc, {
+          notes: Array.isArray(vaultDoc.notes) ? vaultDoc.notes : [],
+          cards: Array.isArray(cardsDoc.cards) ? cardsDoc.cards : [],
+          mastery: planDoc?.mastery,
+          literature: literature ? [literature] : [],
+        }))
+      }
+
       if (path === '/api/assessment/answer' && method === 'POST') {
         const body = await readJson(request)
         const current = normalizeAssessment(await readDoc(db, ownerId, DOC_KEYS.assessment))
@@ -2327,6 +2358,20 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
 
       if (path === '/api/evidence/check' && method === 'POST') {
         return await handleEvidenceCheck(request)
+      }
+
+      if (path === '/api/verify/adversarial' && method === 'POST') {
+        const body = await readJson(request)
+        try {
+          const verified = adversarialVerify(String(body.claim || ''), {
+            sources: body.sources,
+            rounds: body.rounds,
+            localNotes: body.localNotes,
+          })
+          return json(verified)
+        } catch (err) {
+          return fail(err.statusCode || 400, err.message, err.code || 'BAD_CLAIM')
+        }
       }
 
       if (path === '/api/extract' && method === 'POST') {

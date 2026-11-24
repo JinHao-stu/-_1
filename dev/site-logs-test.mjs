@@ -21,3 +21,14 @@ test('site log queries filter by level and kind without leaking malformed entrie
   assert.deepEqual(querySiteLogs(doc, { kind: 'admin_login' }).map((event) => event.id), [querySiteLogs(doc, { kind: 'admin_login' })[0].id])
   assert.deepEqual(querySiteLogs({ events: [{ id: 'bad' }] }, { limit: 10 }), [])
 })
+
+test('site logs form a verifiable hash chain and surface tampering', async () => {
+  let doc = normalizeSiteLogs(null)
+  doc = appendSiteLog(doc, { at: '2026-01-01T00:00:01.000Z', level: 'info', kind: 'admin_login', message: 'one' })
+  doc = appendSiteLog(doc, { at: '2026-01-01T00:00:02.000Z', level: 'warn', kind: 'admin_login', message: 'two' })
+  assert.equal(doc.chain.ok, true)
+  assert.match(doc.events[0].hash, /^[0-9a-f]{64}$/)
+  assert.equal(doc.events[0].prevHash, doc.events[1].hash)
+  const tampered = { ...doc, events: doc.events.map((event, index) => index === 1 ? { ...event, message: 'changed' } : event) }
+  assert.equal(normalizeSiteLogs(tampered).chain.ok, false)
+})

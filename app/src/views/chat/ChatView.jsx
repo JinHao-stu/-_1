@@ -24,7 +24,7 @@ import {
   buildSystem, parseCardsBlock, parseToolBlocks, searchNotes, searchExperiences, extractUrls,
   profileLabel, MODES, runJsonTask, detectToolIntents,
 } from '../../lib/ai.js'
-import { checkEvidence, createAssessment, importNotesApi } from '../../lib/api.js'
+import { checkEvidence, createAssessment, importNotesApi, verifyAdversarial } from '../../lib/api.js'
 import { extractEvidenceClaims } from '../../lib/evidence-claims.js'
 import { searchResearch, buildContextBlock } from '../../lib/research.js'
 import { buildConversationContext, buildMentionTask, prepareMentionRoute } from '../../lib/mentions.js'
@@ -666,6 +666,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
       } catch { /* 保存失败不打断阅读 */ }
       if (!threadsRef.current.isCurrent(token)) return
       if (liveRef.current?.token === token) liveRef.current = null
+      try { window.dispatchEvent(new CustomEvent('coisle:chat-complete', { detail: { messageId: assistantId } })) } catch { /* ignore */ }
       logRunQuietly({
         id: `run_${assistantId}`,
         title,
@@ -1150,7 +1151,20 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     setEvidence((e) => ({ ...e, [msg.id]: { loading: true, results: e[msg.id]?.results || [] } }))
     try {
       const res = await checkEvidence(urls, claims)
-      setEvidence((e) => ({ ...e, [msg.id]: { loading: false, results: res.results } }))
+      const adversarial = []
+      for (const claim of claims) {
+        const sources = res.results
+          .filter((result) => result.ok)
+          .flatMap((result) => (result.claimResults || [])
+            .filter((item) => item.claimId === claim.id && item.evidence)
+            .map((item) => ({ url: result.finalUrl || result.url, title: claim.url, snippet: item.evidence, level: result.level })))
+        if (!sources.length) continue
+        try {
+          const verified = await verifyAdversarial(claim.text, sources)
+          adversarial.push({ claim: claim.text, ...verified })
+        } catch { /* 单条对抗核验失败不影响其它链接结果 */ }
+      }
+      setEvidence((e) => ({ ...e, [msg.id]: { loading: false, results: res.results, adversarial } }))
       updateRun(`run_${msg.id}`, {
         evidence: {
           checked: res.results.length, total: urls.length, claims: claims.length,
@@ -1522,6 +1536,19 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
                     </Tag>
                   )
                 })}
+              </div>
+            )}
+            {ev?.adversarial?.length > 0 && (
+              <div className="ui-row" style={{ flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                {ev.adversarial.map((item, index) => (
+                  <Tag
+                    key={`adv-${index}`}
+                    tone={item.verdict === 'supported' ? 'mastered' : item.verdict === 'conflicted' ? 'warn' : 'outline'}
+                    title={item.rounds?.map((round) => `第 ${round.round} 轮 · ${round.name}：${round.detail}`).join('\n')}
+                  >
+                    对抗核验 · {item.verdict === 'supported' ? '通过' : item.verdict === 'conflicted' ? '来源冲突' : '证据不足'}
+                  </Tag>
+                ))}
               </div>
             )}
             {ev?.error && <div className="ui-muted" style={{ color: 'var(--sem-warn)' }}>{ev.error}</div>}

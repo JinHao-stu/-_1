@@ -1,12 +1,13 @@
-import React, { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Brain, ChevronDown, Pause, Play, RotateCcw, Sparkles, Timer, X } from 'lucide-react'
 import { useApp } from '../lib/app-context.jsx'
 import { focusTimer } from '../lib/focus-timer.js'
 import { runJsonTask } from '../lib/ai.js'
-import { createAssessment } from '../lib/api.js'
+import { createAssessment, getAssessmentDue, getPendingAssessment } from '../lib/api.js'
 import GradedProbeCard from './GradedProbeCard.jsx'
 
 const PRESETS = [15, 25, 45]
+const AUTO_KEY = 'coisle.focus-autoquiz.v1'
 
 export default function GlobalFocusDock() {
   const { cards, notes, canChat } = useApp()
@@ -16,9 +17,37 @@ export default function GlobalFocusDock() {
   const [quizBusy, setQuizBusy] = useState(false)
   const [quizError, setQuizError] = useState('')
   const [pulse, setPulse] = useState(false)
+  const [autoQuiz, setAutoQuiz] = useState(() => {
+    try { return localStorage.getItem(AUTO_KEY) !== 'off' } catch { return true }
+  })
+  const [hasPending, setHasPending] = useState(false)
+  const autoRef = useRef(autoQuiz)
+  const busyRef = useRef(false)
+  const quizRef = useRef(null)
   const mm = String(Math.floor(state.remaining / 60)).padStart(2, '0')
   const ss = String(state.remaining % 60).padStart(2, '0')
   const label = state.done ? '专注完成' : state.running ? '专注中' : '专注计时'
+
+  useEffect(() => { autoRef.current = autoQuiz }, [autoQuiz])
+  useEffect(() => { quizRef.current = quiz }, [quiz])
+  useEffect(() => { busyRef.current = quizBusy }, [quizBusy])
+  useEffect(() => { setHasPending(Boolean(quiz)) }, [quiz])
+
+  useEffect(() => {
+    getPendingAssessment()
+      .then((data) => { if (data?.probe) { setQuiz(data.probe); setHasPending(true) } })
+      .catch(() => {})
+  }, [])
+
+  const maybeProactive = async () => {
+    if (!canChat || !autoRef.current || busyRef.current || quizRef.current) return
+    try {
+      const due = await getAssessmentDue()
+      if (!due?.due) return
+      setOpen(true)
+      await askQuiz(due)
+    } catch { /* 节奏服务不可用时不打扰用户 */ }
+  }
 
   useEffect(() => {
     const onComplete = () => {
@@ -28,24 +57,32 @@ export default function GlobalFocusDock() {
       if (canChat) setTimeout(() => { askQuiz() }, 350)
       return timeout
     }
+    const onChatComplete = () => { setTimeout(() => { maybeProactive() }, 900) }
     window.addEventListener('coisle:focus-complete', onComplete)
-    return () => window.removeEventListener('coisle:focus-complete', onComplete)
-  }, [])
+    window.addEventListener('coisle:chat-complete', onChatComplete)
+    return () => {
+      window.removeEventListener('coisle:focus-complete', onComplete)
+      window.removeEventListener('coisle:chat-complete', onChatComplete)
+    }
+  }, [canChat])
 
   const topic = useMemo(() => {
     const due = (cards?.items || []).find((card) => card.front)
     return due?.front || state.task || notes?.[0]?.title || '刚才学习的内容'
   }, [cards, notes, state.task])
 
-  const askQuiz = async () => {
+  const askQuiz = async (due = null) => {
     if (!canChat) { setQuizError('先配置一个模型，我才能出题考核你。'); return }
+    if (busyRef.current) return
     setQuizBusy(true)
     setQuizError('')
     setQuiz(null)
     try {
+      const focus = String(due?.topic || topic).slice(0, 180)
       const generated = await runJsonTask('quiz', {
-        topic: topic.slice(0, 180),
+        topic: focus,
         context: [
+          due?.promptSeed ? `考核依据：${due.promptSeed}` : '',
           state.task ? `当前专注任务：${state.task}` : '',
           (cards?.items || []).slice(0, 6).map((card) => `${card.front} → ${card.back}`).join('\n'),
           (notes || []).slice(0, 3).map((note) => `${note.title || note.path}: ${String(note.body || note.content || '').slice(0, 500)}`).join('\n'),
@@ -55,8 +92,8 @@ export default function GlobalFocusDock() {
       const raw = Array.isArray(generated) ? generated[0] : generated
       if (!raw) throw new Error('模型没有返回有效题目')
       const created = await createAssessment({
-        quiz: raw,
-        conceptId: cards?.items?.find((card) => card.front === raw.topic)?.conceptId || '',
+        quiz: due?.evidenceRefs?.length ? { ...raw, evidenceRefs: due.evidenceRefs } : raw,
+        conceptId: due?.conceptId || cards?.items?.find((card) => card.front === raw.topic)?.conceptId || '',
       })
       setQuiz(created.probe)
     } catch (error) {
@@ -66,9 +103,17 @@ export default function GlobalFocusDock() {
     }
   }
 
+  const toggleAuto = () => {
+    setAutoQuiz((value) => {
+      const next = !value
+      try { localStorage.setItem(AUTO_KEY, next ? 'on' : 'off') } catch { /* ignore */ }
+      return next
+    })
+  }
+
   return (
     <div className={`global-focus${open ? ' is-open' : ''}${pulse ? ' is-pulse' : ''}`}>
-      <button type="button" className={`focus-orb${state.running ? ' is-running' : ''}`} onClick={() => setOpen((value) => !value)} aria-expanded={open} aria-label={`${label} ${mm}:${ss}`}>
+      <button type="button" className={`focus-orb${state.running ? ' is-running' : ''}${hasPending ? ' has-pending' : ''}`} onClick={() => setOpen((value) => !value)} aria-expanded={open} aria-label={`${label} ${mm}:${ss}`}>
         <span className="focus-orb-ring" style={{ '--focus-pct': `${state.pct}%` }} />
         {state.running ? <Pause size={13} /> : state.done ? <Sparkles size={13} /> : <Timer size={13} />}
         <span className="ui-mono">{mm}:{ss}</span>
@@ -101,7 +146,12 @@ export default function GlobalFocusDock() {
               <GradedProbeCard probe={quiz} onResult={() => {}} onTeachMe={() => setOpen(false)} />
             </div>
           ) : null}
-          <footer><ChevronDown size={10} /> 计时跨页面持续；完成时会主动请求一次最小考核。</footer>
+          <footer className="focus-footer">
+            <span><ChevronDown size={10} /> 计时跨页面持续；按节奏主动考核。</span>
+            <button type="button" role="switch" aria-checked={autoQuiz} className={`focus-auto${autoQuiz ? ' is-on' : ''}`} onClick={toggleAuto}>
+              自动考核 {autoQuiz ? '开' : '关'}
+            </button>
+          </footer>
         </section>
       )}
     </div>

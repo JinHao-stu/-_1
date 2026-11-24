@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  answerAssessment, createAssessmentProbe, normalizeAssessment, pendingAssessment, publicProbe,
+  answerAssessment, createAssessmentProbe, evaluateAssessmentDue, normalizeAssessment, pendingAssessment, publicProbe,
 } from '../functions/assessment.mjs'
 
 const quiz = {
@@ -51,4 +51,41 @@ test('pending only returns an unused unexpired probe', () => {
   const answered = answerAssessment(created.doc, { quizId: created.probe.quizId, optionId: 'o2', requestId: 'r' }, { now: () => 1_001 })
   assert.equal(pendingAssessment(answered.doc, { now: () => 1_002 }), null)
   assert.equal(normalizeAssessment({ probes: 'bad' }).probes.length, 0)
+})
+test('proactive cadence picks evidence in priority order and respects cooldown', () => {
+  const now = Date.parse('2026-11-24T12:00:00+08:00')
+  const base = normalizeAssessment(null)
+  const due = evaluateAssessmentDue(base, {
+    cards: [{ id: 'c1', front: '梯度定义', tags: ['微积分'], srs: { due: new Date(now - 60_000).toISOString() } }],
+    notes: [{ path: 'a.md', title: '笔记' }],
+  }, { now: () => now })
+  assert.equal(due.due, true)
+  assert.equal(due.reason, 'due_card')
+  assert.match(due.evidenceRefs[0], /^card:/)
+  const created = createAssessmentProbe(base, quiz, { now: () => now })
+  const cooling = evaluateAssessmentDue(created.doc, {}, { now: () => now + 60_000 })
+  assert.equal(cooling.due, false)
+  assert.equal(cooling.reason, 'pending')
+})
+
+test('proactive cadence pauses, caps daily probes, and requires evidence', () => {
+  const now = Date.parse('2026-11-24T12:00:00+08:00')
+  const paused = evaluateAssessmentDue({ cadence: { paused: true } }, {}, { now: () => now })
+  assert.equal(paused.due, false)
+  assert.equal(paused.reason, 'paused')
+  const empty = evaluateAssessmentDue(null, {}, { now: () => now })
+  assert.equal(empty.due, false)
+  assert.equal(empty.reason, 'no_evidence')
+  const capped = evaluateAssessmentDue({ cadence: { dailyPeriod: '2026-11-24', dailyCount: 6 } }, {
+    notes: [{ path: 'a.md', title: '笔记' }],
+  }, { now: () => now })
+  assert.equal(capped.due, false)
+  assert.equal(capped.reason, 'daily_cap')
+  assert.ok(capped.retryAt > now)
+  const literature = evaluateAssessmentDue({ cadence: { lastCreatedAt: now - 60 * 60_000 } }, {
+    literature: [{ title: '论文结论', snapshotId: 'abc', resultId: 'def' }],
+  }, { now: () => now })
+  assert.equal(literature.due, true)
+  assert.equal(literature.reason, 'literature')
+  assert.equal(literature.evidenceRefs[0], 'literature:abc:def')
 })

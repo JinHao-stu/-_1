@@ -97,4 +97,15 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .focus-orb, .focus-popover, .global-focus.is-pulse .focus-orb { animation: none; transition: none; }
+}.focus-orb.has-pending::after {
+  content: ''; position: absolute; top: 4px; right: 4px; width: 8px; height: 8px;
+  border-radius: 50%; background: var(--sem-warn, #d97706);
+  box-shadow: 0 0 0 2px var(--bg-1);
 }
+.focus-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.focus-footer span { display: inline-flex; align-items: center; gap: 4px; }
+.focus-auto {
+  border: 1px solid var(--line-strong); background: var(--bg-1); color: var(--ink-3);
+  font: inherit; font-size: 10.5px; padding: 4px 8px; border-radius: 99px; cursor: pointer; white-space: nowrap;
+}
+.focus-auto.is-on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
