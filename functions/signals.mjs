@@ -5,7 +5,7 @@
  * 输出是一组排好序的「现在最该做的一件事」+ 可挂载的能力开关。
  * 前端与通知中心都读这份结果来主动提议，而不是等用户打出命令。
  */
-import { buildMasteryPath, normalizeMastery, recordMasteryAttempt } from '../app/src/lib/mastery.js'
+import { buildMasteryPath, normalizeMastery, recordMasteryAttempt } from './mastery.mjs'
 
 export { buildMasteryPath, normalizeMastery, recordMasteryAttempt }
 

@@ -1,4 +1,4 @@
-import { findCardReviewConcept, normalizeMastery, recordMasteryAttempt, updateMasteryConcept } from '../app/src/lib/mastery.js'
+import { findCardReviewConcept, normalizeMastery, recordMasteryAttempt, updateMasteryConcept } from './mastery.mjs'
 
 const WEEKDAY_LABELS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
 
