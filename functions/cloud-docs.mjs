@@ -28,7 +28,7 @@ export const DOC_KEYS = {
   textbook: 'textbook',
 }
 
-export const VERSION = '5.28.0'
+export const VERSION = '5.29.0'
 
 const DEFAULT_CONFIG = {
   version: 4,
