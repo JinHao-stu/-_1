@@ -1,10 +1,22 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, BellOff, CalendarClock, ChevronRight, Layers, ListTodo, X } from 'lucide-react'
+import { AlertTriangle, BellOff, Brain, CalendarClock, ChevronRight, GraduationCap, Layers, ListTodo, Play, ShieldCheck, Target, Upload, UsersRound, X } from 'lucide-react'
 import BellToggle from './bits/micro/BellToggle.jsx'
 import { useApp } from '../lib/app-context.jsx'
 import './bell.css'
 
 const DISMISS_KEY = 'coisle.notify.dismissed'
+
+const SIGNAL_ICONS = {
+  review: GraduationCap,
+  deadline: CalendarClock,
+  consolidate: Layers,
+  bootstrap: Upload,
+  rigor: ShieldCheck,
+  team: UsersRound,
+  resume: Play,
+  mastery: Target,
+  profile: Brain,
+}
 
 function loadBell() {
   try { return localStorage.getItem('coisle.bell') !== '0' } catch { return true }
@@ -24,7 +36,7 @@ function todayLabel() {
 }
 
 export default function NotificationBell({ onNavigate }) {
-  const { plan, cards } = useApp()
+  const { plan, cards, signals } = useApp()
   const [on, setOn] = useState(loadBell)
   const [open, setOpen] = useState(false)
   const [dismissed, setDismissed] = useState(loadDismissed)
@@ -73,17 +85,32 @@ export default function NotificationBell({ onNavigate }) {
     if (due > 0) {
       out.push({ key: 'due_cards', tone: 'accent', icon: Layers, title: `${due} 张闪卡等待复习`, meta: '主动回忆比重读更有效', target: 'cards' })
     }
+    const localKeys = new Set(out.map((i) => i.target))
+    for (const s of signals?.signals || []) {
+      if (['review-due', 'assignment-overdue', 'assignment-today'].includes(s.id)) continue
+      const Icon = SIGNAL_ICONS[s.kind] || AlertTriangle
+      out.push({
+        key: `s_${s.id}`,
+        tone: s.severity === 'urgent' ? 'warn' : s.severity === 'info' ? 'neutral' : 'accent',
+        icon: Icon,
+        title: s.title,
+        meta: s.why,
+        target: s.action?.view,
+        payload: s.action?.payload || null,
+        local: localKeys.has(s.action?.view),
+      })
+    }
     return out
-  }, [plan, cards])
+  }, [plan, cards, signals])
 
   const visible = items.filter((i) => !dismissed.includes(i.key))
   const urgent = visible.filter((i) => i.tone === 'warn')
   const rest = visible.filter((i) => i.tone !== 'warn')
   const count = visible.length
 
-  const go = (target) => {
+  const go = (target, nextPayload = null) => {
     setOpen(false)
-    onNavigate?.(target)
+    onNavigate?.(target, nextPayload)
   }
 
   const dismiss = (key) => setDismissed((prev) => (prev.includes(key) ? prev : [...prev, key]))
@@ -97,7 +124,7 @@ export default function NotificationBell({ onNavigate }) {
           const Icon = item.icon
           return (
             <div key={item.key} className={`notify-item tone-${item.tone}`}>
-              <button type="button" className="notify-item-hit" onClick={() => go(item.target)}>
+              <button type="button" className="notify-item-hit" onClick={() => go(item.target, item.payload)}>
                 <span className="notify-tile"><Icon size={15} /></span>
                 <span className="notify-item-main">
                   <b>{item.title}</b>

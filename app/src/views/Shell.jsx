@@ -10,7 +10,6 @@ import MobileDock from '../components/MobileDock.jsx'
 import CoisleMark from '../components/CoisleMark.jsx'
 import NotificationBell from '../components/NotificationBell.jsx'
 import GlobalAssistant from '../components/GlobalAssistant.jsx'
-import ClickSpark from '../components/bits/anim/ClickSpark.jsx'
 import SwipeToast from '../components/bits/micro/SwipeToast.jsx'
 import IslandBar, { DEFAULT_AGENTS } from './IslandBar.jsx'
 import ChatView from './chat/ChatView.jsx'
@@ -333,8 +332,6 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
 
       <DriftWall density={2} className="app-drift" />
 
-      <ClickSpark />
-
       <motion.div
         className="app-window"
         initial={{ opacity: 0, y: 18, scale: 0.992 }}
@@ -342,11 +339,6 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
         transition={{ duration: 0.6, ease: out }}
       >
         <div className="window-chrome">
-          <div className="window-brand">
-            <CoisleMark size={18} strokeWidth={1.4} />
-            <b>COISLE</b>
-            <span>共屿 · local-first studio</span>
-          </div>
           <NotificationBell onNavigate={navigate} />
         </div>
 

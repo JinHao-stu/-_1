@@ -373,7 +373,7 @@ export default function ChatHome({
                   : 'OpenAI 兼容 / Anthropic / Gemini / Ollama 任选，密钥只在本机；笔记、闪卡、对话与回执都在你的磁盘上。'}</p>
               </div>
             </div>
-            <div className="design-note-foot">SCROLL TO EXPAND · 这条说明会随滚动展开</div>
+            <div className="design-note-foot">SCROLL OR CLICK TO EXPAND · 滚动或点击“展开阅读全部”</div>
           </div>
         </ScrollExpand>
       </section>

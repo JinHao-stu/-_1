@@ -13,6 +13,7 @@ import {
 import {
   ensureCards, publicCards, addCards, updateCard, deleteCard, reviewCard,
 } from './cards.mjs'
+import { computeSignals } from './signals.mjs'
 import {
   ensureExperiences, listExperiences, createExperience, updateExperience,
   removeExperience, feedbackExperience, importExperiences, exportExperiences,
@@ -1064,6 +1065,31 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         const imported = importNotes(doc, body.files)
         await writeDoc(db, ownerId, DOC_KEYS.vault, doc)
         return json({ imported })
+      }
+
+      if (path === '/api/signals' && method === 'GET') {
+        const [vaultDoc, cardsDoc, planDoc, teamsDoc] = await Promise.all([
+          ensureDoc(db, ownerId, DOC_KEYS.vault).catch(() => ({})),
+          ensureDoc(db, ownerId, DOC_KEYS.cards).catch(() => ({})),
+          ensureDoc(db, ownerId, DOC_KEYS.plan).catch(() => ({})),
+          ensureDoc(db, ownerId, DOC_KEYS.teams).catch(() => ({})),
+        ])
+        const [conversations, runs, memory] = await Promise.all([
+          readList(ownerId, DOC_KEYS.conversations).catch(() => []),
+          readList(ownerId, DOC_KEYS.runs).catch(() => []),
+          readList(ownerId, DOC_KEYS.memory).catch(() => []),
+        ])
+        ensureCards(cardsDoc)
+        const teamsPub = publicTeams(teamsDoc)
+        return json(computeSignals({
+          notes: listNotes(vaultDoc).slice(0, 200),
+          cards: cardsDoc.cards || [],
+          plan: normalizePlan(planDoc),
+          conversations: conversations.slice(0, 20),
+          runs: runs.slice(0, 20),
+          chats: teamsPub.chats || [],
+          memory,
+        }))
       }
 
       if (path === '/api/cards') {

@@ -46,6 +46,10 @@ export default function LoopStrip({ current = 'chat', onNavigate, className = ''
   }, [cardItems.length, conversations.length, notes.length, plan.assignments, plan.todos, runs.length])
 
   const next = useMemo(() => {
+    const server = app.signals?.next
+    if (server?.action?.view) {
+      return { text: server.title, view: server.action.view, payload: server.action.payload || undefined }
+    }
     const due = cardItems.filter((card) => isDue(card)).length
     if (due > 0) return { text: `先清 ${due} 张到期闪卡`, view: 'cards', payload: { review: true } }
     const openTodos = (plan.todos || []).filter((t) => !t.done).length
@@ -53,7 +57,7 @@ export default function LoopStrip({ current = 'chat', onNavigate, className = ''
     if (!notes.length) return { text: '把这次对话沉淀成笔记', view: 'chat' }
     if (!runs.length) return { text: '导出第一份学习回执', view: 'receipt' }
     return { text: '继续上一段对话', view: 'chat' }
-  }, [cardItems, notes.length, plan.todos, runs.length])
+  }, [app.signals, cardItems, notes.length, plan.todos, runs.length])
 
   return (
     <section className={`loop-strip${className ? ` ${className}` : ''}`} aria-label="学习闭环">

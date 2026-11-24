@@ -1,8 +1,27 @@
 import React, { useMemo, useState } from 'react'
+import Math from './math.jsx'
 
 // 轻量 Markdown 渲染器（React 元素，不使用 innerHTML）：
 // 标题 / 段落 / 列表 / 表格 / 引用 / 代码 / 图片 / 双链 / 标签 / 行内公式。
 // 目标是与 Obsidian 的常见写法兼容，而不是完整实现 CommonMark。
+
+// 模型常写 \(..\) 与 \[..]：统一成 $ 语法，但不改动代码围栏内部
+function normalizeMathDelimiters(raw) {
+  const source = String(raw ?? '')
+  if (!/\\\(|\\\[/.test(source)) return source
+  const out = []
+  let inFence = false
+  for (const line of source.split('\n')) {
+    if (/^\s*```/.test(line)) { inFence = !inFence; out.push(line); continue }
+    if (inFence) { out.push(line); continue }
+    out.push(
+      line
+        .replace(/\\\[([\s\S]*?)\\\]/g, (_m, body) => `$${body}$`)
+        .replace(/\\\(([\s\S]*?)\\\)/g, (_m, body) => `$${body}$`),
+    )
+  }
+  return out.join('\n')
+}
 
 function safeUrl(raw) {
   try {
@@ -88,7 +107,7 @@ function renderInline(text, ctx, depth = 0) {
     } else if (italic != null || italic2 != null) {
       nodes.push(<em key={key}>{renderInline(italic ?? italic2, ctx, depth + 1)}</em>)
     } else if (math != null) {
-      nodes.push(<span key={key} className="md-math">{math}</span>)
+      nodes.push(<Math key={key} tex={math} />)
     } else if (tag != null) {
       nodes.push(tagPrefix || '')
       nodes.push(
@@ -190,7 +209,7 @@ function parseBlocks(md, ctx) {
         i += 1
       }
       const body = buf.join('\n').replace(/^\$\$\s*/, '').replace(/\s*\$\$$/, '')
-      out.push(<div key={`math-${i}`} className="md-math-block">{body.trim()}</div>)
+      out.push(<div key={`math-${i}`} className="md-math-block"><Math tex={body.trim()} block /></div>)
       continue
     }
 
@@ -292,7 +311,7 @@ function parseBlocks(md, ctx) {
 
 export default function Markdown({ text, onWikilink, onTag, className = '', style }) {
   const ctx = useMemo(() => ({ onWikilink, onTag }), [onWikilink, onTag])
-  const blocks = useMemo(() => parseBlocks(text, ctx), [text, ctx])
+  const blocks = useMemo(() => parseBlocks(normalizeMathDelimiters(text), ctx), [text, ctx])
   return <div className={`md ${className}`} style={style}>{blocks}</div>
 }
 

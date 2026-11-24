@@ -122,6 +122,7 @@ export function AppProvider({ children }) {
   const [canvas, setCanvas] = useState(() => ({ version: 1, nodes: [], edges: [], view: { x: 0, y: 0, zoom: 1 } }))
   const [workflows, setWorkflows] = useState(() => ({ version: 1, workflows: [] }))
   const [mcp, setMcp] = useState(() => ({ version: 1, servers: [] }))
+  const [signals, setSignals] = useState(null)
   const offlineRef = useRef(false)
   const localRef = useRef(null)
   const snapshotRef = useRef({})
@@ -187,7 +188,7 @@ export function AppProvider({ children }) {
         setExperiences(Array.isArray(expData?.cards) ? expData.cards : [])
         setPlugins(Array.isArray(pluginsData?.plugins) ? pluginsData.plugins : [])
         setStatus('ready')
-        Promise.allSettled([api.getPlan(), api.getTeams(), api.getSocial(), api.getCanvas(), api.getWorkflows(), api.getMcp()]).then(([p, t, s, c, w, m]) => {
+        Promise.allSettled([api.getPlan(), api.getTeams(), api.getSocial(), api.getCanvas(), api.getWorkflows(), api.getMcp(), api.getSignals()]).then(([p, t, s, c, w, m, sig]) => {
           if (!alive) return
           if (p.status === 'fulfilled' && p.value) setPlan(p.value)
           if (t.status === 'fulfilled' && t.value) setTeamsData({ teams: t.value.teams || [], runs: t.value.runs || [], presets: t.value.presets || [], chats: t.value.chats || [] })
@@ -195,6 +196,7 @@ export function AppProvider({ children }) {
           if (c.status === 'fulfilled' && c.value) setCanvas(c.value)
           if (w.status === 'fulfilled' && w.value) setWorkflows(w.value)
           if (m.status === 'fulfilled' && m.value) setMcp(m.value)
+          if (sig.status === 'fulfilled' && sig.value?.signals) setSignals(sig.value)
         })
       } catch (err) {
         if (!alive) return
@@ -244,6 +246,17 @@ export function AppProvider({ children }) {
     if (offlineRef.current) return
     const data = await api.getCards()
     applyCards(data)
+  }, [])
+
+  // 主动式信号：由后端根据真实状态计算，前端只负责挂载与提议
+  const refreshSignals = useCallback(async () => {
+    if (offlineRef.current) { setSignals(null); return }
+    try {
+      const data = await api.getSignals()
+      setSignals(data && Array.isArray(data.signals) ? data : null)
+    } catch {
+      setSignals(null)
+    }
   }, [])
 
   const refreshConversations = useCallback(async () => {
@@ -983,8 +996,10 @@ export function AppProvider({ children }) {
     teams: teamsData,
     social,
     canvas,
+    signals,
     refreshVault,
     refreshCards,
+    refreshSignals,
     refreshExperiences,
     refreshConversations,
     refreshMemory,

@@ -4,6 +4,7 @@ import { ReceiptText, Share2, Stethoscope } from 'lucide-react'
 // bits（标准签名）
 import MagicBento from '../../components/bits/comp/MagicBento.jsx'
 import LoopStrip from '../../components/LoopStrip.jsx'
+import SignalPanel from '../../components/SignalPanel.jsx'
 import Counter from '../../components/bits/comp/Counter.jsx'
 import SpotlightCard from '../../components/bits/comp/SpotlightCard.jsx'
 import ScrollExpand from '../../components/bits/anim/ScrollExpand.jsx'
@@ -61,6 +62,8 @@ export default function HomeView({ onNavigate }) {
         </header>
 
         <LoopStrip current="" onNavigate={onNavigate} />
+
+        <SignalPanel onNavigate={onNavigate} />
 
         {/* 三大能力卡：不对称 Bento（8:4 = 2:1，禁止轴对称） */}
         <MagicBento cells={cells} />

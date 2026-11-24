@@ -20,7 +20,7 @@ const research = require('./research')
 const PORT = Number(process.env.PORT || 8787)
 const HOST = '127.0.0.1'
 const DIST = path.join(store.ROOT, 'app', 'dist')
-const VERSION = '5.1.0'
+const VERSION = '5.13.0'
 
 // ---------------------------------------------------------------------------
 // 基础工具
@@ -370,6 +370,26 @@ async function handleVaultImport(req, res) {
     const imported = vault.importNotes(cfg, body.files)
     return json(res, 200, { imported })
   } catch (err) { return fail(res, 400, err.message) }
+}
+
+async function handleSignals(req, res) {
+  if (req.method !== 'GET') return fail(res, 405, '方法不允许')
+  try {
+    const cfg = store.loadConfig()
+    const { computeSignals } = await import('../functions/signals.mjs')
+    const { normalizePlan } = await import('../functions/plan.mjs')
+    const teamsMod = await import('../functions/teams.mjs')
+    const notes = vault.listNotes(cfg).notes
+    const cards = cardsStore.load().cards || []
+    const plan = normalizePlan(store.readJSON('plan.json', null))
+    const conversations = store.readJSON('conversations.json', []).slice(0, 20)
+    const runs = store.readJSON('runs.json', []).slice(0, 20)
+    const memory = store.readJSON('memory.json', [])
+    const stored = store.readJSON('teams.json', null)
+    const teamsDoc = stored ? teamsMod.normalizeTeamsDoc(stored) : teamsMod.seedTeamsDoc()
+    const chats = teamsMod.publicTeams(teamsDoc).chats || []
+    return json(res, 200, computeSignals({ notes, cards, plan, conversations, runs, memory, chats }))
+  } catch (err) { return fail(res, 500, err.message) }
 }
 
 function handleCards(req, res, url) {
@@ -1561,6 +1581,7 @@ async function route(req, res) {
     if (pathname === '/api/vault') return handleVault(req, res, url)
     if (pathname === '/api/vault/note') return await handleVaultNote(req, res, url)
     if (pathname === '/api/vault/import') return await handleVaultImport(req, res)
+    if (pathname === '/api/signals' && req.method === 'GET') return await handleSignals(req, res)
     if (pathname === '/api/cards') {
       if (req.method === 'GET') return handleCards(req, res, url)
       return await handleCardsWrite(req, res, url, null)

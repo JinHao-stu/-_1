@@ -83,6 +83,7 @@ export const pickFolder = () => api('/api/system/pick-folder', { method: 'POST',
 export const revealPath = (path) => api('/api/system/reveal', { method: 'POST', body: { path } })
 
 export const getCards = () => api('/api/cards')
+export const getSignals = () => api('/api/signals')
 export const addCardsApi = (cards, source) => api('/api/cards', { method: 'POST', body: { cards, source } })
 export const updateCardApi = (id, patch) => api(`/api/cards/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch })
 export const deleteCardApi = (id) => api(`/api/cards/${encodeURIComponent(id)}`, { method: 'DELETE' })

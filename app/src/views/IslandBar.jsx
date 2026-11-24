@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { BookOpen, Bot, ChartLine, ChevronDown, FlaskConical, Plus, Settings2, ShieldCheck, Sparkles, Stethoscope, Upload } from 'lucide-react'
+import CoisleMark from '../components/CoisleMark.jsx'
 
 export const DEFAULT_AGENTS = [
   { id: 'general', name: '通用助手', icon: Sparkles, desc: '什么问题都可以开始' },
@@ -54,6 +55,11 @@ export default function IslandBar({
   return (
     <div ref={ref} className={`island${open ? ' is-open' : ''}`}>
       <div className="island-bar">
+        <span className="island-brand" aria-label="COISLE">
+          <CoisleMark size={19} strokeWidth={1.7} />
+          <b>COISLE</b>
+        </span>
+        <span className="island-divider island-divider-brand" />
         <span className={`island-status${offline || !ready ? ' is-warn' : ''}`} />
         <div className="island-quick-models">
           {profiles.length ? profiles.slice(0, 3).map((p) => (
