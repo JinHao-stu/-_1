@@ -1648,22 +1648,28 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           ensureDoc(db, ownerId, DOC_KEYS.plan).catch(() => ({})),
           ensureDoc(db, ownerId, DOC_KEYS.teams).catch(() => ({})),
         ])
-        const [conversations, runs, memory] = await Promise.all([
+        const [conversations, runs, memory, assessmentDoc] = await Promise.all([
           readList(ownerId, DOC_KEYS.conversations).catch(() => []),
           readList(ownerId, DOC_KEYS.runs).catch(() => []),
           readList(ownerId, DOC_KEYS.memory).catch(() => []),
+          readDoc(db, ownerId, DOC_KEYS.assessment).catch(() => null),
         ])
         ensureCards(cardsDoc)
-        const teamsPub = publicTeams(teamsDoc)
+        const plan = normalizePlan(planDoc)
         return json(computeSignals({
           notes: listNotes(vaultDoc).notes.slice(0, 200),
           cards: cardsDoc.cards || [],
-          plan: normalizePlan(planDoc),
-          mastery: normalizePlan(planDoc).mastery,
+          plan,
+          mastery: plan.mastery,
           conversations: conversations.slice(0, 20),
           runs: runs.slice(0, 20),
           chats: teamsDoc.chats || [],
           memory,
+          assessmentDue: evaluateAssessmentDue(assessmentDoc, {
+            notes: listNotes(vaultDoc).notes.slice(0, 200),
+            cards: cardsDoc.cards || [],
+            mastery: plan.mastery,
+          }),
         }))
       }
 

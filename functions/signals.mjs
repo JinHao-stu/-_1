@@ -478,6 +478,18 @@ export function computeSignals(state = {}, now = new Date()) {
     })
   }
 
+  const dueAssessment = state.assessmentDue && typeof state.assessmentDue === 'object' ? state.assessmentDue : null
+  if (dueAssessment?.due) {
+    list.push({
+      id: 'assessment-due',
+      kind: 'assessment',
+      severity: 'offer',
+      title: dueAssessment.topic ? `来一道关于「${dueAssessment.topic}」的主动考核` : '现在可以来一道主动考核',
+      why: '证据链已经准备好；先作答，提交后才会显示解析与正确项。',
+      action: { label: '现在作答', view: 'chat', payload: { assessment: true } },
+    })
+  }
+
   if ((plan.courses || []).length && !(plan.assignments || []).length && !(plan.todos || []).length) {
     list.push({
       id: 'plan-empty',

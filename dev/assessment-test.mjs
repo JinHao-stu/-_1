@@ -89,3 +89,19 @@ test('proactive cadence pauses, caps daily probes, and requires evidence', () =>
   assert.equal(literature.reason, 'literature')
   assert.equal(literature.evidenceRefs[0], 'literature:abc:def')
 })
+
+test('signals surface a due proactive assessment without leaking answers', async () => {
+  const { computeSignals } = await import('../functions/signals.mjs')
+  const state = {
+    notes: [{ path: 'a.md', title: '笔记' }],
+    cards: [], plan: {}, conversations: [], runs: [], chats: [], memory: [],
+    assessmentDue: { due: true, topic: '级数', reason: 'recent_note' },
+  }
+  const result = computeSignals(state, new Date('2026-11-24T12:00:00+08:00'))
+  const signal = result.signals.find((item) => item.id === 'assessment-due')
+  assert.ok(signal)
+  assert.match(signal.title, /级数/)
+  assert.equal(JSON.stringify(signal).includes('correct'), false)
+  const quiet = computeSignals({ ...state, assessmentDue: { due: false, reason: 'cooldown' } }, new Date())
+  assert.equal(quiet.signals.some((item) => item.id === 'assessment-due'), false)
+})

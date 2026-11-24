@@ -23,7 +23,7 @@ const { createLocalAssetStore } = require('./assets')
 const PORT = Number(process.env.PORT || 8787)
 const HOST = '127.0.0.1'
 const DIST = path.join(store.ROOT, 'app', 'dist')
-const VERSION = '5.32.0'
+const VERSION = '5.33.0'
 const LOCAL_RESEARCH_OWNER = 'local-user'
 
 // ---------------------------------------------------------------------------
@@ -411,6 +411,7 @@ async function handleSignals(req, res) {
     const cfg = store.loadConfig()
     const { computeSignals } = await import('../functions/signals.mjs')
     const { normalizePlan } = await import('../functions/plan.mjs')
+    const { evaluateAssessmentDue, normalizeAssessment } = await import('../functions/assessment.mjs')
     const teamsMod = await import('../functions/teams.mjs')
     const notes = vault.listNotes(cfg).notes
     const cards = cardsStore.load().cards || []
@@ -421,7 +422,10 @@ async function handleSignals(req, res) {
     const stored = store.readJSON('teams.json', null)
     const teamsDoc = stored ? teamsMod.normalizeTeamsDoc(stored) : teamsMod.seedTeamsDoc()
     const chats = teamsDoc.chats || []
-    return json(res, 200, computeSignals({ notes, cards, plan, mastery: plan.mastery, conversations, runs, memory, chats }))
+    const assessmentDue = evaluateAssessmentDue(normalizeAssessment(store.readJSON('assessment.json', null)), {
+      notes, cards, mastery: plan.mastery,
+    })
+    return json(res, 200, computeSignals({ notes, cards, plan, mastery: plan.mastery, conversations, runs, memory, chats, assessmentDue }))
   } catch (err) { return fail(res, 500, err.message) }
 }
 
