@@ -1217,6 +1217,26 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
       })
     }
 
+    if (path === '/api/openapi' && method === 'GET') {
+      return json({
+        openapi: '3.0.3',
+        info: { title: 'COISLE API', version: VERSION, description: '托管站点以 Qoder 登录会话鉴权；第三方模型密钥只在服务端。' },
+        servers: [{ url: '/functions/v1/app' }],
+        paths: {
+          '/api/health': { get: { summary: '健康检查' } },
+          '/api/me': { get: { summary: '当前用户' } },
+          '/api/ai/json': { post: { summary: '结构化模型调用' } },
+          '/api/assessment/due': { get: { summary: '主动考核节奏' } },
+          '/api/assessment/create': { post: { summary: '创建服务端保管答案的题目' } },
+          '/api/assessment/answer': { post: { summary: '提交作答并评分' } },
+          '/api/verify/adversarial': { post: { summary: '多路由对抗核验' } },
+          '/api/textbook/ingest': { post: { summary: '课本拆章' } },
+          '/api/teams/{id}/chat/stream': { post: { summary: '专家团 SSE 群聊' } },
+        },
+        components: { securitySchemes: { qoderSession: { type: 'apiKey', in: 'cookie', name: 'qoder_session' } } },
+      })
+    }
+
     let user
     try {
       user = await requireUser(ctx)

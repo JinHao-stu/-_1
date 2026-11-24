@@ -23,7 +23,7 @@ const { createLocalAssetStore } = require('./assets')
 const PORT = Number(process.env.PORT || 8787)
 const HOST = '127.0.0.1'
 const DIST = path.join(store.ROOT, 'app', 'dist')
-const VERSION = '5.47.0'
+const VERSION = '5.48.0'
 const LOCAL_RESEARCH_OWNER = 'local-user'
 
 // ---------------------------------------------------------------------------
@@ -2296,6 +2296,24 @@ async function route(req, res) {
         dist: fs.existsSync(DIST),
         uptime: Math.round(process.uptime()),
         hasProfile: store.loadConfig().profiles.length > 0,
+      })
+    }
+    if (pathname === '/api/openapi' && req.method === 'GET') {
+      return json(res, 200, {
+        openapi: '3.0.3',
+        info: { title: 'COISLE Local API', version: VERSION, description: '本地服务不经过登录；密钥只保存在 data/config.json。' },
+        servers: [{ url: '' }],
+        paths: {
+          '/api/health': { get: { summary: '健康检查' } },
+          '/api/me': { get: { summary: '本地用户' } },
+          '/api/ai/json': { post: { summary: '结构化模型调用' } },
+          '/api/assessment/due': { get: { summary: '主动考核节奏' } },
+          '/api/assessment/create': { post: { summary: '创建题目' } },
+          '/api/assessment/answer': { post: { summary: '提交作答' } },
+          '/api/verify/adversarial': { post: { summary: '对抗核验' } },
+          '/api/textbook/ingest': { post: { summary: '课本拆章' } },
+          '/api/teams/{id}/chat/stream': { post: { summary: '专家团 SSE 群聊' } },
+        },
       })
     }
     if (pathname === '/api/me' && req.method === 'GET') {

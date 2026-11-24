@@ -153,6 +153,7 @@ await firstFlush
 await saveQueue.flush()
 results.push({ name: 'save queue drains edits made during an active write', status: 200, expected: 200, ok: savedSnapshots.length === 2 && savedSnapshots[1].revision === 2 })
 await check('health', '/api/health', {}, 200, (d) => d.cloud === true)
+await check('openapi document', '/api/openapi', {}, 200, (d) => d.openapi === '3.0.3' && Boolean(d.paths['/api/teams/{id}/chat/stream']))
 await check('auth required', '/api/vault', {}, 401, (d) => d.code === 'login_required')
 const user = { id: 'u1', name: 'Test', picture: '' }
 await check('me', '/api/me', { user }, 200, (d) => d.user.id === 'u1')

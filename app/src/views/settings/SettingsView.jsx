@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { motion, useReducedMotion } from 'framer-motion'
 import {
-  Bell, BookOpen, Brain, Camera, Check, Download, ExternalLink, FolderOpen, KeyRound,
+  Bell, BookOpen, Brain, Camera, Check, Code2, Download, ExternalLink, FolderOpen, KeyRound,
   Package, Palette, Plus, QrCode, RefreshCw, ShieldCheck, SlidersHorizontal, Sparkles, Trash2, Upload, X,
 } from 'lucide-react'
 import { useApp } from '../../lib/app-context.jsx'
@@ -87,6 +87,7 @@ const SECTIONS = [
   { id: 'skills', icon: Sparkles, label: '自定义技能' },
   { id: 'mcp', icon: Package, label: 'MCP Server' },
   { id: 'plugins', icon: Package, label: '插件与学习' },
+  { id: 'developer', icon: Code2, label: '开发者 API' },
   { id: 'prefs', icon: SlidersHorizontal, label: '交互偏好' },
   { id: 'notice', icon: Bell, label: '通知' },
 ]
@@ -933,6 +934,31 @@ export default function SettingsView({ payload, onConsumePayload }) {
                 transition={{ duration: 0.52, ease: REVEAL_EASE, delay: reduceMotion ? 0 : 0.1 }}
               >
                 <PluginsSection showToast={showToast} />
+              </motion.div>
+            </div>
+
+            {/* 开发者 API */}
+            <div ref={registerRef('developer')} className="settings-cell settings-span-12 settings-skills-cell">
+              <motion.div
+                className="settings-cell-inner"
+                initial={reduceMotion ? false : { opacity: 0, y: 20 }}
+                whileInView={{ opacity: 1, y: 0 }}
+                viewport={{ once: true, margin: '-24px 0px -6% 0px' }}
+                transition={{ duration: 0.52, ease: REVEAL_EASE, delay: reduceMotion ? 0 : 0.1 }}
+              >
+                <div className="ui-card" id="s-developer" style={{ padding: 18 }}>
+                  <div className="ui-section-label" style={{ margin: 0 }}>DEVELOPER API</div>
+                  <h2 className="serif-display" style={{ fontSize: 26, margin: '8px 0 6px' }}>开发者接入</h2>
+                  <p className="ui-muted" style={{ margin: 0 }}>托管站点以 <code>{apiUrl('')}</code> 为基址，沿用 Qoder 登录会话（Cookie）鉴权；第三方模型密钥只在服务端，不会下发给客户端。</p>
+                  <div className="ui-mono" style={{ marginTop: 10, lineHeight: 1.9, wordBreak: 'break-all' }}>
+                    GET /api/health · GET /api/openapi · POST /api/ai/json · GET /api/assessment/due · POST /api/verify/adversarial · POST /api/teams/:id/chat/stream
+                  </div>
+                  <div className="ui-row" style={{ marginTop: 12, flexWrap: 'wrap' }}>
+                    <Btn size="sm" variant="ghost" icon={<Download size={12} />} onClick={async () => { try { await navigator.clipboard.writeText(apiUrl('')); showToast('已复制 API 基址', 'success') } catch { showToast('浏览器不允许复制', 'warn') } }}>复制 API 基址</Btn>
+                    <Btn size="sm" variant="primary" icon={<ExternalLink size={12} />} onClick={() => window.open(apiUrl('/api/openapi'), '_blank', 'noopener')}>查看 OpenAPI JSON</Btn>
+                  </div>
+                  <div className="ui-muted" style={{ marginTop: 8, fontSize: 11 }}>说明：托管网页不提供本地 CLI 可执行入口；需要脚本接入时，请使用上述 HTTP 接口并保持同一登录来源。</div>
+                </div>
               </motion.div>
             </div>
 
