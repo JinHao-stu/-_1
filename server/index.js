@@ -23,7 +23,7 @@ const { createLocalAssetStore } = require('./assets')
 const PORT = Number(process.env.PORT || 8787)
 const HOST = '127.0.0.1'
 const DIST = path.join(store.ROOT, 'app', 'dist')
-const VERSION = '5.17.0'
+const VERSION = '5.18.0'
 const LOCAL_RESEARCH_OWNER = 'local-user'
 
 // ---------------------------------------------------------------------------
@@ -111,9 +111,19 @@ const ALLOWED_ORIGINS = new Set([
   'http://localhost:5173',
 ])
 
+function isAllowedDevOrigin(origin) {
+  try {
+    const url = new URL(origin)
+    return ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
+      && Number(url.port) >= 5173 && Number(url.port) <= 5199
+  } catch {
+    return false
+  }
+}
+
 function applyCors(req, res) {
   const origin = req.headers.origin
-  if (ALLOWED_ORIGINS.has(origin)) {
+  if (ALLOWED_ORIGINS.has(origin) || isAllowedDevOrigin(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin)
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS')
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
@@ -129,7 +139,7 @@ function guardRequest(req, res) {
     return false
   }
   const origin = req.headers.origin
-  if (origin && !ALLOWED_ORIGINS.has(origin)) {
+  if (origin && !ALLOWED_ORIGINS.has(origin) && !isAllowedDevOrigin(origin)) {
     fail(res, 403, '拒绝跨站请求')
     return false
   }

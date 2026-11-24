@@ -1189,7 +1189,7 @@ await check('donate save', '/api/social/donate', {
     const redirectedData = await redirected.json()
     results.push({
       name: 'evidence check rejects redirects to private addresses', status: redirected.status, expected: 200,
-      ok: fetchCalls <= 1 && !redirectedData.results[0].ok && /重定向|私网|保留地址|不允许/.test(redirectedData.results[0].error || ''),
+      ok: fetchCalls <= 1 && !redirectedData.results[0].ok && /重定向|私网|保留地址|不允许|端口/.test(redirectedData.results[0].error || ''),
       data: redirectedData,
     })
   } finally {

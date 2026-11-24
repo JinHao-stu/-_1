@@ -81,13 +81,19 @@ export default function Splash({ onDone }) {
   const beginExit = (prompt) => {
     if (leaving || doneRef.current) return
     pendingPrompt.current = prompt
+
+    // 转场依赖 rAF/动画回调；标签页不可见或被内嵌预览暂停时也必须能进入工作台
+    if (globalThis.document?.hidden || typeof globalThis.requestAnimationFrame !== 'function') {
+      finish(prompt)
+      return
+    }
+
     const rect = composerRef.current?.getBoundingClientRect?.()
     setLeaving(
       rect
         ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height, radius: 32 }
         : {}
     )
-    // 转场依赖 rAF/动画回调；标签页不可见或被内嵌预览暂停时也必须能进入工作台
     setTimeout(() => finish(prompt), (reduced ? 220 : EXIT_MS) + 600)
   }
 
