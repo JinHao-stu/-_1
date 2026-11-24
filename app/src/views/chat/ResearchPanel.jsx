@@ -1,15 +1,21 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle, ArrowUpRight, Check, ChevronDown, ChevronUp, Copy, Database,
-  ExternalLink, FileText, Info, Layers, RefreshCw, Search, Sparkles,
+  Download, ExternalLink, FileText, Info, Layers, RefreshCw, Search, Sparkles,
 } from 'lucide-react'
 import Modal from '../../components/ui/Modal.jsx'
 import { Btn, EmptyState, Spinner } from '../../components/ui/ui.jsx'
 import Markdown from '../../lib/markdown.jsx'
+import { useApp } from '../../lib/app-context.jsx'
+import {
+  buildResearchReportPayload, MAX_RESEARCH_PROFILES, runMultiModelResearch,
+  selectResearchProfiles, synthesizeResearchReport, toggleResearchProfileSelection,
+} from '../../lib/ai.js'
+import { exportDoc, exportMarkdown, exportPdf } from '../../lib/exporters.js'
 import {
   RESEARCH_SOURCES, buildContextBlock, countBySource, detectDisagreements, filterBySource,
   formatAuthors, formatCitationCount, formatYear, getEvidenceMeta,
-  resultKey, searchResearch, sourceMeta, summarizeResearch, truncate,
+  resultKey, searchResearch, sourceMeta, truncate,
 } from '../../lib/research.js'
 
 /*
@@ -36,6 +42,18 @@ const SUGGESTIONS = [
   'retrieval augmented generation',
   '因果推断 双重差分',
 ]
+
+function emptyResearchState() {
+  return {
+    loading: false,
+    error: null,
+    outputs: [],
+    synthesis: { loading: false, error: null, text: '', profile: null },
+    query: '',
+    snapshotId: '',
+    results: [],
+  }
+}
 
 const PANEL_CSS = `
 .rp-root { display: flex; flex-direction: column; gap: 14px; }
@@ -93,6 +111,8 @@ const PANEL_CSS = `
 .rp-tab.is-on { background: var(--accent-soft); color: var(--accent); border-color: rgba(168, 68, 106, .28); font-weight: 600; }
 .rp-tab-count { font-family: var(--font-mono); font-size: 10px; color: var(--ink-3); }
 .rp-tab.is-on .rp-tab-count { color: var(--accent); }
+.rp-tabpanel { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.rp-tabpanel:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 8px; }
 .rp-resultline { display: flex; align-items: center; gap: 10px; font-size: 11.5px; color: var(--ink-2); }
 .rp-resultline b { color: var(--ink-0); font-weight: 600; }
 .rp-linkbtn {
@@ -184,6 +204,31 @@ const PANEL_CSS = `
 .rp-summary-head { display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 600; color: var(--ink-0); }
 .rp-summary-note { font-size: 10.5px; color: var(--ink-3); line-height: 1.6; }
 .rp-summary .md { font-size: 12.5px; }
+.rp-models {
+  display: flex; flex-direction: column; gap: 9px; padding: 12px 14px;
+  border: 1px solid var(--line-strong); border-radius: 16px; background: var(--bg-1);
+}
+.rp-models-head { display: flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 600; color: var(--ink-0); }
+.rp-model-options { display: flex; flex-wrap: wrap; gap: 7px; }
+.rp-model-option {
+  display: flex; align-items: flex-start; gap: 7px; padding: 8px 10px; cursor: pointer;
+  border: 1px solid var(--line); border-radius: 11px; background: var(--bg-glass-strong);
+  color: var(--ink-1); font-size: 11.5px;
+}
+.rp-model-option:has(input:checked) { border-color: rgba(168, 68, 106, .4); background: var(--accent-soft); }
+.rp-model-option input { margin-top: 2px; accent-color: var(--accent); }
+.rp-model-copy { display: flex; flex-direction: column; gap: 2px; }
+.rp-model-copy small { color: var(--ink-3); font-family: var(--font-mono); font-size: 10px; }
+.rp-model-note { font-size: 10.5px; color: var(--ink-3); line-height: 1.6; }
+.rp-model-output {
+  display: flex; flex-direction: column; gap: 8px; padding: 12px 14px;
+  border: 1px solid var(--line); border-radius: 14px; background: var(--bg-glass-strong);
+}
+.rp-model-output.is-error { border-color: rgba(179, 90, 53, .28); }
+.rp-model-output-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; font-size: 12px; font-weight: 600; color: var(--ink-0); }
+.rp-model-output-head small { color: var(--ink-3); font-family: var(--font-mono); font-size: 10px; font-weight: 400; }
+.rp-model-output .md { font-size: 12px; }
+.rp-export-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
 .rp-foot {
   display: flex; align-items: center; gap: 12px; flex-wrap: wrap; width: 100%;
 }
@@ -209,6 +254,75 @@ function SourceBadge({ sourceKey }) {
     <span className="rp-badge" style={{ color: meta.color, background: meta.tint }} title={meta.label}>
       <Database size={10} /> {meta.short}
     </span>
+  )
+}
+
+const RESEARCH_TAB_KEYS = ['all', ...RESEARCH_SOURCES.map((source) => source.key)]
+
+export function handleResearchTabKeyDown(event, activeSource, onChange) {
+  const currentIndex = Math.max(0, RESEARCH_TAB_KEYS.indexOf(activeSource))
+  let nextIndex
+  if (event.key === 'ArrowRight' || event.key === 'ArrowDown') nextIndex = (currentIndex + 1) % RESEARCH_TAB_KEYS.length
+  else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') nextIndex = (currentIndex - 1 + RESEARCH_TAB_KEYS.length) % RESEARCH_TAB_KEYS.length
+  else if (event.key === 'Home') nextIndex = 0
+  else if (event.key === 'End') nextIndex = RESEARCH_TAB_KEYS.length - 1
+  else return
+  event.preventDefault()
+  const nextSource = RESEARCH_TAB_KEYS[nextIndex]
+  onChange(nextSource)
+  const tabs = event.currentTarget?.parentElement?.querySelectorAll('[role="tab"]')
+  tabs?.[nextIndex]?.focus()
+}
+
+export function ResearchSourceTabs({ value, onChange, counts = {}, total = counts.all ?? 0, statusMap = {}, panelId, children }) {
+  const tabId = (source) => `${panelId}-tab-${source}`
+  const onTabKeyDown = (event) => handleResearchTabKeyDown(event, value, onChange)
+  return (
+    <>
+      <div className="rp-tabs" role="tablist" aria-label="按来源筛选">
+        <button
+          type="button"
+          role="tab"
+          id={tabId('all')}
+          aria-controls={panelId}
+          aria-selected={value === 'all'}
+          tabIndex={value === 'all' ? 0 : -1}
+          className={`rp-tab${value === 'all' ? ' is-on' : ''}`}
+          onClick={() => onChange('all')}
+          onKeyDown={onTabKeyDown}
+        >
+          全部 <span className="rp-tab-count">{total}</span>
+        </button>
+        {RESEARCH_SOURCES.map((source) => (
+          <button
+            key={source.key}
+            type="button"
+            role="tab"
+            id={tabId(source.key)}
+            aria-controls={panelId}
+            aria-selected={value === source.key}
+            tabIndex={value === source.key ? 0 : -1}
+            className={`rp-tab${value === source.key ? ' is-on' : ''}`}
+            onClick={() => onChange(source.key)}
+            onKeyDown={onTabKeyDown}
+            title={statusMap[source.key]?.error || `${source.label} 收录的已去重结果`}
+          >
+            <span className="rp-source-dot" style={{ background: source.color }} />
+            {source.short}
+            <span className="rp-tab-count">{counts[source.key] || 0}</span>
+          </button>
+        ))}
+      </div>
+      <div
+        id={panelId}
+        role="tabpanel"
+        aria-labelledby={tabId(value)}
+        tabIndex={0}
+        className="rp-tabpanel"
+      >
+        {children}
+      </div>
+    </>
   )
 }
 
@@ -350,24 +464,44 @@ export default function ResearchPanel({
   const [expanded, setExpanded] = useState(new Set())
   const [attaching, setAttaching] = useState(false)
   const [attachError, setAttachError] = useState(null)
-  const [summary, setSummary] = useState({ loading: false, error: null, text: '', count: 0 })
+  const [research, setResearch] = useState(emptyResearchState)
+  const [selectedProfileIds, setSelectedProfileIds] = useState([])
+  const [exporting, setExporting] = useState('')
+  const [exportError, setExportError] = useState(null)
+  const researchResultsPanelId = useId()
   const abortRef = useRef(null)
+  const researchAbortRef = useRef(null)
   const autoKeyRef = useRef('')
+  const { config } = useApp()
+  const availableProfiles = useMemo(() => selectResearchProfiles(config, profileId), [config, profileId])
+  const selectedProfiles = useMemo(
+    () => selectedProfileIds.map((id) => availableProfiles.find((profile) => profile.id === id)).filter(Boolean),
+    [availableProfiles, selectedProfileIds],
+  )
+
+  useEffect(() => {
+    setSelectedProfileIds((current) => {
+      const valid = current.filter((id) => availableProfiles.some((profile) => profile.id === id))
+      return valid.length >= 2 ? valid : availableProfiles.slice(0, 2).map((profile) => profile.id)
+    })
+  }, [availableProfiles])
 
   const runSearch = useCallback(async (rawQuery) => {
     const q = String(rawQuery ?? '').trim()
     if (!q) return
     abortRef.current?.abort()
+    researchAbortRef.current?.abort()
     const controller = new AbortController()
     abortRef.current = controller
     setLoading(true)
     setError(null)
     setData(null)
     setAttachError(null)
+    setExportError(null)
+    setResearch(emptyResearchState())
     setSearchedQuery(q)
     setActiveSource('all')
     setExpanded(new Set())
-    setSummary({ loading: false, error: null, text: '', count: 0 })
     try {
       const res = await searchResearch({ q, limit, signal: controller.signal })
       if (controller.signal.aborted) return
@@ -393,7 +527,10 @@ export default function ResearchPanel({
     }
   }, [open, initialQuery, autoSearch, runSearch, limit])
 
-  useEffect(() => () => abortRef.current?.abort(), [])
+  useEffect(() => () => {
+    abortRef.current?.abort()
+    researchAbortRef.current?.abort()
+  }, [])
 
   const statusMap = useMemo(() => {
     const map = {}
@@ -453,20 +590,24 @@ export default function ResearchPanel({
 
   const handleCompanion = () => {
     if (!onCompanionRead || !selectedResults.length) return
-    const block = buildContextBlock({ query: searchedQuery || draft, results: selectedResults })
-    onCompanionRead(block, { query: searchedQuery || draft, results: selectedResults })
+    const query = searchedQuery || draft
+    const snapshotId = data?.snapshotId || ''
+    const block = buildContextBlock({ query, snapshotId, results: selectedResults })
+    onCompanionRead(block, { query, snapshotId, results: selectedResults })
     if (closeOnAttach) close()
   }
 
   const handleAttach = async () => {
     if (!onAttach || !selectedResults.length) return
-    const block = buildContextBlock({ query: searchedQuery || draft, results: selectedResults })
+    const snapshotId = data?.snapshotId || ''
+    const block = buildContextBlock({ query: searchedQuery || draft, snapshotId, results: selectedResults })
     if (!block) return
     setAttaching(true)
     setAttachError(null)
     try {
       await Promise.resolve(onAttach(block, {
         query: searchedQuery,
+        snapshotId,
         results: selectedResults,
         selected: selectedResults.map((item, index) => resultKey(item, index)),
       }))
@@ -478,20 +619,113 @@ export default function ResearchPanel({
     }
   }
 
-  const handleSummarize = async () => {
+  const handleRunResearch = async () => {
+    if (selectedProfiles.length < 2) {
+      setResearch((current) => ({ ...current, error: '请先配置并选择至少 2 个可用且不重复的模型；不会重复调用同一模型冒充多模型研究。' }))
+      return
+    }
     const list = selectedResults.length ? selectedResults : (data?.results || [])
-    if (!list.length) return
-    setSummary({ loading: true, error: null, text: '', count: list.length })
+    const snapshotId = data?.snapshotId || ''
+    if (!list.length || !snapshotId) {
+      setResearch((current) => ({ ...current, error: '缺少服务端证据快照，不能调用模型生成研究结论。请重新检索。' }))
+      return
+    }
+    researchAbortRef.current?.abort()
+    const controller = new AbortController()
+    researchAbortRef.current = controller
+    const query = searchedQuery || draft
+    setExportError(null)
+    setResearch({
+      ...emptyResearchState(),
+      loading: true,
+      query,
+      snapshotId,
+      results: list,
+      outputs: selectedProfiles.map((profile) => ({
+        profile: { id: profile.id, name: profile.name || profile.model, model: profile.model },
+        status: 'pending',
+        text: '',
+        error: null,
+      })),
+    })
+    const applyOutput = (record) => {
+      if (controller.signal.aborted) return
+      setResearch((current) => ({
+        ...current,
+        outputs: current.outputs.map((item) => item.profile.id === record.profile.id ? record : item),
+      }))
+    }
     try {
-      const res = await summarizeResearch({
-        query: searchedQuery || draft,
-        results: list,
-        profileId,
-        limit,
+      const outputs = await runMultiModelResearch({
+        profiles: selectedProfiles,
+        payload: { query, snapshotId, results: list, limit },
+        signal: controller.signal,
+        onResult: applyOutput,
       })
-      setSummary({ loading: false, error: null, text: res.text || '', count: res.count || list.length })
+      if (controller.signal.aborted) return
+      setResearch((current) => ({
+        ...current,
+        outputs,
+        synthesis: { loading: true, error: null, text: '', profile: null },
+      }))
+      const successful = outputs.filter((record) => record.status === 'complete')
+      if (!successful.length) {
+        setResearch((current) => ({
+          ...current,
+          error: '所有独立模型调用均失败或未通过证据校验；保留真实错误，不生成综合结论。',
+          synthesis: { loading: false, error: '没有成功的独立模型输出，无法生成综合报告。', text: '', profile: null },
+        }))
+        return
+      }
+      const synthesis = await synthesizeResearchReport({
+        query,
+        snapshotId,
+        results: list,
+        outputs,
+        profileId: successful[0].profile.id,
+        signal: controller.signal,
+      })
+      if (controller.signal.aborted) return
+      setResearch((current) => ({
+        ...current,
+        synthesis: { loading: false, error: null, text: synthesis.text, profile: synthesis.profile },
+      }))
     } catch (err) {
-      setSummary({ loading: false, error: err?.message || '证据表生成失败', text: '', count: 0 })
+      if (controller.signal.aborted || err?.name === 'AbortError') return
+      setResearch((current) => ({
+        ...current,
+        error: err?.message || '多模型研究失败',
+        synthesis: { loading: false, error: err?.message || '综合报告生成失败', text: '', profile: null },
+      }))
+    } finally {
+      if (!controller.signal.aborted) setResearch((current) => ({ ...current, loading: false }))
+    }
+  }
+
+  const researchReport = useMemo(() => {
+    if (research.loading || !research.outputs.length) return null
+    return buildResearchReportPayload({
+      query: research.query,
+      snapshotId: research.snapshotId,
+      results: research.results,
+      outputs: research.outputs,
+      synthesis: research.synthesis,
+    })
+  }, [research])
+
+  const handleExport = async (format) => {
+    const payload = researchReport
+    if (!payload) return
+    setExporting(format)
+    setExportError(null)
+    try {
+      if (format === 'md') exportMarkdown(payload)
+      if (format === 'pdf') exportPdf(payload)
+      if (format === 'docx') await exportDoc(payload)
+    } catch (err) {
+      setExportError(err?.message || '研究报告导出失败')
+    } finally {
+      setExporting('')
     }
   }
 
@@ -507,6 +741,7 @@ export default function ResearchPanel({
 
   const close = () => {
     abortRef.current?.abort()
+    researchAbortRef.current?.abort()
     onClose?.()
   }
 
@@ -590,6 +825,43 @@ export default function ResearchPanel({
             {loading ? '检索中…' : '多库检索'}
           </Btn>
         </form>
+
+        {allowSummarize && (
+          <section className="rp-models" aria-label="多模型研究配置">
+            <div className="rp-models-head"><Sparkles size={14} color="var(--accent)" /> 选择独立研究模型</div>
+            {availableProfiles.length > 0 && (
+              <div className="rp-model-options">
+                {availableProfiles.map((profile) => {
+                  const checked = selectedProfileIds.includes(profile.id)
+                  const disabled = research.loading || (checked
+                    ? selectedProfileIds.length <= 2
+                    : selectedProfileIds.length >= MAX_RESEARCH_PROFILES)
+                  return (
+                    <label key={profile.id} className="rp-model-option">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={disabled}
+                        onChange={() => setSelectedProfileIds((current) => toggleResearchProfileSelection(current, profile.id, availableProfiles.map((item) => item.id)))}
+                      />
+                      <span className="rp-model-copy">
+                        <span>{profile.name || profile.id}</span>
+                        <small>{profile.model}</small>
+                      </span>
+                    </label>
+                  )
+                })}
+              </div>
+            )}
+            <div className="rp-model-note">
+              {!config
+                ? '正在读取已配置模型…'
+                : availableProfiles.length < 2
+                  ? '多模型研究需要至少 2 个可用且不重复的模型配置。请前往「设置 → 模型与 API」添加并配置 API Key 或本地模型；不会复制同一模型冒充多模型。'
+                  : `已选 ${selectedProfiles.length} 个模型；独立调用同时进行，每个调用最多 90 秒，随后由首个成功模型综合。`}
+            </div>
+          </section>
+        )}
 
         {!data && !loading && !error && (
           <>
@@ -693,67 +965,87 @@ export default function ResearchPanel({
               </div>
             )}
 
-            <div className="rp-tabs" role="tablist" aria-label="按来源筛选">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeSource === 'all'}
-                className={`rp-tab${activeSource === 'all' ? ' is-on' : ''}`}
-                onClick={() => setActiveSource('all')}
-              >
-                全部 <span className="rp-tab-count">{data.results.length}</span>
-              </button>
-              {RESEARCH_SOURCES.map((source) => (
-                <button
-                  key={source.key}
-                  type="button"
-                  role="tab"
-                  aria-selected={activeSource === source.key}
-                  className={`rp-tab${activeSource === source.key ? ' is-on' : ''}`}
-                  onClick={() => setActiveSource(source.key)}
-                  title={statusMap[source.key]?.error || `${source.label} 收录的已去重结果`}
-                >
-                  <span className="rp-source-dot" style={{ background: source.color }} />
-                  {source.short}
-                  <span className="rp-tab-count">{counts[source.key] || 0}</span>
-                </button>
-              ))}
-            </div>
+            <ResearchSourceTabs
+              value={activeSource}
+              onChange={setActiveSource}
+              counts={counts}
+              total={data.results.length}
+              statusMap={statusMap}
+              panelId={researchResultsPanelId}
+            >
 
             {allowSummarize && data.results.length > 0 && (
               <div className="rp-resultline">
                 <Btn
                   size="sm"
                   variant="subtle"
-                  onClick={handleSummarize}
-                  disabled={summary.loading}
-                  icon={summary.loading ? <Spinner size={12} /> : <Sparkles size={13} />}
+                  onClick={handleRunResearch}
+                  disabled={research.loading || selectedProfiles.length < 2 || !data.snapshotId}
+                  title={data.snapshotId ? '各模型独立使用同一份服务端证据，再显式综合分歧与限制' : '证据快照暂不可用；检索和附加上下文不受影响'}
+                  icon={research.loading ? <Spinner size={12} /> : <Sparkles size={13} />}
                 >
-                  {summary.loading ? '正在生成证据表…' : `用当前模型生成证据表（${selectedResults.length || data.results.length} 条）`}
+                  {research.loading ? '多模型研究与综合中…' : `用 ${selectedProfiles.length} 个模型独立研究并综合（${selectedResults.length || data.results.length} 条）`}
                 </Btn>
-                <span style={{ color: 'var(--ink-3)' }}>可选；只基于上方记录，不读全文。</span>
+                <span style={{ color: 'var(--ink-3)' }}>
+                  {data.snapshotId ? '仅基于服务端快照；保留每个模型的输出与失败原因。' : '证据快照暂不可用；仍可检索和附加上下文。'}
+                </span>
               </div>
             )}
 
-            {summary.error && (
+            {research.error && (
               <div className="rp-error" role="alert">
                 <AlertTriangle size={15} />
-                <span>{summary.error}</span>
+                <span>{research.error}</span>
               </div>
             )}
-            {summary.text && (
+            {research.outputs.length > 0 && (
+              <section className="rp-summary">
+                <div className="rp-summary-head"><Layers size={14} color="var(--accent)" /> 独立模型输出</div>
+                {research.outputs.map((record) => (
+                  <article key={record.profile.id} className={`rp-model-output${record.status === 'error' ? ' is-error' : ''}`}>
+                    <div className="rp-model-output-head">
+                      <span>{record.profile.name}</span><small>{record.profile.model}</small>
+                      <span className="ui-spacer" />
+                      <span>{record.status === 'pending' ? '等待中' : record.status === 'complete' ? '已完成' : '失败'}</span>
+                    </div>
+                    {record.status === 'error' && (
+                      <div className="rp-error"><AlertTriangle size={14} /><span>{record.error}</span></div>
+                    )}
+                    {record.text && <Markdown text={record.text} />}
+                  </article>
+                ))}
+              </section>
+            )}
+            {research.synthesis.loading && (
+              <div className="rp-resultline"><Spinner size={13} /> 正在比较独立输出并生成显式综合…</div>
+            )}
+            {research.synthesis.error && (
+              <div className="rp-error" role="alert">
+                <AlertTriangle size={15} /><span>综合失败：{research.synthesis.error}</span>
+              </div>
+            )}
+            {research.synthesis.text && (
               <section className="rp-summary">
                 <div className="rp-summary-head">
-                  <Sparkles size={14} color="var(--accent)" /> 证据表
+                  <Sparkles size={14} color="var(--accent)" /> 综合报告
                   <span className="ui-spacer" />
-                  <button type="button" className="ui-icon-btn" style={{ width: 22, height: 22 }} aria-label="清空证据表" onClick={() => setSummary({ loading: false, error: null, text: '', count: 0 })}>×</button>
+                  <small>{research.synthesis.profile?.name} · {research.synthesis.profile?.model}</small>
                 </div>
-                <Markdown text={summary.text} />
+                <Markdown text={research.synthesis.text} />
                 <div className="rp-summary-note">
-                  基于 {summary.count} 条检索记录生成；引用编号对应加入上下文的条目。模型没有阅读全文，摘要级发现仍需原文核验。
+                  综合基于 {research.results.length} 条服务端绑定记录；明确比较分歧与证据限制。失败模型没有输出，不能视为同意或反对。
                 </div>
               </section>
             )}
+            {researchReport && (
+              <div className="rp-export-actions">
+                <span className="rp-model-note">导出实际报告（含独立输出、失败记录、综合与文献证据）</span>
+                <Btn size="sm" variant="ghost" disabled={Boolean(exporting)} icon={<Download size={12} />} onClick={() => handleExport('md')}>Markdown</Btn>
+                <Btn size="sm" variant="ghost" disabled={Boolean(exporting)} onClick={() => handleExport('pdf')}>PDF</Btn>
+                <Btn size="sm" variant="ghost" disabled={Boolean(exporting)} onClick={() => handleExport('docx')}>DOCX</Btn>
+              </div>
+            )}
+            {exportError && <div className="rp-error" role="alert"><AlertTriangle size={15} /><span>{exportError}</span></div>}
 
             {visible.length > 0 ? (
               <>
@@ -794,6 +1086,7 @@ export default function ResearchPanel({
                 />
               </div>
             )}
+            </ResearchSourceTabs>
           </>
         )}
       </div>

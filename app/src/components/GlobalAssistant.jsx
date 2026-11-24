@@ -1,12 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { CalendarDays, CornerDownLeft, GraduationCap, Layers, ListTodo, Loader2, X } from 'lucide-react'
 import Markdown from '../lib/markdown.jsx'
-import { api, getJson } from '../lib/api.js'
+import { api, getJson, runTeamApi } from '../lib/api.js'
 import { useApp } from '../lib/app-context.jsx'
+import { buildMentionCatalog, buildMentionTask, prepareMentionRoute } from '../lib/mentions.js'
 import { COMMAND_HELP, matchIntent, parseAction, runIntentKey } from '../lib/intents.js'
 import StatusMark from './StatusMark.jsx'
 import LiquidOrb from './bits/anim/LiquidOrb.jsx'
 import { buildPersona, loadProfileSettings, personaPrompt } from './personalization.js'
+import { RunCard } from '../views/teams/TeamsView.jsx'
 import './assistant.css'
 
 const SHORTCUTS = [
@@ -16,6 +18,7 @@ const SHORTCUTS = [
   { label: '今天还有什么没做？', text: '根据我的课程、作业和待办，告诉我今天还剩什么没做，按优先级列出来。' },
   { label: '搜索笔记：梯度', text: '搜索笔记：梯度' },
   { label: '去知识社区看看', text: '打开知识社区' },
+  { label: '让专家团检查学习计划', text: '让合适的专家团检查我的学习计划，指出证据不足和下一步行动' },
 ]
 
 const PAGE_LABEL = {
@@ -24,7 +27,7 @@ const PAGE_LABEL = {
 }
 
 export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
-  const { plan, cards, vault, canChat } = useApp()
+  const { plan, cards, vault, canChat, conversations, teams: teamsData, loadConversation, refreshTeams } = useApp()
   const [open, setOpen] = useState(false)
   const [aura, setAura] = useState(false)
   const [input, setInput] = useState('')
@@ -33,7 +36,9 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
   const [profile, setProfile] = useState(loadProfileSettings)
   const inputRef = useRef(null)
   const bodyRef = useRef(null)
+  const busyRef = useRef(false)
   const persona = useMemo(() => buildPersona(profile), [profile])
+  const mentionCatalog = useMemo(() => buildMentionCatalog({ conversations, teamsData }), [conversations, teamsData])
 
   useEffect(() => {
     if (open) setProfile(loadProfileSettings())
@@ -95,33 +100,73 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
 
   const send = async (raw) => {
     const text = String(raw ?? input).trim()
-    if (!text || busy) return
+    if (!text || busyRef.current) return
     setInput('')
-    if (/通知|提醒/.test(text) && /打开|看|查/.test(text) && text.length <= 14) {
+    if (!text.includes('@') && /通知|提醒/.test(text) && /打开|看|查/.test(text) && text.length <= 14) {
       window.dispatchEvent(new Event('coisle:bell'))
       setOpen(false)
       return
     }
-    const intent = matchIntent(text)
-    if (intent) {
-      onNavigate?.(intent.target, intent.payload)
-      setThread((prev) => [
-        ...prev,
-        { role: 'user', text },
-        { role: 'assistant', text: `> 已执行：${intent.label}` },
-      ])
-      return
-    }
-    if (!canChat) {
-      setThread((prev) => [...prev, { role: 'user', text }, { role: 'assistant', text: '这个操作我还不认识，且当前没有可用模型。可以试试：打开伴学计划 / 记个待办：读论文 / 搜索笔记：关键词。' }])
-      return
-    }
-    setThread((prev) => [...prev, { role: 'user', text }])
+
+    busyRef.current = true
     setBusy(true)
+    setThread((prev) => [...prev, { role: 'user', text }])
     try {
+      const routing = await prepareMentionRoute(text, mentionCatalog, {
+        conversations,
+        loadConversation,
+        contextChars: 4000,
+      })
+      if (!routing.ok) {
+        setThread((prev) => [...prev, { role: 'assistant', text: `> 未执行：${routing.issues.join('\n')}` }])
+        return
+      }
+      if (routing.kind === 'model' && !routing.parsed.mentions.length) {
+        const intent = matchIntent(text)
+        if (intent) {
+          onNavigate?.(intent.target, intent.payload)
+          setThread((prev) => [...prev, { role: 'assistant', text: `> 已执行：${intent.label}` }])
+          return
+        }
+      }
+      if (!canChat) {
+        setThread((prev) => [...prev, { role: 'assistant', text: '这个操作我还不认识，且当前没有可用模型。可以试试：打开伴学计划 / 记个待办：读论文 / 搜索笔记：关键词。' }])
+        return
+      }
+
+      if (routing.kind === 'member-chat') {
+        const prompt = buildMentionTask(routing, 1900)
+        onNavigate?.('teams', {
+          teamId: routing.teamId,
+          memberId: routing.memberId,
+          prompt,
+          notice: routing.warnings.join('\n'),
+        })
+        setThread((prev) => [...prev, { role: 'assistant', text: '> 已打开对应专家团群聊，并定向到指定成员；确认后发送。' }])
+        dismiss()
+        return
+      }
+
+      if (routing.kind === 'team') {
+        const task = buildMentionTask(routing, 3000)
+        const data = await runTeamApi({ teamId: routing.teamId, task })
+        const teamRun = data?.run || null
+        if (!teamRun) throw new Error('专家团没有返回执行结果')
+        refreshTeams?.().catch(() => {})
+        const warning = routing.warnings.length ? `> 提示：${routing.warnings.join(' ')}\n\n` : ''
+        const reply = teamRun.status === 'error'
+          ? `${warning}专家团执行失败：${teamRun.agentOutputs?.find((output) => output.error)?.error || '请检查模型配置后重试。'}`
+          : `${warning}已交给「${teamRun.teamName || '专家团'}」完成协作。`
+        setThread((prev) => [...prev, { role: 'assistant', text: reply, run: teamRun }])
+        return
+      }
+
       const livePersona = buildPersona(loadProfileSettings())
       const baseSystem = `你是 COISLE 的全局控制助理，能解释页面、也能直接操作应用。基于用户提供的真实数据回答，不编造课程、作业或文献。用中文 Markdown，最多 180 字。\n${COMMAND_HELP}\n执行操作时只选一行 ACTION，参数写清楚；不需要操作时不要输出 ACTION。`
+      const task = buildMentionTask(routing, 6000)
       let replyText
+      let teamRun = null
+      let serverAction = null
       try {
         const data = await api('/api/agent', {
           method: 'POST',
@@ -129,25 +174,29 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
             system: baseSystem,
             persona: personaPrompt(livePersona),
             context,
-            message: text,
+            message: task,
             temperature: 0.4,
             maxTokens: 700,
             allowTools: true,
           },
         })
-        replyText = data?.text
+        teamRun = data?.run || null
+        serverAction = data?.action || null
+        replyText = serverAction?.type === 'run_team'
+          ? data?.rest || `已交给「${teamRun?.teamName || '专家团'}」完成协作。`
+          : data?.text
       } catch (err) {
         if (err?.code !== 'OFFLINE' && err?.status !== 404) throw err
         const data = await getJson({
           system: `${baseSystem}\n${personaPrompt(livePersona)}`,
-          messages: [{ role: 'user', content: `${context}\n\n用户：${text}` }],
+          messages: [{ role: 'user', content: `${context}\n\n用户：${task}` }],
           temperature: 0.4,
           maxTokens: 700,
         })
         replyText = data?.text
       }
       let reply = String(replyText || '').trim() || '模型返回了空内容。'
-      const action = parseAction(reply)
+      const action = serverAction?.type === 'run_team' ? null : parseAction(reply)
       if (action) {
         const done = runIntentKey(action.key, action.arg)
         if (done) {
@@ -157,10 +206,12 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
           reply = action.rest || '这个操作暂时不可用，可以换一种说法。'
         }
       }
-      setThread((prev) => [...prev, { role: 'assistant', text: reply }])
+      if (routing.warnings.length) reply = `> 提示：${routing.warnings.join(' ')}\n\n${reply}`
+      setThread((prev) => [...prev, { role: 'assistant', text: reply, run: teamRun }])
     } catch (err) {
       setThread((prev) => [...prev, { role: 'assistant', text: err.message || '调用失败，请稍后重试。' }])
     } finally {
+      busyRef.current = false
       setBusy(false)
     }
   }
@@ -211,6 +262,7 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
               {thread.map((m, i) => (
                 <div key={i} className={`assistant-msg is-${m.role}`}>
                   {m.role === 'assistant' ? <Markdown text={m.text} /> : <p>{m.text}</p>}
+                  {m.run ? <div className="assistant-team-run"><RunCard run={m.run} onNavigate={onNavigate} /></div> : null}
                 </div>
               ))}
               {busy && (

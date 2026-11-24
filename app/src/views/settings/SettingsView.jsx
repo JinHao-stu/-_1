@@ -60,7 +60,7 @@ const SECTIONS = [
   { id: 'admin', icon: ShieldCheck, label: '系统管理 / 高级' },
 ]
 
-const profileReady = (p) => Boolean(p) && (p.hasKey || p.type === 'ollama' || LOCAL_ENDPOINT.test(p.baseUrl || ''))
+const profileReady = (p, cloud = false) => Boolean(p) && (p.hasKey || (!cloud && (p.type === 'ollama' || LOCAL_ENDPOINT.test(p.baseUrl || ''))))
 
 const REVEAL_EASE = [0.22, 1, 0.36, 1]
 
@@ -189,7 +189,7 @@ export default function SettingsView({ payload, onConsumePayload }) {
   const profiles = config?.profiles || []
   const activeProfileId = config?.activeProfileId
   const activeProfile = profiles.find((p) => p.id === activeProfileId) || profiles[0] || null
-  const readyProfile = profileReady(activeProfile)
+  const readyProfile = profileReady(activeProfile, cloud)
   const statusText = cloud && String(profile.status || '').includes('本地优先')
     ? '云端同步 · 正在构建自己的知识库'
     : (profile.status || (cloud ? '云端同步 · 随时可修正' : '本地优先 · 随时可修正'))
@@ -513,6 +513,13 @@ export default function SettingsView({ payload, onConsumePayload }) {
 
       <div className="settings-scroll" ref={scrollRef}>
         <div className="settings-inner">
+          <label className="settings-compact-nav">
+            <span>设置分区</span>
+            <select className="ui-select" defaultValue="" onChange={(event) => { if (event.target.value) scrollTo(event.target.value) }}>
+              <option value="" disabled>跳转到设置</option>
+              {SECTIONS.map((section) => <option key={section.id} value={section.id}>{section.label}</option>)}
+            </select>
+          </label>
           {/* Hero：身份 / 模型就绪 / 真实计数 */}
           <motion.div
             className="glass settings-hero"
@@ -735,7 +742,7 @@ export default function SettingsView({ payload, onConsumePayload }) {
                       <div className="profile-info">
                         <div className="profile-name">
                           {p.name}
-                          <Tag tone={profileReady(p) ? 'mastered' : 'warn'}>{profileReady(p) ? '可用' : '缺 Key'}</Tag>
+                          <Tag tone={profileReady(p, cloud) ? 'mastered' : 'warn'}>{profileReady(p, cloud) ? '可用' : '缺 Key'}</Tag>
                         </div>
                         <div className="profile-meta">{TYPE_LABEL[p.type] || p.type} · {p.model} · {p.baseUrl}</div>
                       </div>
@@ -1049,11 +1056,13 @@ export default function SettingsView({ payload, onConsumePayload }) {
                 </div>
               </div>
               <div className="settings-footer">
-                <LogoLoop
-                  className="settings-footer-loop"
-                  speed={30}
-                  items={['COISLE', '共屿', 'Obsidian-native', 'SM-2', 'Local-first', 'BYO API', 'Auditable Growth', 'Expert Teams']}
-                />
+                <div className="settings-footer-marquee">
+                  <LogoLoop
+                    className="settings-footer-loop"
+                    speed={30}
+                    items={['COISLE', '共屿', 'Obsidian-native', 'SM-2', 'Local-first', 'BYO API', 'Auditable Growth', 'Expert Teams']}
+                  />
+                </div>
                 <div className="settings-footer-line">
                   <TechText text="COISLE" autoStart delay={240} interval={64} className="settings-footer-tech" />
                   <span className="ui-mono">C · O · I · S · L · E · 共屿</span>
@@ -1083,7 +1092,7 @@ export default function SettingsView({ payload, onConsumePayload }) {
         {editing && (
           <div className="ui-stack">
             <div className="ui-row" style={{ flexWrap: 'wrap', gap: 6 }}>
-              {PRESETS.map((p) => (
+              {PRESETS.filter((p) => !cloud || (p.key !== 'ollama' && !LOCAL_ENDPOINT.test(p.baseUrl))).map((p) => (
                 <button key={p.key} type="button" className={`quick-chip${editing.baseUrl === p.baseUrl ? ' is-on' : ''}`} style={{ padding: '5px 10px', fontSize: 11.5 }} onClick={() => applyPreset(p)}>
                   {p.label}
                 </button>
@@ -1100,7 +1109,7 @@ export default function SettingsView({ payload, onConsumePayload }) {
                   <option value="openai">OpenAI 兼容（含 DeepSeek / OpenRouter）</option>
                   <option value="anthropic">Anthropic</option>
                   <option value="gemini">Google Gemini</option>
-                  <option value="ollama">Ollama（本地）</option>
+                  {!cloud && <option value="ollama">Ollama（本地）</option>}
                 </select>
               </div>
               <div className="ui-field span-2">

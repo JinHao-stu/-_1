@@ -1,13 +1,15 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowRight, BookOpen, Check, ChevronLeft, ClipboardCheck, Copy, Layers,
-  Pencil, Play, Plus, Search, Sparkles, StickyNote, Trash2, Workflow,
+  Pencil, Play, Plus, Search, Sparkles, Square, StickyNote, Trash2, Workflow,
 } from 'lucide-react'
 import Modal from '../../components/ui/Modal.jsx'
 import { Btn, EmptyState, IconBtn, Spinner, Tag } from '../../components/ui/ui.jsx'
 import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
 import { useToast } from '../shared.js'
 import { useApp } from '../../lib/app-context.jsx'
+import { createWorkflowExecutor, saveWorkflowReport } from '../../lib/workflow-executor.js'
+import { runWorkflow, workflowRunMarkdown } from '../../lib/workflow-runner.js'
 import '../../styles/workflows.css'
 
 const STEP_KINDS = [
@@ -42,7 +44,8 @@ function normalizeDraft(draft) {
 }
 
 export default function WorkflowsView({ onNavigate, payload = null, onConsumePayload }) {
-  const { workflows: doc, saveWorkflows, canChat, offline } = useApp()
+  const app = useApp()
+  const { workflows: doc, saveWorkflows, canChat, offline, notes, cards, experiences, memory, skills, plugins, config, activeProfile, createNote, addCards, logRun } = app
   const [toast, showToast] = useToast()
   const flows = doc?.workflows || []
   const [selectedId, setSelectedId] = useState(() => flows[0]?.id || '')
@@ -53,8 +56,16 @@ export default function WorkflowsView({ onNavigate, payload = null, onConsumePay
   const [saving, setSaving] = useState(false)
   const [runOpen, setRunOpen] = useState(false)
   const [runFlow, setRunFlow] = useState(null)
-  const [runIndex, setRunIndex] = useState(0)
-  const [doneSteps, setDoneSteps] = useState(() => new Set())
+  const [runResult, setRunResult] = useState(null)
+  const [reportPath, setReportPath] = useState('')
+  const [reportError, setReportError] = useState('')
+  const [reportSaving, setReportSaving] = useState(false)
+  const runController = useRef(null)
+  const runToken = useRef(0)
+  const reportAttempt = useRef(null)
+  const reportSavingRef = useRef(false)
+  const liveOutput = useRef(new Map())
+  const running = ['running', 'stopping'].includes(runResult?.status)
 
   useEffect(() => {
     if (selected && selected.id !== selectedId) setSelectedId(selected.id)
@@ -120,11 +131,88 @@ export default function WorkflowsView({ onNavigate, payload = null, onConsumePay
     }
   }
 
-  const startRun = (flow) => {
+  useEffect(() => () => {
+    runToken.current += 1
+    runController.current?.abort()
+  }, [])
+
+  const closeRun = () => {
+    if (running) {
+      runController.current?.abort()
+      return
+    }
+    setRunOpen(false)
+  }
+
+  const persistReport = async () => {
+    const attempt = reportAttempt.current
+    if (!attempt || reportSavingRef.current) return false
+    reportSavingRef.current = true
+    setReportSaving(true)
+    setReportError('')
+    try {
+      const report = await saveWorkflowReport({ workflow: attempt.flow, run: attempt.run, context: { createNote, logRun } })
+      if (runToken.current === attempt.token) setReportPath(report.path || '')
+      return true
+    } catch (error) {
+      if (runToken.current === attempt.token) setReportError(`运行已结束，但报告保存失败：${error?.message || '请重试'}`)
+      return false
+    } finally {
+      reportSavingRef.current = false
+      if (runToken.current === attempt.token) setReportSaving(false)
+    }
+  }
+
+  const startRun = async (flow) => {
+    if (!flow?.steps?.length || runController.current || reportSavingRef.current) return
+    const token = ++runToken.current
+    const controller = new AbortController()
+    runController.current = controller
+    reportAttempt.current = null
+    liveOutput.current = new Map()
     setRunFlow(flow)
-    setRunIndex(0)
-    setDoneSteps(new Set())
+    setReportPath('')
+    setReportError('')
+    setReportSaving(false)
+    setRunResult({ status: 'running', results: flow.steps.map((step, index) => ({ ...step, index, status: 'pending', error: '', output: null })) })
     setRunOpen(true)
+    const execute = createWorkflowExecutor({ config, activeProfile, canChat, notes, cards, experiences, memory, skills, plugins, createNote, addCards }, {
+      onLiveOutput: ({ stepId, delta, text }) => {
+        if (runToken.current !== token) return
+        liveOutput.current.set(stepId, text || `${liveOutput.current.get(stepId) || ''}${delta || ''}`)
+        setRunResult((current) => ({
+          ...current,
+          results: current.results.map((item) => item.id === stepId ? { ...item, liveText: liveOutput.current.get(stepId) } : item),
+        }))
+      },
+    })
+    try {
+      const result = await runWorkflow({
+        workflow: flow,
+        execute,
+        signal: controller.signal,
+        onStep: ({ run }) => {
+          if (runToken.current === token) setRunResult(run)
+        },
+      })
+      if (runToken.current !== token) return
+      runController.current = null
+      reportAttempt.current = { flow, run: result, token }
+      const reportSaved = await persistReport()
+      if (runToken.current === token) {
+        const message = result.status === 'completed'
+          ? (reportSaved ? '工作流已执行并保存报告' : '工作流已执行，报告保存失败，可单独重试')
+          : result.status === 'stopped' ? '工作流已停止，部分产出已保留' : '工作流在某一步失败，部分产出已保留'
+        showToast(message, result.status === 'completed' && reportSaved ? 'success' : 'warn')
+      }
+    } finally {
+      if (runToken.current === token) runController.current = null
+    }
+  }
+
+  const stopRun = () => {
+    setRunResult((current) => ({ ...current, status: 'stopping' }))
+    runController.current?.abort()
   }
 
   const sendStep = (step) => {
@@ -133,25 +221,22 @@ export default function WorkflowsView({ onNavigate, payload = null, onConsumePay
     setRunOpen(false)
   }
 
-  const completeStep = () => {
-    if (!runFlow) return
-    setDoneSteps((prev) => new Set(prev).add(runIndex))
-    setRunIndex((i) => Math.min(runFlow.steps.length - 1, i + 1))
-  }
-
   const copyAll = async () => {
     if (!runFlow) return
-    const text = runFlow.steps.map((s, i) => `${i + 1}. ${s.title}\n${s.prompt}`).join('\n\n')
+    const text = runResult ? workflowRunMarkdown(runFlow, runResult) : runFlow.steps.map((s, i) => `${i + 1}. ${s.title}\n${s.prompt}`).join('\n\n')
     try {
       await navigator.clipboard.writeText(text)
-      showToast('全部步骤已复制', 'success')
+      showToast(runResult ? '本次实际运行报告已复制' : '全部步骤已复制', 'success')
     } catch {
       showToast('浏览器拒绝了剪贴板访问', 'warn')
     }
   }
 
-  const runStep = runFlow?.steps?.[runIndex]
-  const progress = runFlow?.steps?.length ? Math.round((doneSteps.size / runFlow.steps.length) * 100) : 0
+  const runStep = runResult?.results?.find((item) => item.status === 'running') || runResult?.results?.find((item) => item.status === 'failed') || null
+  const completedSteps = runResult?.results?.filter((item) => item.status === 'succeeded').length || 0
+  const progress = runResult?.results?.length ? Math.round((completedSteps / runResult.results.length) * 100) : 0
+  const runLabels = { running: '执行中', stopping: '正在停止', completed: '已完成', failed: '执行失败', stopped: '已停止' }
+  const stepLabels = { pending: '待执行', running: '执行中', succeeded: '已完成', failed: '失败', stopped: '已停止', skipped: '已跳过' }
 
   return (
     <div className="flow-view">
@@ -160,7 +245,7 @@ export default function WorkflowsView({ onNavigate, payload = null, onConsumePay
           <div className="ui-mono plan-overline">RESEARCH &amp; LEARNING FLOWS · 工作流</div>
           <h1 className="serif-display plan-title">把学习拆成可执行的步子</h1>
           <p className="ui-muted">
-            自定义科研/学习流程，每一步都能直接送进对话、落成笔记或生成闪卡。{offline ? ' · 离线模式只保存在浏览器' : ''}
+            自定义科研/学习流程，点击运行后会真实执行检索、模型推演、笔记保存与闪卡生成，并留下可回溯报告。{offline ? ' · 离线模式只保存在浏览器' : ''}
           </p>
         </div>
         <div className="ui-row" style={{ flexWrap: 'wrap' }}>
@@ -343,49 +428,70 @@ export default function WorkflowsView({ onNavigate, payload = null, onConsumePay
 
       <Modal
         open={runOpen}
-        onClose={() => setRunOpen(false)}
+        onClose={closeRun}
         title={`运行「${runFlow?.name || ''}」`}
-        subtitle="一步一确认：你可以把当前步骤送进对话，或标记完成后继续。"
-        width={640}
+        subtitle={running ? '系统正在按顺序执行真实步骤；停止后会保留已完成产出并保存部分报告。' : '这里展示每一步的真实状态、产出与失败原因。运行报告会保存到「工作流产出」。'}
+        width={760}
         footer={(
           <>
-            <Btn size="sm" variant="ghost" onClick={() => setRunOpen(false)}>退出</Btn>
-            <Btn size="sm" variant="ghost" onClick={copyAll} icon={<Copy size={12} />}>复制全部</Btn>
-            <Btn size="sm" variant="primary" onClick={() => sendStep(runStep)} disabled={!runStep?.prompt} icon={<ArrowRight size={12} />}>送进对话</Btn>
+            <Btn size="sm" variant="ghost" onClick={closeRun}>{running ? '停止并退出' : '关闭'}</Btn>
+            <Btn size="sm" variant="ghost" onClick={copyAll} icon={<Copy size={12} />}>复制报告</Btn>
+            {running
+              ? <Btn size="sm" variant="primary" onClick={stopRun} disabled={runResult?.status === 'stopping'} icon={<Square size={12} />}>停止运行</Btn>
+              : reportSaving
+                ? <Btn size="sm" variant="primary" disabled icon={<Spinner size={12} />}>保存报告中</Btn>
+                : <>
+                  {reportError && <Btn size="sm" variant="ghost" onClick={persistReport}>重试保存报告</Btn>}
+                  <Btn size="sm" variant="primary" onClick={() => startRun(runFlow)} disabled={!runFlow?.steps?.length} icon={<Play size={12} />}>重新运行</Btn>
+                </>}
           </>
         )}
       >
-        {runFlow && (
+        {runFlow && runResult && (
           <div className="flow-run">
             <div className="flow-run-progress">
-              <span className="ui-mono">{progress}% · 第 {runIndex + 1} / {runFlow.steps.length} 步</span>
+              <span className="ui-mono" role="status">{runLabels[runResult.status] || runResult.status} · {progress}% · 已完成 {completedSteps} / {runResult.results.length} 步</span>
               <div className="flow-run-track"><i style={{ width: `${progress}%` }} /></div>
             </div>
-            <div className="flow-run-dots">
-              {runFlow.steps.map((s, i) => (
-                <button
-                  key={s.id}
-                  type="button"
-                  className={`flow-run-dot${i === runIndex ? ' is-on' : ''}${doneSteps.has(i) ? ' is-done' : ''}`}
-                  onClick={() => setRunIndex(i)}
-                >
-                  {doneSteps.has(i) ? <Check size={11} /> : String(i + 1)}
-                </button>
+            <div className="flow-run-dots" aria-label="步骤状态">
+              {runResult.results.map((item) => (
+                <span key={item.id} className={`flow-run-dot is-${item.status}`} title={`${item.title} · ${stepLabels[item.status]}`}>
+                  {item.status === 'succeeded' ? <Check size={11} /> : item.status === 'running' ? <Spinner size={11} /> : item.index + 1}
+                </span>
               ))}
             </div>
             {runStep && (
-              <div className="flow-run-card">
+              <div className={`flow-run-card is-${runStep.status}`}>
                 <div className="flow-run-head">
                   <Tag tone="accent">{(META[runStep.kind] || META.ask).label}</Tag>
                   <b>{runStep.title}</b>
+                  <span className="ui-mono flow-run-state">{stepLabels[runStep.status]}</span>
                 </div>
                 <p>{runStep.prompt}</p>
-                <div className="flow-run-actions">
-                  <Btn size="sm" variant="ghost" onClick={() => setRunIndex((i) => Math.min(runFlow.steps.length - 1, i + 1))}>跳过</Btn>
-                  <Btn size="sm" variant="primary" onClick={completeStep} icon={<Check size={12} />}>完成，下一步</Btn>
-                </div>
+                {runStep.error && <p className="flow-run-error" role="alert">{runStep.error}</p>}
               </div>
             )}
+            <div className="flow-run-results" aria-live="polite">
+              {runResult.results.map((item) => (
+                <details key={item.id} className={`flow-run-result is-${item.status}`} open={item.status === 'running' || item.status === 'failed'}>
+                  <summary>
+                    <span>{item.status === 'succeeded' ? <Check size={12} /> : String(item.index + 1).padStart(2, '0')}</span>
+                    <b>{item.title}</b>
+                    <small>{stepLabels[item.status]}</small>
+                  </summary>
+                  <div className="flow-run-result-body">
+                    <p>{item.prompt}</p>
+                    {item.error && <p className="flow-run-error" role="alert">{item.error}</p>}
+                    {item.liveText && item.status === 'running' && <pre>{item.liveText.slice(-4000)}</pre>}
+                    {item.output?.text && <pre>{item.output.text}</pre>}
+                    {item.output?.ref && <span className="ui-mono">已保存引用：{item.output.ref}</span>}
+                    {!item.output?.text && !item.error && !item.liveText && <span className="ui-muted">尚无产出</span>}
+                  </div>
+                </details>
+              ))}
+            </div>
+            {reportPath && <p className="flow-run-saved" role="status">运行报告已保存：{reportPath}</p>}
+            {reportError && <p className="flow-run-error" role="alert">{reportError}</p>}
           </div>
         )}
       </Modal>

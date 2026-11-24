@@ -1,11 +1,15 @@
 import React, { useRef, useState } from 'react'
+import RuntimeBoundary from '../../../components/RuntimeBoundary.js'
 
 // ============================================================
 // HoldButton · 长按确认授权（design-system §6.5 hold-button）
 // 800ms 环形进度填充；中途松手回弹取消；完成即锁定
 // 物理延迟 = 心理确认：不可逆操作（授权共享）专属
 // ============================================================
-export default function HoldButton({ label = '长按确认授权', duration = 800, onDone }) {
+function HoldButtonContent({ label: rawLabel = '长按确认授权', duration: rawDuration = 800, onDone }) {
+  const label = typeof rawLabel === 'string' ? rawLabel : '长按确认授权'
+  const duration = typeof rawDuration === 'number' && Number.isFinite(rawDuration) && rawDuration > 0
+    ? Math.max(50, Math.min(10000, rawDuration)) : 800
   const [progress, setProgress] = useState(0) // 0..1
   const [done, setDone] = useState(false)
   const rafRef = useRef(null)
@@ -16,7 +20,7 @@ export default function HoldButton({ label = '长按确认授权', duration = 80
     setProgress(q)
     if (q >= 1) {
       setDone(true)
-      onDone?.()
+      if (typeof onDone === 'function') onDone()
       return
     }
     rafRef.current = requestAnimationFrame(tick)
@@ -72,5 +76,14 @@ export default function HoldButton({ label = '长按确认授权', duration = 80
         {done ? '已授权 · 可随时撤回' : label}
       </span>
     </button>
+  )
+}
+
+export default function HoldButton(props) {
+  const label = typeof props.label === 'string' ? props.label : ''
+  return (
+    <RuntimeBoundary label="长按授权按钮" resetKey={label}>
+      <HoldButtonContent {...props} />
+    </RuntimeBoundary>
   )
 }

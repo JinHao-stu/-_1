@@ -692,10 +692,423 @@ function scoreResult(rec, tokens, phrase, currentYear) {
 }
 
 // ---------------------------------------------------------------------------
+// Server-owned literature snapshots
+// ---------------------------------------------------------------------------
+
+const SNAPSHOT_ID_BYTES = 18
+const RESULT_ID_BYTES = 16
+const SNAPSHOT_TTL_MS = 24 * 60 * 60 * 1000
+const MAX_SNAPSHOT_TTL_MS = 7 * 24 * 60 * 60 * 1000
+const MAX_SNAPSHOT_RECORDS = 256
+const MAX_SNAPSHOT_RESULTS = 30
+
+function stableStringify(value) {
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().filter((key) => value[key] !== undefined).map((key) => (
+      `${JSON.stringify(key)}:${stableStringify(value[key])}`
+    )).join(',')}}`
+  }
+  return JSON.stringify(value)
+}
+
+function deepFreeze(value) {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    for (const child of Object.values(value)) deepFreeze(child)
+    Object.freeze(value)
+  }
+  return value
+}
+
+function snapshotClone(value) {
+  return JSON.parse(stableStringify(value))
+}
+
+function bytesToBase64Url(bytes) {
+  let binary = ''
+  for (const byte of new Uint8Array(bytes)) binary += String.fromCharCode(byte)
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+function base64UrlToBytes(value) {
+  const base64 = value.replace(/-/g, '+').replace(/_/g, '/')
+  return Uint8Array.from(atob(base64), (char) => char.charCodeAt(0))
+}
+
+function opaqueId(bytes) {
+  return bytesToBase64Url(bytes)
+}
+
+function snapshotError(message) {
+  return Object.assign(new Error(message), { statusCode: 400 })
+}
+
+function insufficientSnapshot(note = '文献快照缺失、过期或已被篡改，证据不足。') {
+  return { status: 'insufficient_evidence', item: null, items: [], requested: 1, verified: 0, note }
+}
+
+function normalizeEvidenceUrl(input) {
+  try {
+    const url = new URL(String(input || ''))
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return ''
+    url.hash = ''
+    url.hostname = url.hostname.toLowerCase()
+    if (url.pathname.length > 1) url.pathname = url.pathname.replace(/\/+$/, '')
+    return url.href
+  } catch {
+    return ''
+  }
+}
+
+function matchesSnapshotIdentity(item, claim) {
+  if (claim.doi != null && String(claim.doi).trim()) {
+    const doi = normalizeDoi(claim.doi)
+    if (!doi || doi !== normalizeDoi(item.doi)) return false
+  }
+  if (claim.title != null && String(claim.title).trim()) {
+    if (titleKey(claim.title) !== titleKey(item.title)) return false
+  }
+  if (claim.url != null && String(claim.url).trim()) {
+    const url = normalizeEvidenceUrl(claim.url)
+    const accepted = [item.url, ...(Array.isArray(item.meta?.links) ? item.meta.links : [])]
+    if (!url || !accepted.some((candidate) => normalizeEvidenceUrl(candidate) === url)) return false
+  }
+  return true
+}
+
+const CLAIM_STOPWORDS = new Set([
+  'the', 'and', 'for', 'that', 'this', 'with', 'from', 'was', 'were', 'are', 'has', 'have', 'had',
+  'study', 'studies', 'result', 'results', 'report', 'reports', 'shows', 'show', 'using', 'used',
+  '本次', '研究', '结果', '表明', '显示', '采用', '进行', '可以', '我们', '一个',
+])
+
+function claimTokens(value) {
+  const text = String(value || '').toLowerCase()
+  const latin = text.match(/[a-z0-9]+(?:\.[0-9]+)?/g) || []
+  const han = text.match(/[㐀-鿿]+/g) || []
+  const cjk = han.flatMap((segment) => segment.length <= 4
+    ? [segment]
+    : Array.from({ length: segment.length - 1 }, (_, index) => segment.slice(index, index + 2)))
+  return [...new Set([...latin, ...cjk])].filter((token) => token.length >= 2 && !CLAIM_STOPWORDS.has(token))
+}
+
+export function assessTextSupport(claimText, evidenceText) {
+  const claim = String(claimText || '').trim()
+  const evidence = String(evidenceText || '').trim()
+  if (!claim || !evidence) return { supported: false, coverage: 0, sentence: '', reason: 'missing_text' }
+  const claimNumbers = claim.match(/\d+(?:\.\d+)?(?:%|倍|天|年|月|日)?/gu) || []
+  const evidenceNumbers = new Set(evidence.match(/\d+(?:\.\d+)?(?:%|倍|天|年|月|日)?/gu) || [])
+  if (claimNumbers.some((value) => !evidenceNumbers.has(value))) {
+    return { supported: false, coverage: 0, sentence: '', reason: 'numeric_mismatch' }
+  }
+  const negation = /不|没有|未|无|并非|\b(?:not|no|never|without)\b/iu
+  if (negation.test(claim) !== negation.test(evidence)) {
+    return { supported: false, coverage: 0, sentence: '', reason: 'negation_mismatch' }
+  }
+  const normalizedClaim = claim.toLowerCase().replace(/\s+/g, '')
+  const sentences = evidence.split(/(?<=[。！？])|(?<=[.!?])(?=\s)|\n+/u).map((sentence) => sentence.trim()).filter(Boolean)
+  let best = { supported: false, coverage: 0, sentence: '' }
+  for (const sentence of sentences) {
+    const normalizedEvidence = sentence.toLowerCase().replace(/\s+/g, '')
+    if (normalizedClaim.length >= 4 && normalizedEvidence.includes(normalizedClaim)) {
+      return { supported: true, coverage: 1, sentence, reason: 'exact_text' }
+    }
+    const tokens = claimTokens(claim)
+    const evidenceTokens = new Set(claimTokens(sentence))
+    const matched = tokens.filter((token) => evidenceTokens.has(token)).length
+    const coverage = tokens.length ? matched / tokens.length : 0
+    if (coverage > best.coverage) best = { supported: false, coverage, sentence }
+  }
+  const tokens = claimTokens(claim)
+  const supported = tokens.length >= 2 && best.coverage >= 0.8
+  return { ...best, supported, reason: supported ? 'token_coverage' : 'insufficient_text_coverage' }
+}
+
+function createLiteratureSnapshotStore({
+  now = () => Date.now(),
+  randomBytes = (size) => globalThis.crypto.getRandomValues(new Uint8Array(size)),
+  signingKey,
+  repository,
+  ttlMs = SNAPSHOT_TTL_MS,
+  maxRecords = MAX_SNAPSHOT_RECORDS,
+  snapshots = [],
+} = {}) {
+  const keyMaterial = signingKey || opaqueId(globalThis.crypto.getRandomValues(new Uint8Array(32)))
+  const persistent = repository && typeof repository.load === 'function' && typeof repository.save === 'function'
+    ? repository : null
+  const ownerKeys = new Map()
+  let keyPromise
+  const records = new Map()
+  const lifetime = Math.max(1, Math.min(MAX_SNAPSHOT_TTL_MS, Number(ttlMs) || SNAPSHOT_TTL_MS))
+  const capacity = Math.max(1, Math.min(MAX_SNAPSHOT_RECORDS, Number(maxRecords) || MAX_SNAPSHOT_RECORDS))
+
+  const hmacKeys = new Map()
+
+  function hmacKey(material = keyMaterial) {
+    if (!hmacKeys.has(material)) {
+      hmacKeys.set(material, globalThis.crypto.subtle.importKey(
+        'raw', new TextEncoder().encode(material), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify'],
+      ))
+    }
+    return hmacKeys.get(material)
+  }
+
+  async function signature(payload, material = keyMaterial) {
+    const key = await hmacKey(material)
+    const bytes = await globalThis.crypto.subtle.sign('HMAC', key, new TextEncoder().encode(stableStringify(payload)))
+    return bytesToBase64Url(bytes)
+  }
+
+  async function validSnapshot(record, ownerId, at, material = keyMaterial) {
+    if (!record || record.version !== 1 || record.ownerId !== ownerId || !ownerId || ownerId.length > 200) return false
+    if (!/^[A-Za-z0-9_-]{24}$/.test(record.snapshotId || '') || typeof record.query !== 'string') return false
+    if (!Number.isFinite(record.createdAt) || !Number.isFinite(record.expiresAt) || record.expiresAt <= record.createdAt || at >= record.expiresAt) return false
+    if (!Array.isArray(record.results) || record.results.length > MAX_SNAPSHOT_RESULTS) return false
+    const resultIds = new Set()
+    for (const result of record.results) {
+      if (!result || !/^[A-Za-z0-9_-]{22}$/.test(result.resultId || '') || resultIds.has(result.resultId)) return false
+      if (typeof result.title !== 'string' || result.title.trim().length < 2 || !['L1', 'L2'].includes(result.evidenceLevel)) return false
+      resultIds.add(result.resultId)
+    }
+    const { signature: supplied, ...payload } = record
+    if (typeof supplied !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(supplied)) return false
+    const expected = await signature(payload)
+    const actualBytes = base64UrlToBytes(supplied)
+    const expectedBytes = base64UrlToBytes(expected)
+    const data = new TextEncoder().encode(stableStringify(payload))
+    return actualBytes.length === expectedBytes.length && globalThis.crypto.subtle.verify(
+      'HMAC', await hmacKey(material), actualBytes, data,
+    )
+  }
+
+  function prune(at) {
+    for (const [key, record] of records) if (at >= record.expiresAt) records.delete(key)
+  }
+
+  async function loadPersistent(ownerId) {
+    const row = await repository.load(ownerId)
+    const value = row?.value && typeof row.value === 'object' && !Array.isArray(row.value) ? row.value : {}
+    return {
+      updatedAt: row?.updatedAt ?? null,
+      signingKey: typeof value.signingKey === 'string' && value.signingKey.length >= 32 && value.signingKey.length <= 200
+        ? value.signingKey : '',
+      snapshots: (Array.isArray(value.snapshots) ? value.snapshots : [])
+        .filter((record) => record?.ownerId === ownerId && /^[A-Za-z0-9_-]{24}$/.test(record?.snapshotId || ''))
+        .slice(-capacity)
+        .map((record) => snapshotClone(record)),
+    }
+  }
+
+  function persistentKey(ownerId, state) {
+    if (signingKey) return signingKey
+    if (state.signingKey) return state.signingKey
+    if (!ownerKeys.has(ownerId)) ownerKeys.set(ownerId, opaqueId(randomBytes(32)))
+    return ownerKeys.get(ownerId)
+  }
+
+  function prunePersistent(items, at) {
+    return items.filter((record) => Number.isFinite(record.expiresAt) && at < record.expiresAt)
+  }
+
+  async function create({ ownerId, query, results, fetchedAt } = {}) {
+    const owner = String(ownerId || '').trim()
+    if (!owner || owner.length > 200) throw snapshotError('ownerId 必填且长度不能超过 200')
+    if (!Array.isArray(results) || results.length > MAX_SNAPSHOT_RESULTS) throw snapshotError('文献结果必须是最多 30 条的数组')
+    const at = Number(now())
+    const createdAt = Number.isFinite(Date.parse(fetchedAt)) ? Date.parse(fetchedAt) : at
+    const snapshotId = opaqueId(randomBytes(SNAPSHOT_ID_BYTES))
+    const resultIds = new Set()
+    const boundResults = results.map((result) => {
+      if (!result || typeof result.title !== 'string' || result.title.trim().length < 2) throw snapshotError('文献结果缺少有效标题')
+      let resultId
+      do { resultId = opaqueId(randomBytes(RESULT_ID_BYTES)) } while (resultIds.has(resultId))
+      resultIds.add(resultId)
+      return deepFreeze({ ...snapshotClone(result), resultId, evidenceLevel: evidenceLevel(result) })
+    })
+    const payload = {
+      version: 1,
+      ownerId: owner,
+      snapshotId,
+      query: String(query || '').slice(0, 500),
+      results: boundResults,
+      createdAt,
+      expiresAt: createdAt + lifetime,
+    }
+    if (persistent) {
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        const state = await loadPersistent(owner)
+        const material = persistentKey(owner, state)
+        const record = deepFreeze({ ...payload, signature: await signature(payload, material) })
+        const next = prunePersistent([...state.snapshots, record], at).slice(-capacity)
+        if (await repository.save(owner, { version: 1, signingKey: material, snapshots: next }, state.updatedAt)) return record
+      }
+      throw snapshotError('文献快照保存冲突，请重试')
+    }
+    const record = deepFreeze({ ...payload, signature: await signature(payload) })
+    prune(at)
+    records.set(`${owner}\u0000${snapshotId}`, record)
+    while (records.size > capacity) records.delete(records.keys().next().value)
+    return record
+  }
+
+  async function search({ ownerId, query = '', limit = 20 } = {}) {
+    const owner = String(ownerId || '').trim()
+    const phrase = collapseWhitespace(query).toLowerCase()
+    const at = Number(now())
+    const matches = []
+    if (owner) {
+      if (persistent) {
+        const state = await loadPersistent(owner)
+        if (state.signingKey || signingKey) {
+          const material = persistentKey(owner, state)
+          for (const record of prunePersistent(state.snapshots, at)) {
+            if (!await validSnapshot(record, owner, at, material)) continue
+            if (phrase && collapseWhitespace(record.query).toLowerCase() !== phrase) continue
+            matches.push(deepFreeze(record))
+          }
+        }
+      } else {
+        for (const record of records.values()) {
+          if (record.ownerId !== owner) continue
+          if (!await validSnapshot(record, owner, at)) {
+            records.delete(`${owner}\u0000${record.snapshotId}`)
+            continue
+          }
+          if (phrase && collapseWhitespace(record.query).toLowerCase() !== phrase) continue
+          matches.push(record)
+        }
+      }
+    }
+    matches.sort((a, b) => b.createdAt - a.createdAt)
+    const items = matches.slice(0, Math.max(1, Math.min(50, Number(limit) || 20)))
+    return {
+      status: items.length ? 'sufficient' : 'insufficient_evidence',
+      items, total: items.length, requested: 1, verified: items.length,
+      note: items.length ? '服务端文献快照检索完成。' : '没有可用的服务端文献快照。',
+    }
+  }
+
+  async function find({ ownerId, snapshotId, resultId } = {}) {
+    const owner = String(ownerId || '').trim()
+    const snapshot = String(snapshotId || '')
+    const result = resultId == null ? '' : String(resultId)
+    if (!owner || !/^[A-Za-z0-9_-]{24}$/.test(snapshot) || (result && !/^[A-Za-z0-9_-]{22}$/.test(result))) {
+      return insufficientSnapshot()
+    }
+    const at = Number(now())
+    if (persistent) {
+      const state = await loadPersistent(owner)
+      const record = state.snapshots.find((entry) => entry.snapshotId === snapshot)
+      const material = persistentKey(owner, state)
+      if (!record || (!state.signingKey && !signingKey) || !await validSnapshot(record, owner, at, material)) {
+        return insufficientSnapshot()
+      }
+      if (!result) return { status: 'sufficient', item: null, items: record.results, snapshot: deepFreeze(record) }
+      const item = record.results.find((entry) => entry.resultId === result)
+      if (!item) return insufficientSnapshot()
+      return {
+        status: 'sufficient', item, items: [item], snapshotId: record.snapshotId, resultId: item.resultId, ownerId: record.ownerId,
+        note: '已绑定服务端文献快照；L1/L2 不代表全文或主张内容核验。',
+      }
+    }
+    const record = records.get(`${owner}\u0000${snapshot}`)
+    if (!await validSnapshot(record, owner, at)) {
+      if (record) records.delete(`${owner}\u0000${snapshot}`)
+      return insufficientSnapshot()
+    }
+    if (!result) return { status: 'sufficient', item: null, items: record.results, snapshot: record }
+    const item = record.results.find((entry) => entry.resultId === result)
+    if (!item) return insufficientSnapshot()
+    return {
+      status: 'sufficient', item, items: [item], requested: 1, verified: 1,
+      snapshotId: record.snapshotId, resultId: item.resultId, ownerId: record.ownerId,
+      note: '已绑定服务端文献快照；L1/L2 不代表全文或主张内容核验。',
+    }
+  }
+
+  async function validateClaims({ ownerId, claims, notes } = {}) {
+    const requestedClaims = Array.isArray(claims) ? claims.slice(0, 30) : []
+    const ownerNotes = (Array.isArray(notes) ? notes : []).slice(0, 200)
+    const results = []
+    const items = []
+    for (const [index, claim] of requestedClaims.entries()) {
+      const claimId = String(claim?.claimId || `claim-${index + 1}`).slice(0, 200)
+      const text = typeof claim?.text === 'string' ? claim.text.trim().slice(0, 2000) : ''
+      const found = await find({ ownerId, snapshotId: claim?.snapshotId, resultId: claim?.resultId })
+      const identityValid = found.status === 'sufficient' && Boolean(found.item) && matchesSnapshotIdentity(found.item, claim)
+      const abstractSupport = identityValid ? assessTextSupport(text, found.item.abstract) : { supported: false }
+      const notePath = String(claim?.notePath || '').trim().slice(0, 500)
+      const note = notePath ? ownerNotes.find((item) => String(item?.path || '') === notePath) : null
+      const noteSupport = note ? assessTextSupport(text, [note.content, note.body, note.excerpt].filter(Boolean).join('\n')) : { supported: false }
+      let entry
+      if (abstractSupport.supported && identityValid) {
+        entry = {
+          claimId, text, status: 'sufficient', validation: 'public_abstract_text',
+          snapshotId: found.snapshotId, resultId: found.resultId,
+          evidence: found.item, evidenceLevel: found.item.evidenceLevel,
+          matchedText: abstractSupport.sentence,
+          note: '主张与服务端公开摘录存在可复核的文本对应；这不等于全文或因果结论已核验。',
+        }
+      } else if (noteSupport.supported && note) {
+        entry = {
+          claimId, text, status: 'sufficient', validation: 'local_note_text',
+          snapshotId: '', resultId: '', notePath,
+          evidence: { title: String(note.title || notePath), path: notePath, excerpt: noteSupport.sentence },
+          evidenceLevel: 'local_note', matchedText: noteSupport.sentence,
+          note: '主张与用户本地笔记存在文本对应；本地笔记不等同外部独立来源核验。',
+        }
+      } else {
+        const contentUnverified = identityValid && Boolean(found.item.abstract)
+        entry = {
+          claimId, text, status: 'insufficient_evidence', validation: contentUnverified ? 'content_unverified' : 'rejected',
+          snapshotId: identityValid ? found.snapshotId : String(claim?.snapshotId || '').slice(0, 24),
+          resultId: identityValid ? found.resultId : String(claim?.resultId || '').slice(0, 22),
+          evidence: identityValid ? found.item : null, evidenceLevel: identityValid ? found.item.evidenceLevel : null,
+          note: contentUnverified
+            ? '文献身份有效，但摘要中没有足够文本支撑该主张；请补充原文或更精确的证据。'
+            : '主张缺少有效服务端摘要或指定本地笔记的文本支撑。',
+        }
+      }
+      results.push(entry)
+      if (entry.status === 'sufficient') items.push(entry)
+    }
+    return {
+      status: items.length ? 'sufficient' : 'insufficient_evidence',
+      items, results, requested: requestedClaims.length, verified: items.length,
+      note: '仅接受服务端摘要或指定本地笔记的保守文本对应；不构成全文、统计显著性、因果性或独立来源核验。',
+    }
+  }
+
+  for (const record of Array.isArray(snapshots) ? snapshots : []) {
+    if (/^[A-Za-z0-9_-]{24}$/.test(record?.snapshotId || '') && typeof record?.ownerId === 'string') {
+      records.set(`${record.ownerId}\u0000${record.snapshotId}`, deepFreeze(snapshotClone(record)))
+      while (records.size > capacity) records.delete(records.keys().next().value)
+    }
+  }
+  return { create, search, find, validateClaims }
+}
+
+const literatureSnapshots = createLiteratureSnapshotStore()
+
+function searchLiteratureSnapshots(input) {
+  return literatureSnapshots.search(input)
+}
+
+function findLiteratureSnapshot(input, { snapshotStore = literatureSnapshots } = {}) {
+  return snapshotStore.find(input)
+}
+
+function validateLiteratureClaims(input, { snapshotStore = literatureSnapshots } = {}) {
+  return snapshotStore.validateClaims(input)
+}
+
+// ---------------------------------------------------------------------------
 // 对外 API
 // ---------------------------------------------------------------------------
 
-async function search({ query, limit = 10, timeoutMs = DEFAULT_TIMEOUT } = {}) {
+// Route adapters should pass a server-derived ownerId; the fallback preserves
+// the existing unauthenticated search contract until owner integration lands.
+async function search({ query, ownerId = 'anonymous', limit = 10, timeoutMs = DEFAULT_TIMEOUT, snapshotStore = literatureSnapshots } = {}) {
   const startedAt = Date.now()
   const original = collapseWhitespace(query)
   if (!original) throw Object.assign(new Error('请输入检索关键词'), { statusCode: 400 })
@@ -753,6 +1166,23 @@ async function search({ query, limit = 10, timeoutMs = DEFAULT_TIMEOUT } = {}) {
 
   const sources = settled.map((s) => s.status)
   const okSources = sources.filter((s) => s.ok)
+  const fetchedAt = new Date().toISOString()
+  const publicResults = results.slice(0, finalLimit)
+  let snapshotId = ''
+  let boundResults = publicResults
+  let snapshotStatus = publicResults.length ? 'unavailable' : 'empty'
+  if (publicResults.length) {
+    try {
+      const snapshot = await snapshotStore.create({
+        ownerId, query: original, results: publicResults, fetchedAt,
+      })
+      snapshotId = snapshot.snapshotId
+      boundResults = snapshot.results.map((item) => ({ ...item, snapshotId }))
+      snapshotStatus = 'ready'
+    } catch {
+      // 快照是证据绑定能力，不是公开检索的前置条件；存储/加密不可用时仍返回真实检索结果。
+    }
+  }
   return {
     query: original,
     cleanedQuery: cleaned,
@@ -765,7 +1195,10 @@ async function search({ query, limit = 10, timeoutMs = DEFAULT_TIMEOUT } = {}) {
     rawCount: allRecords.length,
     deduped: results.length,
     total: Math.min(results.length, finalLimit),
-    results: results.slice(0, finalLimit),
+    snapshotId,
+    snapshotStatus,
+    evidenceStatus: publicResults.length ? 'sufficient' : 'insufficient_evidence',
+    results: boundResults,
     evidence: {
       levels: {
         L1: '仅元数据（标题、作者、年份、来源、DOI/链接）',
@@ -773,7 +1206,7 @@ async function search({ query, limit = 10, timeoutMs = DEFAULT_TIMEOUT } = {}) {
       },
       note: '本接口不抓取全文，不提供全文事实、数值或因果结论；L2 也只表示摘要在库中存在。',
     },
-    fetchedAt: new Date().toISOString(),
+    fetchedAt,
   }
 }
 
@@ -812,6 +1245,35 @@ function evidenceLevel(result) {
   return result?.meta?.evidenceLevel === 'L2' || result?.abstract ? 'L2' : 'L1'
 }
 
+async function bindEvidenceRecords(input, { ownerId = 'anonymous', limit = 30, snapshotStore = literatureSnapshots } = {}) {
+  const candidates = (Array.isArray(input) ? input : [])
+    .filter((item) => item && typeof item === 'object' && (
+      item.snapshotId || item.resultId || String(item.title || '').trim() || normalizeDoi(item.doi)
+    ))
+    .slice(0, Math.max(1, Math.min(30, Number(limit) || 30)))
+  const matches = await Promise.all(candidates.map(async (candidate) => {
+    const found = await snapshotStore.find({ ownerId, snapshotId: candidate.snapshotId, resultId: candidate.resultId })
+    return found.status === 'sufficient' && found.item && matchesSnapshotIdentity(found.item, candidate) ? found : null
+  }))
+  const items = matches.filter(Boolean).map((found) => ({
+    ...found.item,
+    snapshotId: found.snapshotId,
+    resultId: found.resultId,
+    verified: true,
+    validation: 'canonical_snapshot_identity',
+  }))
+  const complete = candidates.length > 0 && items.length === candidates.length
+  return {
+    status: complete ? 'sufficient' : 'insufficient_evidence',
+    items: complete ? items : [],
+    requested: candidates.length,
+    verified: items.length,
+    note: complete
+      ? '客户端记录已按服务端快照与结果 ID 解析；摘要使用服务端保存的规范文本。'
+      : '记录缺少有效服务端快照，或客户端标识与服务端记录冲突；整批证据不足。',
+  }
+}
+
 export {
   SOURCE_META,
   SOURCE_ORDER,
@@ -823,6 +1285,11 @@ export {
   parseArxiv,
   dedupe,
   evidenceLevel,
+  createLiteratureSnapshotStore,
+  searchLiteratureSnapshots,
+  findLiteratureSnapshot,
+  validateLiteratureClaims,
+  bindEvidenceRecords,
   search,
   status,
 }

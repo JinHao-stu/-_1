@@ -6,13 +6,16 @@ import WarmTooltip from '../../../components/bits/micro/WarmTooltip.jsx'
 // 数据与工具
 import { mapNodes } from '../../../data/demo-map.js'
 import { EDGE_DASH, STATE_META } from '../../shared.js'
+import RuntimeBoundary from '../../../components/RuntimeBoundary.js'
+import { normalizeSnapshot } from '../../../lib/runtime-data.js'
 
 // ============================================================
 // 知识图谱快照卡（§5.2 生成式 UI）：320×200 SVG 力导缩略图
 // 节点按三态着色（掌握=青绿实心 / 生长中=紫+呼吸 / 证据不足=虚线空心）
 // 焦点节点 accent 描边脉冲；点击「在图谱中打开」跳转图谱页
 // ============================================================
-export default function KnowledgeSnapshotCard({ nodeIds, focusId, caption, onOpenMap }) {
+function KnowledgeSnapshotCardContent({ nodeIds: rawNodeIds, focusId: rawFocusId, caption: rawCaption, onOpenMap }) {
+  const { nodeIds, focusId, caption } = normalizeSnapshot({ nodeIds: rawNodeIds, focusId: rawFocusId, caption: rawCaption })
   // 子图节点与子图内连线（先修关系）
   const nodes = mapNodes.filter((n) => nodeIds.includes(n.id))
   const nodeById = Object.fromEntries(nodes.map((n) => [n.id, n]))
@@ -87,7 +90,7 @@ export default function KnowledgeSnapshotCard({ nodeIds, focusId, caption, onOpe
           </span>
         </WarmTooltip>
         <button
-          onClick={() => onOpenMap?.()}
+          onClick={() => { if (typeof onOpenMap === 'function') onOpenMap() }}
           style={{
             display: 'inline-flex', alignItems: 'center', gap: 6,
             fontSize: 12, color: 'var(--accent)', background: 'transparent',
@@ -99,5 +102,15 @@ export default function KnowledgeSnapshotCard({ nodeIds, focusId, caption, onOpe
         </button>
       </div>
     </div>
+  )
+}
+
+export default function KnowledgeSnapshotCard(props) {
+  const ids = Array.isArray(props.nodeIds) ? props.nodeIds.filter((id) => typeof id === 'string').join(',') : ''
+  const focus = typeof props.focusId === 'string' ? props.focusId : ''
+  return (
+    <RuntimeBoundary label="知识图谱快照卡" resetKey={`${ids}:${focus}`}>
+      <KnowledgeSnapshotCardContent {...props} />
+    </RuntimeBoundary>
   )
 }

@@ -1,3 +1,5 @@
+import { findCardReviewConcept, normalizeMastery, recordMasteryAttempt, updateMasteryConcept } from '../app/src/lib/mastery.js'
+
 const WEEKDAY_LABELS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
 
 function str(value, max = 200) {
@@ -37,6 +39,16 @@ function localDateKey(now = new Date()) {
 
 function weekdayIndex(now = new Date()) {
   return ((now.getDay() + 6) % 7) + 1
+}
+
+function revisionOf(plan) {
+  const revision = Number(plan?.revision)
+  return Number.isSafeInteger(revision) && revision >= 0 ? revision : 0
+}
+
+function advancePlan(input, now = new Date()) {
+  const plan = normalizePlan(input, now)
+  return { ...plan, revision: revisionOf(plan) + 1, updatedAt: now.toISOString() }
 }
 
 export function normalizePlan(input) {
@@ -79,7 +91,81 @@ export function normalizePlan(input) {
     mood: ['focused', 'steady', 'tired', 'stuck'].includes(c?.mood) ? c.mood : 'steady',
     note: str(c?.note, 400),
   }))
-  return { version: 1, courses, assignments, todos, checkins, updatedAt: new Date().toISOString() }
+  const ids = (value) => [...new Set((Array.isArray(value) ? value : []).map((id) => str(id, 100)).filter(Boolean))].slice(-500)
+  return {
+    version: 1,
+    revision: revisionOf(src),
+    courses,
+    assignments,
+    todos,
+    checkins,
+    mastery: normalizeMastery(src.mastery),
+    cardReviewIds: ids(src.cardReviewIds),
+    attemptIds: ids(src.attemptIds),
+    updatedAt: new Date().toISOString(),
+  }
+}
+
+export function applyMasteryAttempt(input, payload = {}, now = new Date()) {
+  const plan = normalizePlan(input, now)
+  const supplied = str(payload?.requestId, 100).replace(/[^a-zA-Z0-9_-]/g, '')
+  const requestId = supplied || `ma_${now.getTime().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
+  if (plan.attemptIds.includes(requestId)) {
+    return { plan, recorded: false, duplicate: true }
+  }
+  const concept = plan.mastery.concepts.find((item) => item.id === payload?.conceptId || item.name === payload?.conceptId)
+  if (!concept) return { plan, recorded: false, duplicate: false }
+  return {
+    plan: {
+      ...advancePlan(plan, now),
+      mastery: recordMasteryAttempt(plan.mastery, concept.id, { correct: payload.correct === true, at: now }, now),
+      attemptIds: [...plan.attemptIds, requestId].slice(-500),
+    },
+    recorded: true,
+    duplicate: false,
+  }
+}
+
+export function applyCardReviewMastery(input, card, grade, conceptId = '', now = new Date()) {
+  const plan = normalizePlan(input, now)
+  const concept = findCardReviewConcept(plan.mastery, card, conceptId)
+  if (!concept) return { plan, recorded: false }
+  return {
+    plan: {
+      ...advancePlan(plan, now),
+      mastery: recordMasteryAttempt(plan.mastery, concept.id, { correct: Number(grade) >= 2, at: now }, now),
+    },
+    recorded: true,
+  }
+}
+
+export function mergeMasteryEdit(input, incomingMastery = {}, now = new Date()) {
+  const plan = normalizePlan(input, now)
+  const incoming = normalizeMastery(incomingMastery, now)
+  const byId = new Map(incoming.concepts.map((concept) => [concept.id, concept]))
+  const concepts = []
+
+  for (const current of plan.mastery.concepts) {
+    const edit = byId.get(current.id)
+    if (!edit) continue
+    byId.delete(current.id)
+    let updated
+    try {
+      updated = updateMasteryConcept({ ...plan.mastery, concepts: [current] }, current.id, {
+        name: edit.name,
+        prerequisites: edit.prerequisites,
+        examGoal: edit.examGoal,
+        examDueDate: edit.examDueDate,
+      }, now)
+    } catch {
+      // Preserve the current evidence if a concurrent edit made these metadata invalid.
+      updated = { concepts: [current] }
+    }
+    concepts.push({ ...updated.concepts[0], attempts: current.attempts, correctCount: current.correctCount, history: current.history, lastAttemptAt: current.lastAttemptAt })
+  }
+  concepts.push(...byId.values().map((concept) => ({ ...concept, attempts: 0, correctCount: 0, history: [], lastAttemptAt: '', updatedAt: '' })))
+  const mastery = normalizeMastery({ ...plan.mastery, concepts, updatedAt: now.toISOString() }, now)
+  return { ...advancePlan(plan, now), mastery }
 }
 
 export function seedPlan() {

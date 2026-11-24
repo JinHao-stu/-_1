@@ -1,4 +1,4 @@
-import { normalizeChats } from './teamchat.mjs'
+import { normalizeChats, unreadCount } from './teamchat.mjs'
 
 function str(value, max = 200) {
   return String(value == null ? '' : value).replace(/\u0000/g, '').trim().slice(0, max)
@@ -109,6 +109,7 @@ export function publicTeams(doc) {
       count: c.messages.length,
       last: c.messages.length ? { name: c.messages[c.messages.length - 1].name, content: c.messages[c.messages.length - 1].content.slice(0, 80) } : null,
       updatedAt: c.updatedAt,
+      unread: unreadCount(c),
     })),
     presets: PRESET_TEAMS.map((t) => ({ key: t.key, name: t.name, goal: t.goal, instructions: t.instructions, members: t.members })),
   }
@@ -158,6 +159,7 @@ export function buildMemberPrompt(team, member, task) {
     '- 用中文 Markdown，控制在 400 字以内。',
     '',
     `团队目标：${team.goal || '（未填写）'}`,
+    `团队约定：${team.instructions || '（未填写）'}`,
     `本轮任务：${task}`,
   ].join('\n')
 }
@@ -167,8 +169,10 @@ export function buildSynthesisPrompt(team, task, outputs) {
     `### ${o.name}（${o.role}）`,
     o.error ? `调用失败：${o.error}` : o.output,
   ].join('\n')).join('\n\n')
+  const lead = team.members?.find((member) => member.id === team.leadAgentId)
   return [
-    `你是专家团「${team.name}」的主 agent。请把成员产出合并成一份可执行的最终答复。`,
+    `你是专家团「${team.name}」的主 agent${lead ? `「${lead.name}」（${lead.role}）` : ''}。请把成员产出合并成一份可执行的最终答复。`,
+    lead?.instructions || '',
     '规则：',
     '- 先给结论/方案，再给关键依据；保留成员之间的分歧，不要强行统一。',
     '- 标出仍然缺乏证据的点，并给出下一步可验证动作。',
@@ -176,6 +180,7 @@ export function buildSynthesisPrompt(team, task, outputs) {
     '- 用中文 Markdown，控制在 700 字以内。',
     '',
     `团队目标：${team.goal || '（未填写）'}`,
+    `团队约定：${team.instructions || '（未填写）'}`,
     `用户任务：${task}`,
     '',
     '成员产出：',

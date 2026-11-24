@@ -26,7 +26,7 @@ export const DOC_KEYS = {
   mcp: 'mcp',
 }
 
-export const VERSION = '5.14.2'
+export const VERSION = '5.18.0'
 
 const DEFAULT_CONFIG = {
   version: 4,
@@ -354,6 +354,41 @@ export async function readDoc(db, ownerId, key) {
   if (error) throw new Error('cloud_read_failed')
   const row = Array.isArray(data) ? data[0] : null
   return row ? row.content : null
+}
+
+export async function readDocMeta(db, ownerId, key) {
+  const { data, error } = await db
+    .from('coisle_docs')
+    .select('doc_key,content,updated_at')
+    .eq('owner_id', ownerId)
+    .eq('doc_key', key)
+    .limit(1)
+  if (error) throw new Error('cloud_read_failed')
+  return Array.isArray(data) ? (data[0] || null) : null
+}
+
+export async function writeDocIfUnchanged(db, ownerId, key, content, expectedUpdatedAt) {
+  let now = new Date().toISOString()
+  if (!expectedUpdatedAt) {
+    const row = { owner_id: ownerId, doc_key: key, content, updated_at: now }
+    const { data, error } = await db.from('coisle_docs').insertIfAbsent(row).select('owner_id')
+    if (error) throw new Error('cloud_write_failed')
+    return Array.isArray(data) && data.length > 0
+  }
+  const expectedMs = Date.parse(expectedUpdatedAt)
+  // CAS 令牌必须每次变化；同一毫秒内的并发写否则可能都匹配旧 updated_at。
+  if (Number.isFinite(expectedMs) && Date.parse(now) <= expectedMs) {
+    now = new Date(expectedMs + 1).toISOString()
+  }
+  const { data, error } = await db
+    .from('coisle_docs')
+    .update({ content, updated_at: now })
+    .eq('owner_id', ownerId)
+    .eq('doc_key', key)
+    .eq('updated_at', expectedUpdatedAt)
+    .select('owner_id')
+  if (error) throw new Error('cloud_write_failed')
+  return Array.isArray(data) && data.length > 0
 }
 
 export async function ensureDoc(db, ownerId, key) {

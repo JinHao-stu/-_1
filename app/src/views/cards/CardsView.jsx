@@ -6,6 +6,7 @@ import {
 import { useApp } from '../../lib/app-context.jsx'
 import { runJsonTask, normalizeFlashcards } from '../../lib/ai.js'
 import { GRADES, dueLabel, isDue, previewInterval, localDayKey } from '../../lib/srs.js'
+import { selectReviewCards } from '../../lib/review-scope.js'
 import Markdown from '../../lib/markdown.jsx'
 import Modal from '../../components/ui/Modal.jsx'
 import { Btn, EmptyState, IconBtn, Spinner, Tag } from '../../components/ui/ui.jsx'
@@ -54,6 +55,7 @@ export default function CardsView({ onNavigate, payload, onConsumePayload }) {
   const [grading, setGrading] = useState(false)
   const [done, setDone] = useState(false)
   const [results, setResults] = useState([])
+  const [reviewConcept, setReviewConcept] = useState('')
   const [addOpen, setAddOpen] = useState(false)
   const [editCard, setEditCard] = useState(null)
   const [deleteTarget, setDeleteTarget] = useState(null)
@@ -108,10 +110,7 @@ export default function CardsView({ onNavigate, payload, onConsumePayload }) {
     if (payload?.review) {
       setTab('review')
       const due = cards.items.filter((c) => isDue(c))
-      const scoped = payload.topic
-        ? due.filter((c) => (c.tags || []).includes(payload.topic) || String(c.notePath || '').includes(payload.topic))
-        : due
-      startReview(scoped.length ? scoped : due)
+      startReview(selectReviewCards(due, payload.topic), payload.conceptId || '')
       onConsumePayload?.()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -135,12 +134,13 @@ export default function CardsView({ onNavigate, payload, onConsumePayload }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [payload])
 
-  const startReview = (list) => {
+  const startReview = (list, conceptId = '') => {
     const ids = list.map((c) => c.id)
     if (!ids.length) {
       showToast('这个范围今天没有待复习的卡片', 'info')
       return
     }
+    setReviewConcept(conceptId)
     setQueue(ids)
     setIdx(0)
     setFlipped(false)
@@ -154,7 +154,7 @@ export default function CardsView({ onNavigate, payload, onConsumePayload }) {
     gradingRef.current = true
     setGrading(true)
     try {
-      await reviewCard(current.id, value)
+      await reviewCard(current.id, value, reviewConcept)
       setResults((r) => [...r, { id: current.id, grade: value }])
       setFlipped(false)
       if (idx + 1 >= queue.length) setDone(true)

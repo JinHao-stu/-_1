@@ -54,6 +54,7 @@ const ROTATING = ['弄懂一个概念', '拆开一段材料', '补齐一个卡�
 
 export default function ChatHome({
   input, onInputChange, onSend, streaming, attachments, onAttachmentsChange,
+  mentionItems, onMentionSelect,
   canChat, profileLabel, onOpenSettings, onResearch, onOpenLab, onTimer, strict, onToggleStrict, onNavigate,
   onOpenConversation, dueCards, notes, conversations, offline, needsLogin, onLogin, cloud, statusError,
   planMode, onTogglePlan, toolChips, onAddToolChip, onRemoveToolChip, skills, plugins,
@@ -195,6 +196,8 @@ export default function ChatHome({
                 value={input}
                 onChange={onInputChange}
                 onSend={onSend}
+                mentionItems={mentionItems}
+                onMentionSelect={onMentionSelect}
                 streaming={streaming}
                 placeholder="问一个问题，或描述你卡住的地方…"
                 attachments={attachments}

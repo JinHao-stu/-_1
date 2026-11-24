@@ -4,6 +4,8 @@ import Modal from './ui/Modal.jsx'
 import { Btn } from './ui/ui.jsx'
 import PeekRating from './bits/micro/PeekRating.jsx'
 import { useApp } from '../lib/app-context.jsx'
+import { useToast } from '../views/shared.js'
+import SwipeToast from './bits/micro/SwipeToast.jsx'
 import './social.css'
 
 function PulseHeart({ active, onClick, count }) {
@@ -38,6 +40,7 @@ export default function SocialStrip({ compact = false }) {
   const [busy, setBusy] = useState(false)
   const [donateOpen, setDonateOpen] = useState(false)
   const [fresh, setFresh] = useState(false)
+  const [toast, showToast] = useToast()
   const timer = useRef(null)
   const data = social || {}
   const donate = data.donate || {}
@@ -54,13 +57,17 @@ export default function SocialStrip({ compact = false }) {
         clearTimeout(timer.current)
         timer.current = setTimeout(() => setFresh(false), 2400)
       }
+    } catch (err) {
+      showToast(err?.message || '点亮失败，请稍后重试', 'warn')
     } finally {
       setBusy(false)
     }
   }
 
   const onRate = async (value) => {
-    try { await rateSocial(value) } catch { /* 提示交给上层 */ }
+    try { await rateSocial(value) } catch (err) {
+      showToast(err?.message || '评分保存失败，请稍后重试', 'warn')
+    }
   }
 
   return (
@@ -93,6 +100,7 @@ export default function SocialStrip({ compact = false }) {
 
       {data.ticket ? <TearTicket text={data.ticket} fresh={fresh} /> : null}
 
+      <SwipeToast toast={toast} />
       <Modal
         open={donateOpen}
         onClose={() => setDonateOpen(false)}

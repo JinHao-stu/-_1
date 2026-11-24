@@ -94,7 +94,12 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
       try { localStorage.removeItem('coisle.lastConv') } catch { /* ignore */ }
     }
     if (next === 'chat' && nextPayload?.prompt) {
-      setChatPrompt({ id: `inject_${Date.now().toString(36)}`, text: String(nextPayload.prompt) })
+      setChatPrompt({
+        id: `inject_${Date.now().toString(36)}`,
+        text: String(nextPayload.prompt),
+        conceptId: String(nextPayload.conceptId || '').slice(0, 120),
+        conceptName: String(nextPayload.conceptName || '').slice(0, 160),
+      })
       setView('chat')
       setPayload(null)
       return
@@ -285,11 +290,11 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
     switch (view) {
       case 'chat': return <ChatView key={chatKey} onNavigate={navigate} agent={selectedAgent} pendingPrompt={chatPrompt || pendingPrompt} onPromptConsumed={() => { setChatPrompt(null); onPromptConsumed?.() }} />
       case 'vault': return <VaultView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />
-      case 'canvas': return <CanvasView onNavigate={navigate} />
+      case 'canvas': return <CanvasView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />
       case 'workflows': return <WorkflowsView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />
       case 'cards': return <CardsView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />
       case 'plan': return <PlanView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />
-      case 'teams': return <TeamsView payload={payload} onConsumePayload={() => setPayload(null)} />
+      case 'teams': return <TeamsView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />
       case 'commons': return <CommonsView />
       case 'community': return <CommunityView onNavigate={navigate} />
       case 'receipt': return <ReceiptView onNavigate={navigate} />

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  Check, Download, Globe2, KeyRound, Lock, RefreshCw, ShieldAlert, Upload, X,
+  Check, Download, Globe2, KeyRound, RefreshCw, ShieldAlert, Upload, X,
 } from 'lucide-react'
 import {
   disableAdminSite, getAdminSite, getHealth, saveAdminSite, saveAdminSitePolicy, testAdminSite,
@@ -9,9 +9,6 @@ import { useApp } from '../lib/app-context.jsx'
 import Modal from './ui/Modal.jsx'
 import { Btn, Spinner, Switch, Tag } from './ui/ui.jsx'
 
-// 管理员密码只参与前端会话解锁；不写入 localStorage，也不在 UI 中回显。
-const ADMIN_PASSWORD = '918206'
-const ADMIN_SESSION_KEY = 'coisle.admin'
 const CONFIG_EXPORT_PROTOCOL = 'coisle.config-export/v1'
 const PROFILE_TYPES = ['openai', 'anthropic', 'gemini', 'ollama', 'custom']
 const TYPE_LABEL = { openai: 'OpenAI 兼容', anthropic: 'Anthropic', gemini: 'Gemini', ollama: 'Ollama', custom: '自定义' }
@@ -25,10 +22,6 @@ const POLICY_DEFAULT = {
   enabled: true,
   ownerBypass: true,
   limits: { dailyRequests: 60, dailyTokens: 120000, monthlyTokens: 1500000 },
-}
-
-function readAdminSession() {
-  try { return sessionStorage.getItem(ADMIN_SESSION_KEY) === '1' } catch { return false }
 }
 
 function sanitizeProfile(raw, index) {
@@ -73,10 +66,6 @@ function buildConfigPatch(raw) {
 
 export default function AdminPanel({ showToast = () => {}, children = null }) {
   const { config, saveConfig, addSkill, cloud } = useApp()
-  const [unlocked, setUnlocked] = useState(readAdminSession)
-  const [pwOpen, setPwOpen] = useState(false)
-  const [pw, setPw] = useState('')
-  const [pwErr, setPwErr] = useState('')
   const [health, setHealth] = useState(null)
   const [healthBusy, setHealthBusy] = useState(false)
   const [healthErr, setHealthErr] = useState('')
@@ -137,10 +126,9 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
   }, [cloud])
 
   useEffect(() => {
-    if (!unlocked) return
     loadHealth()
     loadSite()
-  }, [unlocked, loadHealth, loadSite])
+  }, [loadHealth, loadSite])
 
   const saveSite = async () => {
     setSiteBusy(true)
@@ -216,34 +204,6 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
     }
   }
 
-  const openPassword = () => {
-    setPw('')
-    setPwErr('')
-    setPwOpen(true)
-  }
-
-  const tryUnlock = () => {
-    if (pw !== ADMIN_PASSWORD) {
-      setPwErr('密码不正确')
-      return
-    }
-    try { sessionStorage.setItem(ADMIN_SESSION_KEY, '1') } catch { /* ignore */ }
-    setPwOpen(false)
-    setPw('')
-    setPwErr('')
-    setUnlocked(true)
-    showToast('高级面板已解锁（仅当前浏览器会话）', 'success')
-  }
-
-  const lock = () => {
-    try { sessionStorage.removeItem(ADMIN_SESSION_KEY) } catch { /* ignore */ }
-    setUnlocked(false)
-    setHealth(null)
-    setImportPreview(null)
-    setImportErr('')
-    showToast('高级面板已锁定', 'info')
-  }
-
   const exportConfig = () => {
     try {
       const payload = {
@@ -261,8 +221,8 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
             type: p.type,
             baseUrl: p.baseUrl,
             model: p.model,
-            apiKey: p.apiKey,
-            hasKey: p.hasKey,
+            apiKey: p.hasKey ? '••••••' : '',
+            hasKey: Boolean(p.hasKey),
           })),
         },
       }
@@ -372,79 +332,6 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
     }
   }
 
-  if (!unlocked) {
-    return (
-      <>
-        <div
-          role="button"
-          tabIndex={0}
-          onClick={openPassword}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' || event.key === ' ') {
-              event.preventDefault()
-              openPassword()
-            }
-          }}
-          style={{
-            width: '100%', textAlign: 'left', cursor: 'pointer',
-            padding: '22px 24px', borderRadius: 'var(--r-soft)',
-            border: '1px dashed var(--line-strong)', background: 'var(--bg-1)',
-            display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap',
-            color: 'var(--ink-0)',
-          }}
-        >
-          <span style={{
-            width: 46, height: 46, borderRadius: 15, flex: 'none', display: 'grid', placeItems: 'center',
-            background: 'var(--accent-soft)', color: 'var(--accent)',
-          }}>
-            <Lock size={20} />
-          </span>
-          <span style={{ flex: 1, minWidth: 220 }}>
-            <span style={{ display: 'block', fontSize: 14, fontWeight: 600 }}>高级面板已锁定</span>
-            <span className="ui-muted" style={{ display: 'block', marginTop: 4 }}>
-              需要管理员密码。解锁只在当前浏览器会话（sessionStorage: coisle.admin）内有效，关闭标签页即失效。
-            </span>
-          </span>
-          <Tag tone="outline">Locked</Tag>
-        </div>
-
-        <Modal
-          open={pwOpen}
-          onClose={() => setPwOpen(false)}
-          title="解锁高级面板"
-          subtitle="密码不会显示或保存；解锁状态只保留在当前标签页会话。"
-          footer={(
-            <>
-              <Btn variant="ghost" size="sm" onClick={() => setPwOpen(false)}>取消</Btn>
-              <Btn variant="primary" size="sm" onClick={tryUnlock} icon={<Lock size={12} />}>解锁</Btn>
-            </>
-          )}
-        >
-          <div className="ui-stack">
-            <div className="ui-field">
-              <span className="ui-field-label">管理员密码</span>
-              <input
-                className="ui-input"
-                type="password"
-                value={pw}
-                onChange={(event) => { setPw(event.target.value); setPwErr('') }}
-                onKeyDown={(event) => { if (event.key === 'Enter') tryUnlock() }}
-                placeholder="输入密码"
-                autoComplete="current-password"
-                autoFocus
-              />
-              {pwErr ? <span className="result-line err">{pwErr}</span> : null}
-            </div>
-            <div className="ui-muted" style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
-              <ShieldAlert size={14} style={{ flex: 'none', marginTop: 2 }} />
-              <span>{cloud ? '此面板用于站点公共 API 与云端配置运维；只在你明确知道要做什么时使用。' : '此面板绕过常规设置界面，会直接读写本地配置；只在你明确知道要做什么时使用。'}</span>
-            </div>
-          </div>
-        </Modal>
-      </>
-    )
-  }
-
   const origin = typeof window !== 'undefined' ? window.location.origin : ''
   const port = typeof window !== 'undefined'
     ? (window.location.port || (window.location.protocol === 'https:' ? '443' : '80'))
@@ -468,7 +355,7 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
             ? '这里的配置写入站点服务端。公共 API Key 只在服务端使用、接口返回脱敏；首次保存的登录账号成为站长，仅该账号可修改。错误导入仍可能覆盖你的模型配置，请先导出备份。'
             : ' 这里的操作会直接读写本机 data/config.json 与技能库；错误导入可能覆盖模型配置或笔记库路径。请先导出备份。'}
         </div>
-        <Btn size="sm" variant="ghost" onClick={lock} icon={<Lock size={12} />}>锁定</Btn>
+        <Tag tone="outline"><ShieldAlert size={10} /> 服务端权限校验</Tag>
       </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: 12 }}>

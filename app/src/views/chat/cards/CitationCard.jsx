@@ -2,6 +2,8 @@ import React, { useState } from 'react'
 import { ChevronDown, ExternalLink } from 'lucide-react'
 // bits：WarmTooltip{content,children}
 import WarmTooltip from '../../../components/bits/micro/WarmTooltip.jsx'
+import RuntimeBoundary from '../../../components/RuntimeBoundary.js'
+import { normalizeCitations } from '../../../lib/runtime-data.js'
 
 // ============================================================
 // 引用卡（§5.2 citations · D3 来源纪律）
@@ -11,10 +13,12 @@ import WarmTooltip from '../../../components/bits/micro/WarmTooltip.jsx'
 // ============================================================
 const LEVEL_HINT = 'L1 元数据 · L2 摘要 · L3 全文 · L4 定量核对 · L5 独立复现'
 
-export default function CitationCard({ citations, defaultOpen = false }) {
-  const [open, setOpen] = useState(defaultOpen)
+function CitationCardContent({ citations: rawCitations, defaultOpen = false }) {
+  const citations = normalizeCitations(rawCitations)
+  const [open, setOpen] = useState(defaultOpen === true)
   const [hovered, setHovered] = useState(null)
 
+  if (!citations.length) return null
   const verifiedCount = citations.filter((c) => c.verified).length
 
   return (
@@ -111,5 +115,14 @@ export default function CitationCard({ citations, defaultOpen = false }) {
         </div>
       )}
     </div>
+  )
+}
+
+export default function CitationCard(props) {
+  const count = Array.isArray(props.citations) ? props.citations.length : 0
+  return (
+    <RuntimeBoundary label="引用来源卡" resetKey={count}>
+      <CitationCardContent {...props} />
+    </RuntimeBoundary>
   )
 }

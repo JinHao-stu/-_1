@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ArrowLeft, AtSign, Bot, Brain, ChevronDown, ChevronUp, Clock3, Pencil, Play, Plus,
-  RotateCcw, Search, Send, Sparkles, Trash2, UsersRound, Wand2, Wrench, X,
+  ArrowLeft, AtSign, Bot, Brain, ChevronDown, ChevronUp, Clock3, Download, FilePlus2, Layers3, Pencil, Play, Plus,
+  Reply, RotateCcw, Search, Send, Sparkles, StickyNote, Trash2, UsersRound, Wand2, Wrench, X,
 } from 'lucide-react'
 import Markdown from '../../lib/markdown.jsx'
 import Modal from '../../components/ui/Modal.jsx'
@@ -11,6 +11,8 @@ import ElectricBorder from '../../components/bits/anim/ElectricBorder.jsx'
 import MagicBento from '../../components/bits/comp/MagicBento.jsx'
 import { useToast } from '../shared.js'
 import { useApp } from '../../lib/app-context.jsx'
+import { buildMentionCatalog, buildMentionTask, prepareMentionRoute } from '../../lib/mentions.js'
+import { exportDoc, exportMarkdown, exportPdf } from '../../lib/exporters.js'
 import { clearTeamChat, getTeamChat, sendTeamChat } from '../../lib/api.js'
 import '../../components/bits/bits.css'
 import '../../styles/plan-teams.css'
@@ -64,8 +66,12 @@ function TeamCard({ team, onRun, onChat, onEdit, onDelete, busy, chatCount, unre
   )
 }
 
-function RunCard({ run }) {
+export function RunCard({ run, onNavigate }) {
   const [open, setOpen] = useState(false)
+  const markdown = [
+    `任务：${run.task || ''}`, '', '## 合并结论', '', run.synthesis || '（没有合并结果）', '',
+    ...(run.agentOutputs || []).flatMap((output) => [`### ${output.name || '专家'}`, '', output.error || output.output || '（空）', '']),
+  ].join('\n')
   return (
     <div className="glass team-run">
       <div className="team-run-head">
@@ -80,6 +86,7 @@ function RunCard({ run }) {
       <div className="team-run-synthesis">
         <Markdown text={run.synthesis || '（没有合并结果）'} />
       </div>
+      <OutputActions title={`${run.teamName || '专家团'}：${run.task || '协作结果'}`} markdown={markdown} onNavigate={onNavigate} />
       <button type="button" className="team-run-toggle" onClick={() => setOpen((v) => !v)}>
         {open ? <ChevronUp size={13} /> : <ChevronDown size={13} />} 成员产出 {run.agentOutputs?.length || 0} 份
       </button>
@@ -104,26 +111,97 @@ function memberTone(name) {
   return `mc-${Math.abs(h) % 5}`
 }
 
-function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, runs = [] }) {
+function OutputActions({ title, markdown, onNavigate, onSaved }) {
+  const { createNote, addCards } = useApp()
+  const [busy, setBusy] = useState('')
+  const { toast, showToast } = useToast()
+  const saveNote = async () => {
+    setBusy('note')
+    try {
+      await createNote({ title, folder: '专家团', content: markdown })
+      onSaved?.()
+      showToast('已保存到知识库', 'success')
+    } catch (err) { showToast(err.message || '保存笔记失败', 'warn') }
+    finally { setBusy('') }
+  }
+  const saveCards = async () => {
+    setBusy('cards')
+    try {
+      await addCards([{ front: title, back: markdown.slice(0, 5000), source: '专家团' }], 'team')
+      onSaved?.()
+      showToast('已生成复习闪卡', 'success')
+    } catch (err) { showToast(err.message || '保存闪卡失败', 'warn') }
+    finally { setBusy('') }
+  }
+  const deliver = async (action) => {
+    setBusy('export')
+    try { await action() } catch (err) { showToast(err.message || '导出失败', 'warn') }
+    finally { setBusy('') }
+  }
+  return (
+    <>
+      <div className="team-output-actions">
+        <Btn size="sm" variant="ghost" onClick={saveNote} disabled={Boolean(busy)} icon={<FilePlus2 size={12} />}>{busy === 'note' ? '保存中' : '存为笔记'}</Btn>
+        <Btn size="sm" variant="ghost" onClick={saveCards} disabled={Boolean(busy)} icon={<Layers3 size={12} />}>{busy === 'cards' ? '生成中' : '生成闪卡'}</Btn>
+        <Btn size="sm" variant="ghost" onClick={() => onNavigate?.('canvas', { output: { title, body: markdown } })} icon={<StickyNote size={12} />}>加入画布</Btn>
+        <Btn size="sm" variant="ghost" onClick={() => deliver(() => exportMarkdown({ title, markdown }))} icon={<Download size={12} />}>MD</Btn>
+        <Btn size="sm" variant="ghost" onClick={() => deliver(() => exportDoc({ title, markdown }))}>DOCX</Btn>
+        <Btn size="sm" variant="ghost" onClick={() => deliver(() => exportPdf({ title, markdown }))}>PDF</Btn>
+      </div>
+      <SwipeToast toast={toast} />
+    </>
+  )
+}
+
+function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, runs = [], initialPrompt = '', initialMemberId = '', initialNotice = '' }) {
+  const { conversations, teams: teamsData, loadConversation } = useApp()
   const [messages, setMessages] = useState([])
   const [loading, setLoading] = useState(true)
   const [sending, setSending] = useState(false)
-  const [input, setInput] = useState('')
+  const [input, setInput] = useState(initialPrompt)
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState(initialNotice)
   const [clearOpen, setClearOpen] = useState(false)
+  const [replyMember, setReplyMember] = useState(() => initialMemberId
+    ? team.members.find((member) => member.id === initialMemberId) || null
+    : null)
   const [toast, showToast] = useToast()
   const scroller = useRef(null)
   const inputRef = useRef(null)
+  const sendingRef = useRef(false)
+  const mentionCatalog = useMemo(() => buildMentionCatalog({ conversations, teamsData }), [conversations, teamsData])
 
   useEffect(() => {
     let alive = true
-    setLoading(true)
-    getTeamChat(team.id)
-      .then((data) => { if (alive) { setMessages(data.chat?.messages || []); setError('') } })
-      .catch((err) => { if (alive) setError(err.message || '群聊读取失败') })
-      .finally(() => { if (alive) setLoading(false) })
-    return () => { alive = false }
-  }, [team.id])
+    let inFlight = false
+    const mergeMessages = (current, incoming) => {
+      const byId = new Map((current || []).map((message) => [message.id, message]))
+      for (const message of incoming || []) byId.set(message.id, message)
+      return [...byId.values()]
+    }
+    const load = async (initial = false) => {
+      if (inFlight || sending || document.hidden) return
+      inFlight = true
+      if (initial) setLoading(true)
+      try {
+        const data = await getTeamChat(team.id)
+        if (alive) {
+          setMessages((prev) => mergeMessages(prev, data.chat?.messages || []))
+          setError((current) => current.startsWith('未执行：') ? current : '')
+        }
+      } catch (err) {
+        if (alive && initial) setError(err.message || '群聊读取失败')
+      } finally {
+        inFlight = false
+        if (alive) setLoading(false)
+      }
+    }
+    load(true)
+    const timer = setInterval(() => load(false), 5000)
+    const onFocus = () => load(false)
+    window.addEventListener('focus', onFocus)
+    return () => { alive = false; clearInterval(timer); window.removeEventListener('focus', onFocus) }
+  }, [team.id, sending])
 
   useEffect(() => {
     const el = scroller.current
@@ -131,6 +209,7 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, runs = [] }) 
   }, [messages, sending])
 
   const mention = (name) => {
+    setReplyMember(team.members.find((member) => member.name === name) || null)
     setInput((prev) => {
       const base = prev.trim() ? `${prev.trim()} ` : ''
       return `${base}@${name} `
@@ -138,24 +217,49 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, runs = [] }) 
     inputRef.current?.focus()
   }
 
+  const replyTo = (member) => {
+    setReplyMember(member)
+    setInput((prev) => `${prev.trim()}${prev.trim() ? '\n' : ''}@${member.name} `)
+    inputRef.current?.focus()
+  }
+
   const send = async () => {
     const text = input.trim()
-    if (!text) return
+    if (!text || sendingRef.current) return
     if (!canChat) { showToast('先在设置里配置一个模型，专家团才能群聊', 'warn'); return }
-    setInput('')
-    setError('')
+    sendingRef.current = true
     setSending(true)
-    setMessages((prev) => [...prev, { id: `local_${Date.now()}`, role: 'user', name: '你', content: text, at: new Date().toISOString() }])
+    setError('')
     try {
-      const data = await sendTeamChat(team.id, { message: text })
+      const routing = await prepareMentionRoute(text, mentionCatalog, {
+        currentTeamId: team.id,
+        conversations,
+        loadConversation,
+        contextChars: 1200,
+      })
+      if (!routing.ok) {
+        setInput(text)
+        setError(`未执行：${routing.issues.join(' ')}`)
+        showToast('引用无法确定，消息未发送', 'warn')
+        return
+      }
+      const task = buildMentionTask(routing, 1900)
+      const memberId = routing.memberId || replyMember?.id || ''
+      setNotice(routing.warnings.join('\n'))
+      setInput('')
+      setReplyMember(null)
+      setMessages((prev) => [...prev, { id: `local_${Date.now()}`, role: 'user', name: '你', content: text, at: new Date().toISOString() }])
+      const data = await sendTeamChat(team.id, { message: task, memberId })
       setMessages(data.chat?.messages || [])
       const failed = (data.messages || []).filter((m) => m.role === 'system')
       if (failed.length) showToast(failed[0].content, 'warn')
       onRefresh?.()
     } catch (err) {
+      setInput(text)
       setError(err.message || '群聊失败')
       showToast(err.message || '群聊失败', 'warn')
     } finally {
+      sendingRef.current = false
       setSending(false)
     }
   }
@@ -175,6 +279,7 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, runs = [] }) 
   const speakers = team.members.slice(0, 2)
   const historyCount = chatSummary?.count || messages.length
   const teamRuns = runs.filter((r) => r.teamId === team.id)
+  const chatMarkdown = messages.map((message) => `### ${message.name || (message.role === 'user' ? '你' : '系统')}\n\n${message.content || ''}`).join('\n\n')
   const lastRun = teamRuns[0]
   const leadName = (team.members.find((m) => m.id === team.leadAgentId) || team.members[0] || {}).name || '未指定'
   const insertPrompt = (text) => {
@@ -263,6 +368,7 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, runs = [] }) 
         </aside>
 
         <div className="tc-main">
+          {messages.length > 0 && <OutputActions title={`${team.name}群聊记录`} markdown={chatMarkdown} onNavigate={onNavigate} />}
           <div className="tc-scroll" ref={scroller}>
             {loading ? (
               <div className="tc-loading"><Spinner size={16} /> 正在读取群聊…</div>
@@ -291,7 +397,7 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, runs = [] }) 
                   <div key={m.id} className="tc-msg">
                     <span className={`tc-avatar ${memberTone(m.name)}`}>{m.name.slice(0, 1)}</span>
                     <div className="tc-msg-main">
-                      <div className="tc-who"><b>{m.name}</b><span>{m.roleLabel || '专家'}</span></div>
+                      <div className="tc-who"><b>{m.name}</b><span>{m.roleLabel || '专家'}</span><button type="button" onClick={() => replyTo(team.members.find((member) => member.name === m.name) || { name: m.name })} title={`回复 ${m.name}`}><Reply size={11} /> 回复</button></div>
                       <div className="tc-bubble">
                         <Markdown text={m.content} />
                         {m.toolCalls?.length ? (
@@ -310,7 +416,7 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, runs = [] }) 
               <div className="tc-empty">
                 <div className="tc-empty-glyph"><AtSign size={20} /></div>
                 <div className="tc-empty-title">群聊已就绪</div>
-                <div className="ui-muted">直接提问，团队会依次发言；用「@名字」点名，或点左侧成员插入。需要时专家会检索你的经验、记忆、闪卡与笔记。</div>
+                <div className="ui-muted">直接提问，团队会依次发言；用「@名字」或「@专家/团队ID/成员ID」点名，用「@对话/对话ID」引用历史。也支持 @everyone。</div>
               </div>
             )}
             {sending && (
@@ -322,14 +428,15 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, runs = [] }) 
             )}
           </div>
 
-          {error && <div className="tc-error">{error}</div>}
+          {(error || notice) && <div className="tc-error">{error || notice}</div>}
 
           <MagicBento compact className="tc-bento" cells={bentoCells} />
 
           <ElectricBorder speed={4} className="tc-ecomposer" style={{ borderRadius: 18 }}>
           <form className="tc-composer" onSubmit={(e) => { e.preventDefault(); send() }}>
             <div className="tc-mentions">
-              <button type="button" className="tc-mention is-everyone" onClick={() => mention('everyone', true)} title="所有人都要回答">@everyone</button>
+              {replyMember && <button type="button" className="tc-mention is-target" onClick={() => setReplyMember(null)}>定向：@{replyMember.name}<X size={10} /></button>}
+              <button type="button" className="tc-mention is-everyone" onClick={() => mention('everyone')} title="所有人都要回答">@everyone</button>
               {team.members.map((m) => (
                 <button key={m.id} type="button" className="tc-mention" onClick={() => mention(m.name)}>@{m.name}</button>
               ))}
@@ -344,7 +451,7 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, runs = [] }) 
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() }
                 }}
-                placeholder="问问团队；Enter 发送，Shift+Enter 换行。用 @ 点名某位专家。"
+                placeholder="问问团队；Enter 发送，Shift+Enter 换行。支持 @名字、@everyone、@专家/团队ID/成员ID、@对话/对话ID。"
               />
               <Btn type="submit" variant="primary" size="sm" disabled={sending || !input.trim()} icon={sending ? <Spinner size={12} /> : <Send size={12} />}>
                 {sending ? '发言中' : '发送'}
@@ -369,11 +476,12 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, runs = [] }) 
   )
 }
 
-export default function TeamsView({ payload, onConsumePayload }) {
+export default function TeamsView({ payload, onConsumePayload, onNavigate }) {
   const { teams, runTeam, saveTeam, updateTeam, deleteTeam, canChat, refreshTeams, offline } = useApp()
   const [toast, showToast] = useToast()
   const [tab, setTab] = useState('teams')
   const [chatTeam, setChatTeam] = useState(null)
+  const [chatRoute, setChatRoute] = useState(null)
   const [editOpen, setEditOpen] = useState(false)
   const [draft, setDraft] = useState(emptyTeam)
   const [deleteTarget, setDeleteTarget] = useState(null)
@@ -383,10 +491,28 @@ export default function TeamsView({ payload, onConsumePayload }) {
   const [lastRun, setLastRun] = useState(null)
 
   useEffect(() => {
-    if (!payload?.create) return
-    setDraft(emptyTeam())
-    setEditOpen(true)
-    onConsumePayload?.()
+    if (payload?.create) {
+      setDraft(emptyTeam())
+      setEditOpen(true)
+      onConsumePayload?.()
+    }
+    if (payload?.teamId) {
+      const team = (teams?.teams || []).find((item) => item.id === payload.teamId)
+      const memberId = String(payload.memberId || '')
+      const validMember = !memberId || team?.members?.some((member) => member.id === memberId)
+      if (team && validMember) {
+        setChatTeam(team)
+        setChatRoute({
+          prompt: String(payload.prompt || '').trim().slice(0, 1900),
+          memberId,
+          notice: String(payload.notice || ''),
+        })
+      } else if (team) {
+        showToast('指定成员不存在或已从团队移除，群聊未打开', 'warn')
+      } else if (offline) showToast('群聊需要连接服务端', 'warn')
+      else showToast('找不到指定专家团，群聊未打开', 'warn')
+      onConsumePayload?.()
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [payload])
 
@@ -400,6 +526,7 @@ export default function TeamsView({ payload, onConsumePayload }) {
   const openChat = (team) => {
     if (offline) { showToast('群聊需要连接服务端', 'warn'); return }
     if (!canChat) { showToast('先在设置里配置一个模型，专家团才能群聊', 'warn'); return }
+    setChatRoute(null)
     setChatTeam(team)
   }
 
@@ -484,6 +611,7 @@ export default function TeamsView({ payload, onConsumePayload }) {
     try {
       const run = await runTeam({ teamId: runTarget.id, task })
       setLastRun(run)
+      await refreshTeams().catch(() => {})
       setTab('runs')
       showToast(run?.status === 'error' ? '专家调用失败，请检查模型' : '专家团已返回结果', run?.status === 'error' ? 'warn' : 'success')
     } catch (err) {
@@ -500,12 +628,17 @@ export default function TeamsView({ payload, onConsumePayload }) {
     return (
       <div className="teams-view">
         <TeamChat
+          key={live.id}
           team={live}
           chatSummary={chatSummaries.find((c) => c.teamId === live.id)}
           canChat={canChat}
           runs={runs}
-          onBack={() => setChatTeam(null)}
+          initialPrompt={chatRoute?.prompt || ''}
+          initialMemberId={chatRoute?.memberId || ''}
+          initialNotice={chatRoute?.notice || ''}
+          onBack={() => { setChatTeam(null); setChatRoute(null) }}
           onRefresh={refreshTeams}
+          onNavigate={onNavigate}
         />
       </div>
     )
@@ -579,8 +712,8 @@ export default function TeamsView({ payload, onConsumePayload }) {
         activeRun ? (
           <div className="team-runs">
             {lastRun && <div className="team-latest-label ui-mono">刚刚的协作</div>}
-            <RunCard run={activeRun} />
-            {runs.filter((r) => r.id !== activeRun.id).slice(0, 10).map((r) => <RunCard key={r.id} run={r} />)}
+            <RunCard run={activeRun} onNavigate={onNavigate} />
+            {runs.filter((r) => r.id !== activeRun.id).slice(0, 10).map((r) => <RunCard key={r.id} run={r} onNavigate={onNavigate} />)}
           </div>
         ) : (
           <EmptyState icon={<Clock3 size={22} />} title="还没有协作记录" desc="选择一个专家团，写下任务，主 agent 会先组队再合并。" />

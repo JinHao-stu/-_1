@@ -26,6 +26,24 @@ export default function GraphView({ notes, activePath, onOpenNote, initialLocal 
   const [manual, setManual] = useState({})
   const svgRef = useRef(null)
 
+  useEffect(() => {
+    const svg = svgRef.current
+    if (!svg) return undefined
+    const onWheel = (event) => {
+      event.preventDefault()
+      const rect = svg.getBoundingClientRect()
+      const px = ((event.clientX - rect.left) / rect.width) * W
+      const py = ((event.clientY - rect.top) / rect.height) * H
+      const factor = event.deltaY > 0 ? 0.92 : 1.08
+      setView((v) => {
+        const k = Math.max(0.35, Math.min(3.2, v.k * factor))
+        return { k, x: px - ((px - v.x) * k) / v.k, y: py - ((py - v.y) * k) / v.k }
+      })
+    }
+    svg.addEventListener('wheel', onWheel, { passive: false })
+    return () => svg.removeEventListener('wheel', onWheel)
+  }, [notes.length])
+
   const graph = useMemo(
     () => buildGraph(notes, { localPath: localMode ? activePath : null, depth }),
     [notes, localMode, activePath, depth],
@@ -120,17 +138,6 @@ export default function GraphView({ notes, activePath, onOpenNote, initialLocal 
     setDragging(null)
   }
 
-  const onWheel = (e) => {
-    if (!svgRef.current) return
-    const rect = svgRef.current.getBoundingClientRect()
-    const px = ((e.clientX - rect.left) / rect.width) * W
-    const py = ((e.clientY - rect.top) / rect.height) * H
-    const factor = e.deltaY > 0 ? 0.92 : 1.08
-    setView((v) => {
-      const k = Math.max(0.35, Math.min(3.2, v.k * factor))
-      return { k, x: px - ((px - v.x) * k) / v.k, y: py - ((py - v.y) * k) / v.k }
-    })
-  }
 
   if (!notes.length) {
     return (
@@ -175,7 +182,6 @@ export default function GraphView({ notes, activePath, onOpenNote, initialLocal 
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
           onPointerLeave={onPointerUp}
-          onWheel={onWheel}
         >
           <g transform={`translate(${view.x},${view.y}) scale(${view.k})`}>
             <defs>

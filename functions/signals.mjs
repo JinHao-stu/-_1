@@ -5,6 +5,10 @@
  * 输出是一组排好序的「现在最该做的一件事」+ 可挂载的能力开关。
  * 前端与通知中心都读这份结果来主动提议，而不是等用户打出命令。
  */
+import { buildMasteryPath, normalizeMastery, recordMasteryAttempt } from '../app/src/lib/mastery.js'
+
+export { buildMasteryPath, normalizeMastery, recordMasteryAttempt }
+
 const DAY = 24 * 60 * 60 * 1000
 
 const iso = (d) => (d instanceof Date ? d : new Date(d)).toISOString()
@@ -35,7 +39,7 @@ function pushSignal(list, signal) {
 }
 
 function topicOf(card) {
-  const tag = (card?.tags || []).find(Boolean)
+  const tag = (Array.isArray(card?.tags) ? card.tags : []).find(Boolean)
   if (tag) return String(tag)
   const path = String(card?.notePath || '')
   const base = path.split('/').pop() || ''
@@ -48,8 +52,11 @@ function topicOf(card) {
  * 顺序：清到期 → 补最薄弱概念 → 把刚读完的材料变成卡 → 推进新材料。
  */
 export function buildPath(state = {}, now = new Date()) {
-  const notes = state.notes || []
-  const cards = state.cards || []
+  state = state && typeof state === 'object' ? state : {}
+  const notes = Array.isArray(state.notes) ? state.notes : []
+  const cards = Array.isArray(state.cards) ? state.cards : []
+  const masteryPath = buildMasteryPath(state.mastery ?? state.concepts, now)
+  const masteryByName = new Map(masteryPath.concepts.map((concept) => [concept.name, concept]))
   const groups = new Map()
   for (const card of cards) {
     const name = topicOf(card)
@@ -64,14 +71,32 @@ export function buildPath(state = {}, now = new Date()) {
   const topics = [...groups.values()].map((g) => {
     const dueRatio = g.total ? g.due / g.total : 0
     const lapseRatio = g.total ? Math.min(1, g.lapses / g.total) : 0
+    const concept = masteryByName.get(g.name)
     return {
       ...g,
       mastery: Math.max(0, Math.min(1, 1 - dueRatio * 0.55 - lapseRatio * 0.6)),
+      ...(concept ? {
+        conceptId: concept.id,
+        prerequisites: concept.prerequisites,
+        attempts: concept.attempts,
+        correctCount: concept.correctCount,
+        mastery: concept.mastery,
+        examGoal: concept.examGoal,
+        examDueDate: concept.examDueDate,
+        unlocked: concept.unlocked,
+        blockedBy: concept.blockedBy,
+        mastered: concept.mastered,
+      } : {}),
     }
   })
+  const cardTopicNames = new Set(topics.map((topic) => topic.name))
+  for (const concept of masteryPath.concepts) {
+    if (cardTopicNames.has(concept.name)) continue
+    topics.push({ name: concept.name, total: 0, due: 0, lapses: 0, reps: 0, ...concept })
+  }
   const steps = []
 
-  const dueTopic = topics.filter((t) => t.due > 0).sort((a, b) => b.due - a.due || a.mastery - b.mastery)[0]
+  const dueTopic = topics.filter((t) => t.due > 0 && !t.mastered).sort((a, b) => b.due - a.due || a.mastery - b.mastery)[0]
   if (dueTopic) {
     steps.push({
       id: 'path-review',
@@ -83,7 +108,7 @@ export function buildPath(state = {}, now = new Date()) {
     })
   }
 
-  const weakTopic = topics.filter((t) => t.lapses >= 2).sort((a, b) => b.lapses - a.lapses)[0]
+  const weakTopic = topics.filter((t) => t.lapses >= 2 && !t.conceptId).sort((a, b) => b.lapses - a.lapses)[0]
   if (weakTopic) {
     const same = weakTopic.name === dueTopic?.name
     steps.push({
@@ -99,6 +124,8 @@ export function buildPath(state = {}, now = new Date()) {
       },
     })
   }
+
+  steps.push(...masteryPath.steps)
 
   const cardPaths = new Set(cards.map((c) => String(c.notePath || '')))
   const noteWithoutCards = notes
@@ -131,7 +158,7 @@ export function buildPath(state = {}, now = new Date()) {
     })
   }
 
-  if (!cards.length && !notes.length) {
+  if (!cards.length && !notes.length && !masteryPath.concepts.length) {
     steps.unshift({
       id: 'path-bootstrap',
       kind: 'bootstrap',
@@ -141,12 +168,20 @@ export function buildPath(state = {}, now = new Date()) {
     })
   }
 
-  const mastered = topics.filter((t) => t.mastery >= 0.8 && t.lapses === 0 && t.due === 0).length
+  const mastered = topics.filter((t) => t.mastered ?? (t.mastery >= 0.8 && t.lapses === 0 && t.due === 0)).length
   return {
     at: iso(now),
     steps: steps.slice(0, 4),
     topics: topics.sort((a, b) => a.mastery - b.mastery).slice(0, 12),
-    summary: { topics: topics.length, mastered, weak: topics.filter((t) => t.lapses >= 2).length, due: dueCards(cards, now).length },
+    concepts: masteryPath.concepts,
+    fastForwarded: masteryPath.fastForwarded,
+    summary: {
+      topics: topics.length,
+      mastered,
+      weak: topics.filter((t) => t.conceptId ? !t.mastered && t.attempts > 0 && t.mastery < 0.6 : t.lapses >= 2).length,
+      due: dueCards(cards, now).length,
+      fastForwarded: masteryPath.summary.fastForwarded,
+    },
   }
 }
 
@@ -172,6 +207,144 @@ export function computeFlags(state = {}, now = new Date()) {
     hasUnverifiedClaim: (state.unverified || 0) > 0,
     daysSinceActivity: Math.floor(daysBetween(lastActivity, now)),
   }
+}
+
+const FAILURE_PATTERNS = [
+  {
+    id: 'rate-limit',
+    match: /\b429\b|rate[\s_-]?limit|quota exceeded|限流/i,
+    title: '模型调用反复触发 429 限流',
+    trigger: '模型调用返回 429、限流或额度耗尽错误',
+    solution: '先检查额度与并发，再指数退避；不自动重试非幂等调用，保留当前上下文并让用户确认后继续。',
+    boundary: '仅用于可安全重试的调用；已经产生外部副作用的操作必须先核对执行结果。',
+  },
+  {
+    id: 'timeout',
+    match: /\b408\b|timeout|timed out|超时/i,
+    title: '模型调用反复超时',
+    trigger: '模型或工具调用没有在预期时间内返回',
+    solution: '先缩小任务并检查上游状态；超时后不假定调用失败，保留步骤状态，由用户确认是否重试。',
+    boundary: '超时不代表服务端没有执行；写操作重试前必须确认幂等性。',
+  },
+  {
+    id: 'upstream',
+    match: /\b5\d\d\b|upstream|provider unavailable|调用失败/i,
+    title: '模型上游反复不可用',
+    trigger: '模型服务返回上游错误或调用失败',
+    solution: '保留已完成步骤，切换到已配置的可用模型或专家；只重跑失败步骤，不重复消耗已有结果。',
+    boundary: '切换模型后应重新核对格式、证据与用户约束，不能把旧输出当成新模型结果。',
+  },
+  {
+    id: 'empty',
+    match: /empty(?: response)?|空内容|无有效输出/i,
+    title: '模型反复返回空内容',
+    trigger: '模型调用成功结束，但没有产生有效内容',
+    solution: '把任务拆成更小的步骤并明确输出格式；先验证输入与工具结果，再换模型，不把空响应当成成功答案。',
+    boundary: '空内容可能来自检索无结果；证据不足时必须明确说明，不能补造答案。',
+  },
+]
+
+function failureCategory(run) {
+  const messages = (Array.isArray(run?.steps) ? run.steps : [])
+    .filter((step) => step?.type === 'error')
+    .map((step) => String(step?.message || ''))
+    .join('\n')
+  return FAILURE_PATTERNS.find((pattern) => pattern.match.test(messages)) || null
+}
+
+function runtimeProposals(runs) {
+  const groups = new Map()
+  for (const run of runs) {
+    if (run?.status !== 'failed') continue
+    const category = failureCategory(run)
+    if (!category) continue
+    const group = groups.get(category.id) || { category, runs: [] }
+    group.runs.push(run)
+    groups.set(category.id, group)
+  }
+  return [...groups.values()]
+    .filter((group) => group.runs.length >= 3)
+    .sort((a, b) => b.runs.length - a.runs.length || a.category.id.localeCompare(b.category.id))
+    .map(({ category, runs: failures }) => {
+      const evidence = failures.slice(0, 5).map((run) => ({
+        type: 'failed-run',
+        runId: String(run.id || '').slice(0, 100),
+        category: category.id,
+        at: String(run.at || run.createdAt || '').slice(0, 40),
+      })).filter((item) => item.runId)
+      if (evidence.length < 3) return null
+      return {
+        id: `improvement-runtime-${category.id}`,
+        kind: 'runtime',
+        title: category.title,
+        reason: `最近的运行记录中有 ${failures.length} 次同类失败；先修正重试与降级策略，可减少重复消耗和上下文丢失。`,
+        evidence,
+        observedAt: evidence.map((item) => item.at).filter(Boolean).sort().at(-1) || '',
+        humanApprovalRequired: true,
+        experience: {
+          title: category.title,
+          domain: '运行可靠性',
+          trigger: category.trigger,
+          misconception: '把失败、超时或空响应当成可以盲目重试的普通异常。',
+          solution: category.solution,
+          counterExample: '429 后立即循环重试会放大拥塞；写操作超时后直接重试还可能造成重复执行。',
+          boundary: category.boundary,
+          source: 'RSI · 运行记录',
+          status: 'candidate',
+        },
+      }
+    })
+    .filter(Boolean)
+}
+
+function masteryProposals(state, now) {
+  const mastery = normalizeMastery(state.mastery ?? state.concepts, now)
+  return mastery.concepts
+    .filter((concept) => concept.attempts >= 3 && concept.mastery < 0.6)
+    .sort((a, b) => a.mastery - b.mastery || b.attempts - a.attempts || a.id.localeCompare(b.id))
+    .slice(0, 5)
+    .map((concept) => ({
+      id: `improvement-mastery-${encodeURIComponent(concept.id)}`,
+      kind: 'mastery',
+      title: `「${concept.name}」需要一次针对性重学`,
+      reason: `${concept.attempts} 次作答中答对 ${concept.correctCount} 次，当前掌握度 ${Math.round(concept.mastery * 100)}%；继续刷题前应先修复概念链。`,
+      evidence: [{
+        type: 'concept-mastery',
+        conceptId: concept.id,
+        conceptName: concept.name,
+        attempts: concept.attempts,
+        correctCount: concept.correctCount,
+        mastery: concept.mastery,
+        prerequisites: concept.prerequisites,
+        lastAttemptAt: concept.lastAttemptAt,
+      }],
+      observedAt: concept.lastAttemptAt || concept.updatedAt || '',
+      humanApprovalRequired: true,
+      experience: {
+        title: `针对性重学「${concept.name}」`,
+        domain: '自适应学习',
+        trigger: `讲解或练习「${concept.name}」且最近作答表现不稳定`,
+        misconception: '掌握度低时继续增加题量，就能自动补齐前置概念和理解缺口。',
+        solution: `先回查「${concept.name}」的前置概念，用一个最小例子定位卡点；补讲后再给一道迁移题，并根据新作答结果更新掌握度。`,
+        counterExample: `已经三次作答仍低于 60% 时，再重复原题只会强化猜测，不能证明理解修复。`,
+        boundary: '一次答对迁移题不代表已经精通；仍需达到最低作答次数和考试目标掌握度。',
+        source: 'RSI · 掌握度记录',
+        status: 'candidate',
+      },
+    }))
+}
+
+export function buildImprovementProposals(state = {}, now = new Date()) {
+  const safe = state && typeof state === 'object' ? state : {}
+  const runs = Array.isArray(safe.runs) ? safe.runs.slice(0, 100) : []
+  const dismissed = new Set(runs
+    .filter((run) => run?.kind === 'rsi-improvement' && run?.status === 'dismissed')
+    .map((run) => String(run.improvementId || ''))
+    .filter(Boolean))
+  const runtime = runtimeProposals(runs)
+  return [...masteryProposals(safe, now), ...runtime]
+    .filter((proposal) => !dismissed.has(proposal.id))
+    .slice(0, 3)
 }
 
 export function computeSignals(state = {}, now = new Date()) {
@@ -348,6 +521,7 @@ export function computeSignals(state = {}, now = new Date()) {
     at: iso(now),
     flags,
     signals: list.slice(0, 8),
+    improvements: buildImprovementProposals(state, now),
     next: list[0] || null,
     path: buildPath(state, now),
     counts: {

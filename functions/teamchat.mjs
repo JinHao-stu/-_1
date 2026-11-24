@@ -68,13 +68,43 @@ export function unreadCount(chat) {
   return list.filter((m) => m.role !== 'user' && String(m.at) > String(chat.lastReadAt)).length
 }
 
+export function mergeConcurrentChats(base, latest, additions, targetTeamId) {
+  const previous = normalizeChats(base)
+  const current = normalizeChats(latest)
+  const teamId = targetTeamId || previous[0]?.teamId || current[0]?.teamId
+  if (!teamId) return current
+  const known = new Set(previous.flatMap((chat) => chat.messages.map((message) => message.id)))
+  const own = additions.map(normalizeChatMessage).filter((message) => !known.has(message.id))
+  const index = current.findIndex((chat) => chat.teamId === teamId)
+  const chat = index >= 0 ? current[index] : { teamId, messages: [] }
+  const ids = new Set(chat.messages.map((message) => message.id))
+  chat.messages = [...chat.messages, ...own.filter((message) => !ids.has(message.id))].slice(-MAX_MESSAGES)
+  chat.updatedAt = nowISO()
+  if (index >= 0) current[index] = chat
+  else current.unshift(chat)
+  return current.slice(0, MAX_CHATS)
+}
+
+export function memberHandoffs(team, replies, selected) {
+  if (Array.isArray(selected) && selected.length) return []
+  const selectedIds = new Set((replies || []).map((reply) => reply.member?.id))
+  const picked = []
+  for (const reply of replies || []) {
+    if (reply.error || !reply.text || EVERYONE.test(reply.text)) continue
+    for (const member of addressMembers(team?.members || [], reply.text)) {
+      if (member.id !== reply.member?.id && !selectedIds.has(member.id) && !picked.some((item) => item.id === member.id)) picked.push(member)
+    }
+  }
+  return picked.slice(0, SPEAKER_LIMIT)
+}
+
 export function pickSpeakers(team, message) {
   const members = team?.members || []
   if (!members.length) return []
   const text = String(message || '')
-  if (EVERYONE.test(text)) return members.slice(0, SPEAKER_LIMIT)
   const typed = addressMembers(members, text)
   if (typed.length) return typed.slice(0, SPEAKER_LIMIT)
+  if (EVERYONE.test(text)) return members.slice(0, SPEAKER_LIMIT)
   return []
 }
 

@@ -6,6 +6,7 @@
   background: color-mix(in srgb, var(--card-glass, var(--bg-glass)) 80%, transparent);
   backdrop-filter: blur(16px) saturate(1.15);
   -webkit-backdrop-filter: blur(16px) saturate(1.15);
+  container-type: inline-size;
 }
 
 .signal-head {
@@ -75,6 +76,10 @@
 .signal-copy small { font-size: 11px; line-height: 1.55; color: var(--ink-2); }
 
 .signal-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
   border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--line));
   background: color-mix(in srgb, var(--accent) 8%, transparent);
   color: var(--accent);
@@ -98,6 +103,8 @@
   color: var(--ink-2);
 }
 .signal-empty svg { color: var(--sem-mastered); flex: none; }
+.signal-panel.is-error { border-color: color-mix(in srgb, var(--sem-warn) 45%, var(--line)); }
+.signal-panel.is-error .signal-empty svg { color: var(--sem-warn); }
 .signal-empty button {
   margin-left: auto;
   border: 1px solid var(--line);
@@ -109,9 +116,167 @@
   cursor: pointer;
 }
 
+.signal-improvements {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  gap: 10px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.signal-improvement-head {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  color: var(--accent);
+}
+
+.signal-improvement-head > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+}
+
+.signal-improvement-head small { color: var(--ink-3); font-size: 10px; }
+
+.signal-improvement {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--card-glass, var(--bg-glass)) 64%, transparent);
+  box-shadow: 0 8px 28px color-mix(in srgb, var(--shadow-color, transparent) 8%, transparent);
+}
+
+.signal-improvement-title {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
+  align-items: start;
+  gap: 9px;
+}
+
+.signal-improvement-title b {
+  display: block;
+  color: var(--ink-0);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.signal-improvement-title p,
+.signal-experience-preview p {
+  margin: 4px 0 0;
+  color: var(--ink-2);
+  font-size: 11.5px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.signal-evidence {
+  margin-top: 9px;
+  color: var(--ink-3);
+  font-size: 10.5px;
+}
+
+.signal-evidence summary {
+  width: fit-content;
+  cursor: pointer;
+  border-radius: 5px;
+}
+
+.signal-evidence ul {
+  margin: 7px 0 0;
+  padding-left: 18px;
+  color: var(--ink-2);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.signal-experience-preview {
+  margin-top: 10px;
+  padding: 9px 10px;
+  border-left: 2px solid color-mix(in srgb, var(--accent) 55%, var(--line));
+  border-radius: 0 9px 9px 0;
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+
+.signal-experience-preview > span {
+  color: var(--accent);
+  font-size: 9px;
+  letter-spacing: 0.1em;
+}
+
+.signal-experience-preview small {
+  display: block;
+  margin-top: 5px;
+  color: var(--ink-3);
+  font-size: 10.5px;
+  line-height: 1.55;
+}
+
+.signal-improvement-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 11px;
+}
+
+.signal-improvement-actions > small {
+  margin-left: auto;
+  color: var(--ink-3);
+  font-size: 9.5px;
+}
+
+.signal-dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 30px;
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.signal-dismiss:hover { color: var(--ink-0); background: var(--hover-soft); }
+.signal-dismiss:disabled { opacity: 0.5; cursor: default; }
+
+.signal-improvement-error {
+  margin: 9px 0 0;
+  color: var(--sem-warn);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.signal-improvement button:focus-visible,
+.signal-improvement summary:focus-visible,
+.signal-reload:focus-visible,
+.signal-empty button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+@container (max-width: 30rem) {
+  .signal-improvement-head { align-items: flex-start; flex-direction: column; }
+  .signal-improvement-actions > small { width: 100%; margin-left: 0; }
+}
+
 @media (max-width: 700px) {
   .signal-item { grid-template-columns: 24px minmax(0, 1fr); }
   .signal-cta { grid-column: 2; justify-self: start; }
+  .signal-improvement .signal-cta,
+  .signal-dismiss { min-height: 44px; padding-inline: 14px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

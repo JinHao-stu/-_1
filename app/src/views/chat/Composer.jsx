@@ -1,9 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react'
-import { ArrowUp, FileText, ListTree, Puzzle, Sparkles, Square, X } from 'lucide-react'
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { ArrowUp, FileText, ListTree, MessageSquare, Puzzle, Sparkles, Square, Users, X } from 'lucide-react'
 import Modal from '../../components/ui/Modal.jsx'
 import ToolDock from '../../components/chat/ToolDock.jsx'
 import { extractFileApi } from '../../lib/api.js'
 import { parseDocumentFile } from '../../lib/parse-file.js'
+import { filterMentionItems, findMentionQuery, insertMention } from '../../lib/mentions.js'
 import VoicePill from '../../components/bits/micro/VoicePill.jsx'
 import '../../styles/chat-tools.css'
 
@@ -12,6 +13,8 @@ export default function Composer({
   value,
   onChange,
   onSend,
+  onMentionSelect,
+  mentionItems = [],
   onStop,
   streaming = false,
   disabled = false,
@@ -40,9 +43,24 @@ export default function Composer({
 }) {
   const ref = useRef(null)
   const fileRef = useRef(null)
+  const mentionListRef = useRef(null)
+  const sendingRef = useRef(false)
+  const mentionListId = useId()
   const [reading, setReading] = useState(false)
+  const [importProgress, setImportProgress] = useState(null)
+  const importControllerRef = useRef(null)
   const [preview, setPreview] = useState(null)
   const [error, setError] = useState('')
+  const [sending, setSending] = useState(false)
+  const [mentionQuery, setMentionQuery] = useState(null)
+  const [activeMention, setActiveMention] = useState(0)
+  const mentionItemsSafe = Array.isArray(mentionItems) ? mentionItems : []
+  const mentionMatches = useMemo(
+    () => filterMentionItems(mentionItemsSafe, mentionQuery?.query || '', 8),
+    [mentionItemsSafe, mentionQuery?.query],
+  )
+  const mentionOpen = Boolean(mentionQuery)
+  const activeIndex = mentionMatches.length ? Math.max(0, Math.min(activeMention, mentionMatches.length - 1)) : -1
 
   useEffect(() => {
     const el = ref.current
@@ -55,30 +73,87 @@ export default function Composer({
     if (autoFocus) ref.current?.focus()
   }, [autoFocus])
 
-  const send = () => {
+  useEffect(() => () => importControllerRef.current?.abort(), [])
+
+  const importStatusText = () => {
+    if (!importProgress) return '解析中…'
+    const percent = Math.round((importProgress.progress || 0) * 100)
+    if (importProgress.status === 'recognizing text') return `本地 OCR ${percent}%${importProgress.page ? ` · 第 ${importProgress.page}/${importProgress.pageCount || 1} 页` : ''}`
+    if (importProgress.status === 'rendering page for OCR') return `渲染第 ${importProgress.page}/${importProgress.pageCount || 1} 页…`
+    return `解析中 ${percent}%`
+  }
+
+  useEffect(() => {
+    if (!mentionOpen || activeIndex < 0) return
+    mentionListRef.current?.querySelector(`[id="${mentionListId}-${activeIndex}"]`)?.scrollIntoView({ block: 'nearest' })
+  }, [mentionOpen, activeIndex, mentionListId])
+
+  const send = async () => {
     const text = String(value || '').trim()
-    if ((!text && !attachments.length) || disabled || streaming) return
-    onSend?.(text, attachments)
+    if ((!text && !attachments.length) || disabled || streaming || sendingRef.current) return
+    sendingRef.current = true
+    setSending(true)
+    setMentionQuery(null)
+    setError('')
+    try {
+      await onSend?.(text, attachments)
+    } catch (err) {
+      setError(err?.message || '发送失败，请重试')
+    } finally {
+      sendingRef.current = false
+      setSending(false)
+    }
+  }
+
+  const updateMentionQuery = (element) => {
+    if (!onMentionSelect && !mentionItemsSafe.length) {
+      setMentionQuery(null)
+      return
+    }
+    setMentionQuery(findMentionQuery(element.value, element.selectionStart))
+    setActiveMention(0)
+  }
+
+  const selectMention = (item) => {
+    if (!item) return
+    const cursor = mentionQuery?.end ?? ref.current?.selectionStart ?? String(value || '').length
+    const next = insertMention(String(value || ''), item, cursor)
+    onChange?.(next.text)
+    onMentionSelect?.(item)
+    setMentionQuery(null)
+    requestAnimationFrame(() => {
+      ref.current?.focus()
+      ref.current?.setSelectionRange(next.cursor, next.cursor)
+    })
   }
 
   const pickFiles = async (fileList) => {
     const files = [...(fileList || [])].slice(0, 4)
     if (!files.length) return
+    importControllerRef.current?.abort()
+    const controller = new AbortController()
+    importControllerRef.current = controller
     setReading(true)
+    setImportProgress(null)
     setError('')
     try {
       const added = []
+      const warnings = []
       for (const file of files) {
+        if (controller.signal.aborted) throw new DOMException('文件解析已取消', 'AbortError')
         if (file.size > 12 * 1024 * 1024) { setError(`${file.name} 超过 12MB`); continue }
         const ext = (file.name.split('.').pop() || '').toLowerCase()
-        if (['pdf', 'docx', 'doc', 'rtf', 'html', 'htm'].includes(ext) || file.type.includes('pdf') || file.type.includes('wordprocessingml')) {
+        if (['pdf', 'docx', 'doc', 'rtf', 'html', 'htm', 'png', 'jpg', 'jpeg', 'webp'].includes(ext) || file.type.includes('pdf') || file.type.includes('wordprocessingml') || ['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
           let parsed = null
           if (ext === 'html' || ext === 'htm') {
             const raw = await file.text()
             const body = new DOMParser().parseFromString(raw, 'text/html').body
             parsed = { text: String(body?.innerText || body?.textContent || '').slice(0, 300000), kind: 'html' }
           } else {
-            try { parsed = await parseDocumentFile(file) } catch { parsed = null }
+            parsed = await parseDocumentFile(file, {
+              signal: controller.signal,
+              onProgress: (progress) => setImportProgress({ name: file.name, ...progress }),
+            })
           }
           if (!parsed?.text && (ext === 'doc' || ext === 'rtf')) {
             const buffer = await file.arrayBuffer()
@@ -90,8 +165,19 @@ export default function Composer({
             const res = await extractFileApi({ name: file.name, mime: file.type, data })
             if (res?.text) parsed = res
           }
-          if (!parsed?.text) throw new Error(`${file.name} 没有提取到正文（PDF 可尝试重新导出为文本型 PDF）`)
-          added.push({ name: file.name, size: file.size, content: parsed.text, kind: parsed.kind, pages: parsed.pages, truncated: parsed.truncated })
+          if (!parsed?.text) throw new Error(`${file.name} 没有提取到正文（扫描 PDF 与图片会自动进行本地 OCR）`)
+          added.push({
+            name: file.name,
+            size: file.size,
+            content: parsed.text,
+            kind: parsed.kind,
+            pages: parsed.pages,
+            ocr: parsed.ocr,
+            pageSources: parsed.pageSources,
+            warnings: parsed.warnings,
+            truncated: parsed.truncated,
+          })
+          if (parsed.warnings?.length) warnings.push(...parsed.warnings)
         } else if (/\.(md|markdown|txt|json|csv|tex|bib|xml|log)$/i.test(file.name) || file.type.startsWith('text/')) {
           const content = await file.text()
           added.push({ name: file.name, size: file.size, content: content.slice(0, 120000), kind: 'text' })
@@ -99,17 +185,44 @@ export default function Composer({
           setError(`${file.name}：暂不支持该类型`)
         }
       }
+      if (controller.signal.aborted) return
       if (added.length) onAttachmentsChange?.([...attachments, ...added].slice(0, 4))
+      if (warnings.length) setError(`已保留可识别正文；${warnings.join('；')}`)
     } catch (err) {
-      setError(err.message || '文件解析失败')
+      if (err?.name !== 'AbortError' && !controller.signal.aborted) setError(err.message || '文件解析失败')
     } finally {
-      setReading(false)
+      if (importControllerRef.current === controller) {
+        importControllerRef.current = null
+        setReading(false)
+        setImportProgress(null)
+      }
       if (fileRef.current) fileRef.current.value = ''
     }
   }
 
   const onKeyDown = (e) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+    if (e.nativeEvent.isComposing) return
+    if (mentionOpen) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault()
+        if (!mentionMatches.length) return
+        setActiveMention((current) => e.key === 'ArrowDown'
+          ? (current + 1) % mentionMatches.length
+          : (current - 1 + mentionMatches.length) % mentionMatches.length)
+        return
+      }
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault()
+        selectMention(mentionMatches[activeIndex])
+        return
+      }
+      if (e.key === 'Escape' || e.key === 'Tab') {
+        if (e.key === 'Escape') e.preventDefault()
+        setMentionQuery(null)
+        return
+      }
+    }
+    if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       send()
     }
@@ -141,7 +254,7 @@ export default function Composer({
           {attachments.map((a, i) => (
             <span key={`${a.name}-${i}`} className="attach-chip">
               <button type="button" onClick={() => setPreview(a)} style={{ display: 'inline-flex', alignItems: 'center', gap: 5, border: 'none', background: 'transparent', color: 'inherit', fontSize: 'inherit' }}>
-                <FileText size={11} /> {a.name}{a.pages ? ` · ${a.pages}页` : ''}
+                <FileText size={11} /> {a.name}{a.pages ? ` · ${a.pages}页` : ''}{a.ocr ? ' · OCR' : ''}
               </button>
               <button type="button" aria-label="移除附件" onClick={() => onAttachmentsChange?.(attachments.filter((_, idx) => idx !== i))}>
                 <X size={11} />
@@ -150,16 +263,60 @@ export default function Composer({
           ))}
         </div>
       )}
+      {mentionOpen && (
+        <div className="composer-mention-wrap">
+          <div className="composer-mention-head">
+            <span>引用专家或对话</span>
+            <span className="ui-mono">↑↓ 选择 · Enter 插入</span>
+          </div>
+          <div id={mentionListId} ref={mentionListRef} className="composer-mention-list" role="listbox" aria-label="专家与对话引用">
+            {mentionMatches.map((item, index) => {
+              const Icon = item.kind === 'conversation' ? MessageSquare : Users
+              return (
+                <button
+                  type="button"
+                  id={`${mentionListId}-${index}`}
+                  className={`composer-mention-item${index === activeIndex ? ' is-active' : ''}`}
+                  key={`${item.kind}:${item.token}`}
+                  role="option"
+                  aria-selected={index === activeIndex}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onMouseEnter={() => setActiveMention(index)}
+                  onClick={() => selectMention(item)}
+                >
+                  <span className="composer-mention-icon"><Icon size={14} /></span>
+                  <span className="composer-mention-copy">
+                    <strong>{item.label || item.name}</strong>
+                    <small>{item.kind === 'conversation' ? '对话上下文' : item.kind === 'member' ? `${item.teamName || '专家团'} · 成员` : '专家团'}</small>
+                  </span>
+                  <span className="composer-mention-kind">{item.kind === 'conversation' ? '@对话' : '@专家'}</span>
+                </button>
+              )
+            })}
+            {!mentionMatches.length && <div className="composer-mention-empty">没有匹配项；可输入 @专家 或 @对话 查看。</div>}
+          </div>
+        </div>
+      )}
       <textarea
         ref={ref}
         className="composer-input"
         rows={1}
-        value={value}
+        value={value || ''}
         placeholder={placeholder}
-        onChange={(e) => onChange?.(e.target.value)}
+        onChange={(e) => {
+          onChange?.(e.target.value)
+          updateMentionQuery(e.target)
+        }}
+        onSelect={(e) => updateMentionQuery(e.target)}
+        onBlur={() => setMentionQuery(null)}
         onKeyDown={onKeyDown}
         disabled={disabled}
         aria-label="输入消息"
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded={mentionOpen}
+        aria-controls={mentionOpen ? mentionListId : undefined}
+        aria-activedescendant={mentionOpen && activeIndex >= 0 ? `${mentionListId}-${activeIndex}` : undefined}
       />
       <div className="composer-bar">
         <ToolDock
@@ -173,7 +330,14 @@ export default function Composer({
           plugins={plugins}
           onPickTool={onAddToolChip}
         />
-        {reading && <span className="composer-mode" aria-live="polite">解析中…</span>}
+        {reading && (
+          <span className="composer-mode" aria-live="polite" title={importProgress?.name}>
+            {importStatusText()}
+            <button type="button" aria-label="取消文件解析" onClick={() => importControllerRef.current?.abort()} style={{ display: 'inline-flex', border: 'none', background: 'transparent', color: 'inherit', cursor: 'pointer', padding: 2 }}>
+              <X size={11} />
+            </button>
+          </span>
+        )}
         <span className="ui-spacer" />
         {profileLabel && (
           <span className="ui-mono" style={{ marginRight: 4, maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -198,12 +362,12 @@ export default function Composer({
             <Square size={13} fill="currentColor" />
           </button>
         ) : (
-          <button type="button" className="composer-send" onClick={send} disabled={disabled || (!value.trim() && !attachments.length)} aria-label="发送">
+          <button type="button" className="composer-send" onClick={send} disabled={disabled || sending || reading || (!String(value || '').trim() && !attachments.length)} aria-label="发送" aria-busy={sending}>
             <ArrowUp size={17} />
           </button>
         )}
       </div>
-      <input ref={fileRef} type="file" multiple accept=".pdf,.docx,.doc,.rtf,.md,.markdown,.txt,.json,.csv,.tex,.bib,.xml,text/*" hidden onChange={(e) => pickFiles(e.target.files)} />
+      <input ref={fileRef} type="file" multiple accept=".pdf,.docx,.doc,.rtf,.png,.jpg,.jpeg,.webp,.md,.markdown,.txt,.json,.csv,.tex,.bib,.xml,image/png,image/jpeg,image/webp,text/*" hidden onChange={(e) => pickFiles(e.target.files)} />
       {error && <div className="composer-hint" style={{ color: 'var(--sem-warn)', textAlign: 'left' }}>{error}</div>}
       <Modal open={Boolean(preview)} onClose={() => setPreview(null)} title={preview?.name || '文件预览'} subtitle={preview ? `${Math.round((preview.size || 0) / 1024)} KB${preview.truncated ? ' · 已截断' : ''}` : ''} width={760}>
         <pre style={{ maxHeight: '55vh', overflow: 'auto', whiteSpace: 'pre-wrap', fontFamily: 'var(--font-mono)', fontSize: 12.5, lineHeight: 1.7, color: 'var(--ink-1)' }}>{preview?.content || ''}</pre>

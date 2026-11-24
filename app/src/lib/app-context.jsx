@@ -2,7 +2,15 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import * as api from './api.js'
 import { CLOUD, loginUrl } from './api.js'
 import { fallbackCards, fallbackNotes } from '../data/fallback.js'
-import { activeProfileOf, hasUsableProfile } from './ai.js'
+import { activeProfileOf, hasAnyUsableProfile, normalizeCardEntries, normalizeDiagnosis } from './ai.js'
+import { findCardReviewConcept, normalizeMastery, recordMasteryAttempt } from './mastery.js'
+import { createConversationSaveQueue } from './chat-concurrency.js'
+import {
+  isRecord, normalizeCanvas, normalizeCard, normalizeCardsPayload, normalizeCollectionPayload, normalizeConfig,
+  normalizeExperience, normalizeMemory, normalizeMcp, normalizeNote, normalizePlugin, normalizePlan,
+  normalizeReview, normalizeRun, normalizeSignals, normalizeSkill, normalizeSocial, normalizeTeams,
+  normalizeVault, normalizeWorkflows, normalizeOfflineState, shouldUseRecoveryWorkspace,
+} from './runtime-data.js'
 
 const AppCtx = createContext(null)
 const LS_KEY = 'coisle.local.v4'
@@ -78,9 +86,7 @@ function writeLocal(payload) {
   try { localStorage.setItem(LS_KEY, JSON.stringify(payload)) } catch { /* quota */ }
 }
 
-function offlineInitial() {
-  const saved = readLocal()
-  if (saved) return saved
+function offlineDefaults() {
   return {
     config: {
       version: 'offline', profiles: [], activeProfileId: null, vaultPath: '', prefs: { defaultMode: 'guide', style: 'balanced', temperature: 0.7, maxTokens: 2048 },
@@ -91,16 +97,85 @@ function offlineInitial() {
     reviews: [],
     conversations: [],
     memory: [],
+    skills: [],
     runs: [],
     experiences: [],
     plugins: [],
-    plan: { version: 1, courses: [], assignments: [], todos: [], checkins: [] },
-    teams: { teams: [], runs: [], presets: [] },
+    plan: { version: 1, courses: [], assignments: [], todos: [], checkins: [], mastery: normalizeMastery({}) },
+    teams: { teams: [], runs: [], presets: [], chats: [] },
     social: null,
     canvas: { version: 1, nodes: [], edges: [], view: { x: 0, y: 0, zoom: 1 } },
     workflows: { version: 1, workflows: [] },
     mcp: { version: 1, servers: [] },
   }
+}
+
+function offlineInitial() {
+  return normalizeOfflineState(readLocal(), offlineDefaults())
+}
+
+const safeText = (value) => typeof value === 'string' ? value : ''
+
+// Config sanitization exposes hasKey rather than secrets. Keep that capability
+// flag through the generic runtime normalizer so research can identify every
+// callable configured profile, not only the active one.
+function normalizeAppConfig(input, base = {}) {
+  const normalized = normalizeConfig(input, base)
+  const source = Array.isArray(input?.profiles) ? input.profiles : (Array.isArray(base?.profiles) ? base.profiles : [])
+  const keyState = new Map(source.map((profile) => [profile?.id, profile?.hasKey === true]))
+  return {
+    ...normalized,
+    profiles: normalized.profiles.map((profile) => ({ ...profile, hasKey: keyState.get(profile.id) === true })),
+  }
+}
+
+function revisionOf(value) {
+  const revision = Number(value)
+  return Number.isSafeInteger(revision) && revision >= 0 ? revision : null
+}
+
+function isUnsafeMastery(current, incoming) {
+  const byId = new Map(current.map((concept) => [concept.id, concept]))
+  return incoming.some((concept) => {
+    const previous = byId.get(concept.id)
+    return previous && (concept.attempts < previous.attempts || concept.correctCount < previous.correctCount)
+  })
+}
+
+function normalizeConversation(raw) {
+  if (!isRecord(raw)) return null
+  const conversation = {
+    ...raw,
+    id: safeText(raw.id),
+    title: safeText(raw.title),
+    createdAt: safeText(raw.createdAt),
+    updatedAt: safeText(raw.updatedAt),
+    preview: safeText(raw.preview),
+  }
+  if (Array.isArray(raw.messages)) {
+    conversation.messages = raw.messages.filter(isRecord).map((message) => ({
+      ...message,
+      id: safeText(message.id),
+      role: message.role === 'user' ? 'user' : 'assistant',
+      content: safeText(message.content),
+      display: safeText(message.display),
+      cards: normalizeCardEntries(message.cards),
+      diagnosis: normalizeDiagnosis(message.diagnosis) || undefined,
+      meta: isRecord(message.meta) ? {
+        ...message.meta,
+        profile: safeText(message.meta.profile),
+        model: safeText(message.meta.model),
+        contextNotes: Array.isArray(message.meta.contextNotes)
+          ? message.meta.contextNotes.filter(isRecord).map((note) => ({ ...note, path: safeText(note.path), title: safeText(note.title) }))
+          : [],
+      } : undefined,
+    }))
+  }
+  return conversation
+}
+
+function normalizeConversations(data) {
+  return normalizeCollectionPayload(data, 'conversations').map(normalizeConversation).filter(Boolean)
 }
 
 export function AppProvider({ children }) {
@@ -116,7 +191,7 @@ export function AppProvider({ children }) {
   const [plugins, setPlugins] = useState([])
   const [runs, setRuns] = useState([])
   const [experiences, setExperiences] = useState([])
-  const [plan, setPlan] = useState(() => ({ version: 1, courses: [], assignments: [], todos: [], checkins: [] }))
+  const [plan, setPlan] = useState(() => ({ version: 1, courses: [], assignments: [], todos: [], checkins: [], mastery: normalizeMastery({}) }))
   const [teamsData, setTeamsData] = useState({ teams: [], runs: [], presets: [], chats: [] })
   const [social, setSocial] = useState(() => ({ stars: 0, starred: false, ticket: '', rating: { average: 0, count: 0, mine: 0 }, donate: { enabled: false, title: '支持 COISLE', note: '', qr: '' } }))
   const [canvas, setCanvas] = useState(() => ({ version: 1, nodes: [], edges: [], view: { x: 0, y: 0, zoom: 1 } }))
@@ -126,6 +201,43 @@ export function AppProvider({ children }) {
   const offlineRef = useRef(false)
   const localRef = useRef(null)
   const snapshotRef = useRef({})
+  const conversationSavesRef = useRef(null)
+  const reviewRequestsRef = useRef(new Map())
+  const masteryRequestsRef = useRef({ sequence: 0, appliedRevision: -1, appliedSequence: 0 })
+  const planRef = useRef(plan)
+  const canvasRequestsRef = useRef(0)
+  planRef.current = plan
+
+  const applyMasteryResult = useCallback((sequence, result, options = {}) => {
+    const offline = options.offline === true
+    if (!result?.mastery) return result?.mastery || null
+    const state = masteryRequestsRef.current
+    const revision = revisionOf(result.revision)
+    if (!offline && sequence < state.appliedSequence) return null
+    if (!offline && revision !== null && revision < state.appliedRevision) return null
+    setPlan((current) => {
+      const mastery = normalizeMastery(result.mastery)
+      const currentRevision = revisionOf(current.revision)
+      const currentMastery = normalizeMastery(current.mastery)
+      const stale = !offline && (
+        (revision !== null && currentRevision !== null && revision < currentRevision)
+        || (revision === null && isUnsafeMastery(currentMastery.concepts, mastery.concepts))
+      )
+      if (stale) return current
+      return normalizePlan({
+        ...current,
+        revision: revision ?? currentRevision ?? 0,
+        mastery,
+        attemptIds: Array.isArray(result.attemptIds) ? result.attemptIds : current.attemptIds,
+        cardReviewIds: Array.isArray(result.cardReviewIds) ? result.cardReviewIds : current.cardReviewIds,
+      })
+    })
+    if (!offline) {
+      state.appliedSequence = Math.max(state.appliedSequence, sequence)
+      if (revision !== null) state.appliedRevision = Math.max(state.appliedRevision, revision)
+    }
+    return result.mastery
+  }, [])
 
   const persistOffline = useCallback(() => {
     if (!offlineRef.current) return
@@ -156,21 +268,48 @@ export function AppProvider({ children }) {
     if (offlineRef.current) writeLocal(snapshot)
   }, [config, vault.notes, cards.items, cards.reviews, conversations, memory, skills, plugins, runs, experiences, plan, teamsData, social, canvas, workflows, mcp])
 
+  if (!conversationSavesRef.current) {
+    conversationSavesRef.current = createConversationSaveQueue(
+      async (record) => {
+        if (offlineRef.current) {
+          localRef.current = {
+            ...(localRef.current || {}),
+            conversations: [
+              { ...record, updatedAt: record.updatedAt, messageCount: record.messages?.length || 0, preview: record.preview },
+              ...(localRef.current?.conversations || []).filter((c) => c.id !== record.id),
+            ],
+          }
+          persistOffline()
+          return
+        }
+        await api.saveConversationApi(record.id, record)
+      },
+      async (id) => {
+        if (offlineRef.current) {
+          localRef.current = { ...(localRef.current || {}), conversations: (localRef.current?.conversations || []).filter((c) => c.id !== id) }
+          persistOffline()
+          return
+        }
+        await api.deleteConversationApi(id)
+      },
+    )
+  }
+
   const applyVault = (data) => {
-    setVault({ root: data.root || '', notes: data.notes || [], stats: { ...EMPTY_STATS, ...(data.stats || {}) } })
+    const next = normalizeVault(data)
+    setVault({ ...next, stats: { ...EMPTY_STATS, ...next.stats } })
   }
 
   const applyCards = (data) => {
     if (!data) return
-    setCards({
-      items: data.cards || data.items || [],
-      reviews: data.reviews || [],
-      stats: { ...EMPTY_STATS, ...(data.stats || {}) },
-    })
+    const next = normalizeCardsPayload(data)
+    setCards({ ...next, stats: { ...EMPTY_STATS, ...next.stats } })
   }
 
   useEffect(() => {
     let alive = true
+    const initialMasteryRequest = masteryRequestsRef.current.sequence
+    const initialCanvasRequest = canvasRequestsRef.current
     ;(async () => {
       try {
         const [cfg, vaultData, cardsData, convData, memoryData, runsData, skillsData, expData, pluginsData] = await Promise.all([
@@ -178,59 +317,55 @@ export function AppProvider({ children }) {
         ])
         if (!alive) return
         offlineRef.current = false
-        setConfig(cfg)
+        setConfig(normalizeAppConfig(cfg))
         applyVault(vaultData)
         applyCards(cardsData)
-        setConversations(convData?.conversations || [])
-        setMemory(memoryData?.memory || [])
-        setRuns(runsData?.runs || [])
-        setSkills(skillsData?.skills || [])
-        setExperiences(Array.isArray(expData?.cards) ? expData.cards : [])
-        setPlugins(Array.isArray(pluginsData?.plugins) ? pluginsData.plugins : [])
+        setConversations(normalizeConversations(convData))
+        setMemory(normalizeCollectionPayload(memoryData, 'memory').map(normalizeMemory))
+        setRuns(normalizeCollectionPayload(runsData, 'runs').map(normalizeRun))
+        setSkills(normalizeCollectionPayload(skillsData, 'skills').map(normalizeSkill))
+        setExperiences(normalizeCollectionPayload(expData, 'cards').map(normalizeExperience))
+        setPlugins(normalizeCollectionPayload(pluginsData, 'plugins').map(normalizePlugin))
         setStatus('ready')
         Promise.allSettled([api.getPlan(), api.getTeams(), api.getSocial(), api.getCanvas(), api.getWorkflows(), api.getMcp(), api.getSignals()]).then(([p, t, s, c, w, m, sig]) => {
           if (!alive) return
-          if (p.status === 'fulfilled' && p.value) setPlan(p.value)
-          if (t.status === 'fulfilled' && t.value) setTeamsData({ teams: t.value.teams || [], runs: t.value.runs || [], presets: t.value.presets || [], chats: t.value.chats || [] })
-          if (s.status === 'fulfilled' && s.value) setSocial(s.value)
-          if (c.status === 'fulfilled' && c.value) setCanvas(c.value)
-          if (w.status === 'fulfilled' && w.value) setWorkflows(w.value)
-          if (m.status === 'fulfilled' && m.value) setMcp(m.value)
-          if (sig.status === 'fulfilled' && sig.value?.signals) setSignals(sig.value)
+          if (p.status === 'fulfilled' && p.value && masteryRequestsRef.current.sequence === initialMasteryRequest) setPlan(normalizePlan(p.value))
+          if (t.status === 'fulfilled' && t.value) setTeamsData(normalizeTeams(t.value))
+          if (s.status === 'fulfilled' && s.value) setSocial(normalizeSocial(s.value))
+          if (c.status === 'fulfilled' && c.value && canvasRequestsRef.current === initialCanvasRequest) setCanvas(normalizeCanvas(c.value))
+          if (w.status === 'fulfilled' && w.value) setWorkflows(normalizeWorkflows(w.value))
+          if (m.status === 'fulfilled' && m.value) setMcp(normalizeMcp(m.value))
+          if (sig.status === 'fulfilled' && sig.value?.signals) setSignals(normalizeSignals(sig.value))
+          else if (sig.status === 'rejected') setSignals({ signals: [], error: sig.reason?.message || '主动发现暂时不可用' })
         })
       } catch (err) {
         if (!alive) return
         const authFailed = err?.code === 'login_required' || err?.status === 401 || (CLOUD && err?.status === 403)
-        if (err?.code === 'OFFLINE' || authFailed) {
-          const local = offlineInitial()
-          offlineRef.current = true
-          localRef.current = local
-          setConfig(local.config)
-          setVault({ root: local.config.vaultRoot, notes: local.notes, stats: { notes: local.notes.length, links: 0, unresolved: 0, tags: 0 } })
-          setCards({ items: local.cards, reviews: local.reviews || [], stats: { ...EMPTY_STATS, total: local.cards.length, due: local.cards.length } })
-          setConversations(local.conversations || [])
-          setMemory(local.memory || [])
-          setRuns(local.runs || [])
-          setSkills(local.skills || [])
-          setExperiences(local.experiences || [])
-          setPlugins(local.plugins || [])
-          setPlan(local.plan || { version: 1, courses: [], assignments: [], todos: [], checkins: [] })
-          setTeamsData(local.teams || { teams: [], runs: [], presets: [], chats: [] })
-          setSocial(local.social || null)
-          setCanvas(local.canvas || { version: 1, nodes: [], edges: [], view: { x: 0, y: 0, zoom: 1 } })
-          setWorkflows(local.workflows || { version: 1, workflows: [] })
-          setMcp(local.mcp || { version: 1, servers: [] })
-          setStatus('offline')
-          setNeedsLogin(authFailed)
-          setStatusError(authFailed
-            ? (err?.status === 403
-              ? '登录状态已失效或当前浏览器尚未登录。请重新登录 Qoder 后继续。'
-              : '登录 Qoder 后即可把笔记、卡片和对话同步到云端，并使用 AI 对话。')
-            : (CLOUD ? '云端服务暂时不可用：当前为演示数据，未连接云端。' : '本地服务未启动：当前为降级模式，数据只保存在浏览器。'))
-        } else {
-          setStatus('error')
-          setStatusError(err.message || '加载失败')
-        }
+        const local = offlineInitial()
+        offlineRef.current = true
+        localRef.current = local
+        setConfig(local.config)
+        setVault({ root: local.config.vaultRoot, notes: local.notes, stats: { ...EMPTY_STATS, notes: local.notes.length } })
+        setCards({ items: local.cards, reviews: local.reviews, stats: { ...EMPTY_STATS, total: local.cards.length, due: local.cards.length } })
+        setConversations(normalizeConversations(local.conversations))
+        setMemory(local.memory.map(normalizeMemory))
+        setRuns(local.runs.map(normalizeRun))
+        setSkills(local.skills.map(normalizeSkill))
+        setExperiences(local.experiences.map(normalizeExperience))
+        setPlugins(local.plugins.map(normalizePlugin))
+        setPlan(local.plan)
+        setTeamsData(local.teams)
+        setSocial(local.social)
+        setCanvas(local.canvas)
+        setWorkflows(local.workflows)
+        setMcp(local.mcp)
+        setStatus('offline')
+        setNeedsLogin(authFailed)
+        setStatusError(authFailed
+          ? (err?.status === 403
+            ? '登录状态已失效或当前浏览器尚未登录。请重新登录 Qoder 后继续。'
+            : '登录 Qoder 后即可把笔记、卡片和对话同步到云端，并使用 AI 对话。')
+          : (CLOUD ? '云端服务暂时不可用：当前为本地降级数据，未连接云端。' : '本地服务未启动：当前为降级模式，数据只保存在浏览器。'))
       }
     })()
     return () => { alive = false }
@@ -253,49 +388,54 @@ export function AppProvider({ children }) {
     if (offlineRef.current) { setSignals(null); return }
     try {
       const data = await api.getSignals()
-      setSignals(data && Array.isArray(data.signals) ? data : null)
-    } catch {
-      setSignals(null)
+      setSignals(data && Array.isArray(data.signals) ? normalizeSignals(data) : null)
+    } catch (err) {
+      setSignals({ signals: [], error: err?.message || '主动发现暂时不可用' })
     }
   }, [])
+
+  useEffect(() => {
+    const timer = setTimeout(() => { refreshSignals() }, 600)
+    return () => clearTimeout(timer)
+  }, [vault.notes, cards, plan, teamsData, runs, refreshSignals])
 
   const refreshConversations = useCallback(async () => {
     if (offlineRef.current) return
     const data = await api.getConversations()
-    setConversations(data?.conversations || [])
+    setConversations(normalizeConversations(data))
   }, [])
 
   const refreshMemory = useCallback(async () => {
     if (offlineRef.current) return
     const data = await api.getMemory()
-    setMemory(data?.memory || [])
+    setMemory(normalizeCollectionPayload(data, 'memory').map(normalizeMemory))
   }, [])
 
   const refreshRuns = useCallback(async () => {
     if (offlineRef.current) return
     const data = await api.getRuns()
-    setRuns(data?.runs || [])
+    setRuns(normalizeCollectionPayload(data, 'runs').map(normalizeRun))
   }, [])
 
   const refreshExperiences = useCallback(async () => {
     if (offlineRef.current) return
     const data = await api.getExperiences()
-    setExperiences(Array.isArray(data?.cards) ? data.cards : [])
+    setExperiences(normalizeCollectionPayload(data, 'cards').map(normalizeExperience))
   }, [])
 
   const refreshPlugins = useCallback(async () => {
     if (offlineRef.current) return
     const data = await api.listPlugins()
-    setPlugins(Array.isArray(data?.plugins) ? data.plugins : [])
+    setPlugins(normalizeCollectionPayload(data, 'plugins').map(normalizePlugin))
   }, [])
 
   const saveConfig = useCallback(async (patch) => {
     if (offlineRef.current) {
-      const next = { ...config, ...patch, profiles: patch.profiles || config.profiles }
+      const next = normalizeAppConfig({ ...config, ...patch, profiles: patch.profiles || config.profiles }, config)
       setConfig(next)
       return next
     }
-    const saved = await api.saveConfigApi(patch)
+    const saved = normalizeAppConfig(await api.saveConfigApi(patch), config)
     setConfig(saved)
     if (patch.vaultPath !== undefined) {
       try { await refreshVault() } catch { /* surfaced by settings */ }
@@ -306,9 +446,10 @@ export function AppProvider({ children }) {
   const saveNote = useCallback(async ({ path, oldPath, content, folder, title }) => {
     if (offlineRef.current) {
       setVault((v) => {
-        const target = oldPath || path
+        const target = safeText(oldPath) || safeText(path)
+        const nextPath = safeText(path) || target
         const notes = v.notes.map((n) => (n.path === target
-          ? { ...n, path: path || n.path, name: (path || n.path).split('/').pop().replace(/\.md$/, ''), body: content, content }
+          ? { ...n, path: nextPath || n.path, name: (nextPath || n.path).split('/').pop().replace(/\.md$/, ''), body: safeText(content), content: safeText(content) }
           : n))
         return { ...v, notes }
       })
@@ -317,7 +458,7 @@ export function AppProvider({ children }) {
     const result = await api.saveNoteApi({ path, oldPath, content, folder, title })
     setVault((v) => ({
       ...v,
-      notes: v.notes.map((n) => (n.path === (oldPath || path) ? { ...n, path: result.path, body: content, content } : n)),
+      notes: v.notes.map((n) => (n.path === (oldPath || path) ? { ...n, path: safeText(result?.path) || n.path, body: safeText(content), content: safeText(content) } : n)),
     }))
     refreshVault().catch(() => {})
     return result
@@ -326,11 +467,12 @@ export function AppProvider({ children }) {
   const createNote = useCallback(async ({ title, folder, content }) => {
     if (offlineRef.current) {
       const safe = String(title || '未命名笔记').replace(/[\\/:*?"<>|]/g, '-')
-      const rel = `${folder ? `${folder}/` : ''}${safe}.md`
-      const body = content ?? `# ${safe}\n\n`
+      const dir = safeText(folder)
+      const rel = `${dir ? `${dir}/` : ''}${safe}.md`
+      const body = typeof content === 'string' ? content : `# ${safe}\n\n`
       setVault((v) => ({
         ...v,
-        notes: [...v.notes, { path: rel, name: safe, title: safe, folder: folder || '', tags: [], body, content: body, links: [], mtime: Date.now() }],
+        notes: [...v.notes, { path: rel, name: safe, title: safe, folder: dir, tags: [], body, content: body, links: [], mtime: Date.now() }],
       }))
       return { path: rel, content: body }
     }
@@ -342,13 +484,14 @@ export function AppProvider({ children }) {
   const loadNoteContent = useCallback(async (path) => {
     if (offlineRef.current) return null
     const data = await api.getNote(path)
+    const note = isRecord(data) ? data : {}
     setVault((v) => ({
       ...v,
       notes: v.notes.map((n) => (n.path === path
-        ? { ...n, content: data.content, body: data.content, title: data.title || n.title, tags: data.tags || n.tags }
+        ? { ...n, content: safeText(note.content), body: safeText(note.content), title: safeText(note.title) || n.title, tags: Array.isArray(note.tags) ? note.tags.filter((tag) => typeof tag === 'string') : n.tags }
         : n)),
     }))
-    return data
+    return { ...note, content: safeText(note.content), title: safeText(note.title), tags: Array.isArray(note.tags) ? note.tags.filter((tag) => typeof tag === 'string') : [] }
   }, [])
 
   const deleteNote = useCallback(async (path) => {
@@ -363,17 +506,20 @@ export function AppProvider({ children }) {
 
   const importNotes = useCallback(async (files) => {
     if (offlineRef.current) {
-      const added = files.map((f) => ({
-        path: `导入/${f.path || f.name}`,
-        name: (f.path || f.name || '导入').replace(/\.md$/i, ''),
-        title: (f.path || f.name || '导入').replace(/\.md$/i, ''),
-        folder: '导入',
-        tags: [],
-        body: f.content,
-        content: f.content,
-        links: [],
-        mtime: Date.now(),
-      }))
+      const added = (Array.isArray(files) ? files.filter(isRecord) : []).map((f) => {
+        const source = safeText(f.path) || safeText(f.name) || '导入'
+        return normalizeNote({
+          path: `导入/${source}`,
+          name: source.replace(/\.md$/i, ''),
+          title: source.replace(/\.md$/i, ''),
+          folder: '导入',
+          tags: [],
+          body: safeText(f.content),
+          content: safeText(f.content),
+          links: [],
+          mtime: Date.now(),
+        })
+      }).filter(Boolean)
       setVault((v) => ({ ...v, notes: [...v.notes, ...added] }))
       return added.map((a) => a.path)
     }
@@ -385,8 +531,8 @@ export function AppProvider({ children }) {
   const addCards = useCallback(async (items, source = 'manual') => {
     if (offlineRef.current) {
       const now = new Date().toISOString()
-      const added = items.map((c, i) => ({
-        id: `local_${Date.now()}_${i}`, front: c.front, back: c.back, notePath: c.notePath || '', tags: c.tags || [],
+      const added = (Array.isArray(items) ? items : []).filter(isRecord).map((c, i) => ({
+        id: `local_${Date.now()}_${i}`, front: safeText(c.front), back: safeText(c.back), notePath: safeText(c.notePath), tags: Array.isArray(c.tags) ? c.tags.filter((tag) => typeof tag === 'string') : [],
         source, createdAt: now, updatedAt: now, srs: { ease: 2.5, interval: 0, due: now, reps: 0, lapses: 0 },
       }))
       setCards((c) => ({ ...c, items: [...c.items, ...added], stats: { ...c.stats, total: c.items.length + added.length, due: c.stats.due + added.length } }))
@@ -397,28 +543,70 @@ export function AppProvider({ children }) {
     return result
   }, [])
 
-  const reviewCard = useCallback(async (id, grade) => {
+  const saveMastery = useCallback(async (next) => {
+    const mastery = normalizeMastery(next)
     if (offlineRef.current) {
-      setCards((c) => {
-        const items = c.items.filter((x) => x.id !== id)
-        const target = c.items.find((x) => x.id === id)
-        const now = new Date()
-        const due = new Date(now.getTime() + (grade === 0 ? 10 * 60 * 1000 : 24 * 60 * 60 * 1000))
-        const updated = target ? { ...target, srs: { ...(target.srs || {}), due: due.toISOString(), reps: (target.srs?.reps || 0) + 1, lastGrade: grade } } : target
-        const nextItems = updated ? [...items, updated] : items
-        return { ...c, items: nextItems, reviews: [...c.reviews, { id: `r_${Date.now()}`, cardId: id, grade, at: now.toISOString() }], stats: { ...c.stats, due: Math.max(0, c.stats.due - 1), reviewedToday: c.stats.reviewedToday + 1 } }
-      })
+      setPlan((current) => ({ ...current, mastery }))
+      return mastery
+    }
+    const sequence = ++masteryRequestsRef.current.sequence
+    const data = normalizePlan(await api.saveMasteryApi(mastery))
+    applyMasteryResult(sequence, data)
+    return data.mastery
+  }, [applyMasteryResult])
+
+  const recordMastery = useCallback(async (conceptId, correct, requestId = '') => {
+    const id = String(conceptId || '').trim()
+    const attemptRequestId = String(requestId || '').trim().slice(0, 100)
+      || `ma_${globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`}`
+    if (offlineRef.current) {
+      setPlan((current) => ({
+        ...current,
+        mastery: recordMasteryAttempt(current.mastery, id, { correct: correct === true }),
+      }))
       persistOffline()
       return null
     }
-    const result = await api.reviewCardApi(id, grade)
+    const sequence = ++masteryRequestsRef.current.sequence
+    const result = await api.recordMasteryApi(id, correct === true, attemptRequestId)
+    applyMasteryResult(sequence, result)
+    return result.mastery || null
+  }, [applyMasteryResult, persistOffline])
+
+  const reviewCard = useCallback(async (id, grade, conceptId = '') => {
+    const target = cards.items.find((card) => card.id === id)
+    const requestId = reviewRequestsRef.current.get(id) || `cr_${globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`}`
+    reviewRequestsRef.current.set(id, requestId)
+    if (offlineRef.current) {
+      setCards((c) => {
+        const items = c.items.filter((x) => x.id !== id)
+        const now = new Date()
+        const due = new Date(now.getTime() + (grade === 0 ? 10 * 60 * 1000 : 24 * 60 * 60 * 1000))
+        const updated = target ? { ...target, srs: { ...(target.srs || {}), due: due.toISOString(), reps: (target.srs?.reps || 0) + 1, lastGrade: grade } } : target
+        const nextItems = updated ? [...items, updated].map(normalizeCard) : items
+        return { ...c, items: nextItems, reviews: [...c.reviews, normalizeReview({ id: `r_${Date.now()}`, cardId: safeText(id), grade, at: now.toISOString() })], stats: { ...c.stats, due: Math.max(0, c.stats.due - 1), reviewedToday: c.stats.reviewedToday + 1 } }
+      })
+      setPlan((current) => {
+        const concept = findCardReviewConcept(current.mastery, target, conceptId)
+        return concept
+          ? { ...current, mastery: recordMasteryAttempt(current.mastery, concept.id, { correct: grade >= 2 }) }
+          : current
+      })
+      persistOffline()
+      reviewRequestsRef.current.delete(id)
+      return null
+    }
+    const sequence = ++masteryRequestsRef.current.sequence
+    const result = await api.reviewCardApi(id, grade, conceptId, requestId)
     applyCards(result.data)
+    applyMasteryResult(sequence, result)
+    reviewRequestsRef.current.delete(id)
     return result.card
-  }, [persistOffline])
+  }, [applyCards, applyMasteryResult, persistOffline, cards.items])
 
   const updateCard = useCallback(async (id, patch) => {
     if (offlineRef.current) {
-      setCards((c) => ({ ...c, items: c.items.map((x) => (x.id === id ? { ...x, ...patch } : x)) }))
+      setCards((c) => ({ ...c, items: c.items.map((x) => (x.id === id ? normalizeCard({ ...x, ...(isRecord(patch) ? patch : {}) }) : x)) }))
       persistOffline()
       return
     }
@@ -464,7 +652,8 @@ export function AppProvider({ children }) {
       setExperiences((list) => [card, ...list])
       return card
     }
-    const card = await api.createExperienceApi(input)
+    const card = normalizeExperience(await api.createExperienceApi(input))
+    if (!card) throw new Error('经验卡数据无效')
     setExperiences((list) => [card, ...list.filter((c) => c.id !== card.id)])
     return card
   }, [])
@@ -483,7 +672,8 @@ export function AppProvider({ children }) {
       setExperiences((list) => list.map((c) => (c.id === id ? updated : c)))
       return updated
     }
-    const card = await api.updateExperienceApi(id, patch)
+    const card = normalizeExperience(await api.updateExperienceApi(id, patch))
+    if (!card) throw new Error('经验卡数据无效')
     setExperiences((list) => list.map((c) => (c.id === id ? card : c)))
     return card
   }, [experiences])
@@ -510,7 +700,8 @@ export function AppProvider({ children }) {
       setExperiences((list) => list.map((c) => (c.id === id ? updated : c)))
       return updated
     }
-    const card = await api.feedbackExperienceApi(id, helpful)
+    const card = normalizeExperience(await api.feedbackExperienceApi(id, helpful))
+    if (!card) throw new Error('经验卡数据无效')
     setExperiences((list) => list.map((c) => (c.id === id ? card : c)))
     return card
   }, [experiences])
@@ -578,96 +769,89 @@ export function AppProvider({ children }) {
     return api.exportExperiencePackApi()
   }, [experiences])
 
-  const saveConversation = useCallback(async (record) => {
+  const saveConversation = useCallback(async (input) => {
+    const record = normalizeConversation(input)
+    if (!record || !record.id) throw new Error('对话数据无效')
     const summary = {
       id: record.id,
       title: record.title,
       createdAt: record.createdAt,
       updatedAt: new Date().toISOString(),
-      messageCount: record.messages?.length || 0,
-      preview: (record.messages || []).filter((m) => m.role === 'user').slice(-1)[0]?.content?.slice(0, 80) || '',
+      messageCount: Array.isArray(record.messages) ? record.messages.length : 0,
+      preview: (record.messages || []).filter((m) => m.role === 'user').slice(-1)[0]?.content.slice(0, 80) || '',
     }
     setConversations((list) => [summary, ...list.filter((c) => c.id !== record.id)])
-    if (offlineRef.current) {
-      localRef.current = {
-        ...(localRef.current || {}),
-        conversations: [
-          { ...record, updatedAt: summary.updatedAt, messageCount: summary.messageCount, preview: summary.preview },
-          ...(localRef.current?.conversations || []).filter((c) => c.id !== record.id),
-        ],
-      }
-      persistOffline()
-      return summary
-    }
-    await api.saveConversationApi(record.id, record)
+    await conversationSavesRef.current.save({ ...record, ...summary })
     return summary
   }, [persistOffline])
 
   const loadConversation = useCallback(async (id) => {
     if (offlineRef.current) {
-      return (localRef.current?.conversations || []).find((c) => c.id === id) || null
+      return normalizeConversation((localRef.current?.conversations || []).find((c) => c.id === id))
     }
-    return api.getConversation(id)
+    return normalizeConversation(await api.getConversation(id))
   }, [])
 
   const deleteConversation = useCallback(async (id) => {
     setConversations((list) => list.filter((c) => c.id !== id))
-    if (offlineRef.current) {
-      localRef.current = { ...(localRef.current || {}), conversations: (localRef.current?.conversations || []).filter((c) => c.id !== id) }
-      persistOffline()
-      return
-    }
-    await api.deleteConversationApi(id)
-  }, [persistOffline])
+    await conversationSavesRef.current.remove(id)
+  }, [])
 
   const logRun = useCallback(async (run) => {
-    const record = { ...run, id: run.id || `run_${Date.now().toString(36)}`, createdAt: run.createdAt || new Date().toISOString() }
+    const source = isRecord(run) ? run : {}
+    const record = normalizeRun({ ...source, id: safeText(source.id) || `run_${Date.now().toString(36)}`, createdAt: safeText(source.createdAt) || new Date().toISOString() })
     setRuns((list) => [record, ...list].slice(0, 500))
     if (offlineRef.current) {
       persistOffline()
       return record
     }
-    try { await api.logRunApi(record) } catch { /* 回执不是关键路径 */ }
+    await api.logRunApi(record)
     return record
   }, [persistOffline])
 
+  const logRunQuietly = useCallback(async (run) => {
+    try { return await logRun(run) } catch { return null }
+  }, [logRun])
+
   const updateRun = useCallback(async (id, patch) => {
-    setRuns((list) => list.map((r) => (r.id === id ? { ...r, ...patch } : r)))
+    setRuns((list) => list.map((r) => (r.id === id ? normalizeRun({ ...r, ...(isRecord(patch) ? patch : {}) }) : r)))
     if (offlineRef.current) { persistOffline(); return }
     try { await api.patchRunApi(id, patch) } catch { /* best effort */ }
   }, [persistOffline])
 
   const addMemory = useCallback(async (item) => {
     if (offlineRef.current) {
-      const rec = { ...item, id: `mem_${Date.now()}`, createdAt: new Date().toISOString() }
+      const rec = normalizeMemory({ ...(isRecord(item) ? item : {}), id: `mem_${Date.now()}`, createdAt: new Date().toISOString() })
       setMemory((list) => [rec, ...list])
       persistOffline()
       return rec
     }
-    const rec = await api.addMemoryApi(item)
+    const rec = normalizeMemory(await api.addMemoryApi(item))
+    if (!rec) throw new Error('记忆数据无效')
     setMemory((list) => [rec, ...list.filter((m) => m.id !== rec.id)])
     return rec
   }, [persistOffline])
 
   const updateMemory = useCallback(async (id, patch) => {
-    setMemory((list) => list.map((m) => (m.id === id ? { ...m, ...patch } : m)))
+    setMemory((list) => list.map((m) => (m.id === id ? normalizeMemory({ ...m, ...(isRecord(patch) ? patch : {}) }) : m)))
     if (offlineRef.current) { persistOffline(); return }
     await api.updateMemoryApi(id, patch)
   }, [persistOffline])
 
   const addSkill = useCallback(async (item) => {
     if (offlineRef.current) {
-      const rec = { ...item, id: `skill_${Date.now()}`, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
+      const rec = normalizeSkill({ ...(isRecord(item) ? item : {}), id: `skill_${Date.now()}`, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() })
       setSkills((list) => [rec, ...list])
       return rec
     }
-    const rec = await api.createSkillApi(item)
+    const rec = normalizeSkill(await api.createSkillApi(item))
+    if (!rec) throw new Error('技能数据无效')
     setSkills((list) => [rec, ...list.filter((s) => s.id !== rec.id)])
     return rec
   }, [])
 
   const updateSkill = useCallback(async (id, patch) => {
-    setSkills((list) => list.map((s) => (s.id === id ? { ...s, ...patch } : s)))
+    setSkills((list) => list.map((s) => (s.id === id ? normalizeSkill({ ...s, ...(isRecord(patch) ? patch : {}) }) : s)))
     if (offlineRef.current) return
     await api.updateSkillApi(id, patch)
   }, [])
@@ -686,17 +870,20 @@ export function AppProvider({ children }) {
       setPlugins((list) => [rec, ...list])
       return rec
     }
-    const rec = await api.createPlugin(input)
+    const rec = normalizePlugin(await api.createPlugin(input))
+    if (!rec) throw new Error('插件数据无效')
     setPlugins((list) => [rec, ...list.filter((p) => p.id !== rec.id)])
     return rec
   }, [])
 
   const updatePlugin = useCallback(async (id, patch) => {
     const previous = plugins.find((p) => p.id === id)
-    setPlugins((list) => list.map((p) => (p.id === id ? { ...p, ...patch } : p)))
-    if (offlineRef.current) return previous ? { ...previous, ...patch } : null
+    const optimistic = previous ? normalizePlugin({ ...previous, ...(isRecord(patch) ? patch : {}) }) : null
+    setPlugins((list) => list.map((p) => (p.id === id ? optimistic : p)))
+    if (offlineRef.current) return optimistic
     try {
-      const saved = await api.updatePlugin(id, patch)
+      const saved = normalizePlugin(await api.updatePlugin(id, patch))
+      if (!saved) throw new Error('插件数据无效')
       setPlugins((list) => list.map((p) => (p.id === id ? saved : p)))
       return saved
     } catch (err) {
@@ -745,8 +932,9 @@ export function AppProvider({ children }) {
       return { imported: added.length, skipped, total: incoming.length, plugins: added }
     }
     const result = await api.importPlugin(payload)
-    if (Array.isArray(result?.plugins) && result.plugins.length) {
-      setPlugins((list) => [...result.plugins, ...list.filter((p) => !result.plugins.some((r) => r.id === p.id))])
+    const imported = normalizeCollectionPayload(result, 'plugins').map(normalizePlugin).filter(Boolean)
+    if (imported.length) {
+      setPlugins((list) => [...imported, ...list.filter((p) => !imported.some((r) => r.id === p.id))])
     }
     try { await refreshPlugins() } catch { /* 导入已成功，刷新失败不阻断 */ }
     return result
@@ -768,12 +956,12 @@ export function AppProvider({ children }) {
   // —— 伴学计划 ——
   const refreshPlan = useCallback(async () => {
     if (offlineRef.current) return
-    setPlan(await api.getPlan())
+    setPlan(normalizePlan(await api.getPlan()))
   }, [])
 
   const savePlan = useCallback(async (next) => {
-    if (offlineRef.current) { setPlan(next); return next }
-    const data = await api.savePlanApi(next)
+    if (offlineRef.current) { const data = normalizePlan(next); setPlan(data); return data }
+    const data = normalizePlan(await api.savePlanApi(next))
     setPlan(data)
     return data
   }, [])
@@ -789,16 +977,17 @@ export function AppProvider({ children }) {
       }
       const imported = { courses: 0, assignments: 0, todos: 0 }
       const stamp = Date.now()
-      for (const [i, item] of (items || []).entries()) {
+      for (const [i, item] of (Array.isArray(items) ? items.filter(isRecord) : []).entries()) {
         const id = `offline_${stamp}_${i}`
         if (item.kind === 'course') { next.courses.push({ id, weekday: 1, start: '08:00', end: '09:40', ...item }); imported.courses += 1 }
         else if (item.kind === 'assignment') { next.assignments.push({ id, status: 'todo', ...item }); imported.assignments += 1 }
         else if (item.kind === 'todo') { next.todos.push({ id, done: false, ...item }); imported.todos += 1 }
       }
-      setPlan(next)
+      const data = normalizePlan(next)
+      setPlan(data)
       return { imported }
     }
-    const data = await api.importPlanApi(items)
+    const data = normalizePlan(await api.importPlanApi(items))
     setPlan(data)
     return data
   }, [plan])
@@ -807,14 +996,16 @@ export function AppProvider({ children }) {
   const refreshCanvas = useCallback(async () => {
     if (offlineRef.current) return
     const data = await api.getCanvas()
-    setCanvas(data)
+    setCanvas(normalizeCanvas(data))
   }, [])
 
   const saveCanvas = useCallback(async (next) => {
-    setCanvas(next)
-    if (offlineRef.current) return next
-    const data = await api.saveCanvasApi(next)
-    setCanvas(data)
+    const request = ++canvasRequestsRef.current
+    const optimistic = normalizeCanvas(next)
+    setCanvas(optimistic)
+    if (offlineRef.current) return optimistic
+    const data = normalizeCanvas(await api.saveCanvasApi(next))
+    if (request === canvasRequestsRef.current) setCanvas(data)
     return data
   }, [])
 
@@ -822,13 +1013,14 @@ export function AppProvider({ children }) {
   const refreshWorkflows = useCallback(async () => {
     if (offlineRef.current) return
     const data = await api.getWorkflows()
-    setWorkflows(data)
+    setWorkflows(normalizeWorkflows(data))
   }, [])
 
   const saveWorkflows = useCallback(async (next) => {
-    setWorkflows(next)
-    if (offlineRef.current) return next
-    const data = await api.saveWorkflowsApi(next)
+    const optimistic = normalizeWorkflows(next)
+    setWorkflows(optimistic)
+    if (offlineRef.current) return optimistic
+    const data = normalizeWorkflows(await api.saveWorkflowsApi(next))
     setWorkflows(data)
     return data
   }, [])
@@ -837,10 +1029,11 @@ export function AppProvider({ children }) {
   const importMcp = useCallback(async (config) => {
     if (offlineRef.current) throw new Error('MCP 导入需要连接服务端；离线模式不可用')
     const result = await api.importMcpApi(config)
-    if (Array.isArray(result?.servers) && result.servers.length) {
+    const servers = normalizeMcp(result).servers
+    if (servers.length) {
       setMcp((doc) => ({
         version: 1,
-        servers: [...result.servers, ...(doc?.servers || []).filter((s) => !result.servers.some((r) => r.id === s.id))],
+        servers: [...servers, ...(doc?.servers || []).filter((s) => !servers.some((r) => r.id === s.id))],
       }))
     }
     return result
@@ -848,7 +1041,8 @@ export function AppProvider({ children }) {
 
   const updateMcp = useCallback(async (id, patch) => {
     if (offlineRef.current) throw new Error('MCP 配置需要连接服务端；离线模式不可用')
-    const saved = await api.updateMcpApi(id, patch)
+    const saved = normalizeMcp({ servers: [await api.updateMcpApi(id, patch)] }).servers[0]
+    if (!saved) throw new Error('MCP 配置数据无效')
     setMcp((doc) => ({ version: 1, servers: (doc?.servers || []).map((s) => (s.id === id ? saved : s)) }))
     return saved
   }, [])
@@ -859,21 +1053,30 @@ export function AppProvider({ children }) {
     setMcp((doc) => ({ version: 1, servers: (doc?.servers || []).filter((s) => s.id !== id) }))
   }, [])
 
+  const executeMcp = useCallback(async (id, action, payload = {}, options = {}) => {
+    if (offlineRef.current) throw new Error('MCP 执行需要连接服务端；离线模式不可用')
+    if (action === 'test') return api.testMcpConnection(id, options)
+    if (action === 'tools') return api.listMcpTools(id, options)
+    if (action === 'call') return api.callMcpTool(id, payload, options)
+    throw new Error('无效的 MCP 操作')
+  }, [])
+
   // —— 专家团 ——
   const refreshTeams = useCallback(async () => {
     if (offlineRef.current) return
     const data = await api.getTeams()
-    setTeamsData({ teams: data.teams || [], runs: data.runs || [], presets: data.presets || [], chats: data.chats || [] })
+    setTeamsData(normalizeTeams(data))
   }, [])
 
   const saveTeam = useCallback(async (team) => {
     if (offlineRef.current) {
-      const record = {
-        ...team,
-        id: team.id || `offline_team_${Date.now().toString(36)}`,
-        createdAt: team.createdAt || new Date().toISOString(),
+      const source = isRecord(team) ? team : {}
+      const record = normalizeTeams({ teams: [{
+        ...source,
+        id: safeText(source.id) || `offline_team_${Date.now().toString(36)}`,
+        createdAt: safeText(source.createdAt) || new Date().toISOString(),
         updatedAt: new Date().toISOString(),
-      }
+      }] }).teams[0]
       setTeamsData((prev) => ({
         ...prev,
         teams: [record, ...prev.teams.filter((t) => t.id !== record.id)],
@@ -881,8 +1084,9 @@ export function AppProvider({ children }) {
       return record
     }
     const data = await api.saveTeamApi(team)
-    if (data?.teams) setTeamsData((prev) => ({ ...prev, teams: data.teams }))
-    return data?.team
+    const teams = normalizeCollectionPayload(data, 'teams').map((raw) => normalizeTeams({ teams: [raw] }).teams[0]).filter(Boolean)
+    if (Array.isArray(data?.teams)) setTeamsData((prev) => ({ ...prev, teams }))
+    return normalizeTeams({ teams: isRecord(data?.team) ? [data.team] : [] }).teams[0] || null
   }, [])
 
   const updateTeam = useCallback(async (id, patch) => {
@@ -892,15 +1096,16 @@ export function AppProvider({ children }) {
         ...prev,
         teams: prev.teams.map((t) => {
           if (t.id !== id) return t
-          updated = { ...t, ...patch, id, updatedAt: new Date().toISOString() }
+          updated = normalizeTeams({ teams: [{ ...t, ...(isRecord(patch) ? patch : {}), id, updatedAt: new Date().toISOString() }] }).teams[0]
           return updated
         }),
       }))
       return updated
     }
     const data = await api.updateTeamApi(id, patch)
-    setTeamsData((prev) => ({ ...prev, teams: prev.teams.map((t) => (t.id === id ? data.team : t)) }))
-    return data.team
+    const updated = normalizeTeams({ teams: isRecord(data?.team) ? [data.team] : [] }).teams[0]
+    if (updated) setTeamsData((prev) => ({ ...prev, teams: prev.teams.map((t) => (t.id === id ? updated : t)) }))
+    return updated || null
   }, [])
 
   const deleteTeam = useCallback(async (id) => {
@@ -912,10 +1117,11 @@ export function AppProvider({ children }) {
   const runTeam = useCallback(async (payload) => {
     if (offlineRef.current) throw new Error('专家团需要本地服务或云端在线才能调用模型')
     const data = await api.runTeamApi(payload)
-    if (data?.run) {
-      setTeamsData((prev) => ({ ...prev, runs: [data.run, ...prev.runs.filter((r) => r.id !== data.run.id)].slice(0, 30) }))
+    const run = normalizeTeams({ runs: isRecord(data?.run) ? [data.run] : [] }).runs[0]
+    if (run) {
+      setTeamsData((prev) => ({ ...prev, runs: [run, ...prev.runs.filter((r) => r.id !== run.id)].slice(0, 30) }))
     }
-    return data?.run
+    return run || null
   }, [])
 
   // —— 站点互动：星标 / 评分 / 打赏 ——
@@ -930,10 +1136,11 @@ export function AppProvider({ children }) {
         stars: Math.max(0, (Number(base.stars) || 0) + (starred ? 1 : -1)),
         ticket: starred ? (base.ticket || `COISLE · 共屿入场券 #${String(Date.now()).slice(-6)}`) : base.ticket,
       }
-      setSocial(next)
-      return next
+      const safe = normalizeSocial(next)
+      setSocial(safe)
+      return safe
     }
-    const data = await api.toggleStarApi()
+    const data = normalizeSocial(await api.toggleStarApi())
     setSocial(data)
     return data
   }, [social])
@@ -946,10 +1153,11 @@ export function AppProvider({ children }) {
       const count = (base.rating?.count || 0) + (prev ? 0 : 1)
       const sum = (base.rating?.average || 0) * (base.rating?.count || 0) - prev + mine
       const next = { ...base, rating: { count, average: count ? Math.round((sum / count) * 10) / 10 : 0, mine } }
-      setSocial(next)
-      return next
+      const safe = normalizeSocial(next)
+      setSocial(safe)
+      return safe
     }
-    const data = await api.rateSocialApi(value)
+    const data = normalizeSocial(await api.rateSocialApi(value))
     setSocial(data)
     return data
   }, [social])
@@ -957,17 +1165,17 @@ export function AppProvider({ children }) {
   const saveDonate = useCallback(async (payload) => {
     if (offlineRef.current) {
       const base = social || {}
-      const next = { ...base, donate: { ...(base.donate || {}), ...payload } }
+      const next = normalizeSocial({ ...base, donate: { ...(base.donate || {}), ...(isRecord(payload) ? payload : {}) } })
       setSocial(next)
       return next.donate
     }
-    const data = await api.saveDonateApi(payload)
-    setSocial((prev) => ({ ...(prev || {}), donate: data.donate }))
+    const data = normalizeSocial(await api.saveDonateApi(payload))
+    setSocial((prev) => normalizeSocial({ ...(prev || {}), donate: data.donate }))
     return data.donate
   }, [social])
 
   const activeProfile = useMemo(() => activeProfileOf(config), [config])
-  const canChat = useMemo(() => hasUsableProfile(config), [config])
+  const canChat = useMemo(() => hasAnyUsableProfile(config), [config])
 
   const login = useCallback(() => {
     window.location.href = loginUrl()
@@ -978,7 +1186,7 @@ export function AppProvider({ children }) {
     statusError,
     needsLogin,
     login,
-    cloud: CLOUD,
+    cloud: CLOUD && !shouldUseRecoveryWorkspace(status, needsLogin),
     offline: status === 'offline',
     config,
     activeProfile,
@@ -1025,6 +1233,7 @@ export function AppProvider({ children }) {
     loadConversation,
     deleteConversation,
     logRun,
+    logRunQuietly,
     updateRun,
     addMemory,
     updateMemory,
@@ -1039,6 +1248,8 @@ export function AppProvider({ children }) {
     learnGithub,
     refreshPlan,
     savePlan,
+    saveMastery,
+    recordMastery,
     importPlan,
     refreshCanvas,
     saveCanvas,
@@ -1049,6 +1260,7 @@ export function AppProvider({ children }) {
     importMcp,
     updateMcp,
     deleteMcp,
+    executeMcp,
     refreshTeams,
     saveTeam,
     updateTeam,

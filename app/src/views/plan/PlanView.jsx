@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import {
   ArrowRight, CalendarDays, Check, Clock3, Coffee, GraduationCap,
-  ListTodo, Plus, Route, Sparkles, Trash2, Upload, Wand2, X,
+  ListTodo, Plus, Route, Sparkles, Target, Trash2, Upload, Wand2, X,
 } from 'lucide-react'
 import Modal from '../../components/ui/Modal.jsx'
 import { Btn, EmptyState, IconBtn, Spinner, Tag } from '../../components/ui/ui.jsx'
@@ -10,6 +10,8 @@ import SpringCheck from '../../components/bits/micro/SpringCheck.jsx'
 import { useToast } from '../shared.js'
 import { useApp } from '../../lib/app-context.jsx'
 import LoopStrip from '../../components/LoopStrip.jsx'
+import MasteryPanel from '../../components/MasteryPanel.jsx'
+import LessonSession from '../../components/LessonSession.jsx'
 import { getJson } from '../../lib/api.js'
 import '../../components/bits/bits.css'
 import '../../styles/plan-teams.css'
@@ -91,7 +93,7 @@ function parsePaste(text) {
 }
 
 export default function PlanView({ payload, onConsumePayload, onNavigate }) {
-  const { plan, savePlan, importPlan, canChat, offline, signals, refreshSignals } = useApp()
+  const { plan, savePlan, saveMastery, importPlan, canChat, offline, signals, refreshSignals, cards } = useApp()
   const [tab, setTab] = useState('today')
   const [toast, showToast] = useToast()
   const [courseOpen, setCourseOpen] = useState(false)
@@ -106,12 +108,20 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
   const [aiText, setAiText] = useState('')
   const [checkinOpen, setCheckinOpen] = useState(false)
   const [checkin, setCheckin] = useState({ mood: 'steady', note: '' })
+  const [sessionConceptId, setSessionConceptId] = useState(null)
+  const [dismissedSessionId, setDismissedSessionId] = useState(null)
 
   useEffect(() => {
     refreshSignals?.()
   }, [refreshSignals])
 
   useEffect(() => {
+    if (payload?.lessonSession && payload.conceptId) {
+      setSessionConceptId(String(payload.conceptId))
+      setTab('mastery')
+      onConsumePayload?.()
+      return
+    }
     if (payload?.addTodo) {
       setTab('todos')
       if (payload.text) setTodoText(String(payload.text))
@@ -475,6 +485,7 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
     { id: 'week', label: '课程表', icon: Clock3 },
     { id: 'assignments', label: '作业', icon: GraduationCap },
     { id: 'todos', label: '待办', icon: ListTodo },
+    { id: 'mastery', label: '掌握度', icon: Target },
     { id: 'import', label: '导入', icon: Upload },
   ]
 
@@ -498,6 +509,8 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
 
       <LoopStrip current="plan" onNavigate={onNavigate} className="loop-compact" />
 
+      <LessonSession conceptId={sessionConceptId} dismissedSessionId={dismissedSessionId} onClose={(sessionId) => { setDismissedSessionId(sessionId || null); setSessionConceptId(null) }} onStartConcept={(id) => setSessionConceptId(id)} onNavigate={onNavigate} />
+
       {tab === 'today' && pathSteps.length ? (
         <section className="glass plan-path">
           <div className="plan-card-head">
@@ -515,7 +528,10 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
                 key={step.id || i}
                 type="button"
                 className={`plan-path-step is-${step.kind || 'step'}`}
-                onClick={() => { if (step.action?.view) onNavigate?.(step.action.view, step.action.payload || null) }}
+                onClick={() => {
+                  if (step.action?.payload?.lessonSession && step.action?.payload?.conceptId) setSessionConceptId(step.action.payload.conceptId)
+                  else if (step.action?.view) onNavigate?.(step.action.view, step.action.payload || null)
+                }}
               >
                 <span className="plan-path-index">{i + 1}</span>
                 <span className="plan-path-body">
@@ -581,6 +597,7 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
           </div>
         </div>
       )}
+      {tab === 'mastery' && <MasteryPanel mastery={plan?.mastery} cards={cards.items} onSave={saveMastery} onStartSession={(id) => setSessionConceptId(id)} />}
       {tab === 'import' && renderImport()}
 
       <Modal open={courseOpen} onClose={() => setCourseOpen(false)} title="添加课程" subtitle="课程只用于今日节奏与课程表，不会上传到任何第三方。" footer={(

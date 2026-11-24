@@ -1,9 +1,11 @@
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
 // bits：SpringCheck{checked,onChange,label} / PeekRating{value,onChange}
 import SpringCheck from '../../../components/bits/micro/SpringCheck.jsx'
 import PeekRating from '../../../components/bits/micro/PeekRating.jsx'
 import StatusMark from '../../../components/bits/micro/StatusMark.jsx'
+import RuntimeBoundary from '../../../components/RuntimeBoundary.js'
+import { normalizeCardEntries } from '../../../lib/ai.js'
 
 // ============================================================
 // 探针小测卡（§5.2 quiz）：卡点诊断引擎的最小验证
@@ -13,26 +15,76 @@ import StatusMark from '../../../components/bits/micro/StatusMark.jsx'
 // ============================================================
 const LETTERS = ['A', 'B', 'C', 'D']
 
-export default function QuizCard({ quiz, onPassed, onTeachMe }) {
-  const [picked, setPicked] = useState(null) // 已选中的错误选项（展示反馈）
-  const [correctIdx, setCorrectIdx] = useState(null) // 答对锁定的选项下标
+function QuizCardContent({ quiz: rawQuiz, onPassed, onTeachMe, onOutcome }) {
+  const quiz = normalizeCardEntries([rawQuiz])[0]
+  const [picked, setPicked] = useState(null)
+  const [correctIdx, setCorrectIdx] = useState(null)
   const [shakeIdx, setShakeIdx] = useState(null)
   const [selfRating, setSelfRating] = useState(0)
+  const [lastOutcome, setLastOutcome] = useState(null)
+  const [saveState, setSaveState] = useState('')
+  const [saveError, setSaveError] = useState('')
+  const mountedRef = useRef(true)
+  const correctStartedRef = useRef(false)
+  const passedRef = useRef(false)
+  const savingRef = useRef(false)
+  const passTimerRef = useRef(null)
+  const shakeTimerRef = useRef(null)
 
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      clearTimeout(passTimerRef.current)
+      clearTimeout(shakeTimerRef.current)
+    }
+  }, [])
+
+  if (!quiz) return null
   const locked = correctIdx !== null
 
+  const reportOutcome = (correct, retry = false) => {
+    if (savingRef.current || (!retry && correct && correctStartedRef.current)) return
+    if (correct) correctStartedRef.current = true
+    savingRef.current = true
+    const requestId = retry && lastOutcome?.requestId
+      ? lastOutcome.requestId
+      : `qo_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
+    setLastOutcome({ correct, requestId })
+    setSaveState('saving')
+    setSaveError('')
+    Promise.resolve().then(() => typeof onOutcome === 'function' ? onOutcome(correct, requestId) : null).then(() => {
+      if (!mountedRef.current) return
+      savingRef.current = false
+      setSaveState('saved')
+      if (!correct || passedRef.current) return
+      passedRef.current = true
+      passTimerRef.current = setTimeout(() => {
+        if (mountedRef.current && typeof onPassed === 'function') onPassed()
+      }, 600)
+    }).catch((error) => {
+      if (!mountedRef.current) return
+      savingRef.current = false
+      setSaveState('error')
+      setSaveError(error?.message || '学习结果保存失败')
+    })
+  }
+
   const pick = (i) => {
-    if (locked) return
+    if (locked || savingRef.current) return
     const opt = quiz.options[i]
     if (opt.correct) {
-      setCorrectIdx(i) // 选中即锁定
+      setCorrectIdx(i)
       setPicked(null)
-      // 留 600ms 让 SpringCheck 完成勾画，再通知会话继续
-      setTimeout(() => onPassed?.(), 600)
+      reportOutcome(true)
     } else {
       setPicked(i)
       setShakeIdx(i)
-      setTimeout(() => setShakeIdx(null), 450)
+      clearTimeout(shakeTimerRef.current)
+      shakeTimerRef.current = setTimeout(() => {
+        if (mountedRef.current) setShakeIdx(null)
+      }, 450)
+      reportOutcome(false)
     }
   }
 
@@ -121,7 +173,7 @@ export default function QuizCard({ quiz, onPassed, onTeachMe }) {
             </p>
           </div>
           <button
-            onClick={() => onTeachMe?.()}
+            onClick={() => { if (typeof onTeachMe === 'function') onTeachMe() }}
             style={{
               flex: 'none', fontSize: 12, padding: '6px 14px', borderRadius: 'var(--r-pill)',
               border: '1px solid var(--accent)', background: 'var(--accent-soft)',
@@ -154,6 +206,24 @@ export default function QuizCard({ quiz, onPassed, onTeachMe }) {
           </div>
         </motion.div>
       )}
+
+      {typeof onOutcome === 'function' && saveState ? (
+        <div role={saveState === 'error' ? 'alert' : 'status'} className="ui-row" style={{ marginTop: 10, fontSize: 12, color: saveState === 'error' ? 'var(--sem-warn)' : 'var(--ink-2)' }}>
+          <span>{saveState === 'saving' ? '正在保存学习结果…' : saveState === 'saved' ? '本次作答已处理' : saveError}</span>
+          {saveState === 'error' && lastOutcome ? (
+            <button type="button" className="msg-action" disabled={savingRef.current} onClick={() => reportOutcome(lastOutcome.correct, true)}>重试保存</button>
+          ) : null}
+        </div>
+      ) : null}
     </div>
+  )
+}
+
+export default function QuizCard(props) {
+  const question = typeof props.quiz?.question === 'string' ? props.quiz.question : ''
+  return (
+    <RuntimeBoundary label="探针小测卡" resetKey={question}>
+      <QuizCardContent {...props} />
+    </RuntimeBoundary>
   )
 }

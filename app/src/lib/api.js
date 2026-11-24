@@ -45,7 +45,16 @@ export async function api(path, { method = 'GET', body, signal } = {}) {
   }
   const text = await res.text()
   let data = null
-  try { data = text ? JSON.parse(text) : null } catch { data = { raw: text } }
+  try {
+    data = text ? JSON.parse(text) : null
+  } catch {
+    throw new ApiError(res.ok
+      ? '服务返回了无法解析的数据，请稍后重试'
+      : `请求失败（${res.status}）：服务返回了无法解析的数据`, {
+      code: 'malformed_json',
+      status: res.status,
+    })
+  }
   if (!res.ok) {
     if (data?.code === 'sites_gateway_route_not_found') {
       throw new ApiError(CLOUD ? '云端服务尚未就绪，请稍后重试' : '当前为静态预览：未连接本地服务', { code: 'OFFLINE', status: res.status })
@@ -87,7 +96,7 @@ export const getSignals = () => api('/api/signals')
 export const addCardsApi = (cards, source) => api('/api/cards', { method: 'POST', body: { cards, source } })
 export const updateCardApi = (id, patch) => api(`/api/cards/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch })
 export const deleteCardApi = (id) => api(`/api/cards/${encodeURIComponent(id)}`, { method: 'DELETE' })
-export const reviewCardApi = (id, grade) => api('/api/cards/review', { method: 'POST', body: { id, grade } })
+export const reviewCardApi = (id, grade, conceptId, requestId) => api('/api/cards/review', { method: 'POST', body: { id, grade, conceptId, requestId } })
 
 export const getExperiences = () => api('/api/experiences')
 export const createExperienceApi = (card) => api('/api/experiences', { method: 'POST', body: card })
@@ -127,7 +136,9 @@ export const deleteMemoryApi = (id) => api(`/api/memory/${encodeURIComponent(id)
 
 export const getPlan = () => api('/api/plan')
 export const savePlanApi = (plan) => api('/api/plan', { method: 'PUT', body: { plan } })
+export const saveMasteryApi = (mastery) => api('/api/plan/mastery', { method: 'POST', body: { mastery } })
 export const importPlanApi = (items) => api('/api/plan/import', { method: 'POST', body: { items } })
+export const recordMasteryApi = (conceptId, correct, requestId) => api('/api/mastery/attempt', { method: 'POST', body: { conceptId, correct, requestId } })
 
 export const getCanvas = () => api('/api/canvas')
 export const saveCanvasApi = (canvas) => api('/api/canvas', { method: 'PUT', body: { canvas } })
@@ -137,6 +148,9 @@ export const getMcp = () => api('/api/mcp')
 export const importMcpApi = (config) => api('/api/mcp/import', { method: 'POST', body: { config } })
 export const updateMcpApi = (id, patch) => api(`/api/mcp/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch })
 export const deleteMcpApi = (id) => api(`/api/mcp/${encodeURIComponent(id)}`, { method: 'DELETE' })
+export const testMcpConnection = (id, options = {}) => api(`/api/mcp/${encodeURIComponent(id)}/test`, { method: 'POST', body: {}, signal: options.signal })
+export const listMcpTools = (id, options = {}) => api(`/api/mcp/${encodeURIComponent(id)}/tools`, { method: 'POST', body: {}, signal: options.signal })
+export const callMcpTool = (id, payload, options = {}) => api(`/api/mcp/${encodeURIComponent(id)}/call`, { method: 'POST', body: payload, signal: options.signal })
 export const getCommunity = ({ q = '', sort = 'top' } = {}) => api(`/api/community?sort=${encodeURIComponent(sort)}${q ? `&q=${encodeURIComponent(q)}` : ''}`)
 export const publishCommunityApi = (payload) => api('/api/community/publish', { method: 'POST', body: payload })
 export const voteCommunityApi = (id, helpful) => api(`/api/community/${encodeURIComponent(id)}/vote`, { method: 'POST', body: { helpful } })
@@ -157,8 +171,9 @@ export const toggleStarApi = () => api('/api/social/star', { method: 'POST', bod
 export const rateSocialApi = (value) => api('/api/social/rating', { method: 'POST', body: { value } })
 export const saveDonateApi = (payload) => api('/api/social/donate', { method: 'PUT', body: payload })
 
-export const checkEvidence = (urls) => api('/api/evidence/check', { method: 'POST', body: { urls } })
-export const getJson = (payload) => api('/api/ai/json', { method: 'POST', body: payload })
+export const checkEvidence = (urls, claims = []) => api('/api/evidence/check', { method: 'POST', body: { urls, claims } })
+export const getJson = ({ signal, ...payload }) => api('/api/ai/json', { method: 'POST', body: payload, signal })
+export const synthesizeBoundResearch = ({ signal, ...payload }) => api('/api/research/summarize', { method: 'POST', body: payload, signal })
 export const extractFileApi = (payload) => api('/api/extract', { method: 'POST', body: payload })
 export const transcribeAudio = (payload) => api('/api/transcribe', { method: 'POST', body: payload })
 

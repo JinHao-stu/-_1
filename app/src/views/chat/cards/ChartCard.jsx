@@ -3,6 +3,8 @@ import { motion } from 'framer-motion'
 import { Download } from 'lucide-react'
 // bits：StatusMark{status}
 import StatusMark from '../../../components/bits/micro/StatusMark.jsx'
+import RuntimeBoundary from '../../../components/RuntimeBoundary.js'
+import { normalizeChart } from '../../../lib/runtime-data.js'
 
 // ============================================================
 // 图表卡（§5.2 chart · 480×300）
@@ -41,10 +43,11 @@ function gaussTailPath(mu, sigma, xc, x1, w, h, pad, baseline) {
   return pts.join(' ')
 }
 
-export default function ChartCard({ chart, onExport }) {
+function ChartCardContent({ chart: rawChart, onExport }) {
+  const chart = normalizeChart(rawChart)
   const [hoverSeries, setHoverSeries] = useState(null)
   const W = 480, H = 300, PAD = 34
-  const isBars = chart.kind === 'bars'
+  const isBars = chart?.kind === 'bars'
 
   // curves 模式的两条分布曲线（H₀ 与 H₁）
   const curves = useMemo(() => {
@@ -62,10 +65,11 @@ export default function ChartCard({ chart, onExport }) {
 
   // bars 模式：每个系列按自身最大值归一化（双系列量纲不同）
   const bars = useMemo(() => {
-    if (!isBars) return null
+    if (!isBars || !chart) return null
     return chart.series.map((s) => ({ ...s, max: Math.max(...s.values, 1) }))
   }, [isBars, chart])
 
+  if (!chart) return <div className="ui-muted" style={{ fontSize: 12 }}>图表数据无效，已安全忽略。</div>
   const dim = (i) => (hoverSeries !== null && hoverSeries !== i ? 0.3 : 1)
 
   return (
@@ -213,7 +217,7 @@ export default function ChartCard({ chart, onExport }) {
             )}
         </div>
         <button
-          onClick={() => onExport?.()}
+          onClick={() => { if (typeof onExport === 'function') onExport() }}
           style={{
             display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11,
             color: 'var(--ink-2)', background: 'transparent',
@@ -230,5 +234,15 @@ export default function ChartCard({ chart, onExport }) {
         <div style={{ fontSize: 11, color: 'var(--ink-2)', marginTop: 8, lineHeight: 1.5 }}>{chart.note}</div>
       )}
     </div>
+  )
+}
+
+export default function ChartCard(props) {
+  const title = typeof props.chart?.title === 'string' ? props.chart.title : ''
+  const kind = typeof props.chart?.kind === 'string' ? props.chart.kind : ''
+  return (
+    <RuntimeBoundary label="图表卡" resetKey={`${kind}:${title}`}>
+      <ChartCardContent {...props} />
+    </RuntimeBoundary>
   )
 }

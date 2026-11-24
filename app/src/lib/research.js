@@ -27,23 +27,44 @@ export const EVIDENCE_LEVELS = {
   },
 }
 
-export function searchResearch({ q, query, limit = 10, signal } = {}) {
+export async function searchResearch({ q, query, limit = 10, signal } = {}) {
   const text = String(q ?? query ?? '').trim()
   const params = new URLSearchParams({ q: text, limit: String(limit) })
-  return api(`/api/research/search?${params.toString()}`, { signal })
+  const response = await api(`/api/research/search?${params.toString()}`, { signal })
+  const snapshotId = String(response?.snapshotId || '')
+  return {
+    ...response,
+    results: (Array.isArray(response?.results) ? response.results : []).map((item) => ({
+      ...item,
+      snapshotId: String(item?.snapshotId || snapshotId || ''),
+    })),
+  }
 }
 
 export function getResearchStatus({ signal } = {}) {
   return api('/api/research/status', { signal })
 }
 
-export function summarizeResearch({ query, results, profileId, limit = 8, signal } = {}) {
+export function validateResearchClaims({ claims, signal } = {}) {
+  return api('/api/evidence/claims', {
+    method: 'POST',
+    signal,
+    body: { claims: Array.isArray(claims) ? claims : [] },
+  })
+}
+
+export function summarizeResearch({ q, query, results, snapshotId, profileId, limit = 8, signal } = {}) {
+  const binding = String(snapshotId || '')
   return api('/api/research/summarize', {
     method: 'POST',
     signal,
     body: {
-      q: String(query || '').trim(),
-      results: Array.isArray(results) ? results : undefined,
+      q: String(q ?? query ?? '').trim(),
+      snapshotId: binding,
+      results: Array.isArray(results) ? results.map((item) => ({
+        ...item,
+        snapshotId: String(item?.snapshotId || binding || ''),
+      })) : undefined,
       profileId,
       limit,
     },
@@ -51,8 +72,8 @@ export function summarizeResearch({ query, results, profileId, limit = 8, signal
 }
 
 export function getEvidenceLevel(item) {
-  if (item?.meta?.evidenceLevel === 'L2') return 'L2'
-  if (item?.meta?.evidenceLevel === 'L1') return 'L1'
+  if (item?.evidenceLevel === 'L2' || item?.meta?.evidenceLevel === 'L2') return 'L2'
+  if (item?.evidenceLevel === 'L1' || item?.meta?.evidenceLevel === 'L1') return 'L1'
   return item?.abstract ? 'L2' : 'L1'
 }
 
@@ -238,7 +259,7 @@ export function truncate(text, max = 240) {
 
 const OPEN_ACCESS_NOTE = 'L1=仅元数据；L2=元数据+公开摘要。未做全文核验，不能据此断言定量结果、效应量或因果关系。'
 
-export function buildContextBlock({ query, results, abstractChars = 240 } = {}) {
+export function buildContextBlock({ query, snapshotId = '', results, abstractChars = 240 } = {}) {
   const list = Array.isArray(results) ? results.filter((r) => r?.title) : []
   if (!list.length) return ''
   const lines = [
@@ -252,6 +273,9 @@ export function buildContextBlock({ query, results, abstractChars = 240 } = {}) 
     const doi = item.doi ? `DOI：${item.doi}` : ''
     const url = item.url || (item.doi ? `https://doi.org/${item.doi}` : '')
     lines.push(`[R${index + 1}] ${item.title}`)
+    const boundSnapshot = String(item.snapshotId || snapshotId || '')
+    const boundResult = String(item.resultId || '')
+    if (boundSnapshot || boundResult) lines.push(`服务端证据绑定：snapshotId=${boundSnapshot || '缺失'}｜resultId=${boundResult || '缺失'}`)
     lines.push(`作者：${formatAuthors(item.authors, 4)}｜年份：${formatYear(item)}｜来源：${item.venue || '未知'}｜引用：${formatCitationCount(item)}`)
     if (doi || url) lines.push([doi, url ? `链接：${url}` : ''].filter(Boolean).join(' · '))
     const sourceText = (item.sources || []).map((s) => sourceMeta(s).short).join(' / ') || '未知'

@@ -5,6 +5,7 @@ import Shell from './views/Shell.jsx'
 import { AppProvider } from './lib/app-context.jsx'
 import { CLOUD } from './lib/api.js'
 import AchievementLayer from './components/AchievementLayer.jsx'
+import RuntimeBoundary from './components/RuntimeBoundary.js'
 
 // COISLE 共屿 · 应用根
 // 首次进入播放品牌开屏；之后直接落在「对话」入口。
@@ -61,11 +62,13 @@ export default function App() {
             {stage === 'splash' ? (
               <Splash key="splash" onDone={finish} />
             ) : (
-              <Shell
-                key="harness"
-                pendingPrompt={pendingPrompt}
-                onPromptConsumed={() => setPendingPrompt(null)}
-              />
+              <RuntimeBoundary key="workspace" label="工作台" variant="view" resetKey={stage}>
+                <Shell
+                  key="harness"
+                  pendingPrompt={pendingPrompt}
+                  onPromptConsumed={() => setPendingPrompt(null)}
+                />
+              </RuntimeBoundary>
             )}
           </AnimatePresence>
         </div>

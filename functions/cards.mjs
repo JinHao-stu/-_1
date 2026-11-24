@@ -118,18 +118,20 @@ export function deleteCard(doc, id) {
   return { deleted: before !== data.cards.length }
 }
 
-export function reviewCard(doc, id, gradeValue) {
+export function reviewCard(doc, id, gradeValue, requestId = '', now = new Date()) {
   const grade = Math.max(0, Math.min(3, Number(gradeValue) || 0))
   const data = ensureCards(doc)
   const card = data.cards.find((c) => c.id === id)
   if (!card) throw Object.assign(new Error('卡片不存在'), { statusCode: 404 })
+  const request = String(requestId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 100)
   const srs = { ...freshSRS(), ...(card.srs || {}) }
-  const now = Date.now()
+  const at = now instanceof Date ? now : new Date(now)
+  const timestamp = at.getTime()
   if (grade === 0) {
     srs.interval = 0
     srs.ease = Math.max(1.3, srs.ease - 0.2)
     srs.lapses += 1
-    srs.due = new Date(now + 10 * 60 * 1000).toISOString()
+    srs.due = new Date(timestamp + 10 * 60 * 1000).toISOString()
   } else {
     if (grade === 1) {
       srs.interval = srs.interval ? Math.max(1, Math.round(srs.interval * 1.2)) : 1
@@ -140,13 +142,15 @@ export function reviewCard(doc, id, gradeValue) {
       srs.interval = srs.interval ? Math.max(2, Math.round(srs.interval * srs.ease * 1.3)) : 4
       srs.ease = Math.min(3.0, srs.ease + 0.1)
     }
-    srs.due = new Date(now + srs.interval * DAY).toISOString()
+    srs.due = new Date(timestamp + srs.interval * DAY).toISOString()
   }
   srs.reps += 1
   srs.lastGrade = grade
-  srs.lastReviewed = new Date(now).toISOString()
+  srs.lastReviewed = at.toISOString()
   card.srs = srs
-  card.updatedAt = new Date(now).toISOString()
-  data.reviews.push({ id: `r_${now.toString(36)}`, cardId: id, grade, at: card.updatedAt, interval: srs.interval, ease: Number(srs.ease.toFixed(2)) })
+  card.updatedAt = at.toISOString()
+  const review = { id: request ? `r_${request}` : `r_${timestamp.toString(36)}`, cardId: id, grade, at: card.updatedAt, interval: srs.interval, ease: Number(srs.ease.toFixed(2)) }
+  if (request) review.requestId = request
+  data.reviews.push(review)
   return card
 }

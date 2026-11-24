@@ -1,6 +1,6 @@
 import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import {
-  Bold, ChevronDown, ChevronRight, Code2, Compass, FilePlus2, Folder, FolderClosed,
+  Bold, ChevronDown, ChevronRight, Code2, Compass, FilePlus2, FileText, Folder, FolderClosed,
   FolderOpen, GitBranch, Heading2, Import, Italic, Layers, Link2, Maximize2, Minimize2, Network, Plus, RefreshCw,
   Search, StickyNote, Trash2, Wand2, X,
 } from 'lucide-react'
@@ -16,7 +16,9 @@ import { useApp } from '../../lib/app-context.jsx'
 import { runJsonTask, normalizeFlashcards } from '../../lib/ai.js'
 import './vault-branch.css'
 import { revealPath } from '../../lib/api.js'
-import { parseDocumentFile } from '../../lib/parse-file.js'
+import { parseDocumentFile, planDocumentImports, buildDocumentImportPayloadFiles } from '../../lib/parse-file.js'
+import { normalizeAssetMetadata, uploadOriginal, withSourceFrontmatter } from '../../lib/assets.js'
+import SourceDocumentViewer from '../../components/SourceDocumentViewer.jsx'
 
 function linkMatchesNote(link, note) {
   if (!note) return false
@@ -55,7 +57,7 @@ function wordCount(text) {
 }
 
 const NoteEditor = forwardRef(function NoteEditor({
-  note, onSave, onOpenWikilink, onGenerateCards, onRename, onDelete, onReveal,
+  note, onSave, onOpenWikilink, onGenerateCards, onRename, onDelete, onReveal, onViewSource,
 }, ref) {
   const [content, setContent] = useState(note.content ?? '')
   const [status, setStatus] = useState('saved')
@@ -197,6 +199,7 @@ const NoteEditor = forwardRef(function NoteEditor({
           <Btn size="sm" variant="ghost" onClick={onGenerateCards} icon={<Layers size={12} />}>生成闪卡</Btn>
           <IconBtn label="沉浸阅读" onClick={() => { setMode('preview'); setZen(true) }}><Maximize2 size={14} /></IconBtn>
           <IconBtn label="重命名" onClick={onRename}><StickyNote size={14} /></IconBtn>
+          {onViewSource && <Btn size="sm" variant="ghost" onClick={onViewSource} icon={<FileText size={13} />}>查看原文</Btn>}
           <IconBtn label="在 Finder 中显示" onClick={onReveal}><FolderOpen size={14} /></IconBtn>
           <IconBtn label="删除笔记" onClick={onDelete}><Trash2 size={14} /></IconBtn>
         </div>
@@ -289,6 +292,9 @@ export default function VaultView({ payload, onConsumePayload, onNavigate }) {
   const [aiBusy, setAiBusy] = useState(false)
   const [aiCards, setAiCards] = useState([])
   const [busy, setBusy] = useState(false)
+  const [importProgress, setImportProgress] = useState(null)
+  const [sourceAsset, setSourceAsset] = useState(null)
+  const importControllerRef = useRef(null)
   const [toast, showToast] = useToast()
   const editorRef = useRef(null)
   const searchRef = useRef(null)
@@ -330,12 +336,22 @@ export default function VaultView({ payload, onConsumePayload, onNavigate }) {
     try { localStorage.setItem('coisle.lastNote', activePath) } catch { /* ignore */ }
   }, [activePath])
 
+  useEffect(() => () => importControllerRef.current?.abort(), [])
+
   useEffect(() => {
     if (!notes.length) return
     if (!activePath || !notes.some((n) => n.path === activePath)) setActivePath(notes[0].path)
   }, [activePath, notes])
 
   const active = useMemo(() => notes.find((n) => n.path === activePath) || null, [notes, activePath])
+  const originalAsset = useMemo(() => {
+    const meta = active?.frontmatter || {}
+    if (!meta.asset_id) return null
+    return normalizeAssetMetadata({
+      id: meta.asset_id, name: meta.source_name, type: meta.source_type,
+      size: meta.source_size, hash: meta.source_hash,
+    })
+  }, [active?.frontmatter])
 
   // 大库按需加载正文（列表接口为控制体积可能返回 content:null）
   useEffect(() => {
@@ -448,41 +464,72 @@ export default function VaultView({ payload, onConsumePayload, onNavigate }) {
 
   const doImport = async (fileList) => {
     const files = [...(fileList || [])]
-    if (!files.length) return
-    const payloadFiles = []
-    const skipped = []
-    for (const f of files) {
-      const base = String(f.name || '导入').replace(/\.[^.]+$/, '')
-      if (/\.(md|markdown)$/i.test(f.name)) {
-        payloadFiles.push({ path: f.name, folder: '导入', content: await f.text() })
-        continue
-      }
-      if (/\.(txt|csv|tsv|json|html?)$/i.test(f.name)) {
-        const text = await f.text()
-        payloadFiles.push({ path: `${base}.md`, folder: '导入', content: text })
-        continue
-      }
-      const parsed = await parseDocumentFile(f).catch(() => null)
-      if (!parsed?.content) { skipped.push(f.name); continue }
-      const meta = [`source: ${f.name}`, `imported: ${new Date().toISOString().slice(0, 10)}`, parsed.pages ? `pages: ${parsed.pages}` : '', parsed.truncated ? 'truncated: true' : ''].filter(Boolean).join('\n')
-      payloadFiles.push({
-        path: `${base}.md`,
-        folder: '导入',
-        content: `---\n${meta}\ntags: [资料, 导入]\n---\n\n# ${base}\n\n> 由 ${f.name} 解析得到，保留原文供检索、讲解与出题引用。\n\n${parsed.content}`,
-      })
-    }
-    if (!payloadFiles.length) {
-      showToast(skipped.length ? `没有提取到正文：${skipped.join('、')}` : '请选择 .md / .txt / .pdf / .docx 文件', 'warn')
-      if (importRef.current) importRef.current.value = ''
-      return
-    }
+    if (!files.length || importControllerRef.current) return
+    const controller = new AbortController()
+    importControllerRef.current = controller
+    setImportProgress({ name: files[0].name, status: 'reading file', progress: 0 })
+    const parsedFiles = []
     try {
-      const imported = await importNotes(payloadFiles)
-      showToast(`已导入 ${imported.length} 篇到「导入」${skipped.length ? `（跳过 ${skipped.length} 个无法解析的文件）` : ''}`, 'success')
-      if (imported[0]) setActivePath(imported[0])
-    } catch (err) {
-      showToast(err.message || '导入失败', 'warn')
+      // OCR is memory-intensive: parse sequentially and reuse one worker within each PDF.
+      for (const file of files) {
+        try {
+          setImportProgress({ name: file.name, status: 'reading file', progress: 0 })
+          // Direct text and parsed documents share validation, cancellation and truncation.
+          const parsed = await parseDocumentFile(file, {
+            signal: controller.signal,
+            onProgress: (progress) => setImportProgress({ name: file.name, ...progress }),
+          })
+          parsedFiles.push({ name: file.name, file, parsed })
+        } catch (error) {
+          if (error?.name === 'AbortError' || controller.signal.aborted) throw error
+          parsedFiles.push({ name: file.name, parsed: null, error: error?.message || '文件解析失败' })
+        }
+      }
+      if (controller.signal.aborted) return
+      const { imports, skipped } = planDocumentImports(parsedFiles)
+      const payloadFiles = buildDocumentImportPayloadFiles(parsedFiles)
+      const originalFiles = parsedFiles.filter((item) => item.file && String(item.parsed?.text ?? item.parsed?.content ?? '').trim())
+      const assetWarnings = []
+      // Persist each successfully parsed source once. Import still proceeds when
+      // storage fails, but the note explicitly says that only parsed text survived.
+      for (let index = 0; index < payloadFiles.length; index += 1) {
+        const file = originalFiles[index]?.file
+        if (!file) continue
+        setImportProgress({ name: file.name, status: 'uploading original', progress: 0 })
+        try {
+          const asset = await uploadOriginal(file, { signal: controller.signal })
+          payloadFiles[index].content = withSourceFrontmatter(payloadFiles[index].content, asset)
+        } catch (assetError) {
+          if (assetError?.name === 'AbortError' || controller.signal.aborted) throw assetError
+          assetWarnings.push(`${file.name}：原文未持久化（${assetError?.message || '存储失败'}）`)
+          payloadFiles[index].content = payloadFiles[index].content.replace(
+            '保留原文供检索、讲解与出题引用。',
+            '原文未持久化，当前笔记仅包含解析文本。',
+          )
+        }
+      }
+      if (controller.signal.aborted) return
+      if (!payloadFiles.length) {
+        showToast(skipped.length ? skipped.map((item) => `${item.name}：${item.reason}`).join('；') : '请选择 .md / .txt / .pdf / .docx / PNG / JPG / WebP 文件', 'warn')
+        return
+      }
+      try {
+        const imported = await importNotes(payloadFiles)
+        const importWarnings = [
+          ...assetWarnings,
+          ...skipped.map((item) => `${item.name}：${item.reason}`),
+          ...imports.flatMap((item) => item.warnings || []),
+        ]
+        showToast(`已导入 ${imported.length} 篇到「导入」${importWarnings.length ? `；${importWarnings.join('；')}` : ''}`, importWarnings.length ? 'warn' : 'success')
+        if (imported[0]) setActivePath(imported[0])
+      } catch (err) {
+        showToast(err.message || '导入失败', 'warn')
+      }
+    } catch (error) {
+      if (error?.name !== 'AbortError' && !controller.signal.aborted) showToast(error.message || '导入失败', 'warn')
     } finally {
+      if (importControllerRef.current === controller) importControllerRef.current = null
+      setImportProgress(null)
       if (importRef.current) importRef.current.value = ''
     }
   }
@@ -662,11 +709,20 @@ export default function VaultView({ payload, onConsumePayload, onNavigate }) {
           )}
           <div className="ui-row" style={{ gap: 6 }}>
             <Btn size="sm" variant="primary" onClick={() => { setNewTitle(''); setNewFolder(active?.folder || ''); setNewOpen(true) }} icon={<FilePlus2 size={12} />}>新建</Btn>
-            <Btn size="sm" variant="ghost" onClick={() => importRef.current?.click()} icon={<Import size={12} />}>导入</Btn>
-            <input ref={importRef} type="file" accept=".md,.markdown,.txt,.pdf,.docx,.html,.htm,text/markdown,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" multiple hidden onChange={(e) => doImport(e.target.files)} />
+            <Btn size="sm" variant="ghost" onClick={() => importRef.current?.click()} disabled={Boolean(importProgress)} icon={<Import size={12} />}>导入</Btn>
+            <input ref={importRef} type="file" accept=".md,.markdown,.txt,.csv,.tsv,.json,.pdf,.docx,.html,.htm,.png,.jpg,.jpeg,.webp,text/markdown,text/plain,text/csv,application/json,image/png,image/jpeg,image/webp,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" multiple hidden onChange={(e) => doImport(e.target.files)} />
             <span className="ui-spacer" />
             <IconBtn label="连接 Obsidian 库" onClick={() => onNavigate?.('settings')}><Folder size={13} /></IconBtn>
           </div>
+          {importProgress && (
+            <div className="ui-row" style={{ gap: 6, minWidth: 0 }} aria-live="polite">
+              <span className="ui-mono" style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {importProgress.status === 'recognizing text' ? `本地 OCR ${Math.round((importProgress.progress || 0) * 100)}% · 第 ${importProgress.page}/${importProgress.pageCount || 1} 页` : `解析中 ${Math.round((importProgress.progress || 0) * 100)}%`}
+              </span>
+              <span className="ui-spacer" />
+              <Btn size="sm" variant="ghost" onClick={() => importControllerRef.current?.abort()}>取消识别</Btn>
+            </div>
+          )}
         </div>
         <div className="tree-scroll">
           {filtered.length ? (branchMode ? renderBranch(tree) : renderFolder(tree)) : (
@@ -690,6 +746,7 @@ export default function VaultView({ payload, onConsumePayload, onNavigate }) {
             onRename={() => { setRenameValue(active.title); setRenameOpen(true) }}
             onDelete={() => setDeleteTarget(active)}
             onReveal={() => reveal(active.path)}
+            onViewSource={originalAsset ? () => setSourceAsset({ ...originalAsset, notePath: active.path }) : undefined}
           />
         ) : (
           <EmptyState
@@ -797,6 +854,18 @@ export default function VaultView({ payload, onConsumePayload, onNavigate }) {
           </div>
         )}
       </aside>
+      )}
+
+      {sourceAsset && (
+        <SourceDocumentViewer
+          open
+          asset={sourceAsset}
+          notePath={sourceAsset.notePath}
+          getNoteContent={() => editorRef.current?.getContent() ?? active?.content ?? ''}
+          saveNote={saveNote}
+          onClose={() => setSourceAsset(null)}
+          onSaved={() => showToast('原文标注已保存到笔记', 'success')}
+        />
       )}
 
       <Modal

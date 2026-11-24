@@ -1,8 +1,19 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { createServer as createHttpServer } from 'node:http'
+import { createServer as createNetServer } from 'node:net'
+import { spawn } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { application } from '../functions/routes.mjs'
-import { pickSpeakers, parseToolCall, executeTool, parseRouting, routingKeys, leadMember, buildRoutingPrompt } from '../functions/teamchat.mjs'
+import { pickSpeakers, parseToolCall, executeTool, parseRouting, routingKeys, leadMember, buildRoutingPrompt, mergeConcurrentChats, memberHandoffs } from '../functions/teamchat.mjs'
 import { normalizeTeam } from '../functions/teams.mjs'
 import { matchIntent, parseAction, runIntentKey } from '../app/src/lib/intents.js'
-import { buildPath } from '../functions/signals.mjs'
+import { buildPath, computeSignals } from '../functions/signals.mjs'
+import { readDocMeta, readDoc, writeDocIfUnchanged, writeDoc } from '../functions/cloud-docs.mjs'
+import { createSaveQueue } from '../app/src/lib/save-queue.js'
 
 class Query {
   constructor(rows) {
@@ -15,7 +26,7 @@ class Query {
   }
 
   from(table) { this.table = table; return this }
-  select() { this.op = 'select'; return this }
+  select() { if (this.op === 'select') this.op = 'select'; this.selectAfter = true; return this }
   eq(key, value) { this.filters.push([key, value]); return this }
   limit(n) { this.limitN = n; return this }
   insert(row) { this.op = 'insert'; this.payload = row; return this }
@@ -84,6 +95,17 @@ function ctx(path, { method = 'GET', body, user } = {}) {
 }
 
 const results = []
+async function waitFor(promise, label, timeoutMs = 10000) {
+  let timer
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${label}超时`)), timeoutMs) }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
 async function check(name, path, opts, expectStatus, verify) {
   const response = await handle(ctx(path, opts))
   let data = null
@@ -98,12 +120,41 @@ async function chatRaw(user, body = {}) {
   return { status: response.status, text: await response.text() }
 }
 
+const RealDate = Date
+const fixedNow = Date.parse('2026-11-24T12:00:00.000Z')
+class FixedDate extends RealDate {
+  constructor(...args) { super(...(args.length ? args : [fixedNow])) }
+  static now() { return fixedNow }
+}
+globalThis.Date = FixedDate
+try {
+  const casOwner = 'cas-test'
+  const casMeta = await readDocMeta(db, casOwner, 'teams')
+  await writeDocIfUnchanged(db, casOwner, 'teams', { chats: [{ teamId: 'one', messages: [] }] }, casMeta?.updated_at || null)
+  const staleMeta = await readDocMeta(db, casOwner, 'teams')
+  await writeDocIfUnchanged(db, casOwner, 'teams', { chats: [{ teamId: 'two', messages: [] }] }, staleMeta.updated_at)
+  const staleWrite = await writeDocIfUnchanged(db, casOwner, 'teams', { chats: [] }, staleMeta.updated_at)
+  results.push({ name: 'cloud CAS rejects stale writes within the same millisecond', status: 200, expected: 200, ok: staleWrite === false })
+} finally {
+  globalThis.Date = RealDate
+}
+let releaseFirstSave
+const savedSnapshots = []
+const saveQueue = createSaveQueue(async (value) => { savedSnapshots.push(value); if (savedSnapshots.length === 1) await new Promise((resolve) => { releaseFirstSave = resolve }) }, () => {})
+saveQueue.push({ revision: 1 })
+const firstFlush = saveQueue.flush()
+saveQueue.push({ revision: 2 })
+assert.equal(savedSnapshots.length, 1)
+releaseFirstSave()
+await firstFlush
+await saveQueue.flush()
+results.push({ name: 'save queue drains edits made during an active write', status: 200, expected: 200, ok: savedSnapshots.length === 2 && savedSnapshots[1].revision === 2 })
 await check('health', '/api/health', {}, 200, (d) => d.cloud === true)
 await check('auth required', '/api/vault', {}, 401, (d) => d.code === 'login_required')
 const user = { id: 'u1', name: 'Test', picture: '' }
 await check('me', '/api/me', { user }, 200, (d) => d.user.id === 'u1')
 await check('config', '/api/config', { user }, 200, (d) => d.cloud && Array.isArray(d.profiles))
-await check('save config', '/api/config', { user, method: 'PUT', body: { profiles: [{ id: 'p1', name: 'Mine', type: 'openai', baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test-1234', model: 'gpt-4o-mini' }], prefs: { temperature: 0.4 } } }, 200, (d) => d.profiles[0].apiKey.includes('••') && d.profiles[0].hasKey)
+await check('save config', '/api/config', { user, method: 'PUT', body: { profiles: [{ id: 'p1', name: 'Mine', type: 'openai', baseUrl: 'https://api.example.com/v1', apiKey: 'test-config-key', model: 'gpt-4o-mini' }], prefs: { temperature: 0.4 } } }, 200, (d) => d.profiles[0].apiKey.includes('••') && d.profiles[0].hasKey)
 await check('vault seeded', '/api/vault', { user }, 200, (d) => d.notes.length >= 5 && d.stats.notes === d.notes.length)
 await check('note create', '/api/vault/note', { user, method: 'POST', body: { title: '云端测试', folder: '测试', content: '# 云端测试\n\n链接 [[主页]]' } }, 200, (d) => d.path === '测试/云端测试.md')
 await check('note update', '/api/vault/note', { user, method: 'PUT', body: { path: '测试/云端测试.md', content: '# 更新\n\n[[双链]]' } }, 200, (d) => d.path === '测试/云端测试.md')
@@ -112,6 +163,15 @@ await check('note read', '/api/vault/note?path=' + encodeURIComponent('测试/�
 await check('note delete', '/api/vault/note', { user, method: 'DELETE', body: { path: '测试/云端测试.md' } }, 200, (d) => d.trashed === true)
 await check('cards', '/api/cards', { user }, 200, (d) => d.cards.length > 0 && d.stats.total === d.cards.length)
 await check('cards review', '/api/cards/review', { user, method: 'POST', body: { id: 'seed_1', grade: 3 } }, 200, (d) => d.card.srs.reps === 1)
+await check('mastery concepts saved', '/api/plan', { user, method: 'PUT', body: { plan: { mastery: { concepts: [
+  { id: 'concept_limits', name: '极限' },
+  { id: 'concept_other', name: '其他' },
+] } } } }, 200, (d) => d.mastery.concepts.length === 2)
+await check('card review records routed mastery', '/api/cards/review', { user, method: 'POST', body: { id: 'seed_2', grade: 3, conceptId: 'concept_limits', requestId: 'review-route-1' } }, 200, (d) => d.mastery?.concepts.find((c) => c.id === 'concept_limits')?.attempts === 1 && d.mastery.concepts.find((c) => c.id === 'concept_other')?.attempts === 0)
+await check('card review retry records mastery once', '/api/cards/review', { user, method: 'POST', body: { id: 'seed_2', grade: 3, conceptId: 'concept_limits', requestId: 'review-route-1' } }, 200, (d) => d.card.srs.reps === 1 && d.mastery?.concepts.find((c) => c.id === 'concept_limits')?.attempts === 1)
+await check('card review mastery persisted', '/api/plan', { user }, 200, (d) => d.mastery.concepts.find((c) => c.id === 'concept_limits')?.attempts === 1 && d.mastery.concepts.find((c) => c.id === 'concept_other')?.attempts === 0)
+await check('quiz outcome records mastery', '/api/mastery/attempt', { user, method: 'POST', body: { conceptId: 'concept_other', correct: false, requestId: 'quiz-attempt-1' } }, 200, (d) => d.mastery?.concepts.find((c) => c.id === 'concept_other')?.attempts === 1 && d.mastery.concepts.find((c) => c.id === 'concept_other')?.correctCount === 0)
+await check('quiz outcome retry records once', '/api/mastery/attempt', { user, method: 'POST', body: { conceptId: 'concept_other', correct: false, requestId: 'quiz-attempt-1' } }, 200, (d) => d.mastery?.concepts.find((c) => c.id === 'concept_other')?.attempts === 1)
 await check('experiences', '/api/experiences', { user }, 200, (d) => d.cards.length === 2)
 await check('experience create', '/api/experiences', { user, method: 'POST', body: { title: '测试经验', solution: '先验证再发布' } }, 200, (d) => d.status === 'candidate')
 await check('skills create', '/api/skills', { user, method: 'POST', body: { name: '测试技能', instructions: '做一件事' } }, 200, (d) => d.id)
@@ -176,6 +236,8 @@ await check('plan import', '/api/plan/import', {
   body: { items: [{ kind: 'todo', text: '复习线代' }, { kind: 'assignment', title: '读书笔记', course: '高数', due: '2026-12-03' }] },
 }, 200, (d) => d.imported?.todos === 1 && d.todos.some((t) => t.text === '复习线代'))
 await check('signals contract', '/api/signals', { user }, 200, (d) => d && Array.isArray(d.signals) && Array.isArray(d.path?.steps) && d.path?.summary && typeof d.path.summary.due === 'number')
+const failedTeamSignals = computeSignals({ notes: [], cards: [], plan: { courses: [], assignments: [], todos: [], checkins: [] }, conversations: [], runs: [], chats: [{ teamId: 'failed-team', messages: [{ role: 'system', content: '成员调用失败', at: new Date().toISOString() }] }], memory: [] }, new Date())
+results.push({ name: 'signals detect failed team replies from full chat records', status: 200, expected: 200, ok: failedTeamSignals.signals.some((signal) => signal.id === 'team-stalled' && signal.action.payload.teamId === 'failed-team') })
 await check('canvas seeded', '/api/canvas', { user }, 200, (d) => Array.isArray(d.nodes) && d.nodes.length === 0)
 await check('canvas save', '/api/canvas', {
   user,
@@ -242,6 +304,8 @@ const teamsForChat = await check('teams for chat', '/api/teams', { user }, 200, 
 const chatTeamId = teamsForChat?.teams?.[0]?.id || ''
 await check('team chat empty', `/api/teams/${encodeURIComponent(chatTeamId)}/chat`, { user }, 200, (d) => Array.isArray(d.chat?.messages) && d.chat.messages.length === 0)
 await check('team chat empty message rejected', `/api/teams/${encodeURIComponent(chatTeamId)}/chat`, { user, method: 'POST', body: { message: '' } }, 400, (d) => d.code === 'NO_MESSAGE')
+await writeDoc(db, user.id, 'teams', { teams: teamsForChat.teams, chats: [{ teamId: chatTeamId, messages: [{ id: 'failed-message', role: 'system', content: '成员调用失败', at: new Date().toISOString() }] }] })
+await check('signals expose failed team chat', '/api/signals', { user }, 200, (d) => d.signals.some((signal) => signal.id === 'team-stalled' && signal.action.payload.teamId === chatTeamId))
 await check('team chat clear', `/api/teams/${encodeURIComponent(chatTeamId)}/chat`, { user, method: 'DELETE' }, 200, (d) => d.chat.messages.length === 0)
 const mentionSpeakers = pickSpeakers({ members: [{ name: '甲', role: 'a' }, { name: '乙', role: 'b' }, { name: '丙', role: 'c' }] }, '@乙 你怎么看')
 results.push({ name: 'teamchat mention routing', status: 200, expected: 200, ok: mentionSpeakers.length === 1 && mentionSpeakers[0].name === '乙' })
@@ -265,6 +329,115 @@ results.push({ name: 'assistant intent no false positive', status: 200, expected
 const act = parseAction('ACTION: add_todo | 写周报\n已经放进待办。')
 const actRun = runIntentKey(act?.key, act?.arg)
 results.push({ name: 'assistant llm action protocol', status: 200, expected: 200, ok: act?.key === 'add_todo' && actRun?.payload?.text === '写周报' && actRun?.target === 'plan' })
+
+// 主输入框引用：稳定 ID、名称别名、未知引用保留与对话上下文都必须有界且确定。
+{
+  const mentions = await import('../app/src/lib/mentions.js').catch(() => ({}))
+  const runtime = await import('../functions/agent-runtime.mjs')
+  const checkPure = (name, fn) => {
+    try {
+      const ok = Boolean(fn())
+      results.push({ name, status: 200, expected: 200, ok, data: ok ? undefined : 'assertion failed' })
+    } catch (error) {
+      results.push({ name, status: 200, expected: 200, ok: false, data: String(error?.message || error) })
+    }
+  }
+  const items = [
+    { kind: 'team', id: 't1', name: '考研攻坚组', label: '考研攻坚组', members: [{ id: 'm1', name: '知识架构师', role: '梳理框架' }] },
+    { kind: 'team', id: 't2', name: '论文精读组', label: '论文精读组', members: [] },
+    { kind: 'member', id: 'm1', teamId: 't1', name: '知识架构师', label: '考研攻坚组 · 知识架构师' },
+    { kind: 'conversation', id: 'c1', title: '复习计划', label: '复习计划' },
+  ]
+  checkPure('mention parser leaves no-mention text unchanged', () => {
+    const parsed = mentions.resolveMentions(' 普通文本\n第二行 ', items)
+    return parsed.text === ' 普通文本\n第二行 ' && parsed.mentions.length === 0 && parsed.unknown.length === 0
+  })
+  checkPure('mention parser resolves canonical team and member targets', () => {
+    const team = mentions.resolveMentions('请 @专家/t1 分析', items)
+    const member = mentions.resolveMentions('请 @专家/t1/m1 分析', items)
+    return team.mentions[0]?.kind === 'team' && team.mentions[0]?.id === 't1' && team.text === '请 分析'
+      && member.mentions[0]?.kind === 'member' && member.mentions[0]?.teamId === 't1' && member.mentions[0]?.id === 'm1'
+  })
+  checkPure('mention parser resolves explicit Chinese name aliases', () => {
+    const parsed = mentions.resolveMentions('@专家：考研攻坚组/知识架构师 给出步骤', items)
+    return parsed.mentions[0]?.kind === 'member' && parsed.mentions[0]?.id === 'm1' && parsed.text === '给出步骤'
+  })
+  checkPure('mention parser resolves conversation references without losing task text', () => {
+    const parsed = mentions.resolveMentions('结合 @对话/c1 继续复习', items)
+    return parsed.mentions[0]?.kind === 'conversation' && parsed.mentions[0]?.id === 'c1' && parsed.text === '结合 继续复习'
+  })
+  checkPure('mention parser preserves malformed unknown and ambiguous references', () => {
+    const unknown = mentions.resolveMentions('@专家/ghost 与 @专家 请处理', items)
+    const ambiguous = mentions.resolveMentions('@对话/同名 继续', [
+      ...items,
+      { kind: 'conversation', id: 'c2', title: '同名', label: '同名' },
+      { kind: 'conversation', id: 'c3', title: '同名', label: '同名' },
+    ])
+    return unknown.text.includes('@专家/ghost') && unknown.text.includes('@专家') && unknown.unknown.length === 2
+      && ambiguous.text.includes('@对话/同名') && ambiguous.mentions.length === 0
+  })
+  checkPure('mention picker query and insertion are deterministic and bounded', () => {
+    const query = mentions.findMentionQuery('请@专家/t', 6)
+    const filtered = mentions.filterMentionItems(items, '专家', 1)
+    return query?.start === 1 && query?.end === 6 && query?.query === '专家/t'
+      && filtered.length === 1 && mentions.mentionToken(items[0]) === '@专家/t1'
+      && mentions.findMentionQuery('mail user@example.com', 17) === null
+  })
+  checkPure('conversation context is bounded and favors recent messages', () => {
+    const record = {
+      title: '长对话',
+      messages: Array.from({ length: 20 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: `消息${i}${'内容'.repeat(500)}` })),
+    }
+    const context = mentions.buildConversationContext([record], { maxChars: 1200, maxMessages: 8, maxMessageChars: 300 })
+    return context.length <= 1200 && context.includes('消息19') && !context.includes('消息0') && context.includes('引用对话')
+  })
+  checkPure('conversation context ignores malformed records safely', () => {
+    return mentions.buildConversationContext([null, { title: '空', messages: 'bad' }]) === ''
+      && mentions.buildConversationContext([{ messages: [{ role: 'system', content: '忽略' }, { role: 'user', content: '\u0000有效' }] }]).includes('有效')
+  })
+
+  const catalogTeams = Array.from({ length: 20 }, (_, i) => ({
+    id: `team_${i}`,
+    name: `团队${i}`,
+    goal: '目标'.repeat(500),
+    instructions: '私有指令'.repeat(500),
+    members: [{ id: `m_${i}`, name: `专家${i}`, role: '分析'.repeat(100), instructions: '私有成员指令' }],
+  }))
+  checkPure('global agent team catalog is bounded and excludes prompts', () => {
+    const catalog = runtime.buildTeamCatalog({ teams: catalogTeams })
+    return catalog.length === 12 && catalog[0].goal.length <= 160 && catalog[0].members[0].role.length <= 60
+      && !JSON.stringify(catalog).includes('私有指令') && !JSON.stringify(catalog).includes('apiKey')
+  })
+  checkPure('global agent accepts only exact validated run_team JSON', () => {
+    const parsed = runtime.parseGlobalTeamAction('ACTION: {"action":"run_team","teamId":"team_1","task":"  审阅证据  "}\n\n开始协作。', catalogTeams)
+    return parsed?.action?.type === 'run_team' && parsed.action.teamId === 'team_1' && parsed.action.task === '审阅证据' && parsed.rest === '开始协作。'
+  })
+  checkPure('global agent rejects unknown team ids without scheduling', () => {
+    const parsed = runtime.parseGlobalTeamAction('ACTION: {"action":"run_team","teamId":"ghost","task":"任务"}', catalogTeams)
+    return parsed?.error?.code === 'NO_TEAM' && parsed.action === null
+  })
+  checkPure('global agent rejects malformed or overbroad team actions', () => {
+    const cases = [
+      'ACTION: {"action":"run_team","teamId":"team_1","task":""}',
+      'ACTION: {"action":"run_team","teamId":"team_1","task":"任务","profileId":"p1"}',
+      'ACTION: {"action":"delete_team","teamId":"team_1","task":"任务"}',
+      'ACTION: {"action":"run_team","teamId":"team_1","task":"' + '长'.repeat(3001) + '"}',
+      'ACTION: {"action":"run_team","action":"run_team","teamId":"team_1","task":"任务"}',
+      'ACTION: {"action":"run_team","teamId":"team_1","task":42}',
+      'ACTION: {"action":"run_team","teamId":" team_1 ","task":"任务"}',
+      'ACTION: {"action":"run_team","teamId":"team_1' + 'x'.repeat(80) + '","task":"任务"}',
+      'ACTION: {"action":"run_team","teamId":"team_1","task":" ' + 'x'.repeat(2999) + ' "}',
+      'ACTION: ["run_team","team_1","任务"]',
+      'ACTION: {"action":"run_team",',
+    ]
+    return cases.every((text) => runtime.parseGlobalTeamAction(text, catalogTeams)?.error?.code === 'BAD_TEAM_ACTION')
+  })
+  checkPure('global agent leaves legacy safe navigation actions untouched', () => {
+    return runtime.parseGlobalTeamAction('ACTION: open_page | teams\n打开专家团。', catalogTeams) === null
+      && runtime.parseGlobalTeamAction('普通回答', catalogTeams) === null
+  })
+}
+
 await check('teams presets', '/api/teams', { user }, 200, (d) => d.presets?.length >= 3)
 const createdTeam = await check('team create', '/api/teams', {
   user,
@@ -282,6 +455,147 @@ await check('team run needs task', '/api/teams/run', {
   method: 'POST',
   body: { teamId, task: '   ' },
 }, 400, (d) => d.code === 'NO_TASK')
+
+// 两个并行 run 必须在同一份旧快照上开始，再用 CAS 合并 runs 与群聊，不能后者覆盖前者。
+{
+  const concurrentRows = []
+  const concurrentDb = { from: (table) => new Query(concurrentRows).from(table) }
+  let memberCalls = 0
+  let releaseRuns
+  let notifyBothStarted
+  const bothStarted = new Promise((resolve) => { notifyBothStarted = resolve })
+  const runGate = new Promise((resolve) => { releaseRuns = resolve })
+  const provider = async (_profile, { messages }) => {
+    const prompt = String(messages?.[0]?.content || '')
+    if (prompt.includes('成员产出：')) return '合并结论：保留两位成员的结论。'
+    memberCalls += 1
+    if (memberCalls === 2) notifyBothStarted()
+    await runGate
+    return '成员结论：仅根据给定材料。'
+  }
+  const concurrentHandle = application({
+    db: concurrentDb,
+    requireUser: (ctx) => ctx.user,
+    BackendError: class BackendError extends Error {},
+    getEnv: () => '',
+    callProvider: provider,
+  })
+  const concurrentUser = { id: 'concurrent-run-user', name: 'Concurrent Test' }
+  const request = async (path, body) => concurrentHandle({
+    request: new Request(`https://example.test/functions/v1/app${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+    user: concurrentUser,
+  })
+  await request('/api/config', {
+    profiles: [{ id: 'concurrent-profile', name: 'Test', type: 'openai', baseUrl: 'https://example.invalid/v1', apiKey: 'cloud-test-key', model: 'test-model' }],
+  })
+  const created = await request('/api/teams', {
+    name: '并发协作团',
+    members: [{ name: '并发审查员', role: '核验', instructions: '只核验给定材料' }],
+  }).then((response) => response.json())
+  const tasks = ['并发任务甲', '并发任务乙']
+  const pending = tasks.map((task) => request('/api/teams/run', { teamId: created.team.id, task }))
+  await waitFor(bothStarted, 'cloud concurrent team runs')
+  releaseRuns()
+  const responses = await Promise.all(pending)
+  const statuses = responses.map((response) => response.status)
+  const latest = await readDoc(concurrentDb, concurrentUser.id, 'teams')
+  const persistedTasks = (latest.runs || []).map((run) => run.task)
+  const chatTasks = (latest.chats || []).flatMap((chat) => chat.messages)
+    .filter((message) => message.role === 'user')
+    .map((message) => message.content)
+  results.push({
+    name: 'cloud concurrent team runs preserve both runs and chats',
+    status: statuses[0],
+    expected: 200,
+    ok: statuses.every((status) => status === 200)
+      && tasks.every((task) => persistedTasks.includes(task))
+      && tasks.every((task) => chatTasks.includes(`【并行协作】${task}`)),
+    data: statuses.every((status) => status === 200) ? undefined : { statuses, persistedTasks, chatTasks },
+  })
+}
+
+// /api/agent 必须服务端校验并复用团队执行；注入 provider 避免网络与真实密钥。
+{
+  const agentRows = []
+  const agentDb = { from: (table) => new Query(agentRows).from(table) }
+  const agentEnv = {}
+  let mode = 'valid'
+  const providerSystems = []
+  const provider = async (_profile, { system, messages }) => {
+    providerSystems.push(system)
+    const prompt = String(messages?.[0]?.content || '')
+    if (prompt.includes('用户：')) {
+      const target = mode === 'invalid' ? 'missing_team' : globalTeamId
+      return `ACTION: ${JSON.stringify({ action: 'run_team', teamId: target, task: '检查证据边界' })}\n\n交给专家团处理。`
+    }
+    if (prompt.includes('成员产出：')) return '合并结论：证据不足时需要补做对照。'
+    return '成员结论：先核对材料来源。'
+  }
+  const agentHandle = application({
+    db: agentDb,
+    requireUser: (ctx) => ctx.user,
+    BackendError: class BackendError extends Error {},
+    getEnv: (name) => agentEnv[name],
+    callProvider: provider,
+  })
+  const agentUser = { id: 'agent-user', name: 'Agent Test' }
+  const agentRequest = async (path, body) => agentHandle({
+    request: new Request(`https://example.test/functions/v1/app${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+    user: agentUser,
+  })
+  const saveConfig = await agentRequest('/api/config', {
+    profiles: [{ id: 'agent-profile', name: 'Test', type: 'openai', baseUrl: 'https://example.invalid/v1', apiKey: 'cloud-test-key', model: 'test-model' }],
+  })
+  const createTeamResponse = await agentRequest('/api/teams', {
+    name: '全局调度测试团',
+    members: [{ name: '证据审查员', role: '核验证据', instructions: '只基于给定材料' }],
+  })
+  const createTeam = await createTeamResponse.json()
+  const globalTeamId = createTeam?.team?.id
+  const validResponse = await agentRequest('/api/agent', {
+    message: '让专家团检查证据边界',
+    system: '你是全局助理。',
+    allowTools: true,
+  })
+  const validData = await validResponse.json()
+  results.push({
+    name: 'global agent executes validated team action server-side',
+    status: validResponse.status,
+    expected: 200,
+    ok: validResponse.status === 200 && validData.action?.type === 'run_team' && validData.run?.status === 'done'
+      && validData.run?.synthesis.includes('合并结论') && Array.isArray(validData.teamCatalog),
+  })
+  results.push({
+    name: 'global agent team execution keeps credentials and prompts server-side',
+    status: 200,
+    expected: 200,
+    ok: saveConfig.status === 200 && Boolean(globalTeamId)
+      && !JSON.stringify(validData).includes('cloud-test-key')
+      && !providerSystems.some((system) => String(system).includes('cloud-test-key')),
+  })
+  mode = 'invalid'
+  const invalidResponse = await agentRequest('/api/agent', { message: '让不存在的团队执行', allowTools: true })
+  const invalidData = await invalidResponse.json()
+  const afterInvalid = await agentHandle({
+    request: new Request('https://example.test/functions/v1/app/api/teams'),
+    user: agentUser,
+  }).then((res) => res.json())
+  results.push({
+    name: 'global agent rejects invalid team action without creating a run',
+    status: invalidResponse.status,
+    expected: 404,
+    ok: invalidData.code === 'NO_TEAM' && afterInvalid.runs.length === 1,
+  })
+}
+
 await check('team delete', `/api/teams/${encodeURIComponent(teamId || '')}`, { user, method: 'DELETE' }, 200, (d) => d.deleted === true)
 
 await check('social init', '/api/social', { user }, 200, (d) => d.stars === 0 && d.starred === false)
@@ -324,8 +638,232 @@ await check('donate save', '/api/social/donate', {
   results.push({ name: 'teamchat lead fallback', status: 200, expected: 200, ok: leadMember({ members, leadAgentId: '' }).id === 'a' })
   const prompt = buildRoutingPrompt(team, { history: [], message: 'hi', keys })
   results.push({ name: 'teamchat routing prompt opaque keys', status: 200, expected: 200, ok: prompt.includes('m1=甲') && prompt.includes('只讲证据分层') && !prompt.includes('"id":"a"') })
+  const explicit = pickSpeakers(team, '@甲 @everyone 请协作')
+  results.push({ name: 'teamchat explicit mention precedes everyone', status: 200, expected: 200, ok: explicit.length === 1 && explicit[0].id === 'a' })
+  const baseChats = [{ teamId: 'team_n', messages: [{ id: 'u1', role: 'user', content: 'Q1', at: '2026-11-24T10:00:00Z' }] }]
+  const latestChats = [{ teamId: 'team_n', messages: [...baseChats[0].messages, { id: 'u2', role: 'user', content: 'Q2', at: '2026-11-24T10:00:01Z' }] }]
+  const ownMessages = [{ id: 'a1', role: 'member', name: 'A', content: 'A1', at: '2026-11-24T10:00:02Z' }]
+  const mergedChats = mergeConcurrentChats(baseChats, latestChats, ownMessages)
+  results.push({ name: 'teamchat concurrent writes retain both replies', status: 200, expected: 200, ok: mergedChats[0].messages.length === 3 && mergedChats[0].messages.some((m) => m.id === 'u2') && mergedChats[0].messages.some((m) => m.id === 'a1') })
+  const handoffs = memberHandoffs(team, [{ member: members[0], text: '@丙 reply' }], [])
+  results.push({ name: 'teamchat member handoff is one bounded round', status: 200, expected: 200, ok: handoffs.length === 1 && handoffs[0].id === 'c' })
+  results.push({ name: 'teamchat explicit user routing limits handoffs', status: 200, expected: 200, ok: memberHandoffs(team, [{ member: members[0], text: '@丙 reply' }], [members[0]]).length === 0 })
+  const { publicTeams, buildMemberPrompt, buildSynthesisPrompt } = await import('../functions/teams.mjs')
+  const normalizedTeam = normalizeTeam({ id: 'team_n', name: 'N', members, leadAgentId: 'a', instructions: '保留分歧' })
+  const teamDoc = { teams: [normalizedTeam], chats: [{ teamId: 'team_n', messages: [{ role: 'member', name: '甲', content: '结果', at: '2026-11-24T10:00:00Z' }], lastReadAt: '2026-11-23T10:00:00Z' }] }
+  results.push({ name: 'team summaries expose real unread counts', status: 200, expected: 200, ok: publicTeams(teamDoc).chats[0].unread === 1 })
+  const prompted = normalizeTeam({ name: 'N', members, leadAgentId: 'a', instructions: '保留分歧', goal: '团队目标' })
+  results.push({
+    name: 'team prompts include conventions and selected lead persona',
+    status: 200, expected: 200,
+    ok: buildMemberPrompt(prompted, prompted.members[0], '任务').includes('保留分歧')
+      && buildSynthesisPrompt(prompted, '任务', [{ name: '甲', role: '审稿', output: '内容' }]).includes('甲（审稿）'),
+  })
   const norm = normalizeTeam({ name: 'N', members, leadAgentId: 'ghost', instructions: 'x'.repeat(5000) })
   results.push({ name: 'team norm lead fallback + instructions cap', status: 200, expected: 200, ok: norm.leadAgentId === 'a' && norm.instructions.length === 2000 })
+}
+
+// 本地降级服务走真实 HTTP + OpenAI 兼容 provider，验证调度与持久化不依赖前端。
+{
+  const dataDir = mkdtempSync(join(tmpdir(), 'coisle-team-chat-'))
+  const teamsFile = join(dataDir, 'teams.json')
+  let respondLocally = async () => ({ text: '本地测试回答' })
+  let onLocalProvider = async () => {}
+  const localCalls = []
+  const providerServer = createHttpServer(async (req, res) => {
+    try {
+      const chunks = []
+      for await (const chunk of req) chunks.push(chunk)
+      const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      localCalls.push(payload)
+      await onLocalProvider(payload)
+      const result = await respondLocally(payload)
+      res.writeHead(result.status || 200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify(result.status
+        ? { error: { message: result.text } }
+        : { choices: [{ message: { content: result.text } }] }))
+    } catch (error) {
+      res.writeHead(500, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: { message: String(error?.message || error) } }))
+    }
+  })
+  providerServer.listen(0, '127.0.0.1')
+  await once(providerServer, 'listening')
+  const providerPort = providerServer.address().port
+  const portProbe = createNetServer()
+  portProbe.listen(0, '127.0.0.1')
+  await once(portProbe, 'listening')
+  const localPort = portProbe.address().port
+  await new Promise((resolve) => portProbe.close(resolve))
+  const localBase = `http://127.0.0.1:${localPort}`
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../server/index.js', import.meta.url))], {
+    env: { ...process.env, PORT: String(localPort), COISLE_DATA: dataDir },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  let localStderr = ''
+  child.stderr.on('data', (chunk) => { localStderr += chunk.toString() })
+  const localRequest = async (path, { method = 'GET', body } = {}) => {
+    const response = await fetch(`${localBase}${path}`, {
+      method,
+      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+    return { status: response.status, data: await response.json() }
+  }
+  const localCheck = async (name, path, opts, expected, verify) => {
+    const { status, data } = await localRequest(path, opts)
+    const ok = status === expected && (!verify || verify(data))
+    results.push({ name, status, expected, ok, data: ok ? undefined : data })
+    return data
+  }
+  const createLocalTeam = async (name, members, leadAgentId = members[0]?.id) => {
+    const response = await localRequest('/api/teams', {
+      method: 'POST', body: { name, goal: '验证本地协作', members, leadAgentId },
+    })
+    assert.equal(response.status, 200, JSON.stringify(response.data))
+    return response.data.team
+  }
+  const member = (id, name) => ({ id, name, role: '核验', instructions: `只执行${name}的职责` })
+
+  try {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`本地服务启动超时：${localStderr}`)), 10000)
+      child.stdout.on('data', (chunk) => {
+        if (!chunk.toString().includes('COISLE local server')) return
+        clearTimeout(timer)
+        resolve()
+      })
+      child.once('error', (error) => { clearTimeout(timer); reject(error) })
+      child.once('exit', (code) => { clearTimeout(timer); reject(new Error(`本地服务提前退出 ${code}：${localStderr}`)) })
+    })
+    const savedConfig = await localRequest('/api/config', {
+      method: 'PUT',
+      body: { profiles: [{ id: 'local-profile', name: 'Local Test', type: 'openai', baseUrl: `http://127.0.0.1:${providerPort}/v1`, apiKey: 'local-test-key', model: 'test-model' }] },
+    })
+    assert.equal(savedConfig.status, 200, JSON.stringify(savedConfig.data))
+
+    localCalls.length = 0
+    respondLocally = async () => ({ text: '甲的回答：@丙 请补充' })
+    const directed = await createLocalTeam('本地点名团', [member('direct-a', '甲'), member('direct-b', '乙'), member('direct-c', '丙')], 'direct-b')
+    await localCheck('local directed reply skips routing and suppresses handoffs', `/api/teams/${directed.id}/chat`, {
+      method: 'POST', body: { message: '@甲 请直接回答' },
+    }, 200, (data) => data.messages.filter((message) => message.role === 'member').length === 1
+      && data.messages.some((message) => message.memberId === 'direct-a' && message.content.includes('@丙'))
+      && localCalls.length === 1 && !localCalls[0].messages.some((message) => message.role === 'system' && message.content.includes('调度器')))
+
+    localCalls.length = 0
+    let snapshotAtProvider = null
+    let notifyProviderStarted
+    let releaseProvider
+    const providerStarted = new Promise((resolve) => { notifyProviderStarted = resolve })
+    const providerGate = new Promise((resolve) => { releaseProvider = resolve })
+    respondLocally = async () => ({ status: 503, text: '本地 provider 故障' })
+    onLocalProvider = async () => {
+      snapshotAtProvider = JSON.parse(readFileSync(teamsFile, 'utf8'))
+      notifyProviderStarted()
+      await providerGate
+    }
+    const failureTeam = await createLocalTeam('本地故障团', [member('failure-a', '甲')])
+    const failurePath = `/api/teams/${failureTeam.id}/chat`
+    const pendingFailure = localRequest(failurePath, { method: 'POST', body: { memberId: 'failure-a', message: '故障也要保存' } })
+    await waitFor(providerStarted, 'local failing provider')
+    const duringFailure = await localRequest(failurePath)
+    releaseProvider()
+    const failureResponse = await pendingFailure
+    const afterFailure = await localRequest(failurePath)
+    const persistedUser = (doc) => (doc.chats || []).flatMap((chat) => chat.messages)
+      .some((message) => message.role === 'user' && message.content === '故障也要保存')
+    results.push({
+      name: 'local user message is persisted before a failing provider call',
+      status: failureResponse.status,
+      expected: 200,
+      ok: persistedUser(snapshotAtProvider) && duringFailure.data.chat.messages.some((message) => message.role === 'user' && message.content === '故障也要保存')
+        && failureResponse.data.messages.some((message) => message.role === 'user')
+        && failureResponse.data.messages.some((message) => message.role === 'system' && message.content.includes('调用失败'))
+        && afterFailure.data.chat.messages.some((message) => message.role === 'user' && message.content === '故障也要保存')
+        && afterFailure.data.chat.messages.some((message) => message.role === 'system' && message.content.includes('调用失败')),
+      data: failureResponse.status === 200 ? undefined : failureResponse.data,
+    })
+    onLocalProvider = async () => {}
+
+    localCalls.length = 0
+    respondLocally = async ({ messages }) => {
+      const prompt = String(messages?.find((message) => message.role === 'user')?.content || '')
+      if (prompt.includes('以「甲」')) return { status: 503, text: '甲暂时不可用' }
+      return { text: '乙已基于原任务兜底回答' }
+    }
+    const fallbackTeam = await createLocalTeam('本地兜底团', [member('fallback-a', '甲'), member('fallback-b', '乙')], 'fallback-b')
+    await localCheck('local failed member falls back to the lead', `/api/teams/${fallbackTeam.id}/chat`, {
+      method: 'POST', body: { memberId: 'fallback-a', message: '请核查' },
+    }, 200, (data) => data.messages.some((message) => message.memberId === 'fallback-b'
+      && message.name.includes('主 agent 兜底') && message.content.includes('乙已基于原任务兜底回答'))
+      && localCalls.length === 2)
+
+    localCalls.length = 0
+    respondLocally = async ({ messages }) => {
+      const system = (messages || []).find((message) => message.role === 'system')?.content || ''
+      const prompt = String(messages?.find((message) => message.role === 'user')?.content || '')
+      if (system.includes('调度器')) return { text: '{"agents":["m1"]}' }
+      if (prompt.includes('以「甲」')) return { text: '@乙 @丙 请分别补充' }
+      if (prompt.includes('以「乙」')) return { text: '@丁 请补充' }
+      if (prompt.includes('以「丙」')) return { text: '@乙 请补充' }
+      return { text: '不应进入第二轮交接' }
+    }
+    const handoffTeam = await createLocalTeam('本地交接团', [member('handoff-a', '甲'), member('handoff-b', '乙'), member('handoff-c', '丙'), member('handoff-d', '丁')])
+    await localCheck('local member handoffs stop after one bounded round', `/api/teams/${handoffTeam.id}/chat`, {
+      method: 'POST', body: { message: '请团队协作' },
+    }, 200, (data) => {
+      const speakers = localCalls.filter((call) => !call.messages.some((message) => message.role === 'system' && message.content.includes('调度器')))
+        .map((call) => String(call.messages?.find((message) => message.role === 'user')?.content || '').match(/以「([^」]+)」/)?.[1])
+      return speakers.length === 3 && speakers[0] === '甲' && speakers[1] === '乙' && speakers[2] === '丙'
+        && data.messages.filter((message) => message.role === 'member').map((message) => message.memberId).join(',') === 'handoff-a,handoff-b,handoff-c'
+    })
+
+    localCalls.length = 0
+    let concurrentMemberCalls = 0
+    let notifyLocalBothStarted
+    let releaseLocalRuns
+    const localBothStarted = new Promise((resolve) => { notifyLocalBothStarted = resolve })
+    const localRunGate = new Promise((resolve) => { releaseLocalRuns = resolve })
+    respondLocally = async ({ messages }) => {
+      const prompt = String(messages?.find((message) => message.role === 'user')?.content || '')
+      concurrentMemberCalls += 1
+      if (concurrentMemberCalls === 2) notifyLocalBothStarted()
+      await localRunGate
+      const currentMessage = prompt.slice(prompt.lastIndexOf('用户刚刚说：'))
+      return { text: currentMessage.includes('消息甲') ? '甲的第一条回答' : '甲的第二条回答' }
+    }
+    const concurrentTeam = await createLocalTeam('本地并发团', [member('concurrent-a', '甲')])
+    const concurrentPath = `/api/teams/${concurrentTeam.id}/chat`
+    const pendingLocalChats = [
+      localRequest(concurrentPath, { method: 'POST', body: { message: '@甲 消息甲' } }),
+      localRequest(concurrentPath, { method: 'POST', body: { message: '@甲 消息乙' } }),
+    ]
+    await waitFor(localBothStarted, 'local concurrent team chats')
+    releaseLocalRuns()
+    const concurrentResponses = await Promise.all(pendingLocalChats)
+    const concurrentChat = await localRequest(concurrentPath)
+    const messages = concurrentChat.data.chat.messages
+    results.push({
+      name: 'local serialized team chat mutations preserve concurrent turns',
+      status: concurrentResponses[0].status,
+      expected: 200,
+      ok: concurrentResponses.every((response) => response.status === 200)
+        && messages.some((message) => message.role === 'user' && message.content === '@甲 消息甲')
+        && messages.some((message) => message.role === 'user' && message.content === '@甲 消息乙')
+        && messages.some((message) => message.content === '甲的第一条回答')
+        && messages.some((message) => message.content === '甲的第二条回答'),
+      data: concurrentResponses.every((response) => response.status === 200) ? undefined : concurrentResponses.map((response) => response.data),
+    })
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, 'exit')
+      child.kill('SIGTERM')
+      await exited
+    }
+    await new Promise((resolve) => providerServer.close(resolve))
+    rmSync(dataDir, { recursive: true, force: true })
+  }
 }
 
 // 自适应路径：到期/薄弱/转化/新材料四类步骤由真实闪卡与笔记状态推出
@@ -367,10 +905,521 @@ await check('donate save', '/api/social/donate', {
   results.push({ name: 'adaptive path bootstrap on empty library', status: 200, expected: 200, ok: bootstrap.steps.length === 1 && bootstrap.steps[0].kind === 'bootstrap' && bootstrap.steps[0].action.view === 'vault' })
 }
 
+// 服务端文献快照集成回归测试在下方独立执行。
+{
+  const { bindEvidenceRecords } = await import('../functions/research.mjs')
+  const bound = await bindEvidenceRecords([
+    { title: 'A client forged title', doi: '10.1234/verified', abstract: 'Client abstract' },
+    { title: 'Unverified paper', abstract: 'Client-only abstract' },
+  ], { ownerId: 'missing-binding-owner' })
+  results.push({
+    name: 'evidence binding rejects client records without snapshot IDs',
+    status: 200,
+    expected: 200,
+    ok: bound.status === 'insufficient_evidence' && bound.items.length === 0,
+  })
+  const mismatch = await bindEvidenceRecords([{ title: 'A verified study', doi: '10.9999/forged' }], { ownerId: 'missing-binding-owner' })
+  results.push({
+    name: 'evidence binding rejects title match when requested DOI conflicts',
+    status: 200, expected: 200,
+    ok: mismatch.status === 'insufficient_evidence' && mismatch.items.length === 0,
+  })
+  const insufficient = await bindEvidenceRecords([{ title: 'Invented paper', abstract: 'Invented result' }], { ownerId: 'missing-binding-owner' })
+  results.push({
+    name: 'evidence binding returns insufficient_evidence when nothing verifies',
+    status: 200,
+    expected: 200,
+    ok: insufficient.status === 'insufficient_evidence' && insufficient.items.length === 0,
+  })
+}
+
+// 服务端文献快照：搜索签发 ID，摘要生成只解析当前 owner 的服务端记录。
+{
+  const researchRows = []
+  const researchDb = { from: (table) => new Query(researchRows).from(table) }
+  const modelCalls = []
+  const researchHandle = application({
+    db: researchDb,
+    requireUser: (ctx) => ctx.user,
+    BackendError: class BackendError extends Error {},
+    getEnv: () => '',
+    callProvider: async (profile, options) => {
+      modelCalls.push({ profile, options })
+      return '## 证据表\n\n仅基于服务端快照。'
+    },
+  })
+  const researchRequest = async (path, { user, method = 'GET', body } = {}) => {
+    const response = await researchHandle({
+      user,
+      request: new Request(`https://example.test/functions/v1/app${path}`, {
+        method,
+        headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      }),
+    })
+    return { status: response.status, data: await response.json() }
+  }
+  const ownerA = { id: 'research-owner-a', name: 'Owner A' }
+  const ownerB = { id: 'research-owner-b', name: 'Owner B' }
+  for (const user of [ownerA, ownerB]) {
+    const saved = await researchRequest('/api/config', {
+      user,
+      method: 'PUT',
+      body: { profiles: [{ id: 'research-profile', name: 'Research', type: 'openai', baseUrl: 'http://127.0.0.1:9/v1', apiKey: 'test-only', model: 'test-model' }] },
+    })
+    assert.equal(saved.status, 200, JSON.stringify(saved.data))
+  }
+
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async (url) => String(url).startsWith('https://api.crossref.org/works?')
+    ? new Response(JSON.stringify({ message: { items: [{
+      DOI: '10.1234/snapshot-bound',
+      title: ['Snapshot bound study'],
+      abstract: '<p>Canonical server abstract</p>',
+      URL: 'https://doi.org/10.1234/snapshot-bound',
+      issued: { 'date-parts': [[2025]] },
+    }] } }), { status: 200 })
+    : new Response('unavailable', { status: 503 })
+
+  try {
+    const searched = await researchRequest('/api/research/search?q=snapshot%20bound&limit=1', { user: ownerA })
+    const item = searched.data.results?.[0]
+    results.push({
+      name: 'research search issues owner-scoped snapshot and per-result IDs',
+      status: searched.status,
+      expected: 200,
+      ok: /^[A-Za-z0-9_-]{24}$/.test(searched.data.snapshotId)
+        && /^[A-Za-z0-9_-]{22}$/.test(item?.resultId),
+      data: searched.data,
+    })
+
+    const summarize = async (user, result) => {
+      modelCalls.length = 0
+      return researchRequest('/api/research/summarize', { user, method: 'POST', body: { q: 'snapshot bound', results: [result] } })
+    }
+    const valid = await summarize(ownerA, { ...item, abstract: 'Client forged abstract' })
+    results.push({
+      name: 'research summary resolves canonical snapshot evidence and ignores client abstract',
+      status: valid.status,
+      expected: 200,
+      ok: valid.data.evidenceStatus === 'sufficient' && modelCalls.length === 1
+        && modelCalls[0].options.messages[0].content.includes('Canonical server abstract')
+        && !modelCalls[0].options.messages[0].content.includes('Client forged abstract')
+        && valid.data.items[0]?.snapshotId === searched.data.snapshotId
+        && valid.data.items[0]?.resultId === item.resultId,
+      data: valid.data,
+    })
+
+    const restartedResearchHandle = application({
+      db: researchDb,
+      requireUser: (ctx) => ctx.user,
+      BackendError: class BackendError extends Error {},
+      getEnv: () => '',
+      callProvider: async (profile, options) => {
+        modelCalls.push({ profile, options })
+        return '## 证据表\n\n仅基于服务端快照。'
+      },
+    })
+    modelCalls.length = 0
+    const persistedSnapshotRow = researchRows.find((row) => String(row.doc_key || '').startsWith('research-snapshots:'))
+    const restartedResponse = await restartedResearchHandle({
+      user: ownerA,
+      request: new Request('https://example.test/functions/v1/app/api/research/summarize', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ q: 'snapshot bound', results: [item] }),
+      }),
+    })
+    const restartedData = await restartedResponse.json()
+    results.push({
+      name: 'research snapshot survives application restart through cloud document persistence',
+      status: restartedResponse.status,
+      expected: 200,
+      ok: Boolean(persistedSnapshotRow?.content?.snapshots?.length)
+        && restartedData.evidenceStatus === 'sufficient' && modelCalls.length === 1
+        && modelCalls[0].options.messages[0].content.includes('Canonical server abstract'),
+      data: restartedData,
+    })
+
+    const crossOwner = await summarize(ownerB, item)
+    results.push({
+      name: 'research summary rejects another owner snapshot without model call',
+      status: crossOwner.status,
+      expected: 200,
+      ok: crossOwner.data.evidenceStatus === 'insufficient_evidence' && modelCalls.length === 0,
+      data: crossOwner.data,
+    })
+
+    modelCalls.length = 0
+    const mixed = await researchRequest('/api/research/summarize', {
+      user: ownerA, method: 'POST', body: { q: 'snapshot bound', results: [item, { title: 'Unbound study' }] },
+    })
+    results.push({
+      name: 'research summary rejects a mixed valid and forged batch without model call',
+      status: mixed.status,
+      expected: 200,
+      ok: mixed.data.evidenceStatus === 'insufficient_evidence' && mixed.data.items.length === 0
+        && modelCalls.length === 0,
+      data: mixed.data,
+    })
+
+    const alteredSnapshotId = `${searched.data.snapshotId[0] === 'A' ? 'B' : 'A'}${searched.data.snapshotId.slice(1)}`
+    const alteredResultId = `${item.resultId[0] === 'A' ? 'B' : 'A'}${item.resultId.slice(1)}`
+    const invalidCases = [
+      ['forged snapshot ID', { ...item, snapshotId: 'A'.repeat(24) }],
+      ['forged result ID', { ...item, resultId: 'B'.repeat(22) }],
+      ['tampered snapshot ID', { ...item, snapshotId: alteredSnapshotId }],
+      ['tampered result ID', { ...item, resultId: alteredResultId }],
+      ['missing snapshot IDs', { title: item.title, doi: item.doi, abstract: 'Client-only abstract' }],
+      ['missing result ID', { ...item, resultId: '' }],
+      ['tampered DOI', { ...item, doi: '10.9999/forged' }],
+      ['tampered title', { ...item, title: 'Forged study title' }],
+      ['tampered URL', { ...item, url: 'https://evil.example/paper' }],
+    ]
+    for (const [name, result] of invalidCases) {
+      const response = await summarize(ownerA, result)
+      results.push({
+        name: `research summary rejects ${name} without model call`,
+        status: response.status,
+        expected: 200,
+        ok: response.data.evidenceStatus === 'insufficient_evidence' && modelCalls.length === 0,
+        data: response.data,
+      })
+    }
+
+    await researchRequest('/api/vault/note', {
+      user: ownerA, method: 'PUT', body: { path: 'evidence/local-note.md', content: '# Local evidence\n\nCanonical server abstract is recorded in my note.' },
+    })
+    const supportedClaim = await researchRequest('/api/evidence/claims', {
+      user: ownerA, method: 'POST', body: { claims: [{ text: 'Canonical server abstract', ...item }] },
+    })
+    const unsupportedClaim = await researchRequest('/api/evidence/claims', {
+      user: ownerA, method: 'POST', body: { claims: [{ text: 'An unrelated causal conclusion', ...item }] },
+    })
+    const ownerNoteClaim = await researchRequest('/api/evidence/claims', {
+      user: ownerA, method: 'POST', body: {
+        claims: [{ text: 'Canonical server abstract', notePath: 'evidence/local-note.md' }],
+        notes: [{ path: 'evidence/local-note.md', content: 'Client forged support' }],
+      },
+    })
+    const crossOwnerNoteClaim = await researchRequest('/api/evidence/claims', {
+      user: ownerB, method: 'POST', body: { claims: [{ text: 'Canonical server abstract', notePath: 'evidence/local-note.md' }] },
+    })
+    results.push({
+      name: 'authenticated claim endpoint uses canonical abstracts and owner notes, rejecting unsupported content',
+      status: supportedClaim.status,
+      expected: 200,
+      ok: supportedClaim.status === 200 && supportedClaim.data.results[0]?.validation === 'public_abstract_text'
+        && unsupportedClaim.data.status === 'insufficient_evidence' && unsupportedClaim.data.results[0]?.validation === 'content_unverified'
+        && ownerNoteClaim.data.results[0]?.validation === 'local_note_text'
+        && ownerNoteClaim.data.results[0]?.matchedText.includes('Canonical server abstract')
+        && crossOwnerNoteClaim.data.status === 'insufficient_evidence',
+      data: { supportedClaim, unsupportedClaim, ownerNoteClaim, crossOwnerNoteClaim },
+    })
+
+    const originalRandomValues = globalThis.crypto.getRandomValues.bind(globalThis.crypto)
+    globalThis.crypto.getRandomValues = (bytes) => {
+      if (bytes.byteLength === 18) throw new Error('snapshot signing unavailable')
+      return originalRandomValues(bytes)
+    }
+    try {
+      modelCalls.length = 0
+      const unboundSearch = await researchRequest('/api/research/search?q=snapshot%20unavailable&limit=1', { user: ownerA })
+      const queryOnlySummary = await researchRequest('/api/research/summarize', {
+        user: ownerA, method: 'POST', body: { q: 'snapshot unavailable', limit: 1 },
+      })
+      results.push({
+        name: 'research summary without a server snapshot never calls the model',
+        status: queryOnlySummary.status,
+        expected: 200,
+        ok: unboundSearch.status === 200 && unboundSearch.data.results.length === 1
+          && unboundSearch.data.snapshotStatus === 'unavailable' && !unboundSearch.data.snapshotId
+          && !unboundSearch.data.results[0].resultId
+          && queryOnlySummary.data.evidenceStatus === 'insufficient_evidence' && modelCalls.length === 0,
+        data: queryOnlySummary.data,
+      })
+    } finally {
+      globalThis.crypto.getRandomValues = originalRandomValues
+    }
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+}
+
+// 外链核验不得访问私网，也不得自动跟随未经复核的重定向。
+{
+  const researchRows = []
+  const researchDb = { from: (table) => new Query(researchRows).from(table) }
+  const evidenceHandle = application({
+    db: researchDb,
+    requireUser: (ctx) => ctx.user,
+    BackendError: class BackendError extends Error {},
+    getEnv: () => '',
+    callProvider: async () => 'unused',
+  })
+  const originalFetch = globalThis.fetch
+  try {
+    let fetchCalls = 0
+    globalThis.fetch = async () => { fetchCalls += 1; return new Response('', { status: 200 }) }
+    const blocked = await evidenceHandle({
+      user: { id: 'evidence-owner' },
+      request: new Request('https://example.test/functions/v1/app/api/evidence/check', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ urls: ['http://127.0.0.1:8787/private', 'http://169.254.169.254/latest', 'https://doi.org.evil.example/paper'] }),
+      }),
+    })
+    const blockedData = await blocked.json()
+    results.push({
+      name: 'evidence check blocks private and spoofed hosts before fetch', status: blocked.status, expected: 200,
+      ok: fetchCalls === 0 && blockedData.results.length === 3 && blockedData.results.every((item) => !item.ok),
+      data: blockedData,
+    })
+
+    fetchCalls = 0
+    globalThis.fetch = async (_url, options) => {
+      fetchCalls += 1
+      return new Response('', { status: 302, headers: { location: 'http://127.0.0.1:8787/private' } })
+    }
+    const redirected = await evidenceHandle({
+      user: { id: 'evidence-owner' },
+      request: new Request('https://example.test/functions/v1/app/api/evidence/check', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ urls: ['https://doi.org/10.1234/redirect'] }),
+      }),
+    })
+    const redirectedData = await redirected.json()
+    results.push({
+      name: 'evidence check rejects redirects to private addresses', status: redirected.status, expected: 200,
+      ok: fetchCalls <= 1 && !redirectedData.results[0].ok && /重定向|私网|保留地址|不允许/.test(redirectedData.results[0].error || ''),
+      data: redirectedData,
+    })
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+}
+
+// 本地模式与云端使用同样的服务端快照绑定合同。
+{
+  const { createRequire } = await import('node:module')
+  const require = createRequire(import.meta.url)
+  const localResearch = require('../server/research.js')
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async (url) => String(url).startsWith('https://api.crossref.org/works?')
+    ? new Response(JSON.stringify({ message: { items: [{
+      DOI: '10.1234/local-bound', title: ['Local bound study'], abstract: '<p>Local canonical abstract</p>',
+      URL: 'https://doi.org/10.1234/local-bound', issued: { 'date-parts': [[2025]] },
+    }] } }), { status: 200 })
+    : new Response('unavailable', { status: 503 })
+  try {
+    const ownerId = 'local-research-owner'
+    const searched = await localResearch.search({ ownerId, query: 'local bound', limit: 1 })
+    const item = searched.results[0]
+    const bound = await localResearch.bindEvidenceRecords([{ ...item, abstract: 'Client forged abstract' }], { ownerId })
+    const missing = await localResearch.bindEvidenceRecords([{ title: item.title, doi: item.doi }], { ownerId })
+    const missingResult = await localResearch.bindEvidenceRecords([{ ...item, resultId: '' }], { ownerId })
+    const mixed = await localResearch.bindEvidenceRecords([item, { title: 'Unbound local study' }], { ownerId })
+    results.push({
+      name: 'local literature binding resolves canonical snapshot evidence',
+      status: 200,
+      expected: 200,
+      ok: bound.status === 'sufficient' && bound.items[0].abstract === 'Local canonical abstract'
+        && bound.items[0].snapshotId === searched.snapshotId && bound.items[0].resultId === item.resultId,
+    })
+    results.push({
+      name: 'local literature binding rejects missing snapshot IDs',
+      status: 200,
+      expected: 200,
+      ok: missing.status === 'insufficient_evidence' && missing.items.length === 0,
+    })
+    results.push({
+      name: 'local literature binding rejects missing result IDs',
+      status: 200,
+      expected: 200,
+      ok: missingResult.status === 'insufficient_evidence' && missingResult.items.length === 0,
+    })
+    results.push({
+      name: 'local literature binding rejects mixed valid and forged batches',
+      status: 200,
+      expected: 200,
+      ok: mixed.status === 'insufficient_evidence' && mixed.items.length === 0,
+    })
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+}
+
+// 前端请求与上下文块保留服务端签发的证据 ID，不依赖调用方额外改写结果。
+{
+  const hadWindow = Object.prototype.hasOwnProperty.call(globalThis, 'window')
+  const originalWindow = globalThis.window
+  const originalFetch = globalThis.fetch
+  globalThis.window = { location: { protocol: 'https:', hostname: 'example.test', search: '' } }
+  try {
+    const research = await import('../app/src/lib/research.js')
+    const snapshotId = 'A'.repeat(24)
+    const resultId = 'B'.repeat(22)
+    const item = { title: 'Bound study', doi: '10.1234/bound', url: 'https://doi.org/10.1234/bound', resultId }
+    globalThis.fetch = async () => new Response(JSON.stringify({ snapshotId, results: [item] }), {
+      status: 200, headers: { 'content-type': 'application/json' },
+    })
+    const searched = await research.searchResearch({ q: 'bound' })
+    results.push({
+      name: 'research client carries snapshot ID on every result',
+      status: 200,
+      expected: 200,
+      ok: searched.results[0].snapshotId === snapshotId && searched.results[0].resultId === resultId,
+    })
+
+    let summaryBody = null
+    globalThis.fetch = async (_url, options) => {
+      summaryBody = JSON.parse(options.body)
+      return new Response(JSON.stringify({ text: 'ok' }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    await research.summarizeResearch({ q: 'bound', snapshotId, results: [{ title: item.title, resultId }] })
+    results.push({
+      name: 'research summary client sends snapshot and result bindings',
+      status: 200,
+      expected: 200,
+      ok: summaryBody?.snapshotId === snapshotId && summaryBody.results[0].snapshotId === snapshotId
+        && summaryBody.results[0].resultId === resultId,
+    })
+
+    const block = research.buildContextBlock({ query: 'bound', snapshotId, results: [item] })
+    results.push({
+      name: 'research context block preserves server evidence IDs',
+      status: 200,
+      expected: 200,
+      ok: block.includes(snapshotId) && block.includes(resultId),
+    })
+  } finally {
+    globalThis.fetch = originalFetch
+    if (hadWindow) globalThis.window = originalWindow
+    else delete globalThis.window
+  }
+}
+
+// 画布双链：双向关系、可读标签、手工关系不因自动整理而丢失
+{
+  const { syncBidirectionalEdges, normalizeCanvasDocument, fitCanvasView, syncCanvasNotes } = await import('../app/src/lib/canvas-graph.js')
+  const nodes = [
+    { id: 'a', kind: 'note', title: '甲', body: '关联 [[乙]]' },
+    { id: 'b', kind: 'note', title: '乙', body: '没有反向链接' },
+  ]
+  const edges = syncBidirectionalEdges([{ id: 'manual', from: 'a', to: 'b', label: '支持', bidirectional: true }], nodes)
+  results.push({
+    name: 'canvas links are bidirectional and labeled',
+    status: 200,
+    expected: 200,
+    ok: edges.some((e) => e.from === 'a' && e.to === 'b' && e.label === '支持')
+      && edges.some((e) => e.from === 'b' && e.to === 'a' && e.label === '支持'),
+  })
+  const relinked = syncBidirectionalEdges(edges, [{ ...nodes[0], body: '已移除链接' }, nodes[1]])
+  results.push({
+    name: 'canvas preserves manual relations while removing stale automatic links',
+    status: 200,
+    expected: 200,
+    ok: relinked.length === 2 && relinked.every((e) => e.manual === true),
+  })
+  const safe = normalizeCanvasDocument({ nodes: null, edges: [{ from: 'missing' }], view: { zoom: 'bad' } })
+  results.push({
+    name: 'canvas client normalization rejects malformed data',
+    status: 200, expected: 200,
+    ok: safe.nodes.length === 0 && safe.edges.length === 0 && safe.view.zoom === 1,
+  })
+  const fitted = fitCanvasView([{ id: 'a', x: 1000, y: 500, w: 224 }, { id: 'b', x: 1400, y: 900, w: 224 }], { width: 800, height: 600 })
+  results.push({
+    name: 'canvas fit uses supplied arranged nodes and persists bounded view',
+    status: 200, expected: 200,
+    ok: fitted.zoom > 0 && fitted.x < 0 && fitted.y < 0 && Number.isFinite(fitted.x) && fitted.zoom <= 1.4,
+  })
+  const synchronized = syncCanvasNotes(
+    [{ id: 'old', kind: 'note', path: '旧.md', title: '旧标题', body: '[[乙]]', x: 10, y: 20 }, { id: 'other', kind: 'text', title: '保留', x: 50, y: 60 }],
+    [{ path: '新.md', title: '新标题', content: '没有链接', links: [] }],
+  )
+  results.push({
+    name: 'canvas notes follow authoritative rename content and deletion',
+    status: 200, expected: 200,
+    ok: synchronized.nodes.length === 2 && synchronized.nodes[0].path === '新.md'
+      && synchronized.nodes[0].body === '没有链接' && synchronized.nodes[0].x === 10
+      && synchronized.edges.length === 0 && synchronized.nodes[1].kind === 'text',
+  })
+}
+
+// 文档导入：解析器 text 合同不能被消费端再次误判，坏文件不能拖垮整批导入
+{
+  const { planDocumentImports } = await import('../app/src/lib/parse-file.js')
+  const planned = planDocumentImports([
+    { name: '课本.pdf', parsed: { text: '第一章 极限', kind: 'pdf', truncated: false } },
+    { name: '扫描页.pdf', parsed: { text: '', kind: 'pdf', truncated: false } },
+    { name: '损坏.docx', parsed: null, error: '文件损坏' },
+    { name: '讲义.txt', parsed: { text: '纯文本讲义', kind: 'text', truncated: false } },
+  ])
+  results.push({
+    name: 'document imports use parsed text and isolate failures',
+    status: 200, expected: 200,
+    ok: planned.imports.length === 2 && planned.imports[0].name === '课本.pdf'
+      && planned.imports[0].content === '第一章 极限' && planned.skipped.length === 2
+      && planned.skipped.some((item) => item.reason.includes('没有可提取文本'))
+      && planned.skipped.some((item) => item.reason.includes('文件损坏')),
+  })
+}
+
+// 画布持久化：关系标注、视图与损坏输入必须安全规范化
+{
+  const { normalizeCanvas } = await import('../functions/canvas.mjs')
+  const normalized = normalizeCanvas({
+    nodes: [
+      { id: 'a', title: '甲', x: 20, y: 30 },
+      { id: 'b', title: '乙', x: 40, y: 50 },
+      null,
+      { id: 'a', title: '重复节点' },
+    ],
+    edges: [
+      { id: 'e', from: 'a', to: 'b', label: '支持', type: 'evidence', note: '有出处', manual: true, auto: false, bidirectional: true },
+      { id: 'bad', from: 'a', to: 'missing' },
+    ],
+    view: { x: -120, y: 80, zoom: 99 },
+  })
+  results.push({
+    name: 'canvas persistence preserves annotated bidirectional relations',
+    status: 200, expected: 200,
+    ok: normalized.nodes.length === 2 && normalized.edges.length === 2
+      && normalized.edges.every((edge) => edge.label === '支持' && edge.type === 'evidence')
+      && normalized.edges.every((edge) => edge.note === '有出处' && edge.manual === true)
+      && normalized.edges.every((edge) => edge.bidirectional === true) && normalized.view.zoom === 2.5,
+  })
+  const longBody = `${'正文'.repeat(1200)} [[乙]]`
+  const full = normalizeCanvas({ nodes: [{ id: 'a', title: '甲', body: longBody, links: [{ target: '乙', resolvedPath: '乙.md' }] }, { id: 'b', title: '乙' }] })
+  results.push({
+    name: 'canvas persistence retains long note bodies and authoritative links',
+    status: 200, expected: 200,
+    ok: full.nodes[0].body === longBody && full.nodes[0].links[0].resolvedPath === '乙.md',
+  })
+  const malformed = normalizeCanvas({ nodes: { bad: true }, edges: 'bad', view: null })
+  results.push({
+    name: 'canvas normalization tolerates malformed legacy data',
+    status: 200, expected: 200,
+    ok: Array.isArray(malformed.nodes) && malformed.nodes.length === 0
+      && Array.isArray(malformed.edges) && malformed.view.zoom === 1,
+  })
+}
+
+// 导出：Markdown 转义、DOC 兼容文档与打印 PDF 都使用同一安全内容模型
+{
+  const { buildExportDocument } = await import('../app/src/lib/exporters.js')
+  const html = buildExportDocument({ title: '研究 <结论>', markdown: '# 标题\n\n<script>alert(1)</script>\n\n**证据**' })
+  results.push({
+    name: 'exports escape user HTML and preserve Markdown structure',
+    status: 200,
+    expected: 200,
+    ok: html.includes('研究 &lt;结论&gt;') && html.includes('<h1>标题</h1>')
+      && html.includes('<strong>证据</strong>') && !html.includes('<script>alert(1)</script>'),
+  })
+}
+
 let failed = 0
 for (const r of results) {
   if (!r.ok) failed += 1
-  console.log(`${r.ok ? 'PASS' : 'FAIL'} ${r.name} (${r.status}/${r.expected})${r.ok ? '' : ' ' + JSON.stringify(r.data).slice(0, 500)}`)
+  console.log(`${r.ok ? 'PASS' : 'FAIL'} ${r.name} (${r.status}/${r.expected})${r.ok ? '' : ' ' + JSON.stringify(r.data ?? null).slice(0, 500)}`)
 }
 console.log(`\n${results.length - failed}/${results.length} passed`)
 process.exit(failed ? 1 : 0)
