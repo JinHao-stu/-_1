@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
 import {
-  ChevronDown, ChevronRight, Download, FolderTree, Maximize2, Plus, Search, Sparkles, X, ZoomIn, ZoomOut,
+  Download, FolderTree, Maximize2, Plus, Search, Sparkles, X, ZoomIn, ZoomOut,
 } from 'lucide-react'
 import { useApp } from '../../lib/app-context.jsx'
 import { getJson } from '../../lib/api.js'
@@ -10,19 +10,48 @@ import { parseXmindFile } from '../../lib/xmind.js'
 import { Btn, EmptyState, IconBtn, Spinner, Tag } from '../../components/ui/ui.jsx'
 import Modal from '../../components/ui/Modal.jsx'
 import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
+import PillNav from '../../components/bits/comp/PillNav.jsx'
 import '../../styles/mindmap.css'
 import { useToast } from '../shared.js'
 import { buildMindTree, collapseMindTree, importMindmapFromMarkdown, importMindmapFromMermaid, layoutMindMap, mindmapToMarkdown, mindmapToMermaid, mindmapToOpml, mindmapToSvg } from '../../lib/mindmap.js'
 
 const STORAGE_BASE = 'coisle.mindmap.v1'
 const MODES = [
-  { id: 'radial', label: '中心放射' },
-  { id: 'tree', label: '纵向大纲' },
-  { id: 'left', label: '左右树' },
-  { id: 'org', label: '组织架构' },
-  { id: 'timeline', label: '时间轴' },
-  { id: 'fishbone', label: '鱼骨' },
+  { id: 'radial', label: '放射' },
+  { id: 'tree', label: '纵向' },
+  { id: 'org', label: '左右' },
 ]
+
+// 画布为空时，用真实笔记的文件夹层级生成可展开的树，而不是把所有笔记平铺成孤立节点。
+function buildVaultDoc(notes = []) {
+  const rootId = 'vault:root'
+  const nodes = [{ id: rootId, title: '我的知识库', body: '', kind: 'folder' }]
+  const edges = []
+  const folderIds = new Map()
+  const ensureFolder = (path) => {
+    const clean = String(path || '').replace(/^\/+|\/+$/g, '')
+    if (!clean) return rootId
+    if (folderIds.has(clean)) return folderIds.get(clean)
+    const parent = ensureFolder(clean.split('/').slice(0, -1).join('/'))
+    const id = `folder:${clean}`
+    nodes.push({ id, title: clean.split('/').pop() || clean, body: clean, kind: 'folder' })
+    edges.push({ id: `edge:${id}`, from: parent, to: id, type: 'contains', bidirectional: false })
+    folderIds.set(clean, id)
+    return id
+  }
+  notes.slice(0, 160).forEach((note, index) => {
+    const id = note.path || `note_${index}`
+    nodes.push({
+      id,
+      title: note.title || note.name || String(note.path || '笔记').split('/').pop(),
+      body: String(note.body || note.content || '').slice(0, 1200),
+      kind: 'note',
+    })
+    const folder = note.folder || String(note.path || '').split('/').slice(0, -1).join('/')
+    edges.push({ id: `edge:${id}`, from: ensureFolder(folder), to: id, type: 'contains', bidirectional: false })
+  })
+  return { nodes, edges, rootId }
+}
 
 function readStored() {
   try { return JSON.parse(localStorage.getItem(ownerScopedKey(STORAGE_BASE)) || '{}') } catch { return {} }
@@ -58,6 +87,8 @@ export default function MindMapView({ onNavigate }) {
   const [history, setHistory] = useState([])
   const [dragTarget, setDragTarget] = useState('')
   const [accent, setAccent] = useState(() => stored.accent || '#bc5a7e')
+  const [menu, setMenu] = useState('')
+  const [childTitle, setChildTitle] = useState('')
   const nodeDragRef = useRef(null)
   const svgRef = useRef(null)
   const viewportRef = useRef(null)
@@ -88,6 +119,7 @@ export default function MindMapView({ onNavigate }) {
 
   const panStart = (event) => {
     if (event.button !== 0 || event.target.closest?.('.mindmap-node')) return
+    setFocusId('')
     dragRef.current = { x: event.clientX, y: event.clientY, panX: pan.x, panY: pan.y }
     setPanning(true)
     event.currentTarget.setPointerCapture?.(event.pointerId)
@@ -118,9 +150,7 @@ export default function MindMapView({ onNavigate }) {
   }, [mode, rootId, collapsed, accent])
 
   const graph = useMemo(() => {
-    const doc = canvas?.nodes?.length ? canvas : { nodes: notes.slice(0, 120).map((note, index) => ({
-      id: note.path || `note_${index}`, title: note.title || note.name || '笔记', body: String(note.content || note.body || '').slice(0, 1200), kind: 'note',
-    })), edges: [] }
+    const doc = canvas?.nodes?.length ? canvas : buildVaultDoc(notes)
     const tree = buildMindTree(doc.nodes, doc.edges, rootId)
     return { doc, tree }
   }, [canvas, notes, rootId])
@@ -136,7 +166,7 @@ export default function MindMapView({ onNavigate }) {
 
   const layout = useMemo(() => layoutMindMap(collapseMindTree(filteredTree, collapsed), { mode, ...size }), [filteredTree, collapsed, mode, size])
   const visible = layout.nodes.filter((node) => node.visible)
-  const selected = layout.nodes.find((node) => node.id === (focusId || graph.tree.root?.id)) || graph.tree.root
+  const selected = focusId ? layout.nodes.find((node) => node.id === focusId) : null
 
   const remember = (doc) => setHistory((current) => [...current, doc].slice(-20))
   const undo = async () => {
@@ -247,6 +277,23 @@ export default function MindMapView({ onNavigate }) {
       showToast(error.message || '导入笔记层级失败')
     } finally {
       setBusy(false)
+    }
+  }
+
+  const addChild = async () => {
+    const title = childTitle.trim()
+    if (!selected || !title) return
+    const id = `text_${Date.now().toString(36)}`
+    const node = { id, kind: 'text', title: title.slice(0, 160), body: '', x: selected.x + 40, y: selected.y + 40, w: 200, tone: 'neutral', roomId: null }
+    const edge = { id: `edge:${id}`, from: selected.id, to: id, type: 'contains', bidirectional: false, manual: true, auto: false }
+    remember(graph.doc)
+    try {
+      await saveCanvas({ nodes: [...graph.doc.nodes, node].slice(0, 600), edges: [...graph.doc.edges, edge].slice(0, 1200) })
+      setChildTitle('')
+      setFocusId(id)
+      showToast('已添加子节点', 'success')
+    } catch (error) {
+      showToast(error.message || '添加子节点失败')
     }
   }
 
@@ -395,36 +442,51 @@ export default function MindMapView({ onNavigate }) {
         </div>
         <div className="mindmap-controls">
           <label className="mindmap-search"><Search size={13} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索节点…" aria-label="搜索思维导图节点" /></label>
-          <div className="mindmap-mode" role="group" aria-label="布局模式">
-            {MODES.map((item) => <button key={item.id} type="button" className={mode === item.id ? 'is-on' : ''} onClick={() => setMode(item.id)}>{item.label}</button>)}
-          </div>
+          <PillNav
+            options={MODES.map((item) => ({ id: item.id, label: item.label }))}
+            value={mode}
+            onChange={(value) => setMode(MODES.some((item) => item.id === value) ? value : 'radial')}
+            size="sm"
+            surface="glass"
+            layout="joined"
+            ariaLabel="布局模式"
+          />
           <div className="mindmap-zoom" role="group" aria-label="缩放与平移">
             <IconBtn label="缩小" onClick={() => zoomBy(0.86)}><ZoomOut size={14} /></IconBtn>
             <button type="button" className="mindmap-zoom-value" onClick={resetView} title="恢复 100%">{Math.round(zoom * 100)}%</button>
             <IconBtn label="放大" onClick={() => zoomBy(1.16)}><ZoomIn size={14} /></IconBtn>
           </div>
-          <div className="mindmap-accent" role="group" aria-label="分支颜色">
-            {['#bc5a7e', '#4a7ba7', '#6d8a5b', '#8b6aa7', '#b07a3f'].map((color) => (
-              <button key={color} type="button" className={accent === color ? 'is-on' : ''} style={{ background: color }} onClick={() => setAccent(color)} aria-label={`分支颜色 ${color}`} />
-            ))}
-          </div>
-          <IconBtn label="展开全部" onClick={expandAll}><ChevronDown size={14} /></IconBtn>
-          <IconBtn label="折叠分支" onClick={collapseAll}><ChevronRight size={14} /></IconBtn>
-          <IconBtn label="重置视图" onClick={fit}><Maximize2 size={14} /></IconBtn>
+          <IconBtn label="适配视图" onClick={fit}><Maximize2 size={14} /></IconBtn>
           <Btn size="sm" variant="ghost" onClick={undo} disabled={!history.length}>撤销</Btn>
           <Btn size="sm" variant="primary" onClick={generateMindmap} disabled={aiBusy} icon={aiBusy ? <Spinner size={12} /> : <Sparkles size={12} />}>{aiBusy ? '生成中…' : 'AI 生成'}</Btn>
-          <Btn size="sm" variant="ghost" onClick={importNote} disabled={busy} icon={busy ? <Spinner size={12} /> : <FolderTree size={12} />}>导入笔记层级</Btn>
-          <Btn size="sm" variant="ghost" onClick={() => exportPayload('md')} icon={<Download size={12} />}>MD</Btn>
-          <Btn size="sm" variant="ghost" onClick={() => exportPayload('opml')}>OPML</Btn>
-          <Btn size="sm" variant="ghost" onClick={() => setMermaidOpen(true)}>Mermaid</Btn>
-          <Btn size="sm" variant="ghost" onClick={() => exportPayload('mmd')}>MMD</Btn>
-          <Btn size="sm" variant="primary" onClick={() => exportPayload('svg')} icon={<Sparkles size={12} />}>SVG</Btn>
-          <Btn size="sm" variant="ghost" onClick={exportPng}>PNG</Btn>
-          <Btn size="sm" variant="ghost" onClick={exportPrintPdf}>PDF</Btn>
+          <div className="mindmap-menu-wrap">
+            <Btn size="sm" variant="ghost" onClick={() => setMenu(menu === 'import' ? '' : 'import')} icon={<FolderTree size={12} />}>导入</Btn>
+            {menu === 'import' ? (
+              <div className="mindmap-menu">
+                <button type="button" onClick={() => { setMenu(''); importNote() }} disabled={busy}>笔记层级</button>
+                <button type="button" onClick={() => { setMenu(''); setMermaidOpen(true) }}>Mermaid / XMind</button>
+                <button type="button" onClick={() => { setMenu(''); expandAll() }}>展开全部分支</button>
+                <button type="button" onClick={() => { setMenu(''); collapseAll() }}>折叠全部分支</button>
+              </div>
+            ) : null}
+          </div>
+          <div className="mindmap-menu-wrap">
+            <Btn size="sm" variant="ghost" onClick={() => setMenu(menu === 'export' ? '' : 'export')} icon={<Download size={12} />}>导出</Btn>
+            {menu === 'export' ? (
+              <div className="mindmap-menu">
+                <button type="button" onClick={() => { setMenu(''); exportPayload('md') }}>Markdown</button>
+                <button type="button" onClick={() => { setMenu(''); exportPayload('opml') }}>OPML</button>
+                <button type="button" onClick={() => { setMenu(''); exportPayload('mmd') }}>Mermaid</button>
+                <button type="button" onClick={() => { setMenu(''); exportPayload('svg') }}>SVG</button>
+                <button type="button" onClick={() => { setMenu(''); exportPng() }}>PNG</button>
+                <button type="button" onClick={() => { setMenu(''); exportPrintPdf() }}>PDF</button>
+              </div>
+            ) : null}
+          </div>
         </div>
       </header>
 
-      <div className="mindmap-body">
+      <div className={`mindmap-body${selected ? ' has-inspector' : ''}`}>
         <div className={`mindmap-viewport${panning ? ' is-panning' : ''}`} ref={viewportRef} onPointerDown={panStart} onPointerMove={panMove} onPointerUp={panEnd} onPointerLeave={panEnd}>
           {!graph.tree.root ? (
             <EmptyState icon={<Plus size={22} />} title="还没有可展开的知识节点" desc="先在画布或笔记库创建内容，再回到这里生成中心主题。" actions={<Btn variant="primary" onClick={() => onNavigate?.('canvas')}>打开画布</Btn>} />
@@ -439,7 +501,7 @@ export default function MindMapView({ onNavigate }) {
               {visible.map((node) => {
                 const box = node.depth === 0 ? { w: 196, h: 70, r: 22 } : node.depth === 1 ? { w: 166, h: 54, r: 17 } : { w: 148, h: 48, r: 15 }
                 return (
-                  <g key={node.id} className={`mindmap-node depth-${Math.min(4, node.depth)}${node.id === selected?.id ? ' is-selected' : ''}${dragTarget === node.id ? ' is-drop-target' : ''}${nodeDragRef.current?.id === node.id ? ' is-dragging' : ''}`} tabIndex={0} onPointerDown={(event) => onNodeDown(event, node)} role="button" aria-label={`${node.title}，${node.children.length} 个子节点`} onFocus={() => setFocusId(node.id)} onKeyDown={(event) => { if ((event.key === 'Enter' || event.key === ' ') && node.children.length) { event.preventDefault(); toggle(node.id) } }}>
+                  <g key={node.id} className={`mindmap-node depth-${Math.min(4, node.depth)}${node.id === selected?.id ? ' is-selected' : ''}${dragTarget === node.id ? ' is-drop-target' : ''}${nodeDragRef.current?.id === node.id ? ' is-dragging' : ''}`} tabIndex={0} onPointerDown={(event) => onNodeDown(event, node)} onClick={() => setFocusId(node.id)} role="button" aria-label={`${node.title}，${node.children.length} 个子节点`} onFocus={() => setFocusId(node.id)} onKeyDown={(event) => { if ((event.key === 'Enter' || event.key === ' ') && node.children.length) { event.preventDefault(); toggle(node.id) } }}>
                     <motion.rect initial={{ scale: .9, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={{ duration: .22 }} x={node.x - box.w / 2} y={node.y - box.h / 2} width={box.w} height={box.h} rx={box.r} className="mindmap-card" fill={node.depth === 0 ? 'url(#mindmap-center)' : 'var(--bg-glass-strong)'} />
                     {(() => {
                       const limit = node.depth === 0 ? 13 : 10
@@ -459,18 +521,34 @@ export default function MindMapView({ onNavigate }) {
           )}
         </div>
 
-        <aside className="mindmap-inspector" aria-label="节点详情">
-          {selected ? <>
+        {selected ? (
+          <aside className="mindmap-inspector" aria-label="节点详情">
             <div className="ui-between"><Tag tone="accent">{selected.depth === 0 ? '中心主题' : `第 ${selected.depth} 层`}</Tag><IconBtn label="关闭详情" onClick={() => setFocusId('')}><X size={13} /></IconBtn></div>
             <h2 className="serif-display">{selected.title}</h2>
-            {selected.body ? <p>{selected.body.slice(0, 1200)}</p> : <div className="ui-muted">这个节点还没有正文。可以在画布或笔记中补充。</div>}
+            {selected.body ? <p>{selected.body.slice(0, 1200)}</p> : <div className="ui-muted">这个节点还没有正文。添加子节点或回到画布补充。</div>}
+            <div className="mindmap-child-add">
+              <input
+                className="ui-input"
+                value={childTitle}
+                onChange={(event) => setChildTitle(event.target.value)}
+                onKeyDown={(event) => { if (event.key === 'Enter') addChild() }}
+                placeholder="输入一个子主题…"
+                aria-label="新子节点标题"
+              />
+              <Btn size="sm" variant="primary" onClick={addChild} disabled={!childTitle.trim()} icon={<Plus size={12} />}>添加</Btn>
+            </div>
+            <div className="mindmap-accent" role="group" aria-label="分支颜色">
+              {['#bc5a7e', '#4a7ba7', '#6d8a5b', '#8b6aa7', '#b07a3f'].map((color) => (
+                <button key={color} type="button" className={accent === color ? 'is-on' : ''} style={{ background: color }} onClick={() => setAccent(color)} aria-label={`分支颜色 ${color}`} />
+              ))}
+            </div>
             <div className="ui-row" style={{ marginTop: 12 }}>
               <Btn size="sm" variant="ghost" onClick={() => onNavigate?.('canvas', { nodeId: selected.id })}>在画布中定位</Btn>
               <Btn size="sm" variant="ghost" onClick={() => { setRootId(selected.id); setCollapsed(new Set()) }}>设为中心</Btn>
             </div>
-            <div className="ui-muted" style={{ marginTop: 10 }}>Tab 聚焦节点，Enter 或空格折叠分支；拖动非中心节点到另一个节点可改层级。</div>
-          </> : <EmptyState title="选择一个节点" desc="点击或 Tab 聚焦节点，这里会显示摘要和分支数量。" />}
-        </aside>
+            <div className="ui-muted" style={{ marginTop: 10 }}>拖动节点到另一个节点可改层级；Enter 折叠分支；点击空白处取消选择。</div>
+          </aside>
+        ) : null}
       </div>
       <Modal open={mermaidOpen} onClose={() => setMermaidOpen(false)} title="导入 Mermaid" subtitle="支持 mindmap 缩进语法与 flowchart/graph 的 A --> B 连线；文本只在本机解析。" width={620} footer={(
         <>

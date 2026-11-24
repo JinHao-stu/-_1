@@ -418,10 +418,19 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
   async function handleTranscribe(request, ownerId) {
     const body = await readJson(request)
     const cfg = await loadConfigDoc(ownerId)
-    const profile = getProfile(cfg, body.profileId, env)
+    const supported = (item) => Boolean(item) && (item.site || item.type === 'site-default' || ['openai', 'custom'].includes(item.type))
+    let profile = getProfile(cfg, body.profileId || cfg.prefs?.sttProfileId, env)
     if (!profile) return fail(400, '尚未配置模型，无法调用语音转写', 'NO_PROFILE')
-    if (!['openai', 'custom', 'site-default'].includes(profile.type) && !profile.site) {
-      return fail(400, '语音转写需要 OpenAI 兼容的 /audio/transcriptions 端点', 'STT_UNSUPPORTED')
+    if (!supported(profile)) {
+      const fallback = cfg.profiles.find((item) => supported(item) && (!needsKey(item) || item.apiKey))
+      if (fallback) profile = fallback
+      else {
+        const site = siteDefaultProfile(env)
+        if (site) profile = { ...site, type: 'site-default' }
+      }
+    }
+    if (!supported(profile)) {
+      return fail(400, '当前模型不支持语音转写；请在设置里选择 OpenAI 兼容模型，或单独配置语音转写模型', 'STT_UNSUPPORTED')
     }
     if (needsKey(profile) && !profile.apiKey) return fail(400, '当前配置缺少 API Key', 'NO_KEY')
     const access = await guardSiteAccess(ownerId, profile)
@@ -438,7 +447,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     const base = String(profile.baseUrl || '').replace(/\/+$/, '')
     if (!base) return fail(400, '当前模型配置缺少 Base URL', 'NO_BASE')
     const url = /\/audio\/transcriptions$/i.test(base) ? base : `${base}/audio/transcriptions`
-    const model = String(body.model || 'whisper-1').slice(0, 80)
+    const model = String(body.model || cfg.prefs?.sttModel || 'whisper-1').slice(0, 80)
     try {
       const form = new FormData()
       form.append('file', new Blob([bytes], { type: mime }), `voice.${ext}`)

@@ -212,6 +212,7 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
   const chatMarkdown = messages.map((message) => `### ${message.name || (message.role === 'user' ? '你' : '系统')}\n\n${message.content || ''}`).join('\n\n')
   const lastRun = teamRuns[0]
   const leadName = (team.members.find((m) => m.id === team.leadAgentId) || team.members[0] || {}).name || '未指定'
+  const leadId = team.leadAgentId || team.members[0]?.id || ''
   const insertPrompt = (text) => {
     setInput(text)
     inputRef.current?.focus()
@@ -290,9 +291,10 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
             <button key={m.id} type="button" className="tc-member" onClick={() => mention(m.name)} title={m.instructions}>
               <span className={`tc-avatar ${memberTone(m.name)}`}>{m.name.slice(0, 1)}</span>
               <span className="tc-member-id">
-                <b>{m.name}</b>
+                <b>{m.name}{m.id === leadId ? <span className="tc-lead-badge">主</span> : null}</b>
                 <small>{m.role}{memberStatus[m.name] ? ` · ${memberStatus[m.name]}` : ''}</small>
               </span>
+              <span className={`tc-status-dot${memberStatus[m.name] ? ' is-active' : ''}`} aria-hidden="true" />
             </button>
           ))}
         </aside>
@@ -358,7 +360,19 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
               <div className="tc-empty">
                 <div className="tc-empty-glyph"><AtSign size={20} /></div>
                 <div className="tc-empty-title">群聊已就绪</div>
-                <div className="ui-muted">直接提问，团队会依次发言；用「@名字」或「@专家/团队ID/成员ID」点名，用「@对话/对话ID」引用历史。也支持 @everyone。</div>
+                <div className="ui-muted">直接提问，主 agent 会先路由，再让成员依次或并行发言；用「@名字」点名，用「@everyone」全员回答。</div>
+                <div className="tc-flow">
+                  <span><b>1</b>主 agent 判断意图</span>
+                  <i>→</i>
+                  <span><b>2</b>专家各自发言</span>
+                  <i>→</i>
+                  <span><b>3</b>合并分歧与结论</span>
+                </div>
+                <div className="tc-empty-prompts">
+                  <button type="button" onClick={() => insertPrompt('请让每位专家先独立判断这个问题，再指出彼此分歧：')}>让专家先独立判断</button>
+                  <button type="button" onClick={() => insertPrompt('请让团队用 @everyone 从不同角色给出方案，并保留反对意见：')}>全员多角色方案</button>
+                  <button type="button" onClick={() => insertPrompt('请把上一轮结论整理成可验证的下一步，并标注证据缺口：')}>整理下一步与证据缺口</button>
+                </div>
               </div>
             )}
             {sending && (

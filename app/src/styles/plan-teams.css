@@ -891,3 +891,58 @@
 }
 .plan-reader-body p:first-child::first-letter { font-size: 34px; float: left; line-height: 1; padding-right: 8px; color: var(--accent); }
 @media (max-width: 640px) { .plan-reader { max-height: 56vh; } .plan-reader-body p { font-size: 14.5px; } }
+
+/* ===== 专家团：协作流程与成员状态 ===== */
+.team-flow-strip {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  margin: 0 0 12px; padding: 9px 14px; border-radius: 999px;
+  font-size: 11px; color: var(--ink-2);
+}
+.team-flow-strip b { color: var(--ink-0); font-weight: 650; }
+.team-flow-strip i { color: var(--ink-3); font-style: normal; }
+.tc-status-dot {
+  margin-left: auto; width: 6px; height: 6px; border-radius: 50%; flex: none;
+  background: var(--line-strong); transition: background .2s, box-shadow .2s;
+}
+.tc-status-dot.is-active { background: var(--sem-mastered); box-shadow: 0 0 0 3px var(--sem-mastered-soft); }
+.tc-lead-badge {
+  display: inline-flex; align-items: center; margin-left: 5px; padding: 1px 5px;
+  border-radius: 99px; background: var(--accent-soft); color: var(--accent);
+  font-size: 8.5px; font-weight: 700; vertical-align: 1px;
+}
+.tc-flow {
+  display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 7px;
+  margin: 14px auto 8px; padding: 8px 12px; border-radius: 999px;
+  background: var(--bg-2); border: 1px solid var(--line); font-size: 10.5px; color: var(--ink-2);
+}
+.tc-flow span { display: inline-flex; align-items: center; gap: 5px; }
+.tc-flow b {
+  display: inline-grid; place-items: center; width: 15px; height: 15px; border-radius: 50%;
+  background: var(--accent-soft); color: var(--accent); font-size: 8.5px;
+}
+.tc-flow i { color: var(--ink-3); font-style: normal; }
+.tc-empty-prompts { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 10px; }
+.tc-empty-prompts button {
+  border: 1px solid var(--line); border-radius: 999px; background: var(--bg-1);
+  color: var(--ink-2); font-size: 10.5px; padding: 5px 10px; cursor: pointer;
+}
+.tc-empty-prompts button:hover { border-color: var(--accent); color: var(--accent); }
+
+/* ===== Bot 花名册：单 Agent 私聊入口 ===== */
+.team-bots { border-radius: var(--r-card); padding: 16px 18px; margin-bottom: 14px; }
+.team-bot-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; }
+.team-bot {
+  display: flex; align-items: center; gap: 10px; padding: 10px 12px;
+  border: 1px solid var(--line); border-radius: 18px; background: var(--bg-1);
+  color: var(--ink-1); text-align: left; cursor: pointer;
+  transition: border-color .2s, transform .2s, box-shadow .2s;
+}
+.team-bot:hover { border-color: var(--accent); transform: translateY(-1px); box-shadow: 0 14px 30px -24px var(--glow); }
+.team-bot-avatar {
+  width: 34px; height: 34px; flex: none; border-radius: 12px; display: grid; place-items: center;
+  background: var(--accent-soft); color: var(--accent);
+}
+.team-bot-info { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.team-bot-info b { font-size: 12px; color: var(--ink-0); }
+.team-bot-info small { font-size: 10px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.team-bot-go { margin-left: auto; flex: none; font-size: 10px; color: var(--accent); font-family: var(--font-mono); }

@@ -30,7 +30,7 @@ const emptyMember = (i) => ({ id: `m_${Date.now().toString(36)}_${i}`, name: '',
 
 export { RunCard } from './team-cards.jsx'
 
-export default function TeamsView({ payload, onConsumePayload, onNavigate }) {
+export default function TeamsView({ payload, onConsumePayload, onNavigate, agents = [], onOpenAgent }) {
   const { teams, runTeam, saveTeam, updateTeam, deleteTeam, canChat, refreshTeams, offline } = useApp()
   const [toast, showToast] = useToast()
   const [tab, setTab] = useState('teams')
@@ -211,6 +211,14 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate }) {
         </div>
       </header>
 
+      <div className="team-flow-strip glass" aria-label="专家团协作流程">
+        <span><b>主 agent</b> 接任务与路由</span>
+        <i>→</i>
+        <span><b>专家团</b> 按职责独立发言</span>
+        <i>→</i>
+        <span><b>合并</b> 分歧与可验证结论</span>
+      </div>
+
       <div className="plan-tabs">
         <button type="button" className={`plan-tab${tab === 'teams' ? ' is-on' : ''}`} onClick={() => setTab('teams')}><Bot size={13} /> 团队</button>
         <button type="button" className={`plan-tab${tab === 'runs' ? ' is-on' : ''}`} onClick={() => setTab('runs')}><Clock3 size={13} /> 协作记录</button>
@@ -218,6 +226,27 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate }) {
 
       {tab === 'teams' && (
         <>
+          {agents.length > 0 && (
+            <div className="glass team-bots">
+              <div className="plan-card-head">
+                <span className="ui-mono">BOTS · 单 Agent 私聊</span>
+                <Bot size={13} style={{ color: 'var(--accent)' }} />
+              </div>
+              <div className="team-bot-row">
+                {agents.slice(0, 8).map((item) => (
+                  <button key={item.id} type="button" className="team-bot" onClick={() => onOpenAgent?.(item)} title={item.desc}>
+                    <span className="team-bot-avatar">{React.createElement(item.icon || Bot, { size: 16, strokeWidth: 1.6 })}</span>
+                    <span className="team-bot-info">
+                      <b>{item.name}</b>
+                      <small>{item.desc || '随时可以开始一段对话'}</small>
+                    </span>
+                    <span className="team-bot-go">私聊 →</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {presets.length > 0 && (
             <div className="glass team-presets">
               <div className="plan-card-head">

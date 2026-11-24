@@ -7,15 +7,14 @@ import {
 import Composer from './Composer.jsx'
 import ChatHome from './ChatHome.jsx'
 import ResearchPanel from './ResearchPanel.jsx'
-import FocusTimer from './FocusTimer.jsx'
 import LabCard from '../../components/labs/LabCard.jsx'
 import { parseLabSpec } from '../../components/labs/InteractiveLab.jsx'
 import { getBuiltinLab } from '../../components/labs/registry.js'
 import ThinkTrace from '../../components/chat/ThinkTrace.jsx'
 import PlanCard, { parsePlanBlock } from '../../components/chat/PlanCard.jsx'
 import LiteratureCard from '../../components/chat/LiteratureCard.jsx'
-import FocusTimerCard from '../../components/chat/FocusTimerCard.jsx'
 import SedimentCard from '../../components/chat/SedimentCard.jsx'
+import { focusTimer } from '../../lib/focus-timer.js'
 import { buildPersona, loadProfileSettings, personaPrompt } from '../../components/personalization.js'
 import { streamChatWithReasoning } from '../../components/chat/chat-stream.js'
 import Markdown from '../../lib/markdown.jsx'
@@ -237,8 +236,8 @@ function DiagnosisCard({ data, onTeachMe, onPassed, onOutcome }) {
 
 export default function ChatView({ onNavigate, agent = null, pendingPrompt = null, onPromptConsumed = null }) {
   const {
-    config, activeProfile, canChat, offline, status, statusError, needsLogin, login, cloud,
-    notes, cards, conversations, memory, skills, experiences, plugins: pluginsRaw,
+    config, activeProfile, canChat, offline, status, statusError, needsLogin, login, cloud, saveConfig,
+    notes, cards, conversations, memory, skills, experiences, runs, plugins: pluginsRaw,
     teams: teamsData, runTeam, plan, recordMastery,
     addCards, addMemory, addSkill, createNote, addExperience, saveConversation, loadConversation,
     deleteConversation, logRunQuietly, updateRun, refreshConversations, refreshVault,
@@ -263,7 +262,6 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
   const [showSetup, setShowSetup] = useState(false)
   const [researchOpen, setResearchOpen] = useState(false)
   const [researchQuery, setResearchQuery] = useState('')
-  const [timerOpen, setTimerOpen] = useState(false)
   const [askFx, setAskFx] = useState(false)
   const [strict, setStrict] = useState(() => { try { return localStorage.getItem('coisle.strict') === '1' } catch { return false } })
   const [quotaNotice, setQuotaNotice] = useState('')
@@ -457,6 +455,9 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
       task: String(options.task || '').slice(0, 120),
     }
     updateMessage(messageId, (m) => ({ ...m, tools: [...(m.tools || []), tool] }), token)
+    focusTimer.start(tool.minutes)
+    if (tool.task) focusTimer.setTask(tool.task)
+    window.dispatchEvent(new CustomEvent('coisle:focus-open', { detail: tool }))
     persistSnapshot()
   }, [updateMessage, persistSnapshot])
 
@@ -517,7 +518,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     }
   }, [canChat, offline, activeProfile, memory, skills, updateMessage, persistSnapshot])
 
-  const runAssistant = useCallback(async (prior, { convId, title, question, searchQuery, planOverride, token, createdAt: runCreatedAt, concept }) => {
+  const runAssistant = useCallback(async (prior, { convId, title, question, searchQuery, planOverride, token, createdAt: runCreatedAt, concept, hasLecture = false }) => {
     if (!activeProfile || !threadsRef.current.isCurrent(token)) return
     const learningConcept = concept || currentConcept
     const effectivePlan = planOverride == null ? planMode : Boolean(planOverride)
@@ -536,6 +537,8 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     const system = buildSystem({
       mode,
       style: config?.prefs?.style || 'balanced',
+      explainStyle: config?.prefs?.explainStyle || 'auto',
+      hasLecture,
       memories: usedMemory,
       notes: contextNotes,
       skills,
@@ -932,7 +935,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
           const fallback = context
             ? [baseTask || '请结合引用对话继续。', context, attachmentBlock].filter(Boolean).join('\n\n')
             : baseTask ? [baseTask, attachmentBlock].filter(Boolean).join('\n\n') : composed
-          await runAssistant(withError, { convId, title, createdAt: convCreatedAt, question: fallback, searchQuery: baseTask || rawText || files[0]?.name || '', planOverride: opts.planMode, concept: learningConcept, token })
+          await runAssistant(withError, { convId, title, createdAt: convCreatedAt, question: fallback, searchQuery: baseTask || rawText || files[0]?.name || '', planOverride: opts.planMode, concept: learningConcept, token, hasLecture: files.length > 0 })
           if (!threadsRef.current.isCurrent(token)) return
         }
         return
@@ -941,9 +944,20 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
         ? [baseTask || '请结合以上引用对话继续。', context, attachmentBlock].filter(Boolean).join('\n\n')
         : parsed.mentions.length ? [baseTask, attachmentBlock].filter(Boolean).join('\n\n') || composed : composed
       await runAssistant(prior, {
-        convId, title, createdAt: convCreatedAt, question, searchQuery: baseTask || rawText || files[0]?.name || '', planOverride: opts.planMode, concept: learningConcept, token,
+        convId, title, createdAt: convCreatedAt, question, searchQuery: baseTask || rawText || files[0]?.name || '', planOverride: opts.planMode, concept: learningConcept, token, hasLecture: files.length > 0,
       })
       if (!threadsRef.current.isCurrent(token)) return
+    } catch (err) {
+      if (!threadsRef.current.isCurrent(token)) return
+      const message = err?.message || '请求失败，请稍后重试'
+      const errorMsg = {
+        id: uid(), role: 'assistant', error: message,
+        conceptId: learningConcept?.id || '', conceptName: learningConcept?.name || '', createdAt: new Date().toISOString(),
+      }
+      const withError = commitMessages((current) => (current[current.length - 1]?.error ? current : [...current, errorMsg]), token)
+      await saveConversation({ id: convId, title, createdAt: convCreatedAt, messages: toSaved(withError) }).catch(() => {})
+      refreshConversations()
+      showToast(message, 'warn')
     } finally {
       if (sendingRef.current === token) sendingRef.current = null
     }
@@ -952,6 +966,17 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
   sendRef.current = send
 
   const stop = () => { abortRef.current?.abort() }
+
+  const switchProfile = async (id) => {
+    if (!id || id === config?.activeProfileId) return
+    try {
+      await saveConfig({ activeProfileId: id })
+      const profile = (config?.profiles || []).find((item) => item.id === id)
+      showToast(`已切换到 ${profile?.model || '模型'}`, 'success')
+    } catch (err) {
+      showToast(err?.message || '切换模型失败', 'warn')
+    }
+  }
 
   // 计划卡：开始执行会作为一条新的用户消息发出，但本轮不再要求重新规划。
   const startPlan = (msg, plan) => {
@@ -1411,7 +1436,11 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
             )
           }
           if (tool?.type === 'timer') {
-            return <FocusTimerCard key={tool.id || `timer-${index}`} tool={tool} onOpenFull={() => setTimerOpen(true)} />
+            return (
+              <div key={tool.id || `timer-${index}`} className="timer-inline-note">
+                已开始 {tool.minutes} 分钟专注{tool.task ? ` · ${tool.task}` : ''} · 在顶部灵动岛查看
+              </div>
+            )
           }
           if (tool?.type === 'lab' && tool.spec) {
             return (
@@ -1648,10 +1677,18 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
               onAttachmentsChange={setAttachments}
               canChat={canChat}
               profileLabel={activeProfile?.model || profileLabel(activeProfile)}
+              agent={agent}
+              profiles={config?.profiles || []}
+              activeProfileId={config?.activeProfileId}
+              onSelectProfile={switchProfile}
+              onManageModels={() => onNavigate?.('settings')}
+              onCreateProfile={() => onNavigate?.('settings', { addProfile: true })}
+              sttProfileId={config?.prefs?.sttProfileId || activeProfile?.id}
+              sttModel={config?.prefs?.sttModel || 'whisper-1'}
               onOpenSettings={() => onNavigate?.('settings')}
               onResearch={openResearch}
               onOpenLab={openLab}
-              onTimer={() => setTimerOpen(true)}
+              onTimer={() => window.dispatchEvent(new CustomEvent('coisle:focus-open'))}
               planMode={planMode}
               onTogglePlan={() => setPlanMode((v) => !v)}
               toolChips={toolChips}
@@ -1705,9 +1742,17 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
                 plugins={plugins}
                 onResearch={openResearch}
                 onLab={openLab}
-                onTimer={() => setTimerOpen(true)}
+                onTimer={() => window.dispatchEvent(new CustomEvent('coisle:focus-open'))}
                 placeholder="继续追问，或换一种解释…"
                 profileLabel={activeProfile?.model || '未配置模型'}
+                profiles={config?.profiles || []}
+                activeProfileId={config?.activeProfileId}
+                onSelectProfile={switchProfile}
+                onManageModels={() => onNavigate?.('settings')}
+                onCreateProfile={() => onNavigate?.('settings', { addProfile: true })}
+                sttProfileId={config?.prefs?.sttProfileId || activeProfile?.id}
+                sttModel={config?.prefs?.sttModel || 'whisper-1'}
+                offline={offline}
                 hint={quotaNotice || 'Enter 发送 · Shift + Enter 换行 · ⌘K 新对话'}
                 hintTone={quotaNotice ? 'warn' : undefined}
                 strict={strict}
@@ -1778,6 +1823,31 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
 
       {!showHome && (
         <aside className="chat-side glass">
+          {agent ? (
+            <section className="side-section side-agent-card">
+              <div className="side-agent-head">
+                <span className="side-agent-avatar">{React.createElement(agent.icon || Stethoscope, { size: 16, strokeWidth: 1.6 })}</span>
+                <div>
+                  <b>{agent.name}</b>
+                  <small>{agent.desc}</small>
+                </div>
+              </div>
+              <div className="side-kv"><span>职责</span><span>{agent.desc || '通用助手'}</span></div>
+            </section>
+          ) : null}
+
+          <section className="side-section">
+            <div className="ui-section-label">ACTIVITY · 最近运行</div>
+            {runs?.length ? runs.slice(0, 5).map((run) => (
+              <button key={run.id} type="button" className="side-activity" onClick={() => onNavigate?.('receipt')}>
+                <span className="side-activity-q">{run.question || '一次学习运行'}</span>
+                <span className="side-activity-meta">
+                  {run.status === 'failed' ? '失败' : '完成'} · {run.createdAt ? new Date(run.createdAt).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' }) : ''}
+                </span>
+              </button>
+            )) : <div className="ui-muted">发出第一条消息后，这里会出现可追溯的学习回执。</div>}
+          </section>
+
           <section className="side-section">
             <div className="ui-section-label">当前对话</div>
             <div style={{ fontSize: 13.5, fontWeight: 600, lineHeight: 1.5 }}>{conversationTitle || '未命名'}</div>
@@ -1868,8 +1938,6 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
           </div>
         </Modal>
       )}
-
-      <FocusTimer open={timerOpen} onClose={() => setTimerOpen(false)} />
 
       {askFx && <div className="ask-morph" aria-hidden="true" />}
 

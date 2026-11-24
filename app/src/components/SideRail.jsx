@@ -1,8 +1,7 @@
 import React from 'react'
 import { motion } from 'framer-motion'
-import { ChevronsLeft, ChevronsRight, Moon, Pin, PinOff, Sun } from 'lucide-react'
+import { Bot, ChevronsLeft, ChevronsRight, Moon, Pin, PinOff, Sun } from 'lucide-react'
 import CoisleMark from './CoisleMark.jsx'
-import GlobalFocusDock from './GlobalFocusDock.jsx'
 
 function renderIcon(icon) {
   if (!icon) return null
@@ -25,6 +24,10 @@ export default function SideRail({
   onToggleCollapse,
   auto = true,
   onToggleAuto,
+  agents = [],
+  activeAgentId = '',
+  onAgent,
+  onAllAgents,
 }) {
   return (
     <div
@@ -42,6 +45,30 @@ export default function SideRail({
           <span className="side-rail-word">{title}</span>
         </button>
         <div className="side-rail-rule" />
+        {agents.length ? (
+          <div className="side-rail-roster">
+            <div className="side-rail-roster-head">
+              <span>BOTS · 花名册</span>
+              <button type="button" onClick={onAllAgents}>全部</button>
+            </div>
+            <div className="side-rail-bot-strip">
+              {agents.slice(0, 4).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`side-rail-bot${item.id === activeAgentId ? ' is-active' : ''}`}
+                  onClick={() => onAgent?.(item)}
+                  title={`${item.name}${item.desc ? ` · ${item.desc}` : ''}`}
+                >
+                  <span className="side-rail-bot-avatar">
+                    {React.createElement(item.icon || Bot, { size: 15, strokeWidth: 1.6 })}
+                  </span>
+                  <span className="side-rail-bot-name">{item.name}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null}
         <div className="side-rail-items">
           {items.map((it) => (
             <button
@@ -58,8 +85,6 @@ export default function SideRail({
           ))}
         </div>
       </motion.nav>
-
-      <div className="side-rail-timer"><GlobalFocusDock /></div>
 
       <div className="side-rail-actions">
         <button

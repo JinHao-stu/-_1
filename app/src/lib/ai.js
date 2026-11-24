@@ -33,17 +33,34 @@ const STYLE_RULES = {
   detailed: '回复可以详尽，但要有层级和标题，重要概念给例子。',
 }
 
+export const EXPLAIN_STYLES = [
+  { value: 'auto', label: '自动判断 · 按问题与历史选择' },
+  { value: 'intuition', label: '直觉优先 · 先画面再公式' },
+  { value: 'derivation', label: '推导优先 · 逐步写清依据' },
+  { value: 'analogy', label: '类比优先 · 用熟悉事物对照' },
+  { value: 'visual', label: '可视化优先 · 图、参数与实验' },
+]
+
+const EXPLAIN_STYLE_RULES = {
+  auto: '讲解风格：先判断问题类型与用户历史，再选择直觉、推导、类比或可视化中最合适的一种；如果判断不确定，用一句话说明你的假设。',
+  intuition: '讲解风格：先给直觉画面和一句话本质，再补公式与严格定义；不要一上来堆推导。',
+  derivation: '讲解风格：从定义、条件与已知出发逐步推导，每一步写清依据；可以先给结论，但不能跳步。',
+  analogy: '讲解风格：先用一个熟悉的类比建立结构，再指出类比的边界与失效条件，最后回到严格表述。',
+  visual: '讲解风格：优先用图示、坐标轴、参数与可交互实验表达关系；说明读图方法与预期变化。',
+}
+
 const CARDS_PROTOCOL = `## 可选：结构化卡片
 当用户会因此获益时，在回复**最末尾**追加一个代码块，语言标记为 coisle-cards，内容是严格 JSON：
 \`\`\`coisle-cards
 {"cards":[
-  {"type":"quiz","question":"一道最小验证题","conceptId":"当前概念ID","topic":"当前概念名","options":[{"text":"选项A","correct":false,"feedback":"为什么错"},{"text":"选项B","correct":true,"feedback":"为什么对"}],"kTag":"K3 概念理解困难","explain":"解析"},
+  {"type":"quiz","question":"一道最小验证题","conceptId":"当前概念ID","topic":"当前概念名","timeLimitSec":120,"options":[{"text":"选项A","correct":false,"feedback":"为什么错"},{"text":"选项B","correct":true,"feedback":"为什么对"}],"kTag":"K3 概念理解困难","explain":"解析"},
   {"type":"flashcards","flashcards":[{"front":"问题","back":"答案","tags":["标签"]}]}
 ]}
 \`\`\`
 规则：
 - 最多 2 张卡；非必要不发。
 - quiz 只能用于检验理解，不用于羞辱或催促；选项 2–4 个，必须恰有一个 correct。
+- quiz 可带 timeLimitSec（60–300 秒）；一旦发出 quiz，正文不能提前给出正确选项或完整解析，必须等用户提交后再由卡片反馈。
 - flashcards 每张正面只问一个点，背面 1–3 句。
 - 不要在正文里重复卡片内容；不要输出除 coisle-cards 之外的代码块标记。`
 
@@ -74,6 +91,20 @@ export const AUTO_TOOLS_PROTOCOL = `## 可选：内嵌工具请求
 - coisle-research 只给检索词，不要编造结果；检索结果由前端真实调用多库 API。
 - coisle-timer 的 minutes 取 5–90；task 一句话。
 - 不要在正文里复述工具 JSON。`
+
+// —— 主动教学：讲完就考、先预测再实验、讲义不是摘要 ——
+const PROACTIVE_TEACHING_RULE = `## 教学与主动考核
+- 你的首要目标是让用户真的学会，而不是把答案说完。讲完一个关键概念或方法后，主动追加一道最小验证题（coisle-cards 里的 quiz，timeLimitSec 60–300），题目只考一个关键步骤或一个常见误解。
+- 出题时正文只给必要的铺垫，不要提前写出正确选项、完整答案或解析；用户提交后卡片会展示反馈。
+- 如果当前概念适合交互实验（参数、曲线、概率、回归、抛体等），优先追加 coisle-lab，并要求用户先预测、再运行、再解释差异。
+- 如果用户连续答错或明显卡住，先缩小问题、换一种讲解方式，再出下一题；不要堆题。
+- 用户上传讲义/资料时，不要只做摘要：先判断学习目标与可能的先验缺口，再按“结构 → 关键概念 → 例子 → 反例 → 小测”的顺序完整讲解；资料是素材，不是替代讲解的理由。
+- 讲解时优先使用用户允许引用的记忆、笔记与经验卡来判断水平与偏好；不确定时用一句话说明假设。`
+
+const LECTURE_RULE = `## 本轮包含用户上传的讲义 / 资料
+- 不要因为用户给了资料就停止讲解或只复述目录。先分析用户真正想解决的问题，再结合资料、笔记与记忆做完整讲解。
+- 先给出资料的结构与核心问题，再解释关键概念、推导或例子；指出资料中可能缺失的前提、反例与边界。
+- 讲解结束后主动给 1 道小测（timeLimitSec 60–300），并在用户作答前不揭示答案。`
 
 function cleanText(s) {
   return String(s || '').replace(/\s+/g, ' ').trim()
@@ -185,7 +216,7 @@ export function excerpt(body, query, size = 420) {
   return text.slice(start, start + size).trim()
 }
 
-export function buildSystem({ mode = 'guide', style = 'balanced', memories = [], notes = [], skills = [], plugins = [], directives = [], experiences = [], agent = null, strict = false, plan = false, query = '', profileName = '模型', concept = null }) {
+export function buildSystem({ mode = 'guide', style = 'balanced', explainStyle = 'auto', hasLecture = false, memories = [], notes = [], skills = [], plugins = [], directives = [], experiences = [], agent = null, strict = false, plan = false, query = '', profileName = '模型', concept = null }) {
   const parts = [
     '你是 COISLE 共屿，一个学习与科研伙伴。你的目标不是替用户把东西做完，而是让用户真的会做。',
     '工作原则：',
@@ -196,9 +227,12 @@ export function buildSystem({ mode = 'guide', style = 'balanced', memories = [],
     '- 用户处于学习场景时，优先解释「为什么」，再给答案；不要用贬低或施压的语气。',
     MODE_RULES[mode] || MODE_RULES.guide,
     STYLE_RULES[style] || STYLE_RULES.balanced,
+    EXPLAIN_STYLE_RULES[explainStyle] || EXPLAIN_STYLE_RULES.auto,
     `当前模型：${profileName}。今天是 ${new Date().toISOString().slice(0, 10)}。`,
   ]
 
+  if (!['execute', 'cocreate'].includes(mode)) parts.push(PROACTIVE_TEACHING_RULE)
+  if (hasLecture) parts.push(LECTURE_RULE)
   if (plan) parts.push(PLAN_RULE)
   if (directives.length) {
     parts.push('## 本轮用户手动启用的技能 / 插件（优先遵循）\n' + directives.map((d) => String(d).slice(0, 4000)).join('\n\n'))
@@ -807,6 +841,8 @@ export function normalizeQuizzes(json) {
     if (nonEmptyString(card.topic)) quiz.topic = card.topic.trim().slice(0, 160)
     if (card.kTag !== undefined) quiz.kTag = card.kTag.trim()
     if (card.explain !== undefined) quiz.explain = card.explain.trim()
+    const limit = Math.round(Number(card.timeLimitSec))
+    if (Number.isFinite(limit) && limit > 0) quiz.timeLimitSec = Math.max(30, Math.min(1800, limit))
     quizzes.push(quiz)
   }
   return quizzes

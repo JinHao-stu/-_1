@@ -28,7 +28,7 @@ export const DOC_KEYS = {
   textbook: 'textbook',
 }
 
-export const VERSION = '5.43.0'
+export const VERSION = '5.44.0'
 
 const DEFAULT_CONFIG = {
   version: 4,
@@ -38,6 +38,9 @@ const DEFAULT_CONFIG = {
   prefs: {
     defaultMode: 'guide',
     style: 'balanced',
+    explainStyle: 'auto',
+    sttProfileId: '',
+    sttModel: 'whisper-1',
     temperature: 0.7,
     maxTokens: 2048,
   },

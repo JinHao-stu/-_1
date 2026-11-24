@@ -6,7 +6,6 @@ import {
 } from 'lucide-react'
 import DriftWall from '../components/bits/comp/DriftWall.jsx'
 import SideRail from '../components/SideRail.jsx'
-import GlobalFocusDock from '../components/GlobalFocusDock.jsx'
 import MobileDock from '../components/MobileDock.jsx'
 import CoisleMark from '../components/CoisleMark.jsx'
 import NotificationBell from '../components/NotificationBell.jsx'
@@ -302,14 +301,26 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
       )
     }
     switch (view) {
-      case 'chat': return <ChatView key={chatKey} onNavigate={navigate} agent={selectedAgent} pendingPrompt={chatPrompt || pendingPrompt} onPromptConsumed={() => { setChatPrompt(null); onPromptConsumed?.() }} />
+      case 'chat': return null
       case 'vault': return <VaultView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />
       case 'canvas': return <CanvasView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />
       case 'mindmap': return <MindMapView onNavigate={navigate} />
       case 'workflows': return <WorkflowsView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />
       case 'cards': return <CardsView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />
       case 'plan': return <PlanView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />
-      case 'teams': return <TeamsView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />
+      case 'teams': return (
+        <TeamsView
+          payload={payload}
+          onConsumePayload={() => setPayload(null)}
+          onNavigate={navigate}
+          agents={agents}
+          onOpenAgent={(nextAgent) => {
+            setAgentId(nextAgent.id)
+            try { localStorage.setItem('coisle.agent', nextAgent.id) } catch { /* ignore */ }
+            navigate('chat')
+          }}
+        />
+      )
       case 'commons': return <CommonsView />
       case 'community': return <CommunityView onNavigate={navigate} />
       case 'receipt': return <ReceiptView onNavigate={navigate} />
@@ -403,6 +414,14 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
             auto={railAuto}
             onToggleAuto={toggleRailAuto}
             onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+            agents={agents}
+            activeAgentId={selectedAgent?.id}
+            onAgent={(nextAgent) => {
+              setAgentId(nextAgent.id)
+              try { localStorage.setItem('coisle.agent', nextAgent.id) } catch { /* ignore */ }
+              navigate('chat')
+            }}
+            onAllAgents={() => navigate('teams')}
           />
         </motion.aside>
 
@@ -428,12 +447,22 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
           transition={{ delay: 0.28, duration: 0.55, ease: out }}
           style={{ paddingLeft: effectiveCollapsed ? 92 : railEfectiveWidth + 32 }}
         >
+          {/* 对话常驻挂载：切换设置/笔记时不再卸载 ChatView，避免恢复对话与发送请求竞态。 */}
+          <div className="chat-persist-pane" style={{ display: view === 'chat' ? 'block' : 'none', height: '100%' }}>
+            <ChatView
+              key={chatKey}
+              onNavigate={navigate}
+              agent={selectedAgent}
+              pendingPrompt={chatPrompt || pendingPrompt}
+              onPromptConsumed={() => { setChatPrompt(null); onPromptConsumed?.() }}
+            />
+          </div>
           <motion.div
             key={view}
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.34, ease: out }}
-            style={{ height: '100%' }}
+            style={{ height: '100%', display: view === 'chat' ? 'none' : 'block' }}
           >
             <Suspense fallback={<div className="ui-muted" style={{ padding: 32, textAlign: 'center' }}>正在打开…</div>}>{renderView()}</Suspense>
           </motion.div>
@@ -481,7 +510,6 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
       <SwipeToast toast={toast} />
 
       <GlobalAssistant view={view} onNavigate={navigate} openSignal={assistantSignal} />
-      <div className="focus-mobile-only"><GlobalFocusDock /></div>
     </div>
   )
 }

@@ -55,7 +55,8 @@ const ROTATING = ['弄懂一个概念', '拆开一段材料', '补齐一个卡�
 export default function ChatHome({
   input, onInputChange, onSend, streaming, attachments, onAttachmentsChange,
   mentionItems, onMentionSelect,
-  canChat, profileLabel, onOpenSettings, onResearch, onOpenLab, onTimer, strict, onToggleStrict, onNavigate,
+  canChat, profileLabel, agent = null, profiles = [], activeProfileId, onSelectProfile, onManageModels, onCreateProfile,
+  sttProfileId, sttModel, onOpenSettings, onResearch, onOpenLab, onTimer, strict, onToggleStrict, onNavigate,
   onOpenConversation, dueCards, notes, conversations, offline, needsLogin, onLogin, cloud, statusError,
   planMode, onTogglePlan, toolChips, onAddToolChip, onRemoveToolChip, skills, plugins,
 }) {
@@ -184,6 +185,13 @@ export default function ChatHome({
             不只回答问题：诊断你卡在哪，把答案长成 Obsidian 笔记与可复习的闪卡，并留下可导出的学习回执。
           </p>
 
+          {agent ? (
+            <div className="home-agent-pill">
+              <span className="home-agent-mark">{React.createElement(agent.icon || Sparkles, { size: 14, strokeWidth: 1.6 })}</span>
+              <b>{agent.name}</b>
+              <small>{agent.desc}</small>
+            </div>
+          ) : null}
           <div className="hero-composer-wrap">
             <div className="hero-composer-caption">
               <span>ASK COISLE</span>
@@ -214,6 +222,14 @@ export default function ChatHome({
                 onTimer={onTimer}
                 strict={strict}
                 onToggleStrict={onToggleStrict}
+                profiles={profiles}
+                activeProfileId={activeProfileId}
+                onSelectProfile={onSelectProfile}
+                onManageModels={onManageModels}
+                onCreateProfile={onCreateProfile}
+                sttProfileId={sttProfileId}
+                sttModel={sttModel}
+                offline={offline}
                 hint="Enter 发送 · Shift + Enter 换行 · 支持 PDF / DOCX / MD 附件"
               />
             </BorderGlow>

@@ -23,7 +23,7 @@ const { createLocalAssetStore } = require('./assets')
 const PORT = Number(process.env.PORT || 8787)
 const HOST = '127.0.0.1'
 const DIST = path.join(store.ROOT, 'app', 'dist')
-const VERSION = '5.43.0'
+const VERSION = '5.44.0'
 const LOCAL_RESEARCH_OWNER = 'local-user'
 
 // ---------------------------------------------------------------------------
@@ -1588,10 +1588,15 @@ async function handleTranscribe(req, res) {
   if (req.method !== 'POST') return fail(res, 405, '方法不允许')
   const body = await readBody(req)
   const cfg = store.loadConfig()
-  const profile = store.getProfile(cfg, body.profileId)
+  const supported = (item) => item && ['openai', 'custom'].includes(item.type)
+  let profile = store.getProfile(cfg, body.profileId || cfg.prefs?.sttProfileId)
   if (!profile) return fail(res, 400, '尚未配置模型，无法调用语音转写', 'NO_PROFILE')
-  if (!['openai', 'custom'].includes(profile.type)) {
-    return fail(res, 400, '语音转写需要 OpenAI 兼容的 /audio/transcriptions 端点', 'STT_UNSUPPORTED')
+  if (!supported(profile)) {
+    const fallback = cfg.profiles.find((item) => supported(item) && (!needsKey(item) || item.apiKey))
+    if (fallback) profile = fallback
+  }
+  if (!supported(profile)) {
+    return fail(res, 400, '当前模型不支持语音转写；请在设置里选择 OpenAI 兼容模型，或单独配置语音转写模型', 'STT_UNSUPPORTED')
   }
   if (needsKey(profile) && !profile.apiKey) {
     return fail(res, 400, '当前配置缺少 API Key', 'NO_KEY')
@@ -1612,7 +1617,7 @@ async function handleTranscribe(req, res) {
   const base = String(profile.baseUrl || '').replace(/\/+$/, '')
   if (!base) return fail(res, 400, '当前模型配置缺少 Base URL', 'NO_BASE')
   const url = /\/audio\/transcriptions$/i.test(base) ? base : `${base}/audio/transcriptions`
-  const model = String(body.model || 'whisper-1').slice(0, 80)
+  const model = String(body.model || cfg.prefs?.sttModel || 'whisper-1').slice(0, 80)
   try {
     const form = new FormData()
     form.append('file', new Blob([buffer], { type: mime }), `voice.${ext}`)
