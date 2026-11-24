@@ -6,8 +6,8 @@
 
 | 项目 | 值 |
 |---|---|
-| 线上版本（整改前） | 5.43.0 |
-| 本批次目标版本 | 5.44.0 |
+| 线上版本（整改前） | 5.44.0 |
+| 本批次目标版本 | 5.45.0 |
 | 生产构建 | `npm run build`（Vite 8 / rolldown） |
 | 全量测试 | `node --test --test-concurrency=1 --experimental-test-isolation=process dev/*-test.mjs dev/*-test.js` |
 | 云端契约测试 | `node dev/cloud-harness.mjs` |
@@ -28,7 +28,7 @@
 | 8 | 学习结果不进入掌握度 | `routes.mjs`、`server/index.js` | 2 | 已实现：`/api/assessment/answer` 幂等写一次 mastery |
 | 9 | 团队聊天无流式/停止/线程 | `TeamsView.jsx`、`teamchat.mjs` | 3 | 已完成：云端与本地 SSE、停止、线程过滤 |
 | 10 | DeepTutor 课本/对抗证据链未全量吸收 | `research.mjs`、`agent-runtime.mjs` | 4 | 已完成主干：课本拆章、个性化教学、三路由对抗核验、解题/可视化模式 |
-| 11 | 浏览器存储未按 owner 命名空间 | `focus-timer.js` 等 | 7 | 已完成：计时、课程会话、导图偏好按 owner 隔离 |
+| 11 | 浏览器存储未按 owner 命名空间 | `owner-scope.js` | 7 | 已完成：计时、课程会话、导图、收藏、主题/侧栏/Agent/个人资料均按 owner 隔离 |
 | 12 | 开屏与首包体积偏大 | `index-*.js` ≈ 1.5MB | 7 | 已改善：非对话视图懒加载，首包约 0.89MB |
 | 13 | 导图节点拖拽重排与自定义主题色 | `MindMapView.jsx` | 5 | 已完成：拖动改层级 + 5 色分支主题 |
 | 14 | DeepTutor 沉浸观看/Book/Partners/CLI 等外围模块 | `PlanView.jsx` | 4 | 部分完成：沉浸观看（本地视频+时间戳笔记+问 AI）已加入；Book/Partners/CLI 仍待做 |

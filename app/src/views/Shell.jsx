@@ -31,7 +31,7 @@ import Stepper from '../components/Stepper.jsx'
 import { useApp } from '../lib/app-context.jsx'
 import { api } from '../lib/api.js'
 import { focusTimer } from '../lib/focus-timer.js'
-import { setOwnerScope } from '../lib/owner-scope.js'
+import { readScoped, removeScoped, setOwnerScope, writeScoped } from '../lib/owner-scope.js'
 import { cx, useToast } from './shared.js'
 
 const VIEWS = ['chat', 'vault', 'canvas', 'mindmap', 'workflows', 'cards', 'plan', 'teams', 'commons', 'community', 'receipt', 'settings', 'profile']
@@ -42,24 +42,24 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
   const [payload, setPayload] = useState(null)
   const [chatKey, setChatKey] = useState(0)
   const [railWidth, setRailWidth] = useState(() => {
-    try { return Math.max(76, Math.min(280, Number(localStorage.getItem('coisle.railWidth')) || 206)) } catch { return 206 }
+    try { return Math.max(76, Math.min(280, Number(readScoped('coisle.railWidth')) || 206)) } catch { return 206 }
   })
   const [railCollapsed, setRailCollapsed] = useState(() => {
-    try { return localStorage.getItem('coisle.railCollapsed') === '1' } catch { return false }
+    try { return readScoped('coisle.railCollapsed') === '1' } catch { return false }
   })
   const [railAuto, setRailAuto] = useState(() => {
-    try { return localStorage.getItem('coisle.railAuto') === '1' } catch { return false }
+    try { return readScoped('coisle.railAuto') === '1' } catch { return false }
   })
   const [railHover, setRailHover] = useState(false)
   const [railDragging, setRailDragging] = useState(false)
   const [customAgents, setCustomAgents] = useState(() => {
-    try { const saved = JSON.parse(localStorage.getItem('coisle.agents.v1') || '[]'); return Array.isArray(saved) ? saved : [] } catch { return [] }
+    try { const saved = JSON.parse(readScoped('coisle.agents.v1') || '[]'); return Array.isArray(saved) ? saved : [] } catch { return [] }
   })
   const [agentId, setAgentId] = useState(() => {
-    try { return localStorage.getItem('coisle.agent') || 'general' } catch { return 'general' }
+    try { return readScoped('coisle.agent') || 'general' } catch { return 'general' }
   })
   const [theme, setTheme] = useState(() => {
-    try { return localStorage.getItem('coisle.theme') || 'light' } catch { return 'light' }
+    try { return readScoped('coisle.theme') || 'light' } catch { return 'light' }
   })
   const [toast, showToast] = useToast()
   const [onboardOpen, setOnboardOpen] = useState(() => {
@@ -83,14 +83,27 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
   useEffect(() => {
     let alive = true
     api('/api/me')
-      .then((data) => { if (alive) { setOwnerScope(data?.user?.id || ''); focusTimer.setOwner(data?.user?.id || '') } })
+      .then((data) => {
+        if (!alive) return
+        setOwnerScope(data?.user?.id || '')
+        focusTimer.setOwner(data?.user?.id || '')
+        setTheme(readScoped('coisle.theme') || 'light')
+        setRailWidth(Math.max(76, Math.min(280, Number(readScoped('coisle.railWidth')) || 206)))
+        setRailCollapsed(readScoped('coisle.railCollapsed') === '1')
+        setRailAuto(readScoped('coisle.railAuto') === '1')
+        try {
+          const saved = JSON.parse(readScoped('coisle.agents.v1') || '[]')
+          setCustomAgents(Array.isArray(saved) ? saved : [])
+        } catch { setCustomAgents([]) }
+        setAgentId(readScoped('coisle.agent') || 'general')
+      })
       .catch(() => {})
     return () => { alive = false }
   }, [])
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme)
-    try { localStorage.setItem('coisle.theme', theme) } catch { /* ignore */ }
+    try { writeScoped('coisle.theme', theme) } catch { /* ignore */ }
   }, [theme])
 
   useEffect(() => {
@@ -104,7 +117,7 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
     if (!VIEWS.includes(next)) return
     if (next === 'chat' && nextPayload?.newChat) {
       setChatKey((k) => k + 1)
-      try { localStorage.removeItem('coisle.lastConv') } catch { /* ignore */ }
+      try { removeScoped('coisle.lastConv') } catch { /* ignore */ }
     }
     if (next === 'chat' && nextPayload?.prompt) {
       setChatPrompt({
@@ -125,7 +138,7 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
     setChatKey((k) => k + 1)
     setView('chat')
     setPayload(null)
-    try { localStorage.removeItem('coisle.lastConv') } catch { /* ignore */ }
+    try { removeScoped('coisle.lastConv') } catch { /* ignore */ }
   }
 
   const onItem = (id) => {
@@ -182,7 +195,7 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
     if (!normalized.length) { showToast('没有可导入的专家（需要 name + instructions）', 'warn'); return }
     const next = [...customAgents, ...normalized]
     setCustomAgents(next)
-    try { localStorage.setItem('coisle.agents.v1', JSON.stringify(next)) } catch { /* ignore */ }
+    try { writeScoped('coisle.agents.v1', JSON.stringify(next)) } catch { /* ignore */ }
     showToast(`已导入 ${normalized.length} 位专家`, 'success')
   }
 
@@ -192,44 +205,44 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
 
   const rememberExpandedWidth = (w) => {
     if (w >= EXPANDED_MIN) {
-      try { localStorage.setItem('coisle.railExpandedWidth', String(w)) } catch { /* ignore */ }
+      try { writeScoped('coisle.railExpandedWidth', String(w)) } catch { /* ignore */ }
     }
   }
 
   const expandRail = () => {
     let next = railWidth
     if (next < EXPANDED_MIN) {
-      try { next = Math.max(EXPANDED_MIN, Number(localStorage.getItem('coisle.railExpandedWidth')) || 206) } catch { next = 206 }
+      try { next = Math.max(EXPANDED_MIN, Number(readScoped('coisle.railExpandedWidth')) || 206) } catch { next = 206 }
     }
     setRailWidth(next)
     setRailCollapsed(false)
-    try { localStorage.setItem('coisle.railWidth', String(next)) } catch { /* ignore */ }
+    try { writeScoped('coisle.railWidth', String(next)) } catch { /* ignore */ }
   }
 
   const toggleRail = () => {
     if (railAuto) {
       setRailAuto(false)
       setRailHover(false)
-      try { localStorage.setItem('coisle.railAuto', '0') } catch { /* ignore */ }
+      try { writeScoped('coisle.railAuto', '0') } catch { /* ignore */ }
       expandRail()
-      try { localStorage.setItem('coisle.railCollapsed', '0') } catch { /* ignore */ }
+      try { writeScoped('coisle.railCollapsed', '0') } catch { /* ignore */ }
       return
     }
     if (railCollapsed) {
       expandRail()
-      try { localStorage.setItem('coisle.railCollapsed', '0') } catch { /* ignore */ }
+      try { writeScoped('coisle.railCollapsed', '0') } catch { /* ignore */ }
       return
     }
     rememberExpandedWidth(railWidth)
     setRailCollapsed(true)
-    try { localStorage.setItem('coisle.railCollapsed', '1') } catch { /* ignore */ }
+    try { writeScoped('coisle.railCollapsed', '1') } catch { /* ignore */ }
   }
 
   const toggleRailAuto = () => {
     const next = !railAuto
     setRailAuto(next)
     setRailHover(false)
-    try { localStorage.setItem('coisle.railAuto', next ? '1' : '0') } catch { /* ignore */ }
+    try { writeScoped('coisle.railAuto', next ? '1' : '0') } catch { /* ignore */ }
   }
 
   const startRailDrag = (e) => {
@@ -243,7 +256,7 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
     try { e.currentTarget.setPointerCapture?.(e.pointerId) } catch { /* ignore */ }
     if (railAuto) {
       setRailAuto(false)
-      try { localStorage.setItem('coisle.railAuto', '0') } catch { /* ignore */ }
+      try { writeScoped('coisle.railAuto', '0') } catch { /* ignore */ }
     }
     document.body.style.cursor = 'col-resize'
     document.body.style.userSelect = 'none'
@@ -261,8 +274,8 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
       document.body.style.userSelect = ''
       rememberExpandedWidth(latest)
       try {
-        localStorage.setItem('coisle.railWidth', String(latest))
-        localStorage.setItem('coisle.railCollapsed', '0')
+        writeScoped('coisle.railWidth', String(latest))
+        writeScoped('coisle.railCollapsed', '0')
       } catch { /* ignore */ }
     }
     window.addEventListener('pointermove', move)
@@ -375,7 +388,7 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
             onSelectModel={onSelectProfile}
             agent={selectedAgent}
             agents={agents}
-            onSelectAgent={(a) => { setAgentId(a.id); try { localStorage.setItem('coisle.agent', a.id) } catch { /* ignore */ } }}
+            onSelectAgent={(a) => { setAgentId(a.id); try { writeScoped('coisle.agent', a.id) } catch { /* ignore */ } }}
             onManage={() => navigate('settings')}
             onCreate={() => navigate('settings', { addProfile: true })}
             onImportAgent={importAgents}
@@ -413,8 +426,8 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
             setRailWidth(206)
             setRailCollapsed(false)
             try {
-              localStorage.setItem('coisle.railWidth', '206')
-              localStorage.setItem('coisle.railCollapsed', '0')
+              writeScoped('coisle.railWidth', '206')
+              writeScoped('coisle.railCollapsed', '0')
             } catch { /* ignore */ }
           }}
           title="拖动调整侧栏宽度 · 双击恢复"

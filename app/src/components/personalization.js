@@ -69,10 +69,12 @@ export const DEFAULT_PROFILE = {
   cardAccent: 'rose',
 }
 
+import { readScoped, writeScoped } from '../lib/owner-scope.js'
+
 const isAccent = (key) => ACCENT_OPTIONS.some((o) => o.key === key)
 
 function read(key, fallback = '') {
-  try { return localStorage.getItem(key) ?? fallback } catch { return fallback }
+  try { return readScoped(key) ?? fallback } catch { return fallback }
 }
 
 export function loadProfileSettings() {
@@ -91,7 +93,7 @@ export function saveProfileField(key, value) {
   const storageKey = PROFILE_KEYS[key]
   if (!storageKey) return true
   try {
-    localStorage.setItem(storageKey, String(value ?? ''))
+    writeScoped(storageKey, String(value ?? ''))
     return true
   } catch {
     return false
@@ -109,7 +111,7 @@ export function applyAccentTheme(key) {
   if (typeof document !== 'undefined') {
     document.documentElement.setAttribute('data-theme-accent', safe)
   }
-  try { localStorage.setItem(PROFILE_KEYS.themeAccent, safe) } catch { /* ignore */ }
+  try { writeScoped(PROFILE_KEYS.themeAccent, safe) } catch { /* ignore */ }
   return safe
 }
 
