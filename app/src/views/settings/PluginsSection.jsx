@@ -339,7 +339,7 @@ export default function PluginsSection({ showToast: showToastProp } = {}) {
           <span className="plugin-item-icon"><PlugZap size={14} /></span>
           <div className="plugin-planned-main">
             <div className="plugin-planned-title">MCP / 远程工具连接器</div>
-            <div className="ui-muted">计划中：尚未接入外部工具调用、OAuth 或远程 MCP 服务；当前连接器条目仅为{cloud ? '云端' : '本地'}清单登记。</div>
+            <div className="ui-muted">远程 HTTP/SSE MCP 已可由服务端实际连接、列出并调用工具；OAuth 与 stdio 执行仍未开放，stdio 条目仅保存配置。</div>
           </div>
           <Tag tone="warn">计划中</Tag>
         </div>

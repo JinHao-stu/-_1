@@ -1096,9 +1096,9 @@ export default function SettingsView({ payload, onConsumePayload }) {
                   </div>
                 </div>
                 <div className="ui-muted settings-colophon-note">
-                  Real：多模型 API、流式对话、Obsidian 读写与图谱、闪卡 SM-2、回执、记忆、自定义技能、经验卡导出/导入、伴学计划（课程 / 作业 / 待办 / 打卡）、专家团多 agent 协作、站点星标与评分。
+                  Real：多模型 API、流式对话、Obsidian 读写与图谱、闪卡 SM-2、回执、记忆、课程会话、伴学计划（课程 / 作业 / 待办 / 打卡 / 课本拆章）、专家团流式群聊与引用线程、思维导图 XMind/Mermaid、主动考核与三路由对抗核验、管理 TOTP 与逐用户用量看板。
                   Minimal：卡点诊断（模型生成假设与探针，不伪造 BKT 数值）、链接可达性核验（L1）、官方种子经验库。
-                  Planned：跨账号经验共享、同行互评、RSI 自进化、系统级推送。
+                  Planned：跨账号经验共享、同行互评、系统级推送。
                 </div>
               </div>
               <div className="settings-footer">

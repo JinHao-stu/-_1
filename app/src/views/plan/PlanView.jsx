@@ -94,7 +94,7 @@ function parsePaste(text) {
 }
 
 export default function PlanView({ payload, onConsumePayload, onNavigate }) {
-  const { plan, savePlan, saveMastery, importPlan, canChat, offline, signals, refreshSignals, cards } = useApp()
+  const { plan, savePlan, saveMastery, importPlan, canChat, offline, signals, refreshSignals, cards, createNote } = useApp()
   const [tab, setTab] = useState('today')
   const [toast, showToast] = useToast()
   const [courseOpen, setCourseOpen] = useState(false)
@@ -336,10 +336,24 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
   }
 
   const saveCheckin = async () => {
-    const record = { id: `checkin_${Date.now().toString(36)}`, at: new Date().toISOString(), mood: checkin.mood, note: checkin.note.trim().slice(0, 400) }
+    const noteText = checkin.note.trim().slice(0, 400)
+    const record = { id: `checkin_${Date.now().toString(36)}`, at: new Date().toISOString(), mood: checkin.mood, note: noteText }
     setCheckinOpen(false)
     setCheckin({ mood: 'steady', note: '' })
     await persist({ ...plan, checkins: [record, ...checkins].slice(0, 120) })
+    if (noteText && createNote) {
+      const day = new Date().toISOString().slice(0, 10)
+      const moodLabel = MOODS.find((item) => item.key === record.mood)?.label || ''
+      try {
+        await createNote({
+          title: `${day} 学习日记`,
+          folder: '日记',
+          content: `---\ntitle: ${day} 学习日记\ntags: [日记, 学习]\ncreated: ${day}\n---\n\n# ${day} 学习日记\n\n**状态**：${moodLabel}\n\n${noteText}\n\n## 明天要接上的一步\n\n- \n`,
+        })
+        showToast('已打卡并写入日记', 'success')
+        return
+      } catch { /* 日记失败不影响打卡 */ }
+    }
     showToast('已打卡', 'success')
   }
 

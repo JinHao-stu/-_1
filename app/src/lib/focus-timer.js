@@ -3,6 +3,7 @@ let storageKey = `${KEY_BASE}.guest`
 const listeners = new Set()
 let timer = null
 let interval = null
+let snapshot = null
 
 function keyFor(ownerId) {
   const owner = String(ownerId || '').replace(/[^\w-]/g, '').slice(0, 64)
@@ -34,8 +35,15 @@ function remainingNow(value = read()) {
   return value.running && value.endsAt ? Math.max(0, Math.ceil((value.endsAt - Date.now()) / 1000)) : value.remaining
 }
 
+function buildSnapshot() {
+  const value = read()
+  const remaining = remainingNow(value)
+  return { ...value, remaining, pct: Math.min(100, Math.max(0, ((value.total - remaining) / Math.max(1, value.total)) * 100)) }
+}
+
 function emit() {
   try { localStorage.setItem(storageKey, JSON.stringify(read())) } catch { /* ignore */ }
+  snapshot = buildSnapshot()
   for (const listener of listeners) listener()
 }
 
@@ -67,6 +75,7 @@ export const focusTimer = {
     if (interval) { clearInterval(interval); interval = null }
     storageKey = next
     timer = null
+    snapshot = buildSnapshot()
     for (const listener of listeners) listener()
     ensureTicker()
   },
@@ -76,9 +85,8 @@ export const focusTimer = {
     return () => listeners.delete(listener)
   },
   getSnapshot() {
-    const value = read()
-    const remaining = remainingNow(value)
-    return { ...value, remaining, pct: Math.min(100, Math.max(0, ((value.total - remaining) / Math.max(1, value.total)) * 100)) }
+    if (!snapshot) snapshot = buildSnapshot()
+    return snapshot
   },
   start(minutes) {
     const value = read()
@@ -113,6 +121,7 @@ export const focusTimer = {
 
 export function resetFocusTimerForTests() {
   timer = null
+  snapshot = null
   if (interval) clearInterval(interval)
   interval = null
   listeners.clear()
