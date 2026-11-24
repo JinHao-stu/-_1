@@ -91,7 +91,7 @@ const adminHeaders = () => {
 }
 const adminApi = (path, options = {}) => api(path, { ...options, headers: { ...adminHeaders(), ...(options.headers || {}) } })
 
-export const getAdminAuth = () => api('/api/admin/auth')
+export const getAdminAuth = () => adminApi('/api/admin/auth')
 export const loginAdmin = (password) => api('/api/admin/auth/login', { method: 'POST', body: { password } })
 export const rotateAdminPassword = (password) => adminApi('/api/admin/auth/password', { method: 'POST', body: { password } })
 export const getAdminOwners = () => adminApi('/api/admin/owners')

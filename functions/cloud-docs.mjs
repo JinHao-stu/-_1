@@ -26,7 +26,7 @@ export const DOC_KEYS = {
   mcp: 'mcp',
 }
 
-export const VERSION = '5.20.0'
+export const VERSION = '5.20.1'
 
 const DEFAULT_CONFIG = {
   version: 4,
