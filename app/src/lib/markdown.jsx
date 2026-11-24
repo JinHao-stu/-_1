@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react'
-import Math from './math.jsx'
+import MathView from './math.jsx'
 
 // 轻量 Markdown 渲染器（React 元素，不使用 innerHTML）：
 // 标题 / 段落 / 列表 / 表格 / 引用 / 代码 / 图片 / 双链 / 标签 / 行内公式。
@@ -121,7 +121,7 @@ function renderInline(text, ctx, depth = 0) {
     } else if (italic != null || italic2 != null) {
       nodes.push(<em key={key}>{renderInline(italic ?? italic2, ctx, depth + 1)}</em>)
     } else if (math != null) {
-      nodes.push(<Math key={key} tex={math} />)
+      nodes.push(<MathView key={key} tex={math} />)
     } else if (tag != null) {
       nodes.push(tagPrefix || '')
       nodes.push(
@@ -223,7 +223,7 @@ function parseBlocks(md, ctx) {
         i += 1
       }
       const body = buf.join('\n').replace(/^\$\$\s*/, '').replace(/\s*\$\$$/, '')
-      out.push(<div key={`math-${i}`} className="md-math-block"><Math tex={body.trim()} block /></div>)
+      out.push(<div key={`math-${i}`} className="md-math-block"><MathView tex={body.trim()} block /></div>)
       continue
     }
 

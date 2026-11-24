@@ -1,7 +1,7 @@
 import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import {
   Bold, ChevronDown, ChevronRight, Code2, Compass, FilePlus2, Folder, FolderClosed,
-  FolderOpen, GitBranch, Heading2, Import, Italic, Layers, Link2, Network, Plus, RefreshCw,
+  FolderOpen, GitBranch, Heading2, Import, Italic, Layers, Link2, Maximize2, Minimize2, Network, Plus, RefreshCw,
   Search, StickyNote, Trash2, Wand2, X,
 } from 'lucide-react'
 import ReactMarkdown from '../../lib/markdown.jsx'
@@ -16,6 +16,7 @@ import { useApp } from '../../lib/app-context.jsx'
 import { runJsonTask, normalizeFlashcards } from '../../lib/ai.js'
 import './vault-branch.css'
 import { revealPath } from '../../lib/api.js'
+import { parseDocumentFile } from '../../lib/parse-file.js'
 
 function linkMatchesNote(link, note) {
   if (!note) return false
@@ -59,6 +60,9 @@ const NoteEditor = forwardRef(function NoteEditor({
   const [content, setContent] = useState(note.content ?? '')
   const [status, setStatus] = useState('saved')
   const [mode, setMode] = useState('edit')
+  const [zen, setZen] = useState(false)
+  const [zenProgress, setZenProgress] = useState(0)
+  const zenRef = useRef(null)
   const contentRef = useRef(content)
   const dirtyRef = useRef(false)
   const suppressedRef = useRef(false)
@@ -83,6 +87,7 @@ const NoteEditor = forwardRef(function NoteEditor({
       dirtyRef.current = false
       setStatus('saved')
       setMode('edit')
+      setZen(false)
       return
     }
     // 大库按需拉取正文后同步到编辑器（用户正在输入时不覆盖）
@@ -190,6 +195,7 @@ const NoteEditor = forwardRef(function NoteEditor({
           )}
           <span className="ui-spacer" />
           <Btn size="sm" variant="ghost" onClick={onGenerateCards} icon={<Layers size={12} />}>生成闪卡</Btn>
+          <IconBtn label="沉浸阅读" onClick={() => { setMode('preview'); setZen(true) }}><Maximize2 size={14} /></IconBtn>
           <IconBtn label="重命名" onClick={onRename}><StickyNote size={14} /></IconBtn>
           <IconBtn label="在 Finder 中显示" onClick={onReveal}><FolderOpen size={14} /></IconBtn>
           <IconBtn label="删除笔记" onClick={onDelete}><Trash2 size={14} /></IconBtn>
@@ -227,6 +233,31 @@ const NoteEditor = forwardRef(function NoteEditor({
         <span className="ui-spacer" />
         <span>⌘S 保存 · 自动保存已开启</span>
       </div>
+
+      {zen && (
+        <div className="note-zen" role="dialog" aria-modal="true" aria-label={`沉浸阅读：${note.title}`}>
+          <div className="note-zen-bar">
+            <span className="ui-mono">{note.path}</span>
+            <span className="ui-spacer" />
+            <Btn size="sm" variant="ghost" onClick={() => setZen(false)} icon={<Minimize2 size={12} />}>退出沉浸</Btn>
+          </div>
+          <div
+            className="note-zen-scroll"
+            ref={zenRef}
+            onScroll={(e) => {
+              const el = e.currentTarget
+              const max = el.scrollHeight - el.clientHeight
+              setZenProgress(max > 0 ? Math.min(1, el.scrollTop / max) : 1)
+            }}
+          >
+            <article className="note-zen-body">
+              <h1 className="note-zen-title">{note.title}</h1>
+              <ReactMarkdown text={content} onWikilink={(p) => { setZen(false); onOpenWikilink(p) }} />
+            </article>
+          </div>
+          <div className="note-zen-progress" aria-hidden="true"><i style={{ width: `${Math.round(zenProgress * 100)}%` }} /></div>
+        </div>
+      )}
     </div>
   )
 })
@@ -416,15 +447,38 @@ export default function VaultView({ payload, onConsumePayload, onNavigate }) {
   }
 
   const doImport = async (fileList) => {
-    const files = [...(fileList || [])].filter((f) => /\.md$/i.test(f.name))
-    if (!files.length) { showToast('请选择 .md 文件', 'warn'); return }
+    const files = [...(fileList || [])]
+    if (!files.length) return
     const payloadFiles = []
+    const skipped = []
     for (const f of files) {
-      payloadFiles.push({ path: f.name, content: await f.text() })
+      const base = String(f.name || '导入').replace(/\.[^.]+$/, '')
+      if (/\.(md|markdown)$/i.test(f.name)) {
+        payloadFiles.push({ path: f.name, folder: '导入', content: await f.text() })
+        continue
+      }
+      if (/\.(txt|csv|tsv|json|html?)$/i.test(f.name)) {
+        const text = await f.text()
+        payloadFiles.push({ path: `${base}.md`, folder: '导入', content: text })
+        continue
+      }
+      const parsed = await parseDocumentFile(f).catch(() => null)
+      if (!parsed?.content) { skipped.push(f.name); continue }
+      const meta = [`source: ${f.name}`, `imported: ${new Date().toISOString().slice(0, 10)}`, parsed.pages ? `pages: ${parsed.pages}` : '', parsed.truncated ? 'truncated: true' : ''].filter(Boolean).join('\n')
+      payloadFiles.push({
+        path: `${base}.md`,
+        folder: '导入',
+        content: `---\n${meta}\ntags: [资料, 导入]\n---\n\n# ${base}\n\n> 由 ${f.name} 解析得到，保留原文供检索、讲解与出题引用。\n\n${parsed.content}`,
+      })
+    }
+    if (!payloadFiles.length) {
+      showToast(skipped.length ? `没有提取到正文：${skipped.join('、')}` : '请选择 .md / .txt / .pdf / .docx 文件', 'warn')
+      if (importRef.current) importRef.current.value = ''
+      return
     }
     try {
       const imported = await importNotes(payloadFiles)
-      showToast(`已导入 ${imported.length} 篇笔记到「导入」文件夹`, 'success')
+      showToast(`已导入 ${imported.length} 篇到「导入」${skipped.length ? `（跳过 ${skipped.length} 个无法解析的文件）` : ''}`, 'success')
       if (imported[0]) setActivePath(imported[0])
     } catch (err) {
       showToast(err.message || '导入失败', 'warn')
@@ -609,7 +663,7 @@ export default function VaultView({ payload, onConsumePayload, onNavigate }) {
           <div className="ui-row" style={{ gap: 6 }}>
             <Btn size="sm" variant="primary" onClick={() => { setNewTitle(''); setNewFolder(active?.folder || ''); setNewOpen(true) }} icon={<FilePlus2 size={12} />}>新建</Btn>
             <Btn size="sm" variant="ghost" onClick={() => importRef.current?.click()} icon={<Import size={12} />}>导入</Btn>
-            <input ref={importRef} type="file" accept=".md,text/markdown" multiple hidden onChange={(e) => doImport(e.target.files)} />
+            <input ref={importRef} type="file" accept=".md,.markdown,.txt,.pdf,.docx,.html,.htm,text/markdown,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" multiple hidden onChange={(e) => doImport(e.target.files)} />
             <span className="ui-spacer" />
             <IconBtn label="连接 Obsidian 库" onClick={() => onNavigate?.('settings')}><Folder size={13} /></IconBtn>
           </div>
@@ -645,7 +699,7 @@ export default function VaultView({ payload, onConsumePayload, onNavigate }) {
             actions={(
               <>
                 <Btn variant="primary" onClick={() => { setNewTitle(''); setNewOpen(true) }} icon={<Plus size={13} />}>新建笔记</Btn>
-                <Btn variant="ghost" onClick={() => importRef.current?.click()} icon={<Import size={13} />}>导入 .md</Btn>
+                <Btn variant="ghost" onClick={() => importRef.current?.click()} icon={<Import size={13} />}>导入资料</Btn>
               </>
             )}
           />
