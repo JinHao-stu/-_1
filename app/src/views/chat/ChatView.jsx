@@ -630,6 +630,11 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
       if (!threadsRef.current.isCurrent(token)) return
       const aborted = Boolean(res?.aborted) || controller.signal.aborted
       if (aborted) status = 'stopped'
+      if (res?.truncated) {
+        status = 'partial'
+        showToast('上游连接中断，已保留已生成的部分内容', 'warn')
+        traceSteps.push({ id: 'stream', status: 'warn', label: '连接中断', detail: '未收到完成事件，已保留部分内容' })
+      }
       const parsed = parseAssistantOutput(acc)
       if (learningConcept) {
         parsed.cards = parsed.cards.map((card) => card?.type === 'quiz' ? {

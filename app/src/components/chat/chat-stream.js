@@ -34,6 +34,19 @@ export async function streamChatWithReasoning(payload, { onMeta, onDelta, onReas
   if (!res.body) throw new ApiError('本地服务没有返回流式内容', { code: 'EMPTY' })
 
   const reader = res.body.getReader()
+  const readWithIdle = async (idleMs = 45000) => {
+    let timer
+    try {
+      return await Promise.race([
+        reader.read(),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new ApiError('模型 45 秒没有返回新内容，连接已中断。请重试或更换模型。', { code: 'STALLED' })), idleMs)
+        }),
+      ])
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+  }
   const decoder = new TextDecoder()
   let buffer = ''
   let meta = null
@@ -41,7 +54,7 @@ export async function streamChatWithReasoning(payload, { onMeta, onDelta, onReas
   let pendingEvent = ''
 
   while (true) {
-    const { value, done: end } = await reader.read()
+    const { value, done: end } = await readWithIdle()
     if (end) break
     buffer += decoder.decode(value, { stream: true })
     let idx
@@ -81,5 +94,5 @@ export async function streamChatWithReasoning(payload, { onMeta, onDelta, onReas
       else if (type === 'aborted') return { meta, done: null, aborted: true }
     }
   }
-  return { meta, done }
+  return { meta, done, truncated: !done && !signal?.aborted }
 }
