@@ -205,6 +205,7 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
     try {
       const payload = await getAdminAuth()
       setAuth(payload)
+      if (!payload?.authenticated && payload?.hasPassword === false) setSetupMode(true)
       setAuthState(payload?.authenticated ? 'authorized' : 'locked')
       if (payload?.authenticated) {
         setOwners(payload.owners || [])

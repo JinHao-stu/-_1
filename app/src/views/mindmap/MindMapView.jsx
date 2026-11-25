@@ -92,6 +92,7 @@ export default function MindMapView({ onNavigate }) {
   const [menu, setMenu] = useState('')
   const [outlineOpen, setOutlineOpen] = useState(false)
   const [childTitle, setChildTitle] = useState('')
+  const [draggingNode, setDraggingNode] = useState('')
   const [editTitle, setEditTitle] = useState('')
   const [editBody, setEditBody] = useState('')
   const titleInputRef = useRef(null)
@@ -260,6 +261,8 @@ export default function MindMapView({ onNavigate }) {
     if (event.button !== 0 || node.depth === 0) return
     event.stopPropagation()
     nodeDragRef.current = { id: node.id, moved: false }
+    setDraggingNode(node.id)
+    document.body.classList.add('is-mind-dragging')
     const move = (moveEvent) => {
       const point = localPoint(moveEvent)
       if (!point) return
@@ -269,16 +272,22 @@ export default function MindMapView({ onNavigate }) {
       for (const candidate of visible) {
         if (candidate.id === node.id) continue
         const distance = Math.hypot(candidate.x - point.x, candidate.y - point.y)
-        if (distance < 72 && distance < bestDistance) { best = candidate.id; bestDistance = distance }
+        if (distance < 110 && distance < bestDistance) { best = candidate.id; bestDistance = distance }
       }
       setDragTarget(best)
     }
     const up = async () => {
       window.removeEventListener('pointermove', move)
       const target = dragTargetRef.current
+      const moved = nodeDragRef.current?.moved
       nodeDragRef.current = null
       setDragTarget('')
-      if (!target) return
+      setDraggingNode('')
+      document.body.classList.remove('is-mind-dragging')
+      if (!target) {
+        if (moved) showToast('没有落到节点上：拖到另一个节点上松开才能改层级', 'info')
+        return
+      }
       const current = canvas || { nodes: [], edges: [] }
       if (isDescendant(target, node.id, current.edges)) { showToast('不能把节点拖到自己的子节点里', 'warn'); return }
       const edges = current.edges.filter((edge) => edge.to !== node.id)
@@ -450,7 +459,7 @@ export default function MindMapView({ onNavigate }) {
       if (mod && event.key.toLowerCase() === 'z') { event.preventDefault(); undo(); return }
       if (mod && event.key.toLowerCase() === 's') { event.preventDefault(); saveSelectedNode(); return }
       if (event.key === 'Tab') { event.preventDefault(); addNode(focusId, '新主题'); return }
-      if (event.key === 'Enter') { event.preventDefault(); addSibling(); return }
+      if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); addSibling(); return }
       if (event.key === 'Delete' || event.key === 'Backspace') { event.preventDefault(); deleteSelected(); return }
       if (event.key === ' ') { event.preventDefault(); toggle(focusId); return }
       if (event.key === 'F2') { event.preventDefault(); titleInputRef.current?.focus(); titleInputRef.current?.select(); return }
@@ -679,9 +688,27 @@ export default function MindMapView({ onNavigate }) {
             {outlineRows.map((row) => (
               <div key={row.id} className={`mindmap-outline-row${row.id === focusId ? ' is-on' : ''}`} style={{ paddingLeft: 6 + row.depth * 12 }}>
                 {row.children ? <button type="button" className="mindmap-outline-toggle" onClick={() => toggle(row.id)} aria-label={row.collapsed ? '展开' : '折叠'}>{row.collapsed ? '+' : '−'}</button> : <span className="mindmap-outline-dot" />}
-                <button type="button" className="mindmap-outline-title" onClick={() => setFocusId(row.id)}>{row.title}</button>
+                {row.id === focusId ? (
+                  <input
+                    className="mindmap-outline-input"
+                    value={editTitle}
+                    onChange={(event) => setEditTitle(event.target.value)}
+                    onBlur={saveSelectedNode}
+                    onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); saveSelectedNode() } }}
+                    aria-label="编辑节点标题"
+                  />
+                ) : (
+                  <button type="button" className="mindmap-outline-title" onClick={() => setFocusId(row.id)}>{row.title}</button>
+                )}
               </div>
             ))}
+            {selected ? (
+              <div className="mindmap-outline-actions">
+                <button type="button" onClick={() => addNode(selected.id, '新主题')}>+ 子节点</button>
+                <button type="button" onClick={addSibling}>+ 同级</button>
+                <button type="button" onClick={deleteSelected}>删除分支</button>
+              </div>
+            ) : null}
           </aside>
         ) : null}
         <div className={`mindmap-viewport${panning ? ' is-panning' : ''}`} ref={viewportRef} onPointerDown={panStart} onPointerMove={panMove} onPointerUp={panEnd} onPointerLeave={panEnd}>
@@ -717,6 +744,7 @@ export default function MindMapView({ onNavigate }) {
               </g>
             </svg>
           )}
+          {draggingNode ? <div className="mindmap-drag-hint">拖到目标节点上松开，改为它的子节点</div> : null}
         </div>
 
         {selected ? (
@@ -725,7 +753,7 @@ export default function MindMapView({ onNavigate }) {
             <h2 className="serif-display">{selected.title}</h2>
             {selected.body ? <p>{selected.body.slice(0, 1200)}</p> : <div className="ui-muted">这个节点还没有正文。添加子节点或回到画布补充。</div>}
             <div className="mindmap-edit">
-              <label className="ui-field"><span className="ui-field-label">节点标题</span><input ref={titleInputRef} className="ui-input" value={editTitle} maxLength={160} onChange={(event) => setEditTitle(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') saveSelectedNode() }} /></label>
+              <label className="ui-field"><span className="ui-field-label">节点标题</span><input ref={titleInputRef} className="ui-input" value={editTitle} maxLength={160} onChange={(event) => setEditTitle(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) saveSelectedNode() }} /></label>
               <label className="ui-field"><span className="ui-field-label">正文 / 备注</span><textarea className="ui-textarea" rows={3} value={editBody} maxLength={3000} onChange={(event) => setEditBody(event.target.value)} /></label>
               <div className="ui-row">
                 <Btn size="sm" variant="primary" onClick={saveSelectedNode}>保存修改</Btn>
@@ -739,7 +767,7 @@ export default function MindMapView({ onNavigate }) {
                 className="ui-input"
                 value={childTitle}
                 onChange={(event) => setChildTitle(event.target.value)}
-                onKeyDown={(event) => { if (event.key === 'Enter') addChild() }}
+                onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) addChild() }}
                 placeholder="输入一个子主题…"
                 aria-label="新子节点标题"
               />

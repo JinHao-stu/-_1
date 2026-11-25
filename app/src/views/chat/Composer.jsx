@@ -221,7 +221,7 @@ export default function Composer({
           : (current - 1 + mentionMatches.length) % mentionMatches.length)
         return
       }
-      if (e.key === 'Enter' && !e.shiftKey) {
+      if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
         e.preventDefault()
         selectMention(mentionMatches[activeIndex])
         return
@@ -232,7 +232,7 @@ export default function Composer({
         return
       }
     }
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault()
       send()
     }

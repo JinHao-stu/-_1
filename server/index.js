@@ -2450,7 +2450,7 @@ async function handleLocalAdmin(req, res, url) {
     return json(res, 200, { isAdmin: true, isOwner: true, hasPassword: Boolean(current.hasPassword), totpEnabled: Boolean(current.totp?.enabled) })
   }
   if (url.pathname === '/api/admin/auth' && req.method === 'GET') {
-    if (!authorized) return json(res, 200, { authenticated: false })
+    if (!authorized) return json(res, 200, { authenticated: false, hasPassword: Boolean(current.hasPassword), totpEnabled: Boolean(current.totp?.enabled) })
     return json(res, 200, {
       authenticated: true,
       totpEnabled: Boolean(current.totp?.enabled),

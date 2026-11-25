@@ -3046,3 +3046,13 @@ pre { border-radius: 14px; }
 }
 
 
+
+/* 可见滚动条：不同页面都能看出还有内容 */
+* { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--ink-3) 30%, transparent) transparent; }
+*::-webkit-scrollbar { width: 10px; height: 10px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--ink-3) 30%, transparent);
+  border-radius: 999px; border: 2px solid transparent; background-clip: content-box;
+}
+*::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--ink-3) 48%, transparent); background-clip: content-box; }

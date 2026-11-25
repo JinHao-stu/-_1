@@ -1395,7 +1395,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           const token = String(request.headers.get('x-coisle-admin-token') || '').trim()
           const verified = await verifyAdminToken(token, adminDoc)
           const authenticated = Boolean(verified && verified.userId === ownerId)
-          if (!authenticated) return json({ authenticated: false })
+          if (!authenticated) return json({ authenticated: false, hasPassword: Boolean(adminDoc.hasPassword), totpEnabled: Boolean(adminDoc.totp?.enabled) })
           return json({
             authenticated: true,
             totpEnabled: Boolean(adminDoc.totp?.enabled),

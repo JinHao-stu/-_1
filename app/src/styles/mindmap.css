@@ -204,3 +204,22 @@
 .mindmap-body.has-outline.has-inspector { grid-template-columns: 220px minmax(0, 1fr) 300px; }
 @media (max-width: 1100px) { .mindmap-outline { display: none; } .mindmap-body.has-outline, .mindmap-body.has-outline.has-inspector { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 900px) { .mindmap-body.has-outline, .mindmap-body.has-outline.has-inspector { grid-template-columns: 1fr; } }
+
+.mindmap-drag-hint {
+  position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%);
+  padding: 7px 14px; border-radius: 999px; z-index: 5;
+  background: color-mix(in srgb, var(--ink-0) 86%, transparent); color: var(--bg-1);
+  font-size: 10.5px; box-shadow: 0 10px 24px -12px rgba(0,0,0,.5); pointer-events: none;
+}
+.mindmap-outline-input {
+  flex: 1; min-width: 0; height: 26px; border: 1px solid var(--accent); border-radius: 8px;
+  background: var(--bg-1); color: var(--ink-0); font-size: 11.5px; padding: 0 7px; outline: none;
+}
+.mindmap-outline-actions { display: flex; gap: 5px; flex-wrap: wrap; padding: 10px 4px 2px; position: sticky; bottom: 0; background: linear-gradient(transparent, var(--bg-1) 30%); }
+.mindmap-outline-actions button {
+  border: 1px solid var(--line); background: var(--bg-1); color: var(--ink-2);
+  border-radius: 999px; font-size: 10px; padding: 4px 9px; cursor: pointer;
+}
+.mindmap-outline-actions button:hover { color: var(--accent); border-color: var(--accent); }
+body.is-mind-dragging { cursor: grabbing; }
+body.is-mind-dragging .mindmap-node { cursor: grabbing; }

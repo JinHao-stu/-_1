@@ -795,7 +795,7 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
                 value={input}
                 onChange={(e) => updateInput(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() }
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send() }
                 }}
                 placeholder={dmMember
                   ? `继续和 ${dmMember.name} 私聊；Enter 发送，发送中按 Enter 会加入跟进队列。`
@@ -861,7 +861,7 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
                   maxLength={300}
                   placeholder={`记住 ${dmMember.name} 的偏好或结论`}
                   onChange={(e) => setMemText(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); saveBotMemory() } }}
+                  onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); saveBotMemory() } }}
                 />
                 <Btn size="sm" variant="ghost" disabled={!memText.trim() || memBusy} onClick={saveBotMemory}>记住</Btn>
               </div>
@@ -908,7 +908,7 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
                   maxLength={300}
                   placeholder={`给 ${dmMember.name} 排一条待审批任务`}
                   onChange={(e) => setTaskText(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addTask() } }}
+                  onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); addTask() } }}
                 />
                 <Btn size="sm" variant="ghost" disabled={!taskText.trim() || Boolean(taskBusy)} onClick={addTask}>添加</Btn>
               </div>
