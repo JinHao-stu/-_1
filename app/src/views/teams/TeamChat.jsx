@@ -474,6 +474,7 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
   const memberRow = (m, archived = false) => {
     const summary = summaryFor(m.id)
     const pinned = summary?.pinned === true
+    const unread = Number(summary?.unread) || 0
     return (
       <div key={m.id} className={`tc-member${activeMemberId === m.id ? ' is-dm' : ''}${archived ? ' is-archived' : ''}`}>
         <button
@@ -487,6 +488,7 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
             <b>{m.name}{m.id === leadId ? <span className="tc-lead-badge">主</span> : null}</b>
             <small>{m.role}{memberStatus[m.name] ? ` · ${memberStatus[m.name]}` : ''}</small>
           </span>
+          {unread ? <span className="tc-unread" title={`${unread} 条未读`}>{unread > 9 ? '9+' : unread}</span> : null}
           {pinned ? <Pin size={9} className="tc-pin-mark" /> : null}
           <span className={`tc-status-dot${memberStatus[m.name] ? ' is-active' : ''}`} aria-hidden="true" />
         </button>
@@ -596,6 +598,7 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
                 <b>团队群聊</b>
                 <small>所有专家 · 主 agent 路由</small>
               </span>
+              {chatSummary?.unread ? <span className="tc-unread">{chatSummary.unread > 9 ? '9+' : chatSummary.unread}</span> : null}
             </button>
           </div>
           <div className="tc-rail-sep" />
@@ -612,6 +615,11 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
         </aside>
 
         <div className="tc-main">
+          <div className="tc-bento-strip" aria-label="团队概览">
+            {bentoCells.slice(0, 3).map((cell) => (
+              <div key={cell.key} className="tc-bento-tile" style={{ '--bento-glow': cell.glow }}>{cell.content}</div>
+            ))}
+          </div>
           {messages.length > 0 && <OutputActions title={`${activeTitle}对话记录`} markdown={chatMarkdown} onNavigate={onNavigate} />}
           {threadFilter ? (
             <div className="tc-thread-bar">

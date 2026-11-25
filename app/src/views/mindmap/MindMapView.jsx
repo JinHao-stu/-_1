@@ -89,6 +89,9 @@ export default function MindMapView({ onNavigate }) {
   const [accent, setAccent] = useState(() => stored.accent || '#bc5a7e')
   const [menu, setMenu] = useState('')
   const [childTitle, setChildTitle] = useState('')
+  const [editTitle, setEditTitle] = useState('')
+  const [editBody, setEditBody] = useState('')
+  const titleInputRef = useRef(null)
   const nodeDragRef = useRef(null)
   const svgRef = useRef(null)
   const viewportRef = useRef(null)
@@ -167,6 +170,42 @@ export default function MindMapView({ onNavigate }) {
   const layout = useMemo(() => layoutMindMap(collapseMindTree(filteredTree, collapsed), { mode, ...size }), [filteredTree, collapsed, mode, size])
   const visible = layout.nodes.filter((node) => node.visible)
   const selected = focusId ? layout.nodes.find((node) => node.id === focusId) : null
+
+  const fitView = useCallback(({ resetTree = false } = {}) => {
+    if (resetTree) {
+      setRootId(graph.tree.root?.id || '')
+      setCollapsed(new Set())
+      setQuery('')
+    }
+    const nodes = layout.nodes.filter((node) => node.visible)
+    if (!nodes.length) return
+    const pad = 46
+    const boxW = (depth) => depth === 0 ? 118 : depth === 1 ? 102 : 92
+    const boxH = (depth) => depth === 0 ? 40 : 30
+    const minX = Math.min(...nodes.map((node) => node.x - boxW(node.depth)))
+    const maxX = Math.max(...nodes.map((node) => node.x + boxW(node.depth)))
+    const minY = Math.min(...nodes.map((node) => node.y - boxH(node.depth)))
+    const maxY = Math.max(...nodes.map((node) => node.y + boxH(node.depth)))
+    const bw = Math.max(1, maxX - minX)
+    const bh = Math.max(1, maxY - minY)
+    const nextZoom = Math.max(0.35, Math.min(1.35, Math.min((size.width - pad * 2) / bw, (size.height - pad * 2) / bh)))
+    setZoom(nextZoom)
+    setPan({ x: size.width / 2 - ((minX + maxX) / 2) * nextZoom, y: size.height / 2 - ((minY + maxY) / 2) * nextZoom })
+  }, [layout, graph.tree.root, size.width, size.height])
+
+  useEffect(() => {
+    setEditTitle(selected?.title || '')
+    setEditBody(selected?.body || '')
+  }, [selected?.id])
+
+  const autoFitRef = useRef('')
+  useEffect(() => {
+    if (!layout.nodes.length) return
+    const key = `${mode}:${size.width}:${size.height}:${graph.doc.nodes.length}:${collapsed.size}`
+    if (autoFitRef.current === key) return
+    autoFitRef.current = key
+    fitView()
+  }, [layout, mode, size.width, size.height, graph.doc.nodes.length, collapsed.size, fitView])
 
   const remember = (doc) => setHistory((current) => [...current, doc].slice(-20))
   const undo = async () => {
@@ -257,7 +296,7 @@ export default function MindMapView({ onNavigate }) {
 
   const expandAll = () => setCollapsed(new Set())
   const collapseAll = () => setCollapsed(new Set(layout.nodes.filter((node) => node.children.length && node.depth > 0).map((node) => node.id)))
-  const fit = () => { setRootId(graph.tree.root?.id || ''); setCollapsed(new Set()); setQuery(''); resetView() }
+  const fit = () => fitView({ resetTree: true })
 
   const importNote = async () => {
     const note = notes.find((item) => item.path === selected?.id || item.title === selected?.title || item.name === selected?.title)
@@ -296,6 +335,120 @@ export default function MindMapView({ onNavigate }) {
       showToast(error.message || '添加子节点失败')
     }
   }
+
+  const parentOf = (id, edges) => edges.find((edge) => edge.to === id)?.from || ''
+  const descendantsOf = (id, edges) => {
+    const out = new Set([id])
+    let cursor = 0
+    const queue = [id]
+    while (cursor < queue.length) {
+      const current = queue[cursor++]
+      for (const edge of edges) {
+        if (edge.from !== current || out.has(edge.to)) continue
+        out.add(edge.to)
+        queue.push(edge.to)
+      }
+    }
+    return out
+  }
+
+  const addNode = async (parentId, title = '新主题') => {
+    if (!parentId) return
+    const id = `text_${Date.now().toString(36)}`
+    const node = { id, kind: 'text', title: String(title).slice(0, 160) || '新主题', body: '', x: 0, y: 0, w: 200, tone: 'neutral', roomId: null }
+    const edge = { id: `edge:${id}`, from: parentId, to: id, type: 'contains', bidirectional: false, manual: true, auto: false }
+    remember(graph.doc)
+    try {
+      await saveCanvas({ nodes: [...graph.doc.nodes, node].slice(0, 600), edges: [...graph.doc.edges, edge].slice(0, 1200) })
+      setFocusId(id)
+      showToast('已添加节点 · Tab 子节点 / Enter 同级', 'success')
+    } catch (error) {
+      showToast(error.message || '添加节点失败')
+    }
+  }
+
+  const addSibling = async () => {
+    if (!selected) return
+    const parent = parentOf(selected.id, graph.doc.edges)
+    if (!parent) { addNode(selected.id, '新主题'); return }
+    await addNode(parent, '新主题')
+  }
+
+  const deleteSelected = async () => {
+    if (!selected || selected.depth === 0) { showToast('中心主题不能删除', 'warn'); return }
+    const ids = descendantsOf(selected.id, graph.doc.edges)
+    const current = canvas || { nodes: [], edges: [] }
+    remember(current)
+    try {
+      await saveCanvas({
+        ...current,
+        nodes: current.nodes.filter((node) => !ids.has(node.id)),
+        edges: current.edges.filter((edge) => !ids.has(edge.id) && !ids.has(edge.from) && !ids.has(edge.to)),
+      })
+      setFocusId('')
+      showToast(`已删除 ${ids.size} 个节点`, 'info')
+    } catch (error) {
+      showToast(error.message || '删除节点失败')
+    }
+  }
+
+  const saveSelectedNode = async () => {
+    if (!selected) return
+    const title = editTitle.trim().slice(0, 160)
+    if (!title) { showToast('节点标题不能为空', 'warn'); return }
+    const current = canvas || { nodes: [], edges: [] }
+    remember(current)
+    try {
+      await saveCanvas({
+        ...current,
+        nodes: current.nodes.map((node) => node.id === selected.id ? { ...node, title, body: editBody.slice(0, 3000) } : node),
+      })
+      showToast('节点已更新', 'success')
+    } catch (error) {
+      showToast(error.message || '更新节点失败')
+    }
+  }
+
+  const selectInDirection = (direction) => {
+    if (!selected) return
+    const currentPoint = layout.nodes.find((node) => node.id === selected.id)
+    if (!currentPoint) return
+    const candidates = visible.filter((node) => node.id !== selected.id)
+    let best = null
+    let bestScore = Infinity
+    for (const node of candidates) {
+      const dx = node.x - currentPoint.x
+      const dy = node.y - currentPoint.y
+      const primary = direction === 'left' ? -dx : direction === 'right' ? dx : direction === 'up' ? -dy : dy
+      if (primary <= 8) continue
+      const secondary = direction === 'left' || direction === 'right' ? Math.abs(dy) : Math.abs(dx)
+      const score = primary + secondary * 1.8
+      if (score < bestScore) { bestScore = score; best = node }
+    }
+    if (best) setFocusId(best.id)
+  }
+
+  useEffect(() => {
+    const onKey = (event) => {
+      if (!focusId) return
+      const target = event.target
+      if (target instanceof HTMLElement && (target.closest('input, textarea, select') || target.isContentEditable)) return
+      const mod = event.metaKey || event.ctrlKey
+      if (mod && event.key.toLowerCase() === 'z') { event.preventDefault(); undo(); return }
+      if (mod && event.key.toLowerCase() === 's') { event.preventDefault(); saveSelectedNode(); return }
+      if (event.key === 'Tab') { event.preventDefault(); addNode(focusId, '新主题'); return }
+      if (event.key === 'Enter') { event.preventDefault(); addSibling(); return }
+      if (event.key === 'Delete' || event.key === 'Backspace') { event.preventDefault(); deleteSelected(); return }
+      if (event.key === ' ') { event.preventDefault(); toggle(focusId); return }
+      if (event.key === 'F2') { event.preventDefault(); titleInputRef.current?.focus(); titleInputRef.current?.select(); return }
+      if (event.key === 'ArrowLeft') { event.preventDefault(); selectInDirection('left') }
+      if (event.key === 'ArrowRight') { event.preventDefault(); selectInDirection('right') }
+      if (event.key === 'ArrowUp') { event.preventDefault(); selectInDirection('up') }
+      if (event.key === 'ArrowDown') { event.preventDefault(); selectInDirection('down') }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [focusId, layout.nodes, visible, graph.doc, canvas, history, selected, editTitle, editBody])
 
   const generateMindmap = async () => {
     setAiBusy(true)
@@ -431,6 +584,25 @@ export default function MindMapView({ onNavigate }) {
     showToast('思维导图已导出', 'success')
   }
 
+  const edgePath = (edge) => {
+    const { x1, y1, x2, y2 } = edge
+    if (mode === 'radial') {
+      const midX = (x1 + x2) / 2
+      const midY = (y1 + y2) / 2
+      const dx = x2 - x1
+      const dy = y2 - y1
+      const length = Math.hypot(dx, dy) || 1
+      const bend = Math.min(54, length * 0.22)
+      return `M ${x1} ${y1} Q ${midX - (dy / length) * bend} ${midY + (dx / length) * bend} ${x2} ${y2}`
+    }
+    if (mode === 'tree') {
+      const midY = (y1 + y2) / 2
+      return `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`
+    }
+    const midX = (x1 + x2) / 2
+    return `M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`
+  }
+
   if (status === 'loading') return <div className="mindmap-loading"><Spinner size={18} /> 正在准备思维导图…</div>
 
   return (
@@ -496,7 +668,7 @@ export default function MindMapView({ onNavigate }) {
                 <radialGradient id="mindmap-center"><stop offset="0%" stopColor="var(--accent-soft)" /><stop offset="100%" stopColor="var(--bg-glass)" /></radialGradient>
               </defs>
               <g transform={`translate(${pan.x} ${pan.y}) scale(${zoom})`}>
-              {layout.edges.map((edge) => <path key={`${edge.from}-${edge.to}`} className={`mindmap-edge depth-${Math.min(5, edge.depth)}`} d={`M ${edge.x1} ${edge.y1} C ${(edge.x1 + edge.x2) / 2} ${edge.y1}, ${(edge.x1 + edge.x2) / 2} ${edge.y2}, ${edge.x2} ${edge.y2}`} />)}
+              {layout.edges.map((edge) => <path key={`${edge.from}-${edge.to}`} className={`mindmap-edge depth-${Math.min(5, edge.depth)}`} d={edgePath(edge)} />)}
               {(layout.crossLinks || []).map((edge) => <path key={edge.id} className="mindmap-cross" d={`M ${edge.x1} ${edge.y1} Q ${(edge.x1 + edge.x2) / 2} ${(edge.y1 + edge.y2) / 2 - 50} ${edge.x2} ${edge.y2}`} />)}
               {visible.map((node) => {
                 const box = node.depth === 0 ? { w: 196, h: 70, r: 22 } : node.depth === 1 ? { w: 166, h: 54, r: 17 } : { w: 148, h: 48, r: 15 }
@@ -526,6 +698,16 @@ export default function MindMapView({ onNavigate }) {
             <div className="ui-between"><Tag tone="accent">{selected.depth === 0 ? '中心主题' : `第 ${selected.depth} 层`}</Tag><IconBtn label="关闭详情" onClick={() => setFocusId('')}><X size={13} /></IconBtn></div>
             <h2 className="serif-display">{selected.title}</h2>
             {selected.body ? <p>{selected.body.slice(0, 1200)}</p> : <div className="ui-muted">这个节点还没有正文。添加子节点或回到画布补充。</div>}
+            <div className="mindmap-edit">
+              <label className="ui-field"><span className="ui-field-label">节点标题</span><input ref={titleInputRef} className="ui-input" value={editTitle} maxLength={160} onChange={(event) => setEditTitle(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') saveSelectedNode() }} /></label>
+              <label className="ui-field"><span className="ui-field-label">正文 / 备注</span><textarea className="ui-textarea" rows={3} value={editBody} maxLength={3000} onChange={(event) => setEditBody(event.target.value)} /></label>
+              <div className="ui-row">
+                <Btn size="sm" variant="primary" onClick={saveSelectedNode}>保存修改</Btn>
+                <Btn size="sm" variant="ghost" onClick={() => addNode(selected.id, '新主题')} icon={<Plus size={11} />}>子节点</Btn>
+                <Btn size="sm" variant="ghost" onClick={addSibling}>同级节点</Btn>
+                <Btn size="sm" variant="ghost" onClick={deleteSelected}>删除分支</Btn>
+              </div>
+            </div>
             <div className="mindmap-child-add">
               <input
                 className="ui-input"
@@ -546,7 +728,7 @@ export default function MindMapView({ onNavigate }) {
               <Btn size="sm" variant="ghost" onClick={() => onNavigate?.('canvas', { nodeId: selected.id })}>在画布中定位</Btn>
               <Btn size="sm" variant="ghost" onClick={() => { setRootId(selected.id); setCollapsed(new Set()) }}>设为中心</Btn>
             </div>
-            <div className="ui-muted" style={{ marginTop: 10 }}>拖动节点到另一个节点可改层级；Enter 折叠分支；点击空白处取消选择。</div>
+            <div className="ui-muted" style={{ marginTop: 10 }}>快捷键：Tab 子节点 · Enter 同级 · Delete 删除分支 · 空格折叠 · F2 编辑 · 方向键移动 · ⌘/Ctrl+Z 撤销。</div>
           </aside>
         ) : null}
       </div>

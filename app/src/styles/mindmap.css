@@ -103,3 +103,59 @@
   .mindmap-body, .mindmap-body.has-inspector { grid-template-columns: 1fr; grid-template-rows: minmax(360px, 1fr) auto; padding: 0 12px 12px; }
   .mindmap-inspector { max-height: 42vh; }
 }
+
+/* ===== 2026 视觉升级：更像 XMind / 幕布的画布与节点 ===== */
+.mindmap-view { background: radial-gradient(120% 90% at 50% -10%, color-mix(in srgb, var(--accent) 7%, transparent), transparent 60%); }
+.mindmap-head h1 { font-size: clamp(26px, 2.6vw, 34px); letter-spacing: -.01em; }
+.mindmap-controls {
+  padding: 6px; border-radius: 999px; border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg-glass-strong) 88%, transparent);
+  backdrop-filter: blur(18px); box-shadow: 0 16px 40px -30px rgba(30, 20, 40, .5);
+}
+.mindmap-viewport {
+  border-radius: 26px;
+  background-color: color-mix(in srgb, var(--bg-1) 82%, transparent);
+  background-image:
+    radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--ink-3) 22%, transparent) 1px, transparent 0),
+    linear-gradient(160deg, color-mix(in srgb, var(--accent) 3%, transparent), transparent 46%);
+  background-size: 22px 22px, 100% 100%;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .35);
+}
+.mindmap-edge { stroke-linecap: round; }
+.mindmap-edge.depth-0 { stroke-width: 2.6; stroke-opacity: .62; }
+.mindmap-node .mindmap-card {
+  stroke-width: 1.4;
+  filter: drop-shadow(0 8px 18px rgba(36, 31, 43, .08));
+}
+.mindmap-node.depth-0 .mindmap-card { filter: drop-shadow(0 18px 30px color-mix(in srgb, var(--accent) 22%, transparent)); }
+.mindmap-node.depth-1 .mindmap-card { fill: color-mix(in srgb, var(--accent) 7%, var(--bg-1)); }
+.mindmap-node.depth-2 .mindmap-card { fill: color-mix(in srgb, #4a7ba7 6%, var(--bg-1)); }
+.mindmap-node.depth-3 .mindmap-card { fill: color-mix(in srgb, #6d8a5b 6%, var(--bg-1)); }
+.mindmap-node.depth-4 .mindmap-card { fill: color-mix(in srgb, #8b6aa7 6%, var(--bg-1)); }
+.mindmap-node.is-selected .mindmap-card { stroke-width: 2.2; filter: drop-shadow(0 14px 26px color-mix(in srgb, var(--accent) 34%, transparent)); }
+.mindmap-title { font-size: 12.5px; font-weight: 640; }
+.mindmap-title.is-root { font-size: 15px; }
+.mindmap-inspector { padding: 18px 16px; }
+.mindmap-inspector h2 { font-size: 24px; line-height: 1.25; }
+.mindmap-edit { display: grid; gap: 8px; margin: 12px 0 4px; padding: 12px; border-radius: 16px; border: 1px solid var(--line); background: color-mix(in srgb, var(--bg-1) 78%, transparent); }
+.mindmap-edit .ui-field { margin: 0; }
+.mindmap-edit .ui-input { height: 34px; font-size: 12.5px; }
+.mindmap-edit .ui-textarea { min-height: 68px; font-size: 12px; }
+.mindmap-child-add { padding: 4px 0; }
+.mindmap-child-add .ui-input { border-radius: 999px; }
+[data-theme='dark'] .mindmap-viewport { background-color: rgba(255, 255, 255, .025); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .05); }
+[data-theme='dark'] .mindmap-node.depth-1 .mindmap-card { fill: color-mix(in srgb, var(--accent) 16%, #1d1a22); }
+[data-theme='dark'] .mindmap-node.depth-2 .mindmap-card { fill: color-mix(in srgb, #4a7ba7 18%, #1d1a22); }
+[data-theme='dark'] .mindmap-node.depth-3 .mindmap-card { fill: color-mix(in srgb, #6d8a5b 18%, #1d1a22); }
+[data-theme='dark'] .mindmap-node.depth-4 .mindmap-card { fill: color-mix(in srgb, #8b6aa7 18%, #1d1a22); }
+
+/* 编辑面板宽度约束，避免输入框溢出 */
+.mindmap-inspector { min-width: 0; box-sizing: border-box; }
+.mindmap-inspector > * { min-width: 0; }
+.mindmap-inspector .ui-field,
+.mindmap-inspector .ui-input,
+.mindmap-inspector .ui-textarea,
+.mindmap-inspector .mindmap-edit,
+.mindmap-inspector .mindmap-child-add { width: 100%; min-width: 0; box-sizing: border-box; }
+.mindmap-inspector .ui-row { flex-wrap: wrap; min-width: 0; }
+.mindmap-edit .ui-row .ui-btn { min-width: 0; }
