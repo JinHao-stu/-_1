@@ -32,7 +32,7 @@ test('card review sends one server-owned mastery update with explicit concept ro
   const api = fs.readFileSync(new URL('../app/src/lib/api.js', import.meta.url), 'utf8')
   assert.match(api, /reviewCardApi = \(id, grade, conceptId, requestId\)/)
   assert.match(api, /body: \{ id, grade, conceptId, requestId \}/)
-  assert.match(cards, /selectReviewCards\(due, payload\.topic\), payload\.conceptId/)
+  assert.match(cards, /selectReviewCards\(due, payload\.topic(?:, \{[^}]*\})?\), payload\.conceptId/)
   assert.match(cards, /reviewCard\(current\.id, value, reviewConcept\)/)
   assert.doesNotMatch(context, /await recordMastery\(topic, grade >= 2\)/)
 })

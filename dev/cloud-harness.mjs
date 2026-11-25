@@ -11,6 +11,7 @@ import { application } from '../functions/routes.mjs'
 import { pickSpeakers, parseToolCall, executeTool, parseRouting, routingKeys, leadMember, buildRoutingPrompt, mergeConcurrentChats, memberHandoffs, buildMemberChatPrompt, buildMemberDmPrompt, normalizeChats, chatScope, getChat, memoryForMember, sourcesForMember } from '../functions/teamchat.mjs'
 import { normalizeTeam, buildMemberPrompt, buildSynthesisPrompt } from '../functions/teams.mjs'
 import { matchIntent, parseAction, runIntentKey } from '../app/src/lib/intents.js'
+import { interleaveCards, selectReviewCards } from '../app/src/lib/review-scope.js'
 import { buildPath, computeSignals } from '../functions/signals.mjs'
 import { readDocMeta, readDoc, writeDocIfUnchanged, writeDoc, normalizeConfig } from '../functions/cloud-docs.mjs'
 import { STUDY_METHOD_IDS, STUDY_METHODS, normalizeStudyMethods, normalizeCustomMethods, studyMethodPrompt, studyPrescription, normalizeMethodStats } from '../functions/learning-methods.mjs'
@@ -408,6 +409,20 @@ results.push({
     && methodStats['custom_demo'].correct === 1
     && !methodStats['unknown-method']
     && statsPrefs.methodStats['retrieval-practice'].sessions === 2,
+})
+const topicCards = [
+  { id: 'a1', tags: ['A'] }, { id: 'a2', tags: ['A'] },
+  { id: 'b1', tags: ['B'] }, { id: 'b2', tags: ['B'] },
+  { id: 'c1', tags: ['C'] },
+]
+const interleaved = interleaveCards(topicCards)
+results.push({
+  name: 'interleaving mixes review topics without dropping cards',
+  status: 200, expected: 200,
+  ok: interleaved.length === 5
+    && new Set(interleaved.slice(0, 3).map((card) => card.tags[0])).size === 3
+    && selectReviewCards(topicCards, 'A').length === 2
+    && selectReviewCards(topicCards, 'A', { interleave: true }).length === 2,
 })
 results.push({ name: 'teamchat tool retrieval covers team sources', status: 200, expected: 200, ok: sourceTool.hits === 1 && sourceTool.summary.includes('组块化') && sourceTool.summary.includes('资料') })
 const i1 = matchIntent('新建笔记：梯度下降')

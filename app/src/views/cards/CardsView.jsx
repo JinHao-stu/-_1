@@ -6,7 +6,7 @@ import {
 import { useApp } from '../../lib/app-context.jsx'
 import { runJsonTask, normalizeFlashcards } from '../../lib/ai.js'
 import { GRADES, dueLabel, isDue, previewInterval, localDayKey } from '../../lib/srs.js'
-import { selectReviewCards } from '../../lib/review-scope.js'
+import { interleaveCards, selectReviewCards } from '../../lib/review-scope.js'
 import Markdown from '../../lib/markdown.jsx'
 import { MathText } from '../../lib/math.jsx'
 import Modal from '../../components/ui/Modal.jsx'
@@ -46,7 +46,7 @@ function levelOf(count) {
 }
 
 export default function CardsView({ onNavigate, payload, onConsumePayload }) {
-  const { cards, notes, addCards, reviewCard, updateCard, deleteCard, loadNoteContent, canChat, offline } = useApp()
+  const { cards, notes, addCards, reviewCard, updateCard, deleteCard, loadNoteContent, canChat, offline, config } = useApp()
   const [tab, setTab] = useState('review')
   const [deck, setDeck] = useState({ type: 'all', value: '' })
   const [query, setQuery] = useState('')
@@ -114,7 +114,7 @@ export default function CardsView({ onNavigate, payload, onConsumePayload }) {
     if (payload?.review) {
       setTab('review')
       const due = cards.items.filter((c) => isDue(c))
-      startReview(selectReviewCards(due, payload.topic), payload.conceptId || '')
+      startReview(selectReviewCards(due, payload.topic, { interleave }), payload.conceptId || '')
       onConsumePayload?.()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -137,6 +137,9 @@ export default function CardsView({ onNavigate, payload, onConsumePayload }) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [payload])
+
+  const interleave = (config?.prefs?.studyMethods || []).includes('interleaving')
+  const startReviewFor = (list, conceptId = '') => startReview(interleave ? interleaveCards(list) : list, conceptId)
 
   const startReview = (list, conceptId = '') => {
     const ids = list.map((c) => c.id)
@@ -300,7 +303,7 @@ export default function CardsView({ onNavigate, payload, onConsumePayload }) {
               desc={`共 ${results.length} 张：忘记 ${counts[0]} · 困难 ${counts[1]} · 记得 ${counts[2]} · 轻松 ${counts[3]}。下一次复习时间已经按你的评分安排好。`}
               actions={(
                 <>
-                  <Btn variant="primary" onClick={() => startReview(cards.items.filter((c) => isDue(c)))}>再来一组</Btn>
+                  <Btn variant="primary" onClick={() => startReviewFor(cards.items.filter((c) => isDue(c)))}>再来一组</Btn>
                   <Btn variant="ghost" onClick={() => { setTab('library'); setDone(false) }}>回到卡片库</Btn>
                   <Btn size="sm" variant="ghost" icon={<Trophy size={12} />} onClick={() => onNavigate?.('profile')}>成就墙入口</Btn>
                 </>
@@ -320,8 +323,9 @@ export default function CardsView({ onNavigate, payload, onConsumePayload }) {
                 <div className="ui-muted" style={{ marginTop: 6, maxWidth: 460 }}>
                   范围：{deckLabel}。复习是主动回忆：先自己回答，再翻面核对，然后按真实感受评分。
                 </div>
+                {interleave ? <div className="ui-row" style={{ marginTop: 8 }}><Tag tone="accent">交错模式 · 按主题轮替出卡</Tag></div> : null}
               </div>
-              <Btn variant="primary" onClick={() => startReview(dueCards)} icon={<ArrowRight size={13} />} disabled={!dueCards.length}>
+              <Btn variant="primary" onClick={() => startReviewFor(dueCards)} icon={<ArrowRight size={13} />} disabled={!dueCards.length}>
                 开始复习
               </Btn>
             </div>
@@ -360,6 +364,7 @@ export default function CardsView({ onNavigate, payload, onConsumePayload }) {
         <div className="review-progress">
           <span>{idx + 1} / {queue.length}</span>
           <div className="review-bar"><span style={{ width: `${((idx + (flipped ? 0.5 : 0)) / queue.length) * 100}%` }} /></div>
+          {interleave ? <span className="review-interleave">交错</span> : null}
           <span>{deckLabel}</span>
           <button type="button" className="ui-btn ui-btn-text ui-btn-sm" onClick={() => { setQueue([]); setDone(false); }}>退出</button>
         </div>
@@ -413,7 +418,7 @@ export default function CardsView({ onNavigate, payload, onConsumePayload }) {
           <div className="ui-muted">{scoped.length} 张卡片 · {dueCards.length} 张今天建议复习</div>
         </div>
         <div className="ui-row" style={{ flexWrap: 'wrap' }}>
-          <Btn size="sm" variant="ghost" onClick={() => startReview(dueCards)} disabled={!dueCards.length} icon={<ArrowRight size={12} />}>复习这组</Btn>
+          <Btn size="sm" variant="ghost" onClick={() => startReviewFor(dueCards)} disabled={!dueCards.length} icon={<ArrowRight size={12} />}>复习这组</Btn>
           <Btn size="sm" variant="ghost" onClick={() => setGenOpen(true)} icon={<Wand2 size={12} />}>AI 生成</Btn>
           <Btn size="sm" variant="primary" onClick={() => { resetForm(); setForm((f) => ({ ...f, notePath: deck.type === 'note' ? deck.value : '' })); setAddOpen(true) }} icon={<Plus size={12} />}>新建卡片</Btn>
         </div>
@@ -474,7 +479,7 @@ export default function CardsView({ onNavigate, payload, onConsumePayload }) {
           <button type="button" className={`deck-item${deck.type === 'all' ? ' is-on' : ''}`} onClick={() => setDeck({ type: 'all', value: '' })}>
             <Layers size={13} /> 全部卡片 <span className="deck-count">{cards.stats.total}</span>
           </button>
-          <button type="button" className="deck-item" onClick={() => startReview(cards.items.filter((c) => isDue(c)))}>
+          <button type="button" className="deck-item" onClick={() => startReviewFor(cards.items.filter((c) => isDue(c)))}>
             <CalendarCheck size={13} /> 今天待复习 <span className="deck-count">{cards.stats.due}</span>
           </button>
           <div className="ui-divider" style={{ margin: '10px 4px 6px' }}>按笔记</div>
@@ -506,7 +511,7 @@ export default function CardsView({ onNavigate, payload, onConsumePayload }) {
             <span className="ui-mono">{offline ? '本地降级模式' : `${cards.stats.due} 张待复习`}</span>
           </div>
           <div className="ui-row">
-            <Btn size="sm" variant="ghost" onClick={() => startReview(cards.items.filter((c) => isDue(c)))} disabled={!cards.stats.due} icon={<CalendarCheck size={12} />}>今日复习</Btn>
+            <Btn size="sm" variant="ghost" onClick={() => startReviewFor(cards.items.filter((c) => isDue(c)))} disabled={!cards.stats.due} icon={<CalendarCheck size={12} />}>今日复习</Btn>
           </div>
         </div>
         <div className="cards-scroll">

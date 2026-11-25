@@ -1340,3 +1340,7 @@
   border-radius: 999px; background: var(--bg-2); color: var(--ink-3);
 }
 .plan-todo-due.is-due { color: var(--sem-warn); background: var(--sem-warn-soft); }
+.review-interleave {
+  font-size: 8.5px; font-family: var(--font-mono); padding: 2px 7px; border-radius: 999px;
+  color: var(--accent); background: var(--accent-soft);
+}
