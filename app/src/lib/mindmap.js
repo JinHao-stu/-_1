@@ -73,7 +73,7 @@ function allTreeNodes(node, out = []) {
   return out
 }
 
-const LAYOUT_MODES = ['tree', 'radial', 'left', 'org', 'timeline', 'fishbone']
+const LAYOUT_MODES = ['balanced', 'tree', 'radial', 'left', 'org', 'timeline', 'fishbone']
 
 export function layoutMindMap(tree, options = {}) {
   const mode = LAYOUT_MODES.includes(options.mode) ? options.mode : 'tree'
@@ -94,7 +94,48 @@ export function layoutMindMap(tree, options = {}) {
   }
   collectLinks(rootCopy)
 
-  if (mode !== 'radial') {
+  if (mode === 'balanced') {
+    const rootBranches = rootCopy.children.filter((child) => child.visible)
+    const countLeaves = (node) => {
+      const children = node.children.filter((child) => child.visible)
+      return children.length ? children.reduce((sum, child) => sum + countLeaves(child), 0) : 1
+    }
+    const totalLeaves = Math.max(1, rootBranches.reduce((sum, branch) => sum + countLeaves(branch), 0))
+    const gap = Math.max(52, Math.min(94, (height - 140) / totalLeaves))
+    rootCopy.x = Math.round(width / 2)
+    rootCopy.y = Math.round(height / 2)
+    rootCopy.branch = 0
+    const half = Math.ceil(rootBranches.length / 2)
+    const sides = [
+      { dir: 1, branches: rootBranches.slice(0, half) },
+      { dir: -1, branches: rootBranches.slice(half) },
+    ]
+    sides.forEach(({ dir, branches }, sideIndex) => {
+      const leaves = []
+      const assign = (node) => {
+        const children = node.children.filter((child) => child.visible)
+        if (!children.length) { leaves.push(node); return leaves.length - 1 }
+        const slots = children.map(assign)
+        node._slot = slots.reduce((sum, value) => sum + value, 0) / slots.length
+        return node._slot
+      }
+      branches.forEach((branch) => assign(branch))
+      const count = Math.max(1, leaves.length)
+      leaves.forEach((leaf, index) => { leaf._slot = index })
+      const setPosition = (node) => {
+        node.y = Math.round(height / 2 + ((node._slot ?? 0) - (count - 1) / 2) * gap)
+        node.x = Math.round(width / 2 + dir * (170 + Math.max(0, node.depth - 1) * 160))
+        node.children.filter((child) => child.visible).forEach(setPosition)
+      }
+      branches.forEach((branch) => setPosition(branch))
+    })
+    const paint = (node, branch) => {
+      node.branch = branch
+      node.children.forEach((child) => paint(child, branch))
+    }
+    rootBranches.forEach((branch, index) => paint(branch, index + 1))
+    rootCopy.branch = 0
+  } else if (mode !== 'radial') {
     const leaves = []
     const assignLeaf = (node) => {
       const children = node.children.filter((child) => child.visible)
@@ -183,7 +224,7 @@ export function layoutMindMap(tree, options = {}) {
   const layoutEdges = links.map((link) => {
     const a = byId.get(link.from)
     const b = byId.get(link.to)
-    return { from: link.from, to: link.to, depth: link.depth, x1: a.x, y1: a.y, x2: b.x, y2: b.y }
+    return { from: link.from, to: link.to, depth: link.depth, branch: b.branch || 0, x1: a.x, y1: a.y, x2: b.x, y2: b.y }
   })
   const crossLinks = (tree.crossLinks || []).map((edge) => {
     const a = byId.get(edge.from)

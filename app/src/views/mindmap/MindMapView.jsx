@@ -17,10 +17,12 @@ import { buildMindTree, collapseMindTree, importMindmapFromMarkdown, importMindm
 
 const STORAGE_BASE = 'coisle.mindmap.v1'
 const MODES = [
-  { id: 'radial', label: '放射' },
-  { id: 'tree', label: '纵向' },
-  { id: 'org', label: '左右' },
+  { id: 'balanced', label: '思维导图' },
+  { id: 'tree', label: '逻辑图' },
+  { id: 'org', label: '组织架构' },
 ]
+const BRANCH_COLORS = ['#bc5a7e', '#4a7ba7', '#6d8a5b', '#8b6aa7', '#b07a3f', '#3b8c8a']
+const branchColor = (branch) => BRANCH_COLORS[Math.max(0, Number(branch) || 0) % BRANCH_COLORS.length]
 
 // 画布为空时，用真实笔记的文件夹层级生成可展开的树，而不是把所有笔记平铺成孤立节点。
 function buildVaultDoc(notes = []) {
@@ -71,7 +73,7 @@ export default function MindMapView({ onNavigate }) {
   const { canvas, notes, saveCanvas, status } = useApp()
   const [toast, showToast] = useToast()
   const stored = useMemo(readStored, [])
-  const [mode, setMode] = useState(MODES.some((item) => item.id === stored.mode) ? stored.mode : 'radial')
+  const [mode, setMode] = useState(stored.mode === 'radial' ? 'balanced' : (MODES.some((item) => item.id === stored.mode) ? stored.mode : 'balanced'))
   const [rootId, setRootId] = useState(String(stored.rootId || ''))
   const [collapsed, setCollapsed] = useState(() => new Set(Array.isArray(stored.collapsed) ? stored.collapsed : []))
   const [query, setQuery] = useState('')
@@ -88,6 +90,7 @@ export default function MindMapView({ onNavigate }) {
   const [dragTarget, setDragTarget] = useState('')
   const [accent, setAccent] = useState(() => stored.accent || '#bc5a7e')
   const [menu, setMenu] = useState('')
+  const [outlineOpen, setOutlineOpen] = useState(false)
   const [childTitle, setChildTitle] = useState('')
   const [editTitle, setEditTitle] = useState('')
   const [editBody, setEditBody] = useState('')
@@ -148,7 +151,7 @@ export default function MindMapView({ onNavigate }) {
 
   useEffect(() => {
     try {
-      localStorage.setItem(ownerScopedKey(STORAGE_BASE), JSON.stringify({ mode, rootId, collapsed: [...collapsed].slice(0, 240) }))
+      localStorage.setItem(ownerScopedKey(STORAGE_BASE), JSON.stringify({ mode, rootId, accent, collapsed: [...collapsed].slice(0, 240) }))
     } catch { /* storage may be private */ }
   }, [mode, rootId, collapsed, accent])
 
@@ -170,6 +173,16 @@ export default function MindMapView({ onNavigate }) {
   const layout = useMemo(() => layoutMindMap(collapseMindTree(filteredTree, collapsed), { mode, ...size }), [filteredTree, collapsed, mode, size])
   const visible = layout.nodes.filter((node) => node.visible)
   const selected = focusId ? layout.nodes.find((node) => node.id === focusId) : null
+  const outlineRows = useMemo(() => {
+    const rows = []
+    const walk = (node, depth) => {
+      if (!node) return
+      rows.push({ id: node.id, title: node.title, depth, children: node.children.length, collapsed: collapsed.has(node.id) })
+      if (!collapsed.has(node.id)) node.children.forEach((child) => walk(child, depth + 1))
+    }
+    walk(graph.tree.root, 0)
+    return rows.slice(0, 400)
+  }, [graph.tree, collapsed])
 
   const fitView = useCallback(({ resetTree = false } = {}) => {
     if (resetTree) {
@@ -629,6 +642,7 @@ export default function MindMapView({ onNavigate }) {
             <IconBtn label="放大" onClick={() => zoomBy(1.16)}><ZoomIn size={14} /></IconBtn>
           </div>
           <IconBtn label="适配视图" onClick={fit}><Maximize2 size={14} /></IconBtn>
+          <Btn size="sm" variant="ghost" onClick={() => setOutlineOpen((value) => !value)} icon={<FolderTree size={12} />}>{outlineOpen ? '收起大纲' : '大纲'}</Btn>
           <Btn size="sm" variant="ghost" onClick={undo} disabled={!history.length}>撤销</Btn>
           <Btn size="sm" variant="primary" onClick={generateMindmap} disabled={aiBusy} icon={aiBusy ? <Spinner size={12} /> : <Sparkles size={12} />}>{aiBusy ? '生成中…' : 'AI 生成'}</Btn>
           <div className="mindmap-menu-wrap">
@@ -658,7 +672,18 @@ export default function MindMapView({ onNavigate }) {
         </div>
       </header>
 
-      <div className={`mindmap-body${selected ? ' has-inspector' : ''}`}>
+      <div className={`mindmap-body${selected ? ' has-inspector' : ''}${outlineOpen ? ' has-outline' : ''}`}>
+        {outlineOpen ? (
+          <aside className="mindmap-outline" aria-label="导图大纲">
+            <div className="mindmap-outline-head"><span className="ui-mono">OUTLINE · 大纲</span><IconBtn label="关闭大纲" onClick={() => setOutlineOpen(false)}><X size={12} /></IconBtn></div>
+            {outlineRows.map((row) => (
+              <div key={row.id} className={`mindmap-outline-row${row.id === focusId ? ' is-on' : ''}`} style={{ paddingLeft: 6 + row.depth * 12 }}>
+                {row.children ? <button type="button" className="mindmap-outline-toggle" onClick={() => toggle(row.id)} aria-label={row.collapsed ? '展开' : '折叠'}>{row.collapsed ? '+' : '−'}</button> : <span className="mindmap-outline-dot" />}
+                <button type="button" className="mindmap-outline-title" onClick={() => setFocusId(row.id)}>{row.title}</button>
+              </div>
+            ))}
+          </aside>
+        ) : null}
         <div className={`mindmap-viewport${panning ? ' is-panning' : ''}`} ref={viewportRef} onPointerDown={panStart} onPointerMove={panMove} onPointerUp={panEnd} onPointerLeave={panEnd}>
           {!graph.tree.root ? (
             <EmptyState icon={<Plus size={22} />} title="还没有可展开的知识节点" desc="先在画布或笔记库创建内容，再回到这里生成中心主题。" actions={<Btn variant="primary" onClick={() => onNavigate?.('canvas')}>打开画布</Btn>} />
@@ -668,23 +693,24 @@ export default function MindMapView({ onNavigate }) {
                 <radialGradient id="mindmap-center"><stop offset="0%" stopColor="var(--accent-soft)" /><stop offset="100%" stopColor="var(--bg-glass)" /></radialGradient>
               </defs>
               <g transform={`translate(${pan.x} ${pan.y}) scale(${zoom})`}>
-              {layout.edges.map((edge) => <path key={`${edge.from}-${edge.to}`} className={`mindmap-edge depth-${Math.min(5, edge.depth)}`} d={edgePath(edge)} />)}
+              {layout.edges.map((edge) => <path key={`${edge.from}-${edge.to}`} className={`mindmap-edge depth-${Math.min(5, edge.depth)}`} style={{ stroke: branchColor(edge.branch) }} d={edgePath(edge)} />)}
               {(layout.crossLinks || []).map((edge) => <path key={edge.id} className="mindmap-cross" d={`M ${edge.x1} ${edge.y1} Q ${(edge.x1 + edge.x2) / 2} ${(edge.y1 + edge.y2) / 2 - 50} ${edge.x2} ${edge.y2}`} />)}
               {visible.map((node) => {
-                const box = node.depth === 0 ? { w: 196, h: 70, r: 22 } : node.depth === 1 ? { w: 166, h: 54, r: 17 } : { w: 148, h: 48, r: 15 }
+                const charWidth = node.depth === 0 ? 15 : node.depth === 1 ? 13 : 12
+                const box = node.depth === 0
+                  ? { w: Math.min(260, Math.max(150, node.title.length * charWidth + 56)), h: 60, r: 30 }
+                  : node.depth === 1
+                    ? { w: Math.min(220, Math.max(110, node.title.length * charWidth + 34)), h: 40, r: 20 }
+                    : { w: Math.min(190, Math.max(88, node.title.length * charWidth + 26)), h: 32, r: 16 }
+                const color = branchColor(node.branch)
+                const maxChars = Math.max(4, Math.floor((box.w - 20) / charWidth))
+                const title = node.title.length > maxChars ? `${node.title.slice(0, maxChars - 1)}…` : node.title
                 return (
-                  <g key={node.id} className={`mindmap-node depth-${Math.min(4, node.depth)}${node.id === selected?.id ? ' is-selected' : ''}${dragTarget === node.id ? ' is-drop-target' : ''}${nodeDragRef.current?.id === node.id ? ' is-dragging' : ''}`} tabIndex={0} onPointerDown={(event) => onNodeDown(event, node)} onClick={() => setFocusId(node.id)} role="button" aria-label={`${node.title}，${node.children.length} 个子节点`} onFocus={() => setFocusId(node.id)} onKeyDown={(event) => { if ((event.key === 'Enter' || event.key === ' ') && node.children.length) { event.preventDefault(); toggle(node.id) } }}>
-                    <motion.rect initial={{ scale: .9, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={{ duration: .22 }} x={node.x - box.w / 2} y={node.y - box.h / 2} width={box.w} height={box.h} rx={box.r} className="mindmap-card" fill={node.depth === 0 ? 'url(#mindmap-center)' : 'var(--bg-glass-strong)'} />
-                    {(() => {
-                      const limit = node.depth === 0 ? 13 : 10
-                      const lines = node.title.length > limit ? [node.title.slice(0, limit), `${node.title.slice(limit, limit * 2)}${node.title.length > limit * 2 ? '…' : ''}`] : [node.title.slice(0, limit)]
-                      const startY = lines.length > 1 ? node.y - 6 : node.y + 1
-                      return lines.map((line, lineIndex) => (
-                        <text key={lineIndex} x={node.x} y={startY + lineIndex * 13} textAnchor="middle" className={`mindmap-title${node.depth === 0 ? ' is-root' : ''}`}>{line}</text>
-                      ))
-                    })()}
-                    <text x={node.x} y={node.y + (node.depth === 0 ? 22 : 18)} textAnchor="middle" className="mindmap-count">{node.body ? `${node.body.length} 字` : node.children.length ? `${node.children.length} 支` : ''}</text>
-                    {node.children.length > 0 && <g className="mindmap-toggle" transform={`translate(${node.x + box.w / 2 - 8}, ${node.y - box.h / 2 + 8})`} onPointerDown={(event) => event.stopPropagation()} onClick={() => toggle(node.id)}><circle r="10" /><text y="3.5" textAnchor="middle">{node.collapsed ? '+' : '−'}</text></g>}
+                  <g key={node.id} className={`mindmap-node depth-${Math.min(4, node.depth)}${node.id === selected?.id ? ' is-selected' : ''}${dragTarget === node.id ? ' is-drop-target' : ''}${nodeDragRef.current?.id === node.id ? ' is-dragging' : ''}`} style={{ '--branch': color }} tabIndex={0} onPointerDown={(event) => onNodeDown(event, node)} onClick={() => setFocusId(node.id)} role="button" aria-label={`${node.title}，${node.children.length} 个子节点`} onFocus={() => setFocusId(node.id)} onKeyDown={(event) => { if ((event.key === 'Enter' || event.key === ' ') && node.children.length) { event.preventDefault(); toggle(node.id) } }}>
+                    <motion.rect initial={{ scale: .94, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={{ duration: .2 }} x={node.x - box.w / 2} y={node.y - box.h / 2} width={box.w} height={box.h} rx={box.r} className="mindmap-card" fill={node.depth === 0 ? 'url(#mindmap-center)' : undefined} />
+                    <text x={node.x} y={node.y + 4} textAnchor="middle" className={`mindmap-title${node.depth === 0 ? ' is-root' : ''}`}>{title}</text>
+                    {node.depth <= 1 ? <text x={node.x} y={node.y + (node.depth === 0 ? 24 : 17)} textAnchor="middle" className="mindmap-count">{node.body ? `${node.body.length} 字` : node.children.length ? `${node.children.length} 支` : ''}</text> : null}
+                    {node.children.length > 0 && <g className="mindmap-toggle" transform={`translate(${node.x + box.w / 2 - 7}, ${node.y})`} onPointerDown={(event) => event.stopPropagation()} onClick={() => toggle(node.id)}><circle r="8" /><text y="3" textAnchor="middle">{node.collapsed ? '+' : '−'}</text></g>}
                   </g>
                 )
               })}

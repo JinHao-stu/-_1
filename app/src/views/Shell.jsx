@@ -2,7 +2,7 @@ import React, { Suspense, useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
 import {
   Home, Network, MessagesSquare, Layers, Users, ReceiptText, Settings, User,
-  Bot, Brain, Plus, WifiOff, RefreshCw, CalendarDays, Frame, Workflow, Globe2,
+  Bot, Brain, Plus, WifiOff, RefreshCw, CalendarDays, Frame, Workflow, Globe2, ShieldCheck,
 } from 'lucide-react'
 import DriftWall from '../components/bits/comp/DriftWall.jsx'
 import SideRail from '../components/SideRail.jsx'
@@ -28,6 +28,7 @@ const SettingsView = React.lazy(() => import('./settings/SettingsView.jsx'))
 const ProfileView = React.lazy(() => import('./profile/ProfileView.jsx'))
 import Stepper from '../components/Stepper.jsx'
 import { useApp } from '../lib/app-context.jsx'
+import { getAdminIdentity } from '../lib/api.js'
 import { api } from '../lib/api.js'
 import { focusTimer } from '../lib/focus-timer.js'
 import { readScoped, removeScoped, setOwnerScope, writeScoped } from '../lib/owner-scope.js'
@@ -57,6 +58,7 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
   const [agentId, setAgentId] = useState(() => {
     try { return readScoped('coisle.agent') || 'general' } catch { return 'general' }
   })
+  const [adminIdentity, setAdminIdentity] = useState(null)
   const [theme, setTheme] = useState(() => {
     try { return readScoped('coisle.theme') || 'light' } catch { return 'light' }
   })
@@ -106,6 +108,12 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
   }, [theme])
 
   useEffect(() => {
+    let alive = true
+    getAdminIdentity().then((data) => { if (alive) setAdminIdentity(data || null) }).catch(() => { if (alive) setAdminIdentity(null) })
+    return () => { alive = false }
+  }, [])
+
+  useEffect(() => {
     let raf2
     const raf1 = requestAnimationFrame(() => { raf2 = requestAnimationFrame(() => setMorphOpen(true)) })
     const t = setTimeout(() => setMorphGone(true), 1150)
@@ -142,6 +150,12 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
 
   const onItem = (id) => {
     if (id === 'new') { newChat(); return }
+    if (id === 'admin') {
+      try { window.location.hash = 'admin' } catch { /* ignore */ }
+      setView('settings')
+      setPayload(null)
+      return
+    }
     if (id === view) return
     setView(id)
     setPayload(null)
@@ -171,6 +185,7 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
     { id: 'community', icon: Globe2, label: '知识社区', active: view === 'community' },
     { id: 'receipt', icon: ReceiptText, label: '学习回执', active: view === 'receipt' },
     { id: 'settings', icon: Settings, label: '设置', active: view === 'settings' },
+    ...(adminIdentity?.isAdmin ? [{ id: 'admin', icon: ShieldCheck, label: adminIdentity.isOwner ? '站长管理' : '管理员', active: false }] : []),
     { id: 'profile', icon: User, label: '个人主页', active: view === 'profile' },
   ]
 
