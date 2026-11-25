@@ -687,9 +687,9 @@ ${String(content || '').slice(0, 12000)}`,
   },
   quiz: {
     system: '你是学习诊断助手。生成一道最小判别题，只输出 JSON。',
-    prompt: ({ topic, context = '', count = 1 }) => `围绕「${topic}」生成 ${count} 道最小验证题（单选题）。
+    prompt: ({ topic, context = '', count = 1, methods = '', mixTopics = false }) => `围绕「${topic}」生成 ${count} 道最小验证题（单选题）。
 要求：考查是否真的理解，而不是背题干；每题 4 个选项，恰有一个正确；每个错误选项给一句反馈。
-输出 JSON：{"cards":[{"type":"quiz","question":"...","options":[{"text":"...","correct":true,"feedback":"..."}],"kTag":"K1–K8 之一 + 简述","explain":"..."}]}
+${mixTopics ? '交错要求：优先从上下文里与「' + topic + '」不同的主题出题，或把两个相近概念放在同一题的选项中，训练学习者先判断题型再作答；不要连续考同一主题。\n' : ''}${methods ? `本轮学习法要求（只改变出题与反馈方式，不降低判题标准）：\n${String(methods).slice(0, 1200)}\n` : ''}输出 JSON：{"cards":[{"type":"quiz","question":"...","options":[{"text":"...","correct":true,"feedback":"..."}],"kTag":"K1–K8 之一 + 简述","explain":"..."}]}
 补充上下文：
 ${String(context).slice(0, 6000)}`,
   },

@@ -4,6 +4,7 @@ import { Brain, Pause, Play, RotateCcw, Sparkles, Timer, X } from 'lucide-react'
 import { useApp } from '../lib/app-context.jsx'
 import { focusTimer } from '../lib/focus-timer.js'
 import { runJsonTask } from '../lib/ai.js'
+import { studyMethodPrompt } from '../lib/learning-methods.js'
 import { createAssessment, getAssessmentDue, getPendingAssessment, recordFocusSession } from '../lib/api.js'
 import Counter from './bits/comp/Counter.jsx'
 import PillNav from './bits/comp/PillNav.jsx'
@@ -13,7 +14,7 @@ const AUTO_KEY = 'coisle.focus-autoquiz.v1'
 const PRESETS = [15, 25, 45]
 
 export default function IslandFocus() {
-  const { cards, notes, canChat } = useApp()
+  const { cards, notes, canChat, config } = useApp()
   const state = useSyncExternalStore(focusTimer.subscribe, focusTimer.getSnapshot, focusTimer.getSnapshot)
   const [open, setOpen] = useState(false)
   const [quiz, setQuiz] = useState(null)
@@ -104,8 +105,11 @@ export default function IslandFocus() {
     setQuiz(null)
     try {
       const focus = String(due?.topic || topic).slice(0, 180)
+      const methods = studyMethodPrompt(config?.prefs)
       const generated = await runJsonTask('quiz', {
         topic: focus,
+        methods,
+        mixTopics: (config?.prefs?.studyMethods || []).includes('interleaving'),
         context: [
           due?.promptSeed ? `考核依据：${due.promptSeed}` : '',
           state.task ? `当前专注任务：${state.task}` : '',

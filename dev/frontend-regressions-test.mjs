@@ -196,3 +196,15 @@ test('a failed stream with no content remains a normal error message', () => {
   assert.deepEqual(message.labs, [])
   assert.equal(message.plan, null)
 })
+
+test('proactive quiz generation carries study methods and interleaving', () => {
+  const island = fs.readFileSync(new URL('../app/src/components/IslandFocus.jsx', import.meta.url), 'utf8')
+  const dock = fs.readFileSync(new URL('../app/src/components/GlobalFocusDock.jsx', import.meta.url), 'utf8')
+  const ai = fs.readFileSync(new URL('../app/src/lib/ai.js', import.meta.url), 'utf8')
+  for (const source of [island, dock]) {
+    assert.match(source, /studyMethodPrompt\(config\?\.prefs\)/)
+    assert.match(source, /mixTopics: \(config\?\.prefs\?\.studyMethods \|\| \[\]\)\.includes\('interleaving'\)/)
+  }
+  assert.match(ai, /本轮学习法要求/)
+  assert.match(ai, /交错要求/)
+})
