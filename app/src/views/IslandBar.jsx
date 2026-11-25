@@ -100,9 +100,9 @@ export default function IslandBar({
               <motion.span
                 key={previewModel.id}
                 className="island-quick-model-text"
-                initial={{ opacity: 0, y: 3 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.16 }}
+                initial={{ opacity: 0, y: 6, filter: 'blur(4px)' }}
+                animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+                transition={{ type: 'spring', stiffness: 420, damping: 32 }}
               >
                 <b>{previewModel.model}</b>
                 <small>{previewModel.name}{previewModel.id === activeId ? '' : ' · 点击切换'}</small>

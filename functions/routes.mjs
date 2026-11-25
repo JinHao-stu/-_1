@@ -46,13 +46,15 @@ import { learnGithub } from './learn.mjs'
 import { reviewCardDocument } from './card-review.mjs'
 import { publicPlan, normalizePlan, importPlanItems, applyMasteryAttempt, mergeMasteryEdit } from './plan.mjs'
 import {
-  publicTeams, normalizeTeamsDoc, upsertTeam, removeTeam, appendRun,
+  publicTeams, normalizeTeamsDoc, upsertTeam, removeTeam, appendRun, createTask, patchTask, removeTask,
+  createSource, removeSource,
 } from './teams.mjs'
 import { executeTeam } from './team-runner.mjs'
+import { studyMethodPrompt } from './learning-methods.mjs'
 import {
-  getChat, pickSpeakers, buildMemberChatPrompt, normalizeChatMessage,
+  getChat, pickSpeakers, buildMemberChatPrompt, buildMemberDmPrompt, normalizeChatMessage,
   routingKeys, leadMember, buildRoutingPrompt, parseRouting, SPEAKER_LIMIT, unreadCount,
-  mergeConcurrentChats, memberHandoffs,
+  mergeConcurrentChats, memberHandoffs, memoryForMember, sourcesForMember,
 } from './teamchat.mjs'
 
 const CHANNEL_SPEAKER_LIMIT = Math.min(2, SPEAKER_LIMIT)
@@ -748,7 +750,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
       if (decision.action) {
         const teamResponse = await executeTeamRun(ownerId, profile, {
           teamId: decision.action.teamId, task: decision.action.task,
-        })
+        }, cfg)
         const teamData = await teamResponse.json()
         if (!teamResponse.ok) return json(teamData, teamResponse.status)
         return json({ ...teamData, action: decision.action, teamCatalog, rest: decision.rest, ms: Date.now() - started })
@@ -776,7 +778,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
   return publicSkills(doc).filter((skill) => ids.has(skill.id) && skill.enabled !== false).slice(0, 3)
 }
 
-  async function executeTeamRun(ownerId, profile, body) {
+  async function executeTeamRun(ownerId, profile, body, cfg = null) {
     const task = String(body.task || '').trim().slice(0, 3000)
     if (!task) return fail(400, '请填写要交给专家团的任务', 'NO_TASK')
     const rawDoc = await ensureDoc(db, ownerId, DOC_KEYS.teams)
@@ -785,10 +787,18 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     if (!team) return fail(404, '专家团不存在', 'NO_TEAM')
     if (!team.members.length) return fail(400, '这个专家团还没有成员', 'NO_MEMBERS')
     const skills = await teamSkillList(ownerId, team)
-    const { outputs, status, synthesis } = await executeTeam({
-      profile, team, task, callProvider, timeout: withTimeout, skills,
+    const profiles = Array.isArray(cfg?.profiles) ? cfg.profiles : []
+    const profileFor = (member) => {
+      const pid = String(member?.profileId || '').slice(0, 80)
+      if (!pid) return profile
+      return profiles.find((p) => p.id === pid)
+        || (pid === 'site-default' ? getProfile(cfg, pid, env) : null)
+        || profile
+    }
+    const { outputs, status, synthesis, siteUsed } = await executeTeam({
+      profile, profileFor, team, task, callProvider, timeout: withTimeout, skills,
     })
-    if (profile.site) {
+    if (profile.site || siteUsed) {
       const promptText = outputs.map((o) => o.prompt).join('\n') + synthesis
       await trackUsage(ownerId, {
         promptTokens: estimatePromptTokens({ messages: [{ role: 'user', content: outputs.map((o) => o.prompt).join('\n') }] }),
@@ -835,7 +845,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     if (needsKey(profile) && !profile.apiKey) return fail(400, '该配置缺少 API Key', 'NO_KEY')
     const access = await guardSiteAccess(ownerId, profile)
     if (access instanceof Response) return access
-    return executeTeamRun(ownerId, profile, body)
+    return executeTeamRun(ownerId, profile, body, cfg)
   }
 
   async function teamChatContext(ownerId) {
@@ -846,7 +856,11 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
       ensureDoc(db, ownerId, DOC_KEYS.vault).catch(() => ({})),
     ])
     return {
-      memory: memoryList.slice(0, 6).map((m) => ({ text: String(m?.text || '').slice(0, 300) })).filter((m) => m.text),
+      memory: memoryList.slice(0, 60).map((m) => ({
+        text: String(m?.text || '').slice(0, 300),
+        teamId: String(m?.teamId || ''),
+        memberId: String(m?.memberId || ''),
+      })).filter((m) => m.text),
       experiences: listExperiences(expDoc),
       cards: (Array.isArray(cardsDoc.cards) ? cardsDoc.cards : []).slice(0, 200),
       notes: (Array.isArray(vaultDoc.notes) ? vaultDoc.notes : []).slice(0, 200).map((n) => ({
@@ -857,7 +871,9 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
   }
 
   async function handleTeamChat(request, ownerId, teamId, { emit = null } = {}) {
-    const body = await readJson(request)
+    const requestUrl = new URL(request.url || 'https://coisle.local')
+    const queryMemberId = String(requestUrl.searchParams.get('memberId') || '').slice(0, 80)
+    const body = request.method === 'POST' ? await readJson(request) : {}
     const cfg = await loadConfigDoc(ownerId)
     const profile = getProfile(cfg, body.profileId, env)
     if (!profile) return fail(400, '尚未配置模型。请先在「设置 → 模型与 API」中添加配置。', 'NO_PROFILE')
@@ -870,6 +886,9 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     const team = teamsDoc.teams.find((t) => t.id === String(teamId || body.teamId || ''))
     if (!team) return fail(404, '专家团不存在', 'NO_TEAM')
     if (!team.members.length) return fail(400, '这个专家团还没有成员', 'NO_MEMBERS')
+    const dmMemberId = body.scope === 'member' ? String(body.memberId || '').slice(0, 80) : ''
+    const dmMember = dmMemberId ? team.members.find((m) => m.id === dmMemberId) : null
+    if (dmMemberId && !dmMember) return fail(404, '这个专家已不在团队中', 'NO_MEMBER')
     const docs = await teamChatContext(ownerId)
     const useMemory = body.useMemory !== false
     const useLocalSearch = body.useLocalSearch !== false
@@ -880,19 +899,23 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
       cards: useLocalSearch ? docs.cards : [],
       experiences: useMemory && useLocalSearch ? docs.experiences : [],
     }
-    const chat = getChat(teamsDoc, team.id)
+    const chat = getChat(teamsDoc, team.id, dmMember?.id || '')
+    const teamSources = useLocalSearch ? (teamsDoc.sources || []).filter((s) => s.teamId === team.id) : []
+    const sourcesFor = (member) => sourcesForMember(teamSources, member).slice(0, 40)
     const teamSkills = await teamSkillList(ownerId, team)
     let mcpCatalog = null
     try { mcpCatalog = await loadMcpCatalog(ownerId, { signal: withTimeout(20000) }) } catch { /* unavailable tools are not invented */ }
     const callMcp = mcpCatalog?.tools?.length ? await mcpExecutionBroker(ownerId, mcpCatalog, withTimeout(60000)) : undefined
 
-    // 点名 > @everyone > lead agent 的 JSON 路由（openbot 式调度），失败一律回落到主 agent
+    // 点名 > @everyone > lead agent 的 JSON 路由（openbot 式调度），失败一律回落到主 agent；私聊只由该成员回答。
     const explicitRouting = Boolean(body.memberId || pickSpeakers(team, message).length)
-    let speakers = body.memberId
-      ? [team.members.find((m) => m.id === String(body.memberId))].filter(Boolean)
-      : pickSpeakers(team, message)
+    let speakers = dmMember
+      ? [dmMember]
+      : body.memberId
+        ? [team.members.find((m) => m.id === String(body.memberId))].filter(Boolean)
+        : pickSpeakers(team, message)
     let routingNote = ''
-    if (!speakers.length) {
+    if (!dmMember && !speakers.length) {
       const keys = routingKeys(team)
       const lead = leadMember(team)
       let routed = null
@@ -937,33 +960,71 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     }
     const persistChats = (additions) => commitTeamsDoc(ownerId, teamsDoc, (latest) => ({
       ...latest,
-      chats: mergeConcurrentChats(teamsDoc.chats, latest.chats, additions, team.id),
+      chats: mergeConcurrentChats(teamsDoc.chats, latest.chats, additions, team.id, dmMember?.id || ''),
     }))
     teamsDoc = await persistChats(appended)
-    if (emit) emit('status', { team: { id: team.id, name: team.name }, speakers: speakers.map((m) => ({ id: m.id, name: m.name, role: m.role })), note: routingNote })
+    if (emit) emit('status', { team: { id: team.id, name: team.name }, speakers: speakers.map((m) => ({ id: m.id, name: m.name, role: m.role })), note: routingNote, memberId: dmMember?.id || '' })
     const speakerSystem = buildAgentSystem({
-      base: '你是专家团群聊里的一位专家。直接以群聊口吻发言，不扮演他人，不编造事实。',
+      base: dmMember
+        ? '你是专家团里的一位专家，正在和用户一对一私聊。延续你自己的上下文，不扮演他人，不编造事实。'
+        : '你是专家团群聊里的一位专家。直接以群聊口吻发言，不扮演他人，不编造事实。',
+      persona: studyMethodPrompt(cfg.prefs),
       toolHint: mcpToolHint(mcpCatalog),
     })
     let promptChars = message.length
+    let siteUsage = Boolean(profile.site)
+    const lead = leadMember(team)
+    const profileForMember = (member) => {
+      const pid = String(member?.profileId || '').slice(0, 80)
+      if (!pid) return profile
+      const own = cfg.profiles.find((p) => p.id === pid)
+      if (own) return own
+      if (pid === 'site-default') return getProfile(cfg, pid, env) || profile
+      return profile
+    }
 
-    const memberHistoryFor = (member) => chat.messages.filter((m) => String(m.memberId || m.name) !== String(member.id || member.name))
+    const memberHistoryFor = (member) => (dmMember
+      ? chat.messages
+      : chat.messages.filter((m) => String(m.memberId || m.name) !== String(member.id || member.name)))
+    // 全局记忆所有人可见；Bot 私有记忆只在同一专家的私聊/群聊发言时注入。
+    const memberMemory = (member) => (!useMemory ? [] : memoryForMember(docs.memory, member, team.id))
+    const docsForMember = (member) => ({ ...scopedDocs, memory: memberMemory(member), sources: sourcesFor(member) })
+    const buildSpeakerPrompt = (member, options = {}) => (dmMember
+      ? buildMemberDmPrompt(team, member, {
+        history: options.history || chat.messages,
+        message,
+        memory: memberMemory(member),
+        sources: sourcesFor(member),
+        toolResult: options.toolResult,
+        skills: teamSkills,
+      })
+      : buildMemberChatPrompt(team, member, {
+        history: options.history || memberHistoryFor(member),
+        message,
+        memory: memberMemory(member),
+        sources: sourcesFor(member),
+        toolResult: options.toolResult,
+        skills: teamSkills,
+      }))
     const runSpeaker = async (member) => {
       const toolCalls = []
+      const memberProfile = profileForMember(member)
+      if (memberProfile?.site) siteUsage = true
       try {
-        const first = buildMemberChatPrompt(team, member, { history: memberHistoryFor(member), message, memory: scopedDocs.memory, skills: teamSkills })
-        const turn = await runAgentTurn(profile, {
+        const first = buildSpeakerPrompt(member)
+        const turn = await runAgentTurn(memberProfile, {
           callProvider,
           system: speakerSystem,
           messages: [{ role: 'user', content: first }],
-          docs: scopedDocs,
+          docs: docsForMember(member),
           temperature: 0.6,
-          maxTokens: 700,
+          maxTokens: dmMember ? 1200 : 700,
           signal: withTimeout(60000),
           followupPrompt: ({ result }) => [{
             role: 'user',
-            content: buildMemberChatPrompt(team, member, {
-              history: transcript, message, memory: scopedDocs.memory, toolResult: result.summary, skills: teamSkills,
+            content: buildSpeakerPrompt(member, {
+              history: transcript,
+              toolResult: result.summary,
             }),
           }],
           searchLiterature: literatureSearchTool(ownerId),
@@ -1019,11 +1080,12 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
       }
     }
 
-    const lead = leadMember(team)
-    for (const result of results) {
-      if ((result.out.error || !result.out.text) && lead && result.member.id !== lead.id) {
-        result.out = await runSpeaker(lead)
-        if (result.out.text) result.out.recovered = true
+    if (!dmMember) {
+      for (const result of results) {
+        if ((result.out.error || !result.out.text) && lead && result.member.id !== lead.id) {
+          result.out = await runSpeaker(lead)
+          if (result.out.text) result.out.recovered = true
+        }
       }
     }
     if (deferred.length) {
@@ -1032,7 +1094,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
       if (emit) created.forEach((message) => emit('message', { message }))
     }
 
-    const handoffs = memberHandoffs(team, results.map((result) => ({ ...result, text: result.out.text })), explicitRouting ? speakers : [])
+    const handoffs = dmMember ? [] : memberHandoffs(team, results.map((result) => ({ ...result, text: result.out.text })), explicitRouting ? speakers : [])
     for (const member of handoffs) {
       const out = await runSpeaker(member)
       const created = appendResults([{ member, out }])
@@ -1040,7 +1102,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
       if (emit) created.forEach((message) => emit('message', { message }))
     }
 
-    if (profile.site) {
+    if (siteUsage) {
       await trackUsage(ownerId, {
         promptTokens: estimatePromptTokens({ messages: [{ role: 'user', content: 'x'.repeat(promptChars) }] }),
         completionTokens: estimateTokens(appended.map((m) => m.content).join('\n')),
@@ -1050,7 +1112,13 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     return json({
       team: { id: team.id, name: team.name, members: team.members, instructions: team.instructions, leadAgentId: team.leadAgentId },
       messages: appended,
-      chat: { teamId: team.id, messages: transcript, lastReadAt: new Date().toISOString() },
+      chat: {
+        teamId: team.id,
+        scope: dmMember ? 'member' : 'group',
+        memberId: dmMember?.id || '',
+        messages: transcript,
+        lastReadAt: new Date().toISOString(),
+      },
     })
   }
 
@@ -1090,11 +1158,11 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     })
   }
 
-  async function handleTeamChatClear(ownerId, teamId) {
+  async function handleTeamChatClear(ownerId, teamId, memberId = '') {
     const teamsDoc = normalizeTeamsDoc(await ensureDoc(db, ownerId, DOC_KEYS.teams))
-    teamsDoc.chats = (teamsDoc.chats || []).filter((c) => c.teamId !== teamId)
+    teamsDoc.chats = (teamsDoc.chats || []).filter((c) => !(c.teamId === teamId && String(c.memberId || '') === memberId))
     await writeDoc(db, ownerId, DOC_KEYS.teams, teamsDoc)
-    return json({ chat: { teamId, messages: [] } })
+    return json({ chat: { teamId, memberId, scope: memberId ? 'member' : 'group', messages: [] } })
   }
 
   const adminLoginAttempts = new Map()
@@ -1129,6 +1197,36 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     const vaultDoc = await ensureDoc(db, ownerId, DOC_KEYS.vault)
     const notes = listNotes(vaultDoc).notes
     return json(await validateLiteratureClaims({ ownerId, claims: body.claims, notes }, { snapshotStore: literatureSnapshots }))
+  }
+
+  async function handleReader(request) {
+    const body = await readJson(request)
+    const url = String(body.url || '').trim().slice(0, 600)
+    if (!/^https?:\/\//i.test(url)) return fail(400, '只支持 HTTP(S) 链接', 'INVALID_URL')
+    try {
+      const content = await fetchEvidenceContent(url, {
+        allowAllHosts: true,
+        timeoutMs: 12000,
+        maxBytes: 1024 * 1024,
+      })
+      if (!content.ok) return fail(422, `页面读取失败（HTTP ${content.status}）`, 'READ_FAILED')
+      const text = String(content.text || '').slice(0, 12000)
+      if (!text) return fail(422, '这个页面没有可读正文', 'EMPTY_CONTENT')
+      return json({
+        source: {
+          url,
+          finalUrl: content.finalUrl,
+          title: content.title || '',
+          text,
+          chars: text.length,
+          fetchedAt: nowISO(),
+        },
+      })
+    } catch (error) {
+      const code = error?.code || 'READ_FAILED'
+      const unsafe = ['INVALID_URL', 'INVALID_SCHEME', 'CREDENTIALS_IN_URL', 'INVALID_PORT', 'HOST_NOT_ALLOWED', 'PRIVATE_ADDRESS', 'DNS_FAILED', 'UNSAFE_URL'].includes(code)
+      return fail(unsafe ? 400 : 422, String(error?.message || '读取网页失败').slice(0, 200), code)
+    }
   }
 
   async function handleEvidenceCheck(request) {
@@ -1884,6 +1982,8 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
             shared: Boolean(body.shared),
             quotable: body.quotable !== false,
             expiresAt: body.expiresAt || null,
+            teamId: String(body.teamId || '').slice(0, 80),
+            memberId: String(body.memberId || '').slice(0, 80),
             createdAt: nowISO(),
             updatedAt: nowISO(),
           }
@@ -2430,17 +2530,100 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         return await handleTeamRun(request, ownerId)
       }
 
+      const teamTasksMatch = path.match(/^\/api\/teams\/([^/]+)\/tasks$/)
+      if (teamTasksMatch) {
+        const teamId = decodeURIComponent(teamTasksMatch[1])
+        const doc = normalizeTeamsDoc(await ensureDoc(db, ownerId, DOC_KEYS.teams))
+        const team = doc.teams.find((t) => t.id === teamId)
+        if (!team) return fail(404, '专家团不存在', 'NO_TEAM')
+        const teamTasks = () => doc.tasks.filter((task) => task.teamId === teamId)
+        if (method === 'GET') return json({ tasks: teamTasks() })
+        if (method === 'POST') {
+          const body = await readJson(request)
+          const memberId = String(body.memberId || '').slice(0, 80)
+          if (!team.members.some((m) => m.id === memberId)) return fail(400, '目标专家不在团队中', 'NO_MEMBER')
+          const { doc: next, task, error, status } = createTask(doc, { teamId, memberId, text: body.text })
+          if (error) return fail(status, error)
+          await writeDoc(db, ownerId, DOC_KEYS.teams, next)
+          return json({ task, tasks: next.tasks.filter((item) => item.teamId === teamId) })
+        }
+        return fail(405, '方法不允许')
+      }
+
+      const taskMatch = path.match(/^\/api\/teams\/([^/]+)\/tasks\/([^/]+)$/)
+      if (taskMatch) {
+        const teamId = decodeURIComponent(taskMatch[1])
+        const taskId = decodeURIComponent(taskMatch[2])
+        const doc = normalizeTeamsDoc(await ensureDoc(db, ownerId, DOC_KEYS.teams))
+        if (!doc.tasks.some((task) => task.id === taskId && task.teamId === teamId)) return fail(404, '任务不存在', 'NO_TASK')
+        if (method === 'PATCH') {
+          const body = await readJson(request)
+          const { doc: next, task, error, status } = patchTask(doc, taskId, body)
+          if (error) return fail(status, error)
+          await writeDoc(db, ownerId, DOC_KEYS.teams, next)
+          return json({ task, tasks: next.tasks.filter((item) => item.teamId === teamId) })
+        }
+        if (method === 'DELETE') {
+          const { doc: next } = removeTask(doc, taskId)
+          await writeDoc(db, ownerId, DOC_KEYS.teams, next)
+          return json({ deleted: true })
+        }
+        return fail(405, '方法不允许')
+      }
+
+      const teamSourcesMatch = path.match(/^\/api\/teams\/([^/]+)\/sources$/)
+      if (teamSourcesMatch) {
+        const teamId = decodeURIComponent(teamSourcesMatch[1])
+        const doc = normalizeTeamsDoc(await ensureDoc(db, ownerId, DOC_KEYS.teams))
+        const team = doc.teams.find((t) => t.id === teamId)
+        if (!team) return fail(404, '专家团不存在', 'NO_TEAM')
+        const list = () => doc.sources.filter((source) => source.teamId === teamId)
+          .map(({ text, ...meta }) => ({ ...meta, chars: text.length }))
+        if (method === 'GET') return json({ sources: list() })
+        if (method === 'POST') {
+          const body = await readJson(request)
+          const memberId = String(body.memberId || '').slice(0, 80)
+          if (memberId && !team.members.some((m) => m.id === memberId)) return fail(400, '目标专家不在团队中', 'NO_MEMBER')
+          const { doc: next, source, error, status } = createSource(doc, {
+            teamId, memberId, url: body.url, title: body.title, text: body.text,
+          })
+          if (error) return fail(status, error)
+          await writeDoc(db, ownerId, DOC_KEYS.teams, next)
+          return json({ source })
+        }
+        return fail(405, '方法不允许')
+      }
+
+      const sourceMatch = path.match(/^\/api\/teams\/([^/]+)\/sources\/([^/]+)$/)
+      if (sourceMatch) {
+        const teamId = decodeURIComponent(sourceMatch[1])
+        const sourceId = decodeURIComponent(sourceMatch[2])
+        const doc = normalizeTeamsDoc(await ensureDoc(db, ownerId, DOC_KEYS.teams))
+        const source = doc.sources.find((item) => item.id === sourceId && item.teamId === teamId)
+        if (!source) return fail(404, '来源不存在', 'NO_SOURCE')
+        if (method === 'GET') return json({ source })
+        if (method === 'DELETE') {
+          const { doc: next } = removeSource(doc, sourceId)
+          await writeDoc(db, ownerId, DOC_KEYS.teams, next)
+          return json({ deleted: true })
+        }
+        return fail(405, '方法不允许')
+      }
+
       const teamChatMatch = path.match(/^\/api\/teams\/([^/]+)\/chat$/)
       if (teamChatMatch) {
         const id = decodeURIComponent(teamChatMatch[1])
         if (method === 'GET') {
+          const memberId = String(new URL(request.url).searchParams.get('memberId') || '').slice(0, 80)
           const doc = normalizeTeamsDoc(await ensureDoc(db, ownerId, DOC_KEYS.teams))
           const team = doc.teams.find((t) => t.id === id)
           if (!team) return fail(404, '专家团不存在', 'NO_TEAM')
-          const chat = getChat(doc, id)
+          const chat = getChat(doc, id, memberId)
           const readAt = new Date().toISOString()
           if (unreadCount(chat)) {
-            doc.chats = (doc.chats || []).map((c) => (c.teamId === id ? { ...c, lastReadAt: readAt } : c))
+            doc.chats = (doc.chats || []).map((c) => (
+              c.teamId === id && String(c.memberId || '') === memberId ? { ...c, lastReadAt: readAt } : c
+            ))
             await writeDoc(db, ownerId, DOC_KEYS.teams, doc)
             chat.lastReadAt = readAt
           }
@@ -2449,8 +2632,28 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         if (method === 'POST') {
           return await handleTeamChat(request, ownerId, id)
         }
+        if (method === 'PATCH') {
+          const memberId = String(new URL(request.url).searchParams.get('memberId') || '').slice(0, 80)
+          const body = await readJson(request)
+          const doc = normalizeTeamsDoc(await ensureDoc(db, ownerId, DOC_KEYS.teams))
+          const team = doc.teams.find((t) => t.id === id)
+          if (!team) return fail(404, '专家团不存在', 'NO_TEAM')
+          if (memberId && !team.members.some((m) => m.id === memberId)) return fail(404, '这个专家已不在团队中', 'NO_MEMBER')
+          let chat = doc.chats.find((c) => c.teamId === id && String(c.memberId || '') === memberId)
+          if (!chat) {
+            chat = { teamId: id, scope: memberId ? 'member' : 'group', memberId, title: '', pinned: false, archived: false, messages: [], lastReadAt: '', updatedAt: nowISO() }
+            doc.chats.unshift(chat)
+          }
+          if (typeof body.pinned === 'boolean') chat.pinned = body.pinned
+          if (typeof body.archived === 'boolean') chat.archived = body.archived
+          if (body.title !== undefined) chat.title = String(body.title || '').slice(0, 80)
+          chat.updatedAt = nowISO()
+          await writeDoc(db, ownerId, DOC_KEYS.teams, doc)
+          return json({ chat: publicTeams(doc).chats.find((c) => c.teamId === id && String(c.memberId || '') === memberId) })
+        }
         if (method === 'DELETE') {
-          return await handleTeamChatClear(ownerId, id)
+          const memberId = String(new URL(request.url).searchParams.get('memberId') || '').slice(0, 80)
+          return await handleTeamChatClear(ownerId, id, memberId)
         }
         return fail(405, '方法不允许')
       }
@@ -2613,6 +2816,10 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
 
       if (path === '/api/evidence/check' && method === 'POST') {
         return await handleEvidenceCheck(request)
+      }
+
+      if (path === '/api/reader' && method === 'POST') {
+        return await handleReader(request)
       }
 
       if (path === '/api/verify/adversarial' && method === 'POST') {

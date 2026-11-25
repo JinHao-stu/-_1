@@ -45,6 +45,7 @@ export default function Composer({
   onCreateProfile,
   sttProfileId,
   sttModel = 'whisper-1',
+  sttPreferServer = false,
   offline = false,
   autoFocus = false,
   strict = false,
@@ -370,6 +371,7 @@ export default function Composer({
           reactive="mic"
           profileId={sttProfileId}
           model={sttModel}
+          preferServer={sttPreferServer}
           onError={(message) => setError(message)}
           onTranscript={(t) => {
           const q = String(t || '').trim()

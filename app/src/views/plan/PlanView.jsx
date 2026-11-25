@@ -12,6 +12,8 @@ import { useApp } from '../../lib/app-context.jsx'
 import LoopStrip from '../../components/LoopStrip.jsx'
 import MasteryPanel from '../../components/MasteryPanel.jsx'
 import LessonSession from '../../components/LessonSession.jsx'
+import StudyMethodPicker, { StudyMethodFlow, StudyPrescription } from '../../components/StudyMethodPicker.jsx'
+import { studyMethodPrompt } from '../../lib/learning-methods.js'
 import { deleteTextbook, getJson, getTextbookChapter, getTextbooks, ingestTextbook } from '../../lib/api.js'
 import { parseDocumentFile } from '../../lib/parse-file.js'
 import '../../components/bits/bits.css'
@@ -316,6 +318,24 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
     await persist({ ...plan, assignments: assignments.filter((a) => a.id !== id) })
   }
 
+  const scheduleReview = async (name, days = [2]) => {
+    const safeName = String(name || '当前概念').slice(0, 40)
+    const stamp = Date.now().toString(36)
+    const created = days.map((day, index) => {
+      const d = new Date(Date.now() + day * 86400000)
+      const due = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+      return {
+        id: `todo_review_${stamp}_${index}`,
+        text: index === 0 ? `复习「${safeName}」：不看材料做短测` : `复习「${safeName}」：混合两道旧题`,
+        done: false,
+        due,
+        createdAt: new Date().toISOString(),
+      }
+    })
+    await persist({ ...plan, todos: [...created, ...todos] })
+    showToast(`已加入 ${created.length} 条复习待办 · ${days.map((day) => `+${day} 天`).join(' / ')}`)
+  }
+
   const addTodo = async () => {
     const text = todoText.trim()
     if (!text) return
@@ -342,7 +362,7 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
         `最近打卡：${checkins.slice(0, 3).map((c) => `${c.at.slice(0, 10)} ${MOODS.find((m) => m.key === c.mood)?.label || ''} ${c.note || ''}`.trim()).join('；') || '暂无'}`,
       ].join('\n')
       const data = await getJson({
-        system: '你是 COISLE 的伴学教练。基于用户今天的真实安排，给出可执行的一天节奏。不要编造用户没提供的课程或作业，不要泛泛鼓励。用中文 Markdown，最多 260 字。',
+        system: `你是 COISLE 的伴学教练。基于用户今天的真实安排，给出可执行的一天节奏。不要编造用户没提供的课程或作业，不要泛泛鼓励。用中文 Markdown，最多 260 字。${studyMethodPrompt(config?.prefs) ? `\n\n${studyMethodPrompt(config?.prefs)}\n请在时间块里体现这些学习法，不要另起一段罗列方法名。` : ''}`,
         messages: [{ role: 'user', content: `${context}\n\n请给：1) 今天最关键的一件事；2) 一段 25–50 分钟的时间块安排；3) 一个防止疲劳的休息点；4) 如果只能完成一件事，选哪件。` }],
         temperature: 0.5,
         maxTokens: 700,
@@ -726,14 +746,18 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
           </p>
         </div>
         <div className="ui-row" style={{ flexWrap: 'wrap' }}>
+          <StudyMethodPicker />
           <Btn size="sm" variant="ghost" onClick={() => setImportOpen(true)} icon={<Upload size={12} />}>快速导入</Btn>
           <Btn size="sm" variant="primary" onClick={() => setAssignOpen(true)} icon={<Plus size={12} />}>添加作业</Btn>
         </div>
       </header>
 
+      <StudyMethodFlow limit={3} />
+      <StudyPrescription onNavigate={onNavigate} dueCount={signals?.path?.summary?.due || 0} />
+
       <LoopStrip current="plan" onNavigate={onNavigate} className="loop-compact" />
 
-      <LessonSession conceptId={sessionConceptId} dismissedSessionId={dismissedSessionId} onClose={(sessionId) => { setDismissedSessionId(sessionId || null); setSessionConceptId(null) }} onStartConcept={(id) => setSessionConceptId(id)} onNavigate={onNavigate} />
+      <LessonSession conceptId={sessionConceptId} dismissedSessionId={dismissedSessionId} onClose={(sessionId) => { setDismissedSessionId(sessionId || null); setSessionConceptId(null) }} onStartConcept={(id) => setSessionConceptId(id)} onNavigate={onNavigate} onScheduleReview={scheduleReview} />
 
       {tab === 'today' && pathSteps.length ? (
         <section className="glass plan-path">
@@ -814,6 +838,7 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
                   fillColor="var(--accent)"
                   checkColor="#fff"
                 />
+                {t.due ? <span className={`plan-todo-due${t.due <= todayKey() ? ' is-due' : ''}`}>{t.due.slice(5)}</span> : null}
                 <IconBtn label="删除" onClick={() => removeTodo(t.id)}><Trash2 size={12} /></IconBtn>
               </div>
             ))}

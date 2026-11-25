@@ -111,16 +111,53 @@ const openMic = async s => {
   a.analyser.smoothingTimeConstant = 0;
   a.src.connect(a.analyser);
   a.buf = new Uint8Array(a.analyser.frequencyBinCount);
+  if (s.capture === 'speech' && typeof window.MediaRecorder !== 'undefined') {
+    try {
+      const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus']
+        .find(type => window.MediaRecorder.isTypeSupported?.(type));
+      const recorder = new window.MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+      a.recorder = recorder;
+      a.mime = recorder.mimeType || mime || 'audio/webm';
+      a.chunks = [];
+      a.recorderDone = new Promise(resolve => {
+        recorder.onstop = () => resolve();
+      });
+      recorder.ondataavailable = event => {
+        if (event.data && event.data.size > 0) a.chunks.push(event.data);
+      };
+      recorder.start(200);
+    } catch {
+      a.recorder = null;
+    }
+  }
 };
 const closeMic = s => {
   const a = s.audio;
-  if (!a?.stream) return;
-  a.stream.getTracks().forEach(t => t.stop());
+  if (!a) return;
+  if (a.recorder?.state === 'recording') {
+    try { a.recorder.stop(); } catch { /* ignore */ }
+  }
+  a.stream?.getTracks().forEach(t => t.stop());
   a.src?.disconnect();
   a.stream = null;
   a.src = null;
   a.analyser = null;
   a.buf = null;
+};
+const takeMicRecording = async s => {
+  const a = s.audio;
+  if (!a?.chunks?.length && !a?.recorder) return null;
+  if (a.recorder?.state === 'recording') {
+    try { a.recorder.stop(); } catch { /* ignore */ }
+  }
+  if (a.recorderDone) await Promise.race([a.recorderDone, new Promise(r => setTimeout(r, 1200))]);
+  const chunks = a.chunks || [];
+  const mime = a.mime || 'audio/webm';
+  a.chunks = [];
+  a.recorder = null;
+  a.recorderDone = null;
+  const blob = new Blob(chunks, { type: mime });
+  return blob.size >= 700 ? { blob, mime } : null;
 };
 
 const blobToBase64 = blob => new Promise((resolve, reject) => {
@@ -155,6 +192,7 @@ export default function VoicePill({
   language = 'zh-CN',
   profileId = '',
   model = '',
+  preferServer = false,
   onStart,
   onStop,
   onTranscript,
@@ -177,6 +215,7 @@ export default function VoicePill({
     hist: [],
     tick: 0,
     acc: 0,
+    capture: '',
     downAt: 0,
     startedAt: 0,
     raf: 0,
@@ -217,7 +256,8 @@ export default function VoicePill({
     onError,
     language,
     profileId,
-    model
+    model,
+    preferServer
   };
 
   const frame = now => {
@@ -241,23 +281,60 @@ export default function VoicePill({
     s.raf = s.listening ? requestAnimationFrame(frame) : 0;
   };
 
+  const settleListening = reason => {
+    const s = st.current;
+    if (!s.listening) return;
+    s.listening = false;
+    closeMic(s);
+    setListening(false);
+    setInput('pointer');
+    cfg.current.onStop?.({ reason, duration: Math.round(performance.now() - s.startedAt) });
+  };
+
   const fail = message => {
     setPhase('idle');
+    settleListening('error');
     cfg.current.onError?.(message);
   };
 
-  const deliver = text => {
+  const transcribeBlob = async (blob, mime) => {
+    const audio = await blobToBase64(blob);
+    return transcribeAudio({
+      audio,
+      mimeType: mime,
+      language,
+      profileId: cfg.current.profileId || undefined,
+      model: cfg.current.model || undefined,
+    });
+  };
+
+  const deliver = async text => {
     const c = cap.current;
     if (c.delivered) return;
     c.delivered = true;
     if (c.cancelled) return;
     const clean = String(text || '').replace(/\s+/g, ' ').trim();
     setPhase('idle');
-    if (!clean) {
+    settleListening('auto');
+    if (clean) {
+      cfg.current.onTranscript?.(clean);
+      return;
+    }
+    const recording = c.mode === 'speech' ? await takeMicRecording(st.current) : null;
+    if (!recording) {
       fail('没有听清，请靠近麦克风再试一次');
       return;
     }
-    cfg.current.onTranscript?.(clean);
+    setPhase('transcribing');
+    try {
+      const res = await transcribeBlob(recording.blob, recording.mime);
+      const fallback = String(res?.text || '').replace(/\s+/g, ' ').trim();
+      if (!fallback) throw new Error('语音服务没有返回文字');
+      setPhase('idle');
+      cfg.current.onTranscript?.(fallback);
+    } catch (err) {
+      fail(err?.message || '语音转写失败，请稍后重试');
+    }
   };
 
   const stopStream = () => {
@@ -291,6 +368,7 @@ export default function VoicePill({
       fail('当前浏览器不支持录音；请用 Chrome / Edge，或通过 HTTPS 访问');
       return;
     }
+    st.current.capture = 'media';
     c.mode = 'media';
     setPhase('recording');
     try {
@@ -321,14 +399,7 @@ export default function VoicePill({
           return;
         }
         try {
-          const audio = await blobToBase64(blob);
-          const res = await transcribeAudio({
-            audio,
-            mimeType: mime,
-            language,
-            profileId: cfg.current.profileId || undefined,
-            model: cfg.current.model || undefined,
-          });
+          const res = await transcribeBlob(blob, mime);
           deliver(res?.text);
         } catch (err) {
           fail(err?.message || '语音转写失败，请稍后重试');
@@ -351,9 +422,14 @@ export default function VoicePill({
       mode: '', recognition: null, recorder: null, stream: null, chunks: [],
       final: '', interim: '', cancelled: false, delivered: false
     });
+    st.current.capture = '';
     window.clearTimeout(c.timer);
     if (!window.isSecureContext) {
       fail('语音输入需要 HTTPS 或 localhost；部署到网站时请启用 HTTPS');
+      return;
+    }
+    if (preferServer) {
+      startMedia();
       return;
     }
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -362,6 +438,7 @@ export default function VoicePill({
       return;
     }
     c.mode = 'speech';
+    st.current.capture = 'speech';
     setPhase('recording');
     try {
       const rec = new SpeechRecognition();

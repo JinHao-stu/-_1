@@ -192,7 +192,7 @@ export function AppProvider({ children }) {
   const [runs, setRuns] = useState([])
   const [experiences, setExperiences] = useState([])
   const [plan, setPlan] = useState(() => ({ version: 1, courses: [], assignments: [], todos: [], checkins: [], mastery: normalizeMastery({}) }))
-  const [teamsData, setTeamsData] = useState({ teams: [], runs: [], presets: [], chats: [] })
+  const [teamsData, setTeamsData] = useState({ teams: [], runs: [], tasks: [], sources: [], presets: [], chats: [] })
   const [social, setSocial] = useState(() => ({ stars: 0, starred: false, ticket: '', rating: { average: 0, count: 0, mine: 0 }, donate: { enabled: false, title: '支持 COISLE', note: '', qr: '' } }))
   const [canvas, setCanvas] = useState(() => ({ version: 1, nodes: [], edges: [], view: { x: 0, y: 0, zoom: 1 } }))
   const [workflows, setWorkflows] = useState(() => ({ version: 1, workflows: [] }))

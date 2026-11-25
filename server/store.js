@@ -63,6 +63,9 @@ const DEFAULT_CONFIG = {
     explainStyle: 'auto',
     sttProfileId: '',
     sttModel: 'whisper-1',
+    studyMethods: [],
+    customMethods: [],
+    methodStats: {},
     temperature: 0.7,
     maxTokens: 2048,
   },
@@ -86,6 +89,21 @@ function normalizeConfig(input) {
   }
   cfg.prefs.temperature = clamp(Number(cfg.prefs.temperature), 0, 2, 0.7)
   cfg.prefs.maxTokens = Math.round(clamp(Number(cfg.prefs.maxTokens), 64, 32000, 2048))
+  cfg.prefs.studyMethods = (Array.isArray(cfg.prefs.studyMethods) ? cfg.prefs.studyMethods : [])
+    .map((id) => String(id || '').trim().slice(0, 60)).filter(Boolean).slice(0, 6)
+  cfg.prefs.customMethods = (Array.isArray(cfg.prefs.customMethods) ? cfg.prefs.customMethods : [])
+    .slice(0, 8).map((item, index) => {
+      const raw = item && typeof item === 'object' ? item : {}
+      return {
+        id: String(raw.id || `custom_${index + 1}`).slice(0, 80),
+        name: String(raw.name || '').trim().slice(0, 40),
+        summary: String(raw.summary || '').trim().slice(0, 160),
+        steps: (Array.isArray(raw.steps) ? raw.steps : []).map((step) => String(step || '').trim().slice(0, 160)).filter(Boolean).slice(0, 6),
+        directive: String(raw.directive || '').trim().slice(0, 500),
+        citation: String(raw.citation || '').trim().slice(0, 200),
+        createdAt: String(raw.createdAt || '').slice(0, 40),
+      }
+    }).filter((item) => item.name && (item.directive || item.steps.length))
   return cfg
 }
 

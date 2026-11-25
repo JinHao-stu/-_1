@@ -139,6 +139,9 @@ export function executeTool(call, docs = {}) {
   for (const item of docs.memory || []) {
     rows.push({ kind: '记忆', title: str(item.text, 40), text: str(item.text, 300) })
   }
+  for (const item of docs.sources || []) {
+    rows.push({ kind: '资料', title: str(item.title, 40), text: `${str(item.title, 60)}｜${str(item.text, 300)}${item.url ? `｜${str(item.url, 120)}` : ''}` })
+  }
   for (const card of docs.cards || []) {
     rows.push({ kind: '闪卡', title: card.front || card.title || '', text: `${card.front || ''} → ${card.back || ''}` })
   }
@@ -154,7 +157,7 @@ export function executeTool(call, docs = {}) {
 }
 
 export const KNOWLEDGE_TOOL_HINT = [
-  '如果需要核对用户自己的经验、记忆、闪卡或笔记，单独输出一行：',
+  '如果需要核对用户自己的经验、记忆、闪卡、笔记或团队资料，单独输出一行：',
   'TOOL_CALL: search_knowledge | 关键词',
   '如果需要真实学术文献，单独输出一行：',
   'TOOL_CALL: search_literature | 检索词',

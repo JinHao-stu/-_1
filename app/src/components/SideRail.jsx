@@ -1,5 +1,5 @@
 import React from 'react'
-import { motion } from 'framer-motion'
+import { AnimatePresence, motion } from 'framer-motion'
 import { ChevronsLeft, ChevronsRight, Moon, Pin, PinOff, Sun } from 'lucide-react'
 import CoisleMark from './CoisleMark.jsx'
 
@@ -88,7 +88,18 @@ export default function SideRail({
           animate={{ opacity: 1, y: 0 }}
           transition={{ delay: 0.2, duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
         >
-          {theme === 'dark' ? <Sun size={17} strokeWidth={1.45} /> : <Moon size={17} strokeWidth={1.45} />}
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.span
+              key={theme}
+              initial={{ rotate: -75, scale: 0.55, opacity: 0 }}
+              animate={{ rotate: 0, scale: 1, opacity: 1 }}
+              exit={{ rotate: 75, scale: 0.55, opacity: 0 }}
+              transition={{ type: 'spring', stiffness: 420, damping: 26 }}
+              style={{ display: 'inline-grid', placeItems: 'center' }}
+            >
+              {theme === 'dark' ? <Sun size={17} strokeWidth={1.45} /> : <Moon size={17} strokeWidth={1.45} />}
+            </motion.span>
+          </AnimatePresence>
         </motion.button>
       </div>
     </div>

@@ -92,6 +92,14 @@ function decodeHtmlEntities(value) {
     .replace(/&#(\d+);/gu, (_, code) => String.fromCharCode(Number(code)))
 }
 
+export function extractHtmlTitle(body, contentType = '') {
+  const type = String(contentType || '').toLowerCase()
+  if (!type.includes('html')) return ''
+  const match = String(body || '').match(/<title[^>]*>([\s\S]*?)<\/title\s*>/i)
+  if (!match) return ''
+  return decodeHtmlEntities(match[1].replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim().slice(0, 200)
+}
+
 export function publicDocumentToText(body, contentType = '') {
   const type = String(contentType || '').toLowerCase()
   if (type.includes('text/html') || type.includes('application/xhtml')) {
@@ -169,6 +177,7 @@ export async function fetchEvidenceContent(input, options = {}) {
       status: response.status,
       finalUrl: String(url),
       contentType,
+      title: extractHtmlTitle(raw, contentType),
       text: publicDocumentToText(raw, contentType),
     }
   }

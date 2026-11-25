@@ -800,4 +800,16 @@ test('path UI starts the session and the session uses existing model, mastery an
   assert.match(component, /recordMastery/)
   assert.match(component, /reviewCard/)
   assert.match(component, /api\('\/api\/ai\/json'/)
+  assert.match(component, /StudyMethodPicker/)
+  assert.match(component, /METHOD RECEIPT/)
+  assert.match(component, /onScheduleReview/)
+  assert.match(component, /methodStats/)
+  assert.match(plan, /scheduleReview/)
+})
+
+test('study methods are stored in the snapshot and can be updated live', () => {
+  const { controller } = create({ studyMethods: ['retrieval-practice'] })
+  assert.deepEqual(controller.getSnapshot().methods, ['retrieval-practice'])
+  controller.syncMethods(['spaced-practice', 'error-analysis'])
+  assert.deepEqual(controller.getSnapshot().methods, ['spaced-practice', 'error-analysis'])
 })

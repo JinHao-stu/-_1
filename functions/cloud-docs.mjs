@@ -7,6 +7,7 @@ import { normalizeSocialUser } from './social.mjs'
 import { seedCanvas } from './canvas.mjs'
 import { seedWorkflows } from './workflows.mjs'
 import { seedMcp } from './mcp.mjs'
+import { normalizeStudyMethods, normalizeCustomMethods, normalizeMethodStats } from './learning-methods.mjs'
 
 export const DOC_KEYS = {
   config: 'config',
@@ -29,7 +30,8 @@ export const DOC_KEYS = {
   focus: 'focus',
 }
 
-export const VERSION = '5.50.0'
+
+export const VERSION = '5.58.0'
 
 const DEFAULT_CONFIG = {
   version: 4,
@@ -42,6 +44,9 @@ const DEFAULT_CONFIG = {
     explainStyle: 'auto',
     sttProfileId: '',
     sttModel: 'whisper-1',
+    studyMethods: [],
+    customMethods: [],
+    methodStats: {},
     temperature: 0.7,
     maxTokens: 2048,
   },
@@ -77,6 +82,9 @@ export function normalizeConfig(input) {
   }
   cfg.prefs.temperature = clamp(Number(cfg.prefs.temperature), 0, 2, 0.7)
   cfg.prefs.maxTokens = Math.round(clamp(Number(cfg.prefs.maxTokens), 64, 32000, 2048))
+  cfg.prefs.studyMethods = normalizeStudyMethods(cfg.prefs.studyMethods)
+  cfg.prefs.customMethods = normalizeCustomMethods(cfg.prefs.customMethods)
+  cfg.prefs.methodStats = normalizeMethodStats(cfg.prefs.methodStats)
   return cfg
 }
 

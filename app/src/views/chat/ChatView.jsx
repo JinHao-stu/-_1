@@ -16,6 +16,7 @@ import LiteratureCard from '../../components/chat/LiteratureCard.jsx'
 import SedimentCard from '../../components/chat/SedimentCard.jsx'
 import { focusTimer } from '../../lib/focus-timer.js'
 import { buildPersona, loadProfileSettings, personaPrompt } from '../../components/personalization.js'
+import { studyMethodPrompt } from '../../lib/learning-methods.js'
 import { streamChatWithReasoning } from '../../components/chat/chat-stream.js'
 import Markdown from '../../lib/markdown.jsx'
 import { useApp } from '../../lib/app-context.jsx'
@@ -551,7 +552,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
       query: searchQuery || question,
       profileName: activeProfile.model || activeProfile.name,
       concept: learningConcept,
-    }) + `\n\n${personaPrompt(buildPersona(loadProfileSettings()))}`
+    }) + `\n\n${personaPrompt(buildPersona(loadProfileSettings()))}` + (studyMethodPrompt(config?.prefs) ? `\n\n${studyMethodPrompt(config?.prefs)}` : '')
     const apiMessages = prior
       .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content && !m.error)
       .map((m) => ({ role: m.role, content: m.content }))
@@ -1682,8 +1683,9 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
               onSelectProfile={switchProfile}
               onManageModels={() => onNavigate?.('settings')}
               onCreateProfile={() => onNavigate?.('settings', { addProfile: true })}
-              sttProfileId={config?.prefs?.sttProfileId || activeProfile?.id}
+              sttProfileId={config?.prefs?.sttProfileId || ''}
               sttModel={config?.prefs?.sttModel || 'whisper-1'}
+              sttPreferServer={Boolean(config?.prefs?.sttProfileId) || ['openai', 'custom', 'site-default'].includes(activeProfile?.type)}
               onOpenSettings={() => onNavigate?.('settings')}
               onResearch={openResearch}
               onOpenLab={openLab}
@@ -1749,8 +1751,9 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
                 onSelectProfile={switchProfile}
                 onManageModels={() => onNavigate?.('settings')}
                 onCreateProfile={() => onNavigate?.('settings', { addProfile: true })}
-                sttProfileId={config?.prefs?.sttProfileId || activeProfile?.id}
+                sttProfileId={config?.prefs?.sttProfileId || ''}
                 sttModel={config?.prefs?.sttModel || 'whisper-1'}
+                sttPreferServer={Boolean(config?.prefs?.sttProfileId) || ['openai', 'custom', 'site-default'].includes(activeProfile?.type)}
                 offline={offline}
                 hint={quotaNotice || 'Enter 发送 · Shift + Enter 换行 · ⌘K 新对话'}
                 hintTone={quotaNotice ? 'warn' : undefined}

@@ -27,15 +27,15 @@ const emptyTeam = () => ({
   leadAgentId: '',
   skillIds: [],
   selfLearn: false,
-  members: [{ id: `m_${Date.now().toString(36)}_0`, name: '', role: '', instructions: '' }],
+  members: [{ id: `m_${Date.now().toString(36)}_0`, name: '', role: '', instructions: '', profileId: '' }],
 })
 
-const emptyMember = (i) => ({ id: `m_${Date.now().toString(36)}_${i}`, name: '', role: '', instructions: '' })
+const emptyMember = (i) => ({ id: `m_${Date.now().toString(36)}_${i}`, name: '', role: '', instructions: '', profileId: '' })
 
 export { RunCard } from './team-cards.jsx'
 
 export default function TeamsView({ payload, onConsumePayload, onNavigate, agents = [], onOpenAgent }) {
-  const { teams, runTeam, saveTeam, updateTeam, deleteTeam, canChat, refreshTeams, offline, skills = [], addSkill } = useApp()
+  const { teams, runTeam, saveTeam, updateTeam, deleteTeam, canChat, refreshTeams, offline, skills = [], addSkill, config } = useApp()
   const [toast, showToast] = useToast()
   const [tab, setTab] = useState('teams')
   const [chatTeam, setChatTeam] = useState(null)
@@ -82,11 +82,14 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
   }, [payload])
 
   const teamsList = teams?.teams || []
+  const profiles = config?.profiles || []
+  const defaultProfileName = profiles.find((p) => p.id === config?.activeProfileId)?.name || '当前默认模型'
   const runs = teams?.runs || []
   const presets = teams?.presets || []
   const chatSummaries = teams?.chats || []
-  const chatCountOf = (id) => chatSummaries.find((c) => c.teamId === id)?.count || 0
-  const chatSummaryOf = (id) => chatSummaries.find((c) => c.teamId === id) || null
+  const groupChatOf = (id) => chatSummaries.find((c) => c.teamId === id && (!c.memberId || c.scope === 'group')) || null
+  const chatCountOf = (id) => groupChatOf(id)?.count || 0
+  const chatSummaryOf = (id) => groupChatOf(id)
 
   const openChat = (team) => {
     if (offline) { showToast('群聊需要连接服务端', 'warn'); return }
@@ -322,7 +325,7 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
         <TeamChat
           key={live.id}
           team={live}
-          chatSummary={chatSummaries.find((c) => c.teamId === live.id)}
+          chatSummary={groupChatOf(live.id)}
           canChat={canChat}
           runs={runs}
           initialPrompt={chatRoute?.prompt || ''}
@@ -567,6 +570,13 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
                   <div className="ui-field"><span className="ui-field-label">职责</span><input className="ui-input" value={m.role} onChange={(e) => patchMember(i, { role: e.target.value })} placeholder="还原研究问题" /></div>
                 </div>
                 <div className="ui-field"><span className="ui-field-label">角色指令</span><textarea className="ui-textarea" rows={3} value={m.instructions} onChange={(e) => patchMember(i, { instructions: e.target.value })} placeholder="只做什么、不做什么、输出格式。" /></div>
+                <div className="ui-field">
+                  <span className="ui-field-label">独立模型</span>
+                  <select className="ui-input" value={m.profileId || ''} onChange={(e) => patchMember(i, { profileId: e.target.value })}>
+                    <option value="">跟随团队（{defaultProfileName}）</option>
+                    {profiles.map((p) => <option key={p.id} value={p.id}>{p.name} · {p.model}</option>)}
+                  </select>
+                </div>
               </div>
             ))}
             {draft.members.length < 5 && (

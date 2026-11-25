@@ -1,0 +1,97 @@
+/* 手感层：所有交互统一使用带轻微过冲的 spring 曲线，避免“点了没反应/硬切”的廉价感 */
+:root { --t-spring: cubic-bezier(.2, 1.12, .3, 1); }
+
+.ui-btn { position: relative; overflow: hidden; will-change: transform; }
+.ui-btn-primary::after {
+  content: '';
+  position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(115deg, transparent 28%, rgba(255, 255, 255, .28) 46%, transparent 64%);
+  transform: translateX(-135%); opacity: 0;
+  transition: transform .6s var(--t-spring), opacity .3s ease;
+}
+.ui-btn-primary:hover::after { transform: translateX(135%); opacity: 1; }
+.ui-btn:hover { transform: translateY(-1px); }
+.ui-btn:active { transform: scale(.965); transition-duration: .08s; }
+.ui-btn svg { transition: transform .26s var(--t-spring); }
+.ui-btn:hover svg { transform: scale(1.08) rotate(-2deg); }
+.ui-btn:active svg { transform: scale(.94); }
+.ui-btn:disabled svg { transform: none; }
+
+.ui-icon-btn { transition: transform .24s var(--t-spring), background .18s ease, color .18s ease, border-color .18s ease; }
+.ui-icon-btn:hover { transform: translateY(-1px) scale(1.06); }
+.ui-icon-btn:active { transform: scale(.9); }
+
+.ui-input, .ui-textarea, .ui-select {
+  transition: border-color .2s ease, box-shadow .3s ease, background .2s ease, transform .24s var(--t-spring);
+}
+.ui-input:focus, .ui-textarea:focus, .ui-select:focus { transform: translateY(-1px); }
+
+.ui-card, .ui-card-glass, .settings-card, .bento-cell, .receipt-run, .tc-activity-card {
+  transition: transform .26s var(--t-spring), box-shadow .26s ease, border-color .26s ease;
+}
+.ui-card:hover, .ui-card-glass:hover, .settings-card:hover, .bento-cell:hover,
+.receipt-run:hover, .tc-activity-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 16px 36px -22px rgba(32, 24, 40, .38);
+  border-color: color-mix(in srgb, var(--accent) 18%, var(--line));
+}
+
+.tc-context-toggle, .tc-desk-tab, .team-card .ui-btn, .tc-top-actions .ui-icon-btn {
+  transition: transform .24s var(--t-spring), background .18s ease, color .18s ease, box-shadow .24s ease;
+}
+.tc-context-toggle:hover, .tc-desk-tab:hover { transform: translateY(-1px); }
+.tc-context-toggle:active, .tc-desk-tab:active { transform: scale(.965); }
+
+.bloub-avatar { transition: transform .3s var(--t-spring), filter .3s ease; }
+.bloub-avatar:hover { transform: translateY(-2px) scale(1.04); }
+.agent-avatar { transition: transform .3s var(--t-spring); }
+.agent-avatar:hover { transform: translateY(-2px) scale(1.03); }
+
+/* 分段控件 / 小标签统一椭圆与微光 */
+.tc-task-status, .tc-shared-badge, .team-member-chip, .tag, .ui-tag {
+  transition: transform .22s var(--t-spring), background .2s ease, color .2s ease;
+}
+.tc-bot-task:hover .tc-task-status { transform: scale(1.05); }
+
+[data-theme='dark'] .ui-card:hover, [data-theme='dark'] .ui-card-glass:hover,
+[data-theme='dark'] .settings-card:hover, [data-theme='dark'] .bento-cell:hover,
+[data-theme='dark'] .receipt-run:hover, [data-theme='dark'] .tc-activity-card:hover {
+  box-shadow: 0 18px 44px -26px rgba(0, 0, 0, .75);
+  border-color: rgba(255, 255, 255, .14);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-btn, .ui-btn::after, .ui-btn svg, .ui-icon-btn, .ui-input, .ui-textarea, .ui-select,
+  .ui-card, .ui-card-glass, .settings-card, .bento-cell, .receipt-run, .tc-activity-card,
+  .tc-context-toggle, .tc-desk-tab, .bloub-avatar, .agent-avatar {
+    transition: none !important;
+  }
+  .ui-btn:hover, .ui-icon-btn:hover, .ui-card:hover, .ui-card-glass:hover, .settings-card:hover,
+  .bento-cell:hover, .receipt-run:hover, .tc-activity-card:hover,
+  .tc-context-toggle:hover, .tc-desk-tab:hover, .bloub-avatar:hover, .agent-avatar:hover {
+    transform: none !important;
+  }
+}
+/* 模态保持玻璃感，但背景足够实，避免正文透出造成“廉价半透明”观感 */
+.ui-modal {
+  background-color: color-mix(in srgb, var(--bg-1) 95%, transparent);
+  backdrop-filter: blur(24px) saturate(1.04);
+  -webkit-backdrop-filter: blur(24px) saturate(1.04);
+}
+.ui-modal-foot { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 2px; }
+
+/* 侧栏最后一项不再被硬切：保留滚动余量并做底部渐隐 */
+.side-rail-items {
+  padding-bottom: 22px;
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 26px), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 26px), transparent 100%);
+}
+
+/* 视觉尺寸不变，扩大真实点击区，避免小图标难以点中 */
+.ui-icon-btn, .tc-dm-btn, .tc-thread-act, .ui-tag { position: relative; }
+.ui-icon-btn::after, .tc-dm-btn::after { content: ''; position: absolute; inset: -6px; border-radius: inherit; }
+.tc-thread-act::after { content: ''; position: absolute; inset: -5px; border-radius: inherit; }
+.ui-tag::after { content: ''; position: absolute; inset: -6px -2px; border-radius: 999px; }
+.tc-thread-act svg { transition: transform .28s var(--t-spring); }
+.tc-thread-act.is-on svg { transform: rotate(28deg) scale(1.05); }
+.tc-thread-act:hover svg { transform: rotate(-8deg) scale(1.1); }

@@ -8,11 +8,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { application } from '../functions/routes.mjs'
-import { pickSpeakers, parseToolCall, executeTool, parseRouting, routingKeys, leadMember, buildRoutingPrompt, mergeConcurrentChats, memberHandoffs, buildMemberChatPrompt } from '../functions/teamchat.mjs'
+import { pickSpeakers, parseToolCall, executeTool, parseRouting, routingKeys, leadMember, buildRoutingPrompt, mergeConcurrentChats, memberHandoffs, buildMemberChatPrompt, buildMemberDmPrompt, normalizeChats, chatScope, getChat, memoryForMember, sourcesForMember } from '../functions/teamchat.mjs'
 import { normalizeTeam, buildMemberPrompt, buildSynthesisPrompt } from '../functions/teams.mjs'
 import { matchIntent, parseAction, runIntentKey } from '../app/src/lib/intents.js'
 import { buildPath, computeSignals } from '../functions/signals.mjs'
-import { readDocMeta, readDoc, writeDocIfUnchanged, writeDoc } from '../functions/cloud-docs.mjs'
+import { readDocMeta, readDoc, writeDocIfUnchanged, writeDoc, normalizeConfig } from '../functions/cloud-docs.mjs'
+import { STUDY_METHOD_IDS, STUDY_METHODS, normalizeStudyMethods, normalizeCustomMethods, studyMethodPrompt, studyPrescription, normalizeMethodStats } from '../functions/learning-methods.mjs'
+import * as AppLearning from '../app/src/lib/learning-methods.js'
 import { createSaveQueue } from '../app/src/lib/save-queue.js'
 
 class Query {
@@ -321,11 +323,93 @@ await check('focus session records and lists', '/api/focus/session', { user, met
 await check('focus sessions are scoped to the user', '/api/focus/session', { user }, 200, (d) => Array.isArray(d.sessions) && d.sessions.some((session) => session.id === 'focus_test_1'))
 await check('signals expose failed team chat', '/api/signals', { user }, 200, (d) => d.signals.some((signal) => signal.id === 'team-stalled' && signal.action.payload.teamId === chatTeamId))
 await check('team chat clear', `/api/teams/${encodeURIComponent(chatTeamId)}/chat`, { user, method: 'DELETE' }, 200, (d) => d.chat.messages.length === 0)
+const dmMemberId = teamsForChat?.teams?.[0]?.members?.[0]?.id || ''
+await writeDoc(db, user.id, 'teams', {
+  teams: teamsForChat.teams,
+  chats: [
+    { teamId: chatTeamId, scope: 'group', messages: [{ id: 'group-1', role: 'member', content: '群聊消息' }] },
+    { teamId: chatTeamId, scope: 'member', memberId: dmMemberId, messages: [{ id: 'dm-1', role: 'member', memberId: dmMemberId, content: '私聊消息' }] },
+    { teamId: chatTeamId, scope: 'member', memberId: 'another-member', messages: [{ id: 'dm-2', role: 'member', memberId: 'another-member', content: '别人的私聊' }] },
+  ],
+})
+await check('team group chat stays isolated from member DMs', `/api/teams/${encodeURIComponent(chatTeamId)}/chat`, { user }, 200, (d) => d.chat.messages.length === 1 && d.chat.messages[0].id === 'group-1')
+await check('team member DM reads only its own thread', `/api/teams/${encodeURIComponent(chatTeamId)}/chat?memberId=${encodeURIComponent(dmMemberId)}`, { user }, 200, (d) => d.chat.scope === 'member' && d.chat.memberId === dmMemberId && d.chat.messages.length === 1 && d.chat.messages[0].id === 'dm-1')
+await check('team other member DM is separate', `/api/teams/${encodeURIComponent(chatTeamId)}/chat?memberId=another-member`, { user }, 200, (d) => d.chat.memberId === 'another-member' && d.chat.messages[0].id === 'dm-2')
+await check('team summary exposes scoped chats', '/api/teams', { user }, 200, (d) => {
+  const scoped = d.chats.filter((c) => c.teamId === chatTeamId)
+  return scoped.some((c) => c.scope === 'group' && !c.memberId)
+    && scoped.some((c) => c.scope === 'member' && c.memberId === dmMemberId)
+    && scoped.some((c) => c.scope === 'member' && c.memberId === 'another-member')
+})
+await check('team clear one DM keeps group and other DMs', `/api/teams/${encodeURIComponent(chatTeamId)}/chat?memberId=${encodeURIComponent(dmMemberId)}`, { user, method: 'DELETE' }, 200, (d) => d.chat.memberId === dmMemberId && d.chat.messages.length === 0)
+await check('team group chat survives DM clear', `/api/teams/${encodeURIComponent(chatTeamId)}/chat`, { user }, 200, (d) => d.chat.messages.length === 1 && d.chat.messages[0].id === 'group-1')
+await check('team other DM survives member clear', `/api/teams/${encodeURIComponent(chatTeamId)}/chat?memberId=another-member`, { user }, 200, (d) => d.chat.messages.length === 1 && d.chat.messages[0].id === 'dm-2')
 const mentionSpeakers = pickSpeakers({ members: [{ name: '甲', role: 'a' }, { name: '乙', role: 'b' }, { name: '丙', role: 'c' }] }, '@乙 你怎么看')
 results.push({ name: 'teamchat mention routing', status: 200, expected: 200, ok: mentionSpeakers.length === 1 && mentionSpeakers[0].name === '乙' })
 const toolCall = parseToolCall('TOOL_CALL: search_knowledge | 罗尔定理')
 const toolResult = executeTool(toolCall, { experiences: [{ title: '罗尔定理', solution: '闭连开导端等值' }] })
 results.push({ name: 'teamchat tool retrieval', status: 200, expected: 200, ok: toolCall?.query === '罗尔定理' && toolResult.hits === 1 })
+const sourceTool = executeTool(parseToolCall('TOOL_CALL: search_knowledge | 组块化'), { sources: [{ title: '工作记忆讲义', text: '组块化能提升工作记忆保持量', url: 'https://example.org/a' }] })
+results.push({
+  name: 'study method catalog is shared across app and functions',
+  status: 200, expected: 200,
+  ok: AppLearning.STUDY_METHOD_IDS.join('|') === STUDY_METHOD_IDS.join('|')
+    && STUDY_METHOD_IDS.includes('retrieval-practice')
+    && normalizeStudyMethods(['retrieval-practice', 'retrieval-practice', 'bad', 'spaced-practice', 'interleaving', 'self-explanation', 'feynman']).length === 4,
+})
+const methodPrompt = studyMethodPrompt({
+  studyMethods: ['retrieval-practice', 'bad', 'spaced-practice'],
+  customMethods: [{ name: '三遍复述', steps: ['复述', '对照', '迁移'] }],
+})
+const normalizedPrefs = normalizeConfig({ prefs: { studyMethods: ['spaced-practice', 'bad'], customMethods: [{ name: '我的法', steps: ['s1'], directive: '先问再做' }] } }).prefs
+results.push({
+  name: 'study methods normalize, persist and feed prompts',
+  status: 200, expected: 200,
+  ok: methodPrompt.includes('主动回忆') && methodPrompt.includes('间隔练习') && methodPrompt.includes('三遍复述') && !methodPrompt.includes('bad')
+    && methodPrompt.length <= 1600
+    && normalizedPrefs.studyMethods.join('|') === 'spaced-practice'
+    && normalizedPrefs.customMethods[0].name === '我的法'
+    && normalizeCustomMethods([{ steps: ['x'] }, { name: 'ok', directive: 'd' }]).length === 1,
+})
+const { createLessonAssistant } = await import('../app/src/lib/lesson-session.js')
+let lessonPersona = studyMethodPrompt({ studyMethods: ['retrieval-practice'] })
+const lessonSystems = []
+const lessonAssistant = createLessonAssistant(async (body) => {
+  lessonSystems.push(body.system)
+  return { json: { points: [] } }
+}, { profileId: 'p1', getPersona: () => lessonPersona })
+await lessonAssistant.teach({ context: { concept: { id: 'c1', name: '组块化' } }, diagnosis: {}, mode: 'standard' })
+lessonPersona = studyMethodPrompt({ studyMethods: ['spaced-practice'] })
+await lessonAssistant.teach({ context: { concept: { id: 'c1', name: '组块化' } }, diagnosis: {}, mode: 'standard' })
+results.push({
+  name: 'lesson assistant re-reads the selected study methods every call',
+  status: 200, expected: 200,
+  ok: lessonSystems[0].includes('主动回忆') && lessonSystems[1].includes('间隔练习') && !lessonSystems[1].includes('主动回忆'),
+})
+const prescriptions = studyPrescription({ studyMethods: ['retrieval-practice', 'spaced-practice', 'error-analysis', 'feynman'], customMethods: [{ name: '三遍复述', steps: ['a', 'b'] }] })
+results.push({
+  name: 'every study method maps to an executable prescription',
+  status: 200, expected: 200,
+  ok: prescriptions.length === 4
+    && prescriptions.slice(0, 3).every((row) => row.action?.view && row.title && row.hint)
+    && prescriptions[3].name === '三遍复述' && prescriptions[3].action.payload.prompt.includes('三遍复述')
+    && STUDY_METHODS.every((method) => studyPrescription({ studyMethods: [method.id] })[0]?.action?.view),
+})
+const methodStats = normalizeMethodStats({
+  'retrieval-practice': { sessions: 2, correct: 3, total: 5, lastAt: '2026-11-25' },
+  'custom_demo': { sessions: 1, correct: 9, total: 1 },
+  'unknown-method': { sessions: 4, total: 4, correct: 4 },
+})
+const statsPrefs = normalizeConfig({ prefs: { methodStats } }).prefs
+results.push({
+  name: 'method stats clamp, filter and persist with config prefs',
+  status: 200, expected: 200,
+  ok: methodStats['retrieval-practice'].correct === 3
+    && methodStats['custom_demo'].correct === 1
+    && !methodStats['unknown-method']
+    && statsPrefs.methodStats['retrieval-practice'].sessions === 2,
+})
+results.push({ name: 'teamchat tool retrieval covers team sources', status: 200, expected: 200, ok: sourceTool.hits === 1 && sourceTool.summary.includes('组块化') && sourceTool.summary.includes('资料') })
 const i1 = matchIntent('新建笔记：梯度下降')
 const i2 = matchIntent('搜索笔记：罗尔')
 const i3 = matchIntent('记个待办：读论文')
@@ -678,10 +762,65 @@ await check('donate save', '/api/social/donate', {
   const ownMessages = [{ id: 'a1', role: 'member', name: 'A', content: 'A1', at: '2026-11-24T10:00:02Z' }]
   const mergedChats = mergeConcurrentChats(baseChats, latestChats, ownMessages)
   results.push({ name: 'teamchat concurrent writes retain both replies', status: 200, expected: 200, ok: mergedChats[0].messages.length === 3 && mergedChats[0].messages.some((m) => m.id === 'u2') && mergedChats[0].messages.some((m) => m.id === 'a1') })
+  const scopedChats = normalizeChats([
+    { teamId: 'team_n', messages: [{ id: 'g1', role: 'member', content: '群聊' }] },
+    { teamId: 'team_n', memberId: 'a', messages: [{ id: 'd1', role: 'member', content: '私聊' }] },
+    { teamId: 'team_n', messages: [{ id: 'g2', role: 'member', content: '重复群聊' }] },
+    { teamId: 'team_n', memberId: 'a', messages: [{ id: 'd2', role: 'member', content: '重复私聊' }] },
+  ])
+  results.push({
+    name: 'teamchat scopes and dedupes group and member chats',
+    status: 200, expected: 200,
+    ok: scopedChats.length === 2
+      && scopedChats[0].scope === 'group' && scopedChats[0].memberId === ''
+      && scopedChats[1].scope === 'member' && scopedChats[1].memberId === 'a'
+      && scopedChats[0].messages[0].id === 'g1' && scopedChats[1].messages[0].id === 'd1',
+  })
+  results.push({
+    name: 'teamchat scope helpers keep group and DM separate',
+    status: 200, expected: 200,
+    ok: chatScope({}).scope === 'group'
+      && chatScope({ memberId: 'a' }).scope === 'member'
+      && getChat({ chats: scopedChats }, 'team_n', 'a').messages[0].id === 'd1'
+      && getChat({ chats: scopedChats }, 'team_n').messages[0].id === 'g1',
+  })
+  const metaChat = normalizeChats([{ teamId: 'team_n', memberId: 'a', title: '线程A', pinned: true, archived: true, messages: [] }])[0]
+  results.push({
+    name: 'teamchat keeps thread pin, archive and title metadata',
+    status: 200, expected: 200,
+    ok: metaChat.title === '线程A' && metaChat.pinned === true && metaChat.archived === true
+      && normalizeChats([{ teamId: 'team_n', messages: [] }])[0].pinned === false,
+  })
+  const dmBase = [
+    { teamId: 'team_n', messages: [{ id: 'u1', role: 'user', content: '群聊问题' }] },
+    { teamId: 'team_n', memberId: 'a', messages: [{ id: 'd1', role: 'user', content: '私聊问题' }] },
+  ]
+  const dmLatest = [
+    { teamId: 'team_n', messages: [{ id: 'u1', role: 'user', content: '群聊问题' }, { id: 'u2', role: 'user', content: '并发群聊' }] },
+    { teamId: 'team_n', memberId: 'a', messages: [{ id: 'd1', role: 'user', content: '私聊问题' }] },
+  ]
+  const dmMerged = mergeConcurrentChats(dmBase, dmLatest, [{ id: 'd2', role: 'member', content: '私聊回复' }], 'team_n', 'a')
+  const mergedGroup = dmMerged.find((c) => c.scope === 'group')
+  const mergedDm = dmMerged.find((c) => c.scope === 'member' && c.memberId === 'a')
+  results.push({
+    name: 'teamchat concurrent merge targets only the active member DM',
+    status: 200, expected: 200,
+    ok: mergedGroup.messages.map((m) => m.id).join(',') === 'u1,u2'
+      && mergedDm.messages.map((m) => m.id).join(',') === 'd1,d2',
+  })
+  const dmPrompt = buildMemberDmPrompt(team, members[0], { history: [{ role: 'member', name: '甲', content: '早先的私聊内容' }], message: '继续', memory: [] })
+  const groupPrompt = buildMemberChatPrompt(team, members[0], { history: [{ role: 'member', name: '乙', content: '群聊内容' }], message: '继续', memory: [] })
+  results.push({
+    name: 'teamchat DM prompt isolates private context from group rules',
+    status: 200, expected: 200,
+    ok: dmPrompt.includes('一对一私聊') && dmPrompt.includes('独立线程') && dmPrompt.includes('早先的私聊内容')
+      && dmPrompt.includes('600 字') && !dmPrompt.includes('群聊规则')
+      && groupPrompt.includes('群聊规则') && !groupPrompt.includes('一对一私聊'),
+  })
   const handoffs = memberHandoffs(team, [{ member: members[0], text: '@丙 reply' }], [])
   results.push({ name: 'teamchat member handoff is one bounded round', status: 200, expected: 200, ok: handoffs.length === 1 && handoffs[0].id === 'c' })
   results.push({ name: 'teamchat explicit user routing limits handoffs', status: 200, expected: 200, ok: memberHandoffs(team, [{ member: members[0], text: '@丙 reply' }], [members[0]]).length === 0 })
-  const { publicTeams, buildMemberPrompt, buildSynthesisPrompt } = await import('../functions/teams.mjs')
+  const { publicTeams, buildMemberPrompt, buildSynthesisPrompt, createTask, patchTask, removeTask, createSource, removeSource } = await import('../functions/teams.mjs')
   const normalizedTeam = normalizeTeam({ id: 'team_n', name: 'N', members, leadAgentId: 'a', instructions: '保留分歧' })
   const teamDoc = { teams: [normalizedTeam], chats: [{ teamId: 'team_n', messages: [{ role: 'member', name: '甲', content: '结果', at: '2026-11-24T10:00:00Z' }], lastReadAt: '2026-11-23T10:00:00Z' }] }
   results.push({ name: 'team summaries expose real unread counts', status: 200, expected: 200, ok: publicTeams(teamDoc).chats[0].unread === 1 })
@@ -694,6 +833,64 @@ await check('donate save', '/api/social/donate', {
   })
   const norm = normalizeTeam({ name: 'N', members, leadAgentId: 'ghost', instructions: 'x'.repeat(5000) })
   results.push({ name: 'team norm lead fallback + instructions cap', status: 200, expected: 200, ok: norm.leadAgentId === 'a' && norm.instructions.length === 2000 })
+  const profiled = normalizeTeam({ name: 'P', members: [{ ...members[0], profileId: 'p_vision' }, members[1]] })
+  results.push({
+    name: 'team member keeps independent model profile',
+    status: 200, expected: 200,
+    ok: profiled.members[0].profileId === 'p_vision' && profiled.members[1].profileId === '',
+  })
+  const memoryScope = [
+    { text: '全局' },
+    { text: '甲的私有', memberId: 'a', teamId: 'T' },
+    { text: '甲无团队私有', memberId: 'a' },
+    { text: '乙的私有', memberId: 'b', teamId: 'T' },
+    { text: '甲别的团队', memberId: 'a', teamId: 'X' },
+  ]
+  results.push({
+    name: 'team memory namespace keeps global plus own bot memory only',
+    status: 200, expected: 200,
+    ok: memoryForMember(memoryScope, members[0], 'T').map((m) => m.text).join('|') === '全局|甲的私有|甲无团队私有'
+      && memoryForMember(memoryScope, members[1], 'T').map((m) => m.text).join('|') === '全局|乙的私有',
+  })
+  const scopeSources = [
+    { title: '共享', text: '共享正文' },
+    { title: '甲的', text: '甲正文', memberId: 'a' },
+    { title: '乙的', text: '乙正文', memberId: 'b' },
+  ]
+  const scopedDm = buildMemberDmPrompt({ name: 'T', members, goal: 'G', instructions: '' }, members[0], {
+    history: [], message: '任务', memory: [], sources: sourcesForMember(scopeSources, members[0]),
+  })
+  results.push({
+    name: 'team sources share to all and stay private per bot',
+    status: 200, expected: 200,
+    ok: sourcesForMember(scopeSources, members[0]).map((s) => s.title).join('|') === '共享|甲的'
+      && scopedDm.includes('共享') && scopedDm.includes('甲正文') && !scopedDm.includes('乙正文'),
+  })
+  const seeded = createTask(teamDoc, { teamId: 'team_n', memberId: 'a', text: '整理错题' })
+  const noApproval = patchTask(seeded.doc, seeded.task.id, { status: 'running' })
+  const approved = patchTask(seeded.doc, seeded.task.id, { status: 'approved' })
+  const running = patchTask(approved.doc, seeded.task.id, { status: 'running' })
+  const done = patchTask(running.doc, seeded.task.id, { status: 'done' })
+  const removed = removeTask(done.doc, seeded.task.id)
+  results.push({
+    name: 'team tasks require approval before running and keep a strict state machine',
+    status: 200, expected: 200,
+    ok: seeded.task.status === 'pending'
+      && noApproval.error && noApproval.status === 409
+      && approved.task.status === 'approved' && running.task.status === 'running'
+      && done.task.status === 'done' && removed.doc.tasks.length === 0,
+  })
+  const madeSource = createSource(teamDoc, {
+    teamId: 'team_n', memberId: 'a', url: 'https://arxiv.org/abs/1706.03762', title: 'Attention', text: '正'.repeat(9000),
+  })
+  const publicSource = publicTeams(madeSource.doc).sources[0]
+  const droppedSource = removeSource(madeSource.doc, madeSource.source.id)
+  results.push({
+    name: 'team sources are capped, strip bodies from summaries and delete cleanly',
+    status: 200, expected: 200,
+    ok: madeSource.source.text.length === 8000 && !('text' in publicSource)
+      && publicSource.chars === 8000 && droppedSource.doc.sources.length === 0,
+  })
 }
 
 // 本地降级服务走真实 HTTP + OpenAI 兼容 provider，验证调度与持久化不依赖前端。
@@ -799,6 +996,130 @@ await check('donate save', '/api/social/donate', {
         && /event: status/.test(streamText) && /event: message/.test(streamText)
         && /流式回答/.test(streamText) && /event: done/.test(streamText),
     })
+
+    localCalls.length = 0
+    const dualConfig = await localRequest('/api/config', {
+      method: 'PUT',
+      body: {
+        profiles: [
+          { id: 'local-profile', name: 'Local Test', type: 'openai', baseUrl: `http://127.0.0.1:${providerPort}/v1`, apiKey: 'local-test-key', model: 'test-model' },
+          { id: 'vision-profile', name: 'Vision', type: 'openai', baseUrl: `http://127.0.0.1:${providerPort}/v1`, apiKey: 'local-test-key', model: 'vision-model' },
+        ],
+      },
+    })
+    assert.equal(dualConfig.status, 200, JSON.stringify(dualConfig.data))
+    respondLocally = async () => ({ text: '独立模型回答' })
+    const profiledTeam = await createLocalTeam('本地独立模型团', [
+      { ...member('pf-a', '甲'), profileId: 'vision-profile' },
+      member('pf-b', '乙'),
+    ], 'pf-a')
+    await localCheck('local team members use their own model profiles', `/api/teams/${profiledTeam.id}/chat`, {
+      method: 'POST', body: { message: '@everyone 各自回答' },
+    }, 200, (data) => {
+      const models = localCalls.map((call) => call.model)
+      return data.messages.filter((message) => message.role === 'member').length === 2
+        && models.includes('vision-model') && models.includes('test-model')
+        && localCalls.filter((call) => call.model === 'vision-model').length === 1
+    })
+
+    localCalls.length = 0
+    await localRequest('/api/memory', {
+      method: 'POST', body: { kind: 'Fact', text: '甲专属记忆', teamId: profiledTeam.id, memberId: 'pf-a' },
+    })
+    await localRequest('/api/memory', {
+      method: 'POST', body: { kind: 'Fact', text: '乙专属记忆', teamId: profiledTeam.id, memberId: 'pf-b' },
+    })
+    await localCheck('local bot private memory reaches only its owner', `/api/teams/${profiledTeam.id}/chat`, {
+      method: 'POST', body: { message: '继续', scope: 'member', memberId: 'pf-a' },
+    }, 200, () => {
+      const promptText = JSON.stringify(localCalls[0]?.messages || [])
+      return promptText.includes('甲专属记忆') && !promptText.includes('乙专属记忆')
+    })
+
+    const threadPath = `/api/teams/${profiledTeam.id}/chat?memberId=pf-a`
+    await localCheck('local thread can be pinned and titled', threadPath, {
+      method: 'PATCH', body: { pinned: true, title: '甲线程' },
+    }, 200, (data) => data.chat?.pinned === true && data.chat?.title === '甲线程' && data.chat?.memberId === 'pf-a')
+    await localCheck('local thread can be archived', threadPath, {
+      method: 'PATCH', body: { archived: true },
+    }, 200, (data) => data.chat?.archived === true && data.chat?.pinned === true)
+    const teamsAfterPin = await (await fetch(`${localBase}/api/teams`)).json()
+    const pinnedSummary = (teamsAfterPin.chats || []).find((c) => c.teamId === profiledTeam.id && c.memberId === 'pf-a')
+    results.push({ name: 'local team summary exposes pinned and archived threads', status: 200, expected: 200, ok: pinnedSummary?.archived === true && pinnedSummary?.pinned === true })
+    await localCheck('local thread archive can be undone', threadPath, { method: 'PATCH', body: { archived: false } }, 200, (data) => data.chat?.archived === false)
+    await localCheck('local thread metadata can be set before the first message', `/api/teams/${profiledTeam.id}/chat?memberId=pf-b`, {
+      method: 'PATCH', body: { pinned: true },
+    }, 200, (data) => data.chat?.pinned === true && data.chat?.count === 0)
+
+    localCalls.length = 0
+    respondLocally = async () => ({ text: '运行回答' })
+    const runModels = await localCheck('local team run uses each member model', '/api/teams/run', {
+      method: 'POST', body: { teamId: profiledTeam.id, task: '并行任务' },
+    }, 200, (data) => {
+      const models = localCalls.map((call) => call.model)
+      return data.run?.status === 'done' && models.includes('vision-model') && models.includes('test-model')
+    })
+    void runModels
+
+    const createdTask = await localRequest(`/api/teams/${profiledTeam.id}/tasks`, {
+      method: 'POST', body: { memberId: 'pf-a', text: '整理第三章错题' },
+    })
+    assert.equal(createdTask.status, 200, JSON.stringify(createdTask.data))
+    const taskId = createdTask.data.task?.id
+    const tasksPath = `/api/teams/${profiledTeam.id}/tasks/${taskId}`
+    const earlyRun = await localRequest(tasksPath, { method: 'PATCH', body: { status: 'running' } })
+    results.push({ name: 'local task cannot run before approval', status: earlyRun.status, expected: 409, ok: earlyRun.status === 409 })
+    await localRequest(tasksPath, { method: 'PATCH', body: { status: 'approved' } })
+    await localRequest(tasksPath, { method: 'PATCH', body: { status: 'running' } })
+    const completedTask = await localCheck('local task completes through approve, run and done states', tasksPath, {
+      method: 'PATCH', body: { status: 'done' },
+    }, 200, (data) => data.task?.status === 'done' && data.tasks?.length === 1)
+    assert.equal(completedTask.tasks[0].memberId, 'pf-a')
+    await localCheck('local task list is scoped to the team', `/api/teams/${profiledTeam.id}/tasks`, {}, 200, (data) => data.tasks.length === 1 && data.tasks[0].status === 'done')
+    await localCheck('local task delete removes it from the queue', tasksPath, { method: 'DELETE' }, 200, (data) => data.deleted === true)
+
+    const sourceCreated = await localCheck('local source is saved for one bot', `/api/teams/${profiledTeam.id}/sources`, {
+      method: 'POST', body: { memberId: 'pf-a', title: '粘贴材料', text: '这是一段用于验证来源库的正文。' },
+    }, 200, (data) => data.source?.memberId === 'pf-a' && data.source?.text.includes('验证来源库'))
+    const sourceId = sourceCreated.source.id
+    await localCheck('local source list hides full bodies', `/api/teams/${profiledTeam.id}/sources`, {}, 200, (data) => data.sources.length === 1 && data.sources[0].chars > 0 && !('text' in data.sources[0]))
+    await localCheck('local source detail returns full text', `/api/teams/${profiledTeam.id}/sources/${sourceId}`, {}, 200, (data) => data.source.text.includes('验证来源库'))
+    await localCheck('local source delete removes it', `/api/teams/${profiledTeam.id}/sources/${sourceId}`, { method: 'DELETE' }, 200, (data) => data.deleted === true)
+    const blockedReader = await localRequest('/api/reader', { method: 'POST', body: { url: 'http://127.0.0.1/private' } })
+    results.push({
+      name: 'local reader rejects private addresses',
+      status: blockedReader.status, expected: 400,
+      ok: blockedReader.status === 400 && blockedReader.data.code === 'PRIVATE_ADDRESS',
+    })
+
+    await localRequest(`/api/teams/${profiledTeam.id}/sources`, {
+      method: 'POST', body: { memberId: '', title: '共享资料', text: '共享正文关键词：组块化提升保持量。' },
+    })
+    await localRequest(`/api/teams/${profiledTeam.id}/sources`, {
+      method: 'POST', body: { memberId: 'pf-b', title: '乙私有资料', text: '乙私有正文不应出现在甲的上下文。' },
+    })
+    localCalls.length = 0
+    respondLocally = async () => ({ text: '基于团队资料回答' })
+    await localCheck('local group speaker reads shared plus own sources only', `/api/teams/${profiledTeam.id}/chat`, {
+      method: 'POST', body: { message: '@甲 请基于资料回答' },
+    }, 200, () => {
+      const promptText = JSON.stringify(localCalls[0]?.messages || [])
+      return promptText.includes('共享资料') && promptText.includes('共享正文关键词')
+        && !promptText.includes('乙私有资料') && !promptText.includes('乙私有正文')
+    })
+
+    await localRequest('/api/config', {
+      method: 'PUT', body: { prefs: { studyMethods: ['retrieval-practice'], customMethods: [{ name: '三遍复述', steps: ['复述', '对照', '迁移'], directive: '先让学习者复述再做' }] } },
+    })
+    localCalls.length = 0
+    respondLocally = async () => ({ text: '按学习法回答' })
+    await localCheck('local team chat applies selected study methods', `/api/teams/${profiledTeam.id}/chat`, {
+      method: 'POST', body: { message: '@甲 开始学习' },
+    }, 200, () => {
+      const payloadText = JSON.stringify(localCalls[0] || {})
+      return payloadText.includes('主动回忆') && payloadText.includes('三遍复述')
+    })
+    await localRequest('/api/config', { method: 'PUT', body: { prefs: { studyMethods: [], customMethods: [] } } })
 
     localCalls.length = 0
     let snapshotAtProvider = null

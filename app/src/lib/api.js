@@ -202,7 +202,8 @@ export const saveTeamApi = (team) => api('/api/teams', { method: 'POST', body: t
 export const updateTeamApi = (id, patch) => api(`/api/teams/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch })
 export const deleteTeamApi = (id) => api(`/api/teams/${encodeURIComponent(id)}`, { method: 'DELETE' })
 export const runTeamApi = (payload) => api('/api/teams/run', { method: 'POST', body: payload })
-export const getTeamChat = (id) => api(`/api/teams/${encodeURIComponent(id)}/chat`)
+export const getTeamChat = (id, memberId = '') => api(`/api/teams/${encodeURIComponent(id)}/chat${memberId ? `?memberId=${encodeURIComponent(memberId)}` : ''}`)
+export const patchTeamChatMeta = (id, memberId = '', payload) => api(`/api/teams/${encodeURIComponent(id)}/chat${memberId ? `?memberId=${encodeURIComponent(memberId)}` : ''}`, { method: 'PATCH', body: payload })
 export const sendTeamChat = (id, payload, { signal } = {}) => api(`/api/teams/${encodeURIComponent(id)}/chat`, { method: 'POST', body: payload, signal })
 
 export async function streamTeamChat(id, payload, { signal, onEvent } = {}) {
@@ -264,7 +265,16 @@ export async function streamTeamChat(id, payload, { signal, onEvent } = {}) {
   if (!final) throw new ApiError('流式群聊没有返回最终结果', { code: 'STREAM_INCOMPLETE' })
   return final
 }
-export const clearTeamChat = (id) => api(`/api/teams/${encodeURIComponent(id)}/chat`, { method: 'DELETE' })
+export const clearTeamChat = (id, memberId = '') => api(`/api/teams/${encodeURIComponent(id)}/chat${memberId ? `?memberId=${encodeURIComponent(memberId)}` : ''}`, { method: 'DELETE' })
+export const getTeamTasks = (id) => api(`/api/teams/${encodeURIComponent(id)}/tasks`)
+export const addTeamTaskApi = (id, payload) => api(`/api/teams/${encodeURIComponent(id)}/tasks`, { method: 'POST', body: payload })
+export const patchTeamTaskApi = (id, taskId, payload) => api(`/api/teams/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId)}`, { method: 'PATCH', body: payload })
+export const deleteTeamTaskApi = (id, taskId) => api(`/api/teams/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId)}`, { method: 'DELETE' })
+export const readUrlApi = (url) => api('/api/reader', { method: 'POST', body: { url } })
+export const getTeamSources = (id) => api(`/api/teams/${encodeURIComponent(id)}/sources`)
+export const addTeamSourceApi = (id, payload) => api(`/api/teams/${encodeURIComponent(id)}/sources`, { method: 'POST', body: payload })
+export const getTeamSourceApi = (id, sourceId) => api(`/api/teams/${encodeURIComponent(id)}/sources/${encodeURIComponent(sourceId)}`)
+export const deleteTeamSourceApi = (id, sourceId) => api(`/api/teams/${encodeURIComponent(id)}/sources/${encodeURIComponent(sourceId)}`, { method: 'DELETE' })
 
 export const getSocial = () => api('/api/social')
 export const toggleStarApi = () => api('/api/social/star', { method: 'POST', body: {} })

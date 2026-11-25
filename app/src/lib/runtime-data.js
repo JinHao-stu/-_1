@@ -94,7 +94,7 @@ export function normalizeReview(raw) {
 export function normalizeMemory(raw) {
   if (!isRecord(raw)) return null
   return {
-    ...copyTextFields(raw, ['id', 'kind', 'text', 'source', 'evidence', 'createdAt']),
+    ...copyTextFields(raw, ['id', 'kind', 'text', 'source', 'evidence', 'createdAt', 'teamId', 'memberId']),
     ...('confidence' in raw ? { confidence: number(raw.confidence) } : {}),
   }
 }
@@ -181,7 +181,10 @@ const teamRun = (raw) => {
 }
 
 const chatSummary = (raw) => ({
-  ...copyTextFields(raw, ['teamId', 'updatedAt']),
+  ...copyTextFields(raw, ['teamId', 'memberId', 'title', 'updatedAt']),
+  scope: raw.scope === 'member' || raw.memberId ? 'member' : 'group',
+  pinned: raw.pinned === true,
+  archived: raw.archived === true,
   count: number(raw.count),
   ...(isRecord(raw.last) ? { last: copyTextFields(raw.last, ['name', 'content']) } : {}),
   ...('unread' in raw ? { unread: number(raw.unread) } : {}),
@@ -192,6 +195,8 @@ export function normalizeTeams(input) {
   return {
     teams: records(raw.teams).map(team),
     runs: records(raw.runs).map(teamRun),
+    tasks: records(raw.tasks).map((task) => copyTextFields(task, ['id', 'teamId', 'memberId', 'text', 'status', 'note', 'createdAt', 'updatedAt'])),
+    sources: records(raw.sources).map((source) => copyTextFields(source, ['id', 'teamId', 'memberId', 'url', 'title', 'createdAt'])),
     presets: records(raw.presets).map((preset) => ({ ...copyTextFields(preset, ['key', 'name', 'goal', 'instructions']), members: records(preset.members).map(member) })),
     chats: records(raw.chats).map(chatSummary),
   }

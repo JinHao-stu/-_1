@@ -10,6 +10,8 @@ import Markdown from '../lib/markdown.jsx'
 import { MathText } from '../lib/math.jsx'
 import { buildPersona, loadProfileSettings, personaPrompt } from './personalization.js'
 import { Btn, IconBtn, Spinner, Tag } from './ui/ui.jsx'
+import StudyMethodPicker, { StudyMethodFlow } from './StudyMethodPicker.jsx'
+import { STUDY_METHODS, normalizeStudyMethods, studyMethodPrompt } from '../lib/learning-methods.js'
 
 const STORAGE_BASE = 'coisle.lesson-session.v1'
 const PHASE_LABELS = {
@@ -37,11 +39,12 @@ export function shouldShowLessonSession(conceptId, stored, dismissedSessionId) {
   return Boolean(stored?.sessionId && stored.dismissed !== true && stored.sessionId !== dismissedSessionId)
 }
 
-export default function LessonSession({ conceptId = null, dismissedSessionId = null, onClose, onStartConcept, onNavigate }) {
-  const { plan, notes, cards, recordMastery, reviewCard, canChat, offline, config } = useApp()
+export default function LessonSession({ conceptId = null, dismissedSessionId = null, onClose, onStartConcept, onNavigate, onScheduleReview }) {
+  const { plan, notes, cards, recordMastery, reviewCard, canChat, offline, config, saveConfig } = useApp()
   const [initialStored] = useState(readStored)
   const [answer, setAnswer] = useState('')
   const [revealed, setRevealed] = useState(false)
+  const [reviewScheduled, setReviewScheduled] = useState(false)
   const controllerRef = useRef(null)
   const visible = shouldShowLessonSession(conceptId, initialStored, dismissedSessionId)
 
@@ -54,9 +57,13 @@ export default function LessonSession({ conceptId = null, dismissedSessionId = n
     })
   }, [conceptId])
   const profileId = config?.profiles?.find((profile) => profile.id === config.activeProfileId)?.id || config?.profiles?.[0]?.id
+  const configRef = useRef(config)
+  configRef.current = config
+  const basePersonaRef = useRef('')
+  basePersonaRef.current = personaPrompt(buildPersona(loadProfileSettings()))
   const assistant = useMemo(() => createLessonAssistant(requestJson, {
     profileId,
-    persona: personaPrompt(buildPersona(loadProfileSettings())),
+    getPersona: () => [basePersonaRef.current, studyMethodPrompt(configRef.current?.prefs)].filter(Boolean).join('\n\n'),
   }), [profileId])
 
   const controller = useMemo(() => {
@@ -70,6 +77,7 @@ export default function LessonSession({ conceptId = null, dismissedSessionId = n
         recordMastery,
         reviewCard,
         storage,
+        studyMethods: normalizeStudyMethods(configRef.current?.prefs?.studyMethods),
       })
     } catch (error) {
       return { error, getSnapshot: () => null, subscribe: () => () => {}, start: async () => {} }
@@ -87,6 +95,9 @@ export default function LessonSession({ conceptId = null, dismissedSessionId = n
     controller?.syncMastery(plan?.mastery)
   }, [controller, plan?.mastery])
   useEffect(() => {
+    controller?.syncMethods?.(normalizeStudyMethods(config?.prefs?.studyMethods))
+  }, [controller, config?.prefs?.studyMethods])
+  useEffect(() => {
     setAnswer('')
     setRevealed(false)
   }, [controller, snapshot?.questionIndex, snapshot?.cardIndex])
@@ -102,6 +113,31 @@ export default function LessonSession({ conceptId = null, dismissedSessionId = n
     return () => clearTimeout(timer)
   }, [controller, snapshot?.expiresAt, snapshot?.phase])
 
+  // 每次完成的会话只计一次：在本地记一个去重标记，再同步到云端 config。
+  useEffect(() => {
+    if (!snapshot || snapshot.phase !== 'complete' || !snapshot.methods?.length) return
+    const dedupeKey = `coisle.methodStats.${snapshot.sessionId}`
+    try { if (localStorage.getItem(dedupeKey)) return } catch { /* 本地去重尽力而为 */ }
+    const answers = snapshot.answers || []
+    const total = answers.length
+    const correct = answers.filter((answer) => answer.grade?.correct).length
+    const previous = configRef.current?.prefs?.methodStats || {}
+    const next = { ...previous }
+    for (const id of snapshot.methods) {
+      const before = next[id] || { sessions: 0, correct: 0, total: 0 }
+      next[id] = {
+        sessions: (Number(before.sessions) || 0) + 1,
+        correct: (Number(before.correct) || 0) + correct,
+        total: (Number(before.total) || 0) + total,
+        lastAt: new Date().toISOString(),
+      }
+    }
+    try { localStorage.setItem(dedupeKey, '1') } catch { /* ignore */ }
+    saveConfig?.({ prefs: { methodStats: next } }).catch(() => {
+      try { localStorage.removeItem(dedupeKey) } catch { /* ignore */ }
+    })
+  }, [snapshot?.phase, snapshot?.sessionId])
+
   if (!visible || !controller) return null
   if (controller.error) {
     return (
@@ -115,6 +151,16 @@ export default function LessonSession({ conceptId = null, dismissedSessionId = n
   if (!snapshot) return null
 
   const concept = snapshot.context.concept
+  const methodRows = (snapshot.methods || []).map((id) => STUDY_METHODS.find((method) => method.id === id)).filter(Boolean)
+  const reviewDay = (days) => new Date(Date.now() + days * 86400000).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })
+  const reviewDays = methodRows.some((method) => method.id === 'spaced-practice')
+    ? [2, 7]
+    : methodRows.some((method) => method.id === 'retrieval-practice')
+      ? [1, 3]
+      : [2]
+  const nextReviewText = reviewDays.length > 1
+    ? `间隔练习：${reviewDay(reviewDays[0])} 前后做一次短测，${reviewDay(reviewDays[1])} 再混合复习。`
+    : `建议 ${reviewDay(2)} 前做一次不看材料的短测，再把错题归类。`
   const question = snapshot.questions[snapshot.questionIndex]
   const point = snapshot.lessonPoints[snapshot.pointIndex]
   const card = snapshot.targetedCards[snapshot.cardIndex]
@@ -139,8 +185,10 @@ export default function LessonSession({ conceptId = null, dismissedSessionId = n
             <Tag tone={snapshot.mode === 'remediation' ? 'warn' : 'outline'}>{snapshot.mode === 'remediation' ? '薄弱 · 慢速定向复习' : '标准学习'}</Tag>
             <span className="ui-muted">目标 {Math.round((concept.examGoal ?? 0.8) * 100)}%{concept.examDueDate ? ` · 考试 ${concept.examDueDate}` : ''}</span>
           </div>
+          <StudyMethodFlow />
         </div>
         <div className="ui-row">
+          <StudyMethodPicker />
           <Tag tone="outline"><Clock3 size={11} /> {snapshot.modelCalls}/{LESSON_SESSION_LIMITS.maxModelCalls} 次模型调用</Tag>
           <IconBtn label="结束并取消学习" onClick={close}><X size={15} /></IconBtn>
         </div>
@@ -230,6 +278,26 @@ export default function LessonSession({ conceptId = null, dismissedSessionId = n
           <Tag tone={['targeted-review', 'needs-review'].includes(snapshot.adaptation) ? 'warn' : 'mastered'}>{snapshot.adaptation === 'fast-forwarded' ? '已快进' : snapshot.adaptation === 'needs-review' ? '仍需复习' : snapshot.adaptation === 'targeted-review' ? '需要定向复习' : '本次完成'}</Tag>
           <h3>{snapshot.adaptation === 'fast-forwarded' ? '掌握证据已达到目标，系统跳过了重复练习。' : snapshot.adaptation === 'needs-review' ? '复验仍未通过，本次未达到掌握目标；已如实记录为需要复习，不会标记为掌握。' : snapshot.adaptation === 'targeted-review' ? '已记录薄弱点；下次会优先安排慢速定向复习。' : '本次练习已记录；达到考试目标后会自动快进。'}</h3>
           <p className="ui-muted">完成 {snapshot.answers.length} 次真实作答 · {snapshot.fastForwarded.length} 个概念已快进</p>
+          {methodRows.length ? (
+            <div className="lesson-method-receipt">
+              <div className="lesson-method-receipt-head"><span className="ui-mono">METHOD RECEIPT · 本次学习法</span><Tag tone="outline">{methodRows.length} 个</Tag></div>
+              <div className="ui-row">{methodRows.map((method) => <Tag key={method.id} tone={method.evidence.level === 'A' ? 'mastered' : method.evidence.level === 'B' ? 'accent' : 'warn'}>{method.name} · 证据 {method.evidence.level}</Tag>)}</div>
+              <p className="ui-muted">{nextReviewText}</p>
+              <div className="ui-row">
+                <Btn size="sm" variant="ghost" onClick={() => onNavigate?.('cards', { review: true })}>去闪卡复习 →</Btn>
+                {onScheduleReview ? (
+                  <Btn
+                    size="sm"
+                    variant={reviewScheduled ? 'subtle' : 'primary'}
+                    disabled={reviewScheduled}
+                    onClick={() => { onScheduleReview?.(concept.name, reviewDays); setReviewScheduled(true) }}
+                  >
+                    {reviewScheduled ? '已加入复习计划' : '加入复习计划'}
+                  </Btn>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
           <div className="ui-row">{snapshot.nextConceptId ? <Btn variant="primary" onClick={() => onStartConcept?.(snapshot.nextConceptId)}>学习下一个概念<ArrowRight size={12} /></Btn> : null}<Btn variant="ghost" onClick={close}>关闭</Btn></div>
         </div>
       ) : null}

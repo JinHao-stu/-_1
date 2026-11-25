@@ -56,7 +56,7 @@ export default function ChatHome({
   input, onInputChange, onSend, streaming, attachments, onAttachmentsChange,
   mentionItems, onMentionSelect,
   canChat, profileLabel, profiles = [], activeProfileId, onSelectProfile, onManageModels, onCreateProfile,
-  sttProfileId, sttModel, onOpenSettings, onResearch, onOpenLab, onTimer, strict, onToggleStrict, onNavigate,
+  sttProfileId, sttModel, sttPreferServer = false, onOpenSettings, onResearch, onOpenLab, onTimer, strict, onToggleStrict, onNavigate,
   onOpenConversation, dueCards, notes, conversations, offline, needsLogin, onLogin, cloud, statusError,
   planMode, onTogglePlan, toolChips, onAddToolChip, onRemoveToolChip, skills, plugins,
 }) {
@@ -222,6 +222,7 @@ export default function ChatHome({
                 onCreateProfile={onCreateProfile}
                 sttProfileId={sttProfileId}
                 sttModel={sttModel}
+                sttPreferServer={sttPreferServer}
                 offline={offline}
                 hint="Enter 发送 · Shift + Enter 换行 · 支持 PDF / DOCX / MD 附件"
               />

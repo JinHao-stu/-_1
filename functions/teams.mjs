@@ -52,6 +52,7 @@ export function normalizeTeam(raw, index = 0) {
     name: str(m?.name, 40) || `专家 ${i + 1}`,
     role: str(m?.role, 60) || '协作成员',
     instructions: str(m?.instructions, 3000),
+    profileId: str(m?.profileId, 80),
   })).filter((m) => m.instructions)
   const requestedLead = str(raw?.leadAgentId, 80)
   return {
@@ -90,6 +91,25 @@ export function normalizeTeamsDoc(input) {
       synthesis: str(r?.synthesis, 12000),
     })),
     chats: normalizeChats(src.chats),
+    tasks: (Array.isArray(src.tasks) ? src.tasks : []).slice(0, 60).map((t, i) => ({
+      id: idOf(t, 'task', i),
+      teamId: str(t?.teamId, 80),
+      memberId: str(t?.memberId, 80),
+      text: str(t?.text, 3000),
+      status: ['pending', 'approved', 'rejected', 'running', 'done', 'failed'].includes(t?.status) ? t.status : 'pending',
+      note: str(t?.note, 300),
+      createdAt: str(t?.createdAt, 40) || new Date().toISOString(),
+      updatedAt: str(t?.updatedAt, 40) || new Date().toISOString(),
+    })).filter((t) => t.text && t.teamId && t.memberId),
+    sources: (Array.isArray(src.sources) ? src.sources : []).slice(0, 40).map((s, i) => ({
+      id: idOf(s, 'source', i),
+      teamId: str(s?.teamId, 80),
+      memberId: str(s?.memberId, 80),
+      url: str(s?.url, 600),
+      title: str(s?.title, 200),
+      text: str(s?.text, 8000),
+      createdAt: str(s?.createdAt, 40) || new Date().toISOString(),
+    })).filter((s) => s.teamId && (s.text.length > 0 || s.url)),
   }
 }
 
@@ -98,6 +118,8 @@ export function seedTeamsDoc() {
     version: 1,
     teams: PRESET_TEAMS.map((t) => normalizeTeam({ ...t, preset: t.key })),
     runs: [],
+    tasks: [],
+    sources: [],
   }
 }
 
@@ -106,8 +128,15 @@ export function publicTeams(doc) {
   return {
     teams: normalized.teams,
     runs: normalized.runs,
+    tasks: normalized.tasks,
+    sources: normalized.sources.map(({ text, ...meta }) => ({ ...meta, chars: text.length })),
     chats: normalized.chats.map((c) => ({
       teamId: c.teamId,
+      scope: c.scope || 'group',
+      memberId: c.memberId || '',
+      title: c.title || '',
+      pinned: c.pinned === true,
+      archived: c.archived === true,
       count: c.messages.length,
       last: c.messages.length ? { name: c.messages[c.messages.length - 1].name, content: c.messages[c.messages.length - 1].content.slice(0, 80) } : null,
       updatedAt: c.updatedAt,
@@ -131,6 +160,73 @@ export function upsertTeam(doc, patch) {
 export function removeTeam(doc, id) {
   const normalized = normalizeTeamsDoc(doc)
   normalized.teams = normalized.teams.filter((t) => t.id !== id)
+  return { doc: normalized, deleted: true }
+}
+
+const TASK_TRANSITIONS = {
+  pending: ['approved', 'rejected'],
+  approved: ['running', 'rejected'],
+  running: ['done', 'failed'],
+}
+
+export function createTask(doc, { teamId, memberId, text }) {
+  const normalized = normalizeTeamsDoc(doc)
+  const task = {
+    id: idOf({}, 'task'),
+    teamId: str(teamId, 80),
+    memberId: str(memberId, 80),
+    text: str(text, 3000),
+    status: 'pending',
+    note: '',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  }
+  if (!task.text || !task.teamId || !task.memberId) return { error: '任务内容与目标专家不能为空', status: 400 }
+  normalized.tasks = [task, ...normalized.tasks].slice(0, 60)
+  return { doc: normalized, task }
+}
+
+export function patchTask(doc, id, patch) {
+  const normalized = normalizeTeamsDoc(doc)
+  const task = normalized.tasks.find((t) => t.id === id)
+  if (!task) return { error: '任务不存在', status: 404 }
+  const next = str(patch?.status, 20)
+  if (!(TASK_TRANSITIONS[task.status] || []).includes(next)) {
+    return { error: `任务状态不能从 ${task.status} 变为 ${next || '（空）'}`, status: 409 }
+  }
+  task.status = next
+  task.note = str(patch?.note, 300) || task.note
+  task.updatedAt = new Date().toISOString()
+  return { doc: normalized, task }
+}
+
+export function removeTask(doc, id) {
+  const normalized = normalizeTeamsDoc(doc)
+  normalized.tasks = normalized.tasks.filter((t) => t.id !== id)
+  return { doc: normalized, deleted: true }
+}
+
+export function createSource(doc, { teamId, memberId, url, title, text }) {
+  const normalized = normalizeTeamsDoc(doc)
+  const source = {
+    id: idOf({}, 'source'),
+    teamId: str(teamId, 80),
+    memberId: str(memberId, 80),
+    url: str(url, 600),
+    title: str(title, 200) || '未命名来源',
+    text: str(text, 8000),
+    createdAt: new Date().toISOString(),
+  }
+  if (!source.teamId || (!source.text && !source.url)) {
+    return { error: '来源需要链接或正文', status: 400 }
+  }
+  normalized.sources = [source, ...normalized.sources].slice(0, 40)
+  return { doc: normalized, source }
+}
+
+export function removeSource(doc, id) {
+  const normalized = normalizeTeamsDoc(doc)
+  normalized.sources = normalized.sources.filter((s) => s.id !== id)
   return { doc: normalized, deleted: true }
 }
 
