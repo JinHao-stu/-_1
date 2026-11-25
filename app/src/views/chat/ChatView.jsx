@@ -1701,7 +1701,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
               onCreateProfile={() => onNavigate?.('settings', { addProfile: true })}
               sttProfileId={config?.prefs?.sttProfileId || ''}
               sttModel={config?.prefs?.sttModel || 'whisper-1'}
-              sttPreferServer={Boolean(config?.prefs?.sttProfileId) || ['openai', 'custom', 'site-default'].includes(activeProfile?.type)}
+              sttPreferServer={Boolean(config?.prefs?.sttProfileId)}
               onOpenSettings={() => onNavigate?.('settings')}
               onResearch={openResearch}
               onOpenLab={openLab}
@@ -1769,7 +1769,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
                 onCreateProfile={() => onNavigate?.('settings', { addProfile: true })}
                 sttProfileId={config?.prefs?.sttProfileId || ''}
                 sttModel={config?.prefs?.sttModel || 'whisper-1'}
-                sttPreferServer={Boolean(config?.prefs?.sttProfileId) || ['openai', 'custom', 'site-default'].includes(activeProfile?.type)}
+                sttPreferServer={Boolean(config?.prefs?.sttProfileId)}
                 offline={offline}
                 hint={quotaNotice || 'Enter 发送 · Shift + Enter 换行 · ⌘K 新对话'}
                 hintTone={quotaNotice ? 'warn' : undefined}

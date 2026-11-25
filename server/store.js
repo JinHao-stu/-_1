@@ -84,7 +84,7 @@ function normalizeConfig(input) {
     model: String(p.model || '').trim(),
     createdAt: p.createdAt || new Date().toISOString(),
   }))
-  if (!cfg.profiles.some((p) => p.id === cfg.activeProfileId)) {
+  if (cfg.activeProfileId !== 'site-default' && !cfg.profiles.some((p) => p.id === cfg.activeProfileId)) {
     cfg.activeProfileId = cfg.profiles[0]?.id || null
   }
   cfg.prefs.temperature = clamp(Number(cfg.prefs.temperature), 0, 2, 0.7)
@@ -156,7 +156,7 @@ function mergeConfig(current, patch) {
         apiKey: keepKey ? (prev?.apiKey || '') : String(p.apiKey || ''),
       }
     })
-    next.activeProfileId = patch.activeProfileId || next.profiles[0]?.id || null
+    next.activeProfileId = patch.activeProfileId || (current.activeProfileId === 'site-default' ? 'site-default' : next.profiles[0]?.id || null)
   }
   return normalizeConfig(next)
 }

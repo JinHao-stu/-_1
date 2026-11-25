@@ -424,6 +424,12 @@ results.push({
     && selectReviewCards(topicCards, 'A').length === 2
     && selectReviewCards(topicCards, 'A', { interleave: true }).length === 2,
 })
+const siteDefaultConfig = normalizeConfig({ profiles: [{ id: 'p1', name: 'P', type: 'openai', model: 'm', baseUrl: 'https://x' }], activeProfileId: 'site-default' })
+results.push({
+  name: 'site-default stays selected across config normalization',
+  status: 200, expected: 200,
+  ok: siteDefaultConfig.activeProfileId === 'site-default',
+})
 results.push({ name: 'teamchat tool retrieval covers team sources', status: 200, expected: 200, ok: sourceTool.hits === 1 && sourceTool.summary.includes('组块化') && sourceTool.summary.includes('资料') })
 const i1 = matchIntent('新建笔记：梯度下降')
 const i2 = matchIntent('搜索笔记：罗尔')

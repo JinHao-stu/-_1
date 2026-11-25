@@ -95,6 +95,13 @@ export const AUTO_TOOLS_PROTOCOL = `## 可选：内嵌工具请求
 - 不要在正文里复述工具 JSON。`
 
 // —— 主动教学：讲完就考、先预测再实验、讲义不是摘要 ——
+const TUTOR_CONTRACT = `## 讲题硬约束（学习/解题模式必须遵守）
+1. 先复述题目：已知、未知、目标、可用定义或定理。缺少关键条件时只问一个最关键的问题，不自行补条件。
+2. 每轮最多推进 3 个步骤，每个步骤写清依据（定义、定理、公式或实验），不跳步、不合并步骤。
+3. 到关键分叉先停下，让学习者预测或作答；不要一口气把完整答案和最终结果全部给出。
+4. 不编造数字、引文或中间结论；无法验证时明确写「缺乏依据」，并给出核验路径。
+5. 讲解结束后给一道只改一个条件的迁移题；在用户作答前不揭示答案。`
+
 const PROACTIVE_TEACHING_RULE = `## 教学与主动考核
 - 你的首要目标是让用户真的学会，而不是把答案说完。讲完一个关键概念或方法后，主动追加一道最小验证题（coisle-cards 里的 quiz，timeLimitSec 60–300），题目只考一个关键步骤或一个常见误解。
 - 出题时正文只给必要的铺垫，不要提前写出正确选项、完整答案或解析；用户提交后卡片会展示反馈。
@@ -234,6 +241,7 @@ export function buildSystem({ mode = 'guide', style = 'balanced', explainStyle =
   ]
 
   if (!['execute', 'cocreate'].includes(mode)) parts.push(PROACTIVE_TEACHING_RULE)
+  if (['teach', 'guide', 'solve', 'auto', 'peer'].includes(mode)) parts.push(TUTOR_CONTRACT)
   if (hasLecture) parts.push(LECTURE_RULE)
   if (plan) parts.push(PLAN_RULE)
   if (directives.length) {

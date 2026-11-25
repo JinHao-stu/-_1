@@ -31,7 +31,7 @@ export const DOC_KEYS = {
 }
 
 
-export const VERSION = '5.61.0'
+export const VERSION = '5.62.0'
 
 const DEFAULT_CONFIG = {
   version: 4,
@@ -77,7 +77,7 @@ export function normalizeConfig(input) {
     createdAt: p.createdAt || new Date().toISOString(),
   }))
   cfg.vaultPath = ''
-  if (!cfg.profiles.some((p) => p.id === cfg.activeProfileId)) {
+  if (cfg.activeProfileId !== 'site-default' && !cfg.profiles.some((p) => p.id === cfg.activeProfileId)) {
     cfg.activeProfileId = cfg.profiles[0]?.id || null
   }
   cfg.prefs.temperature = clamp(Number(cfg.prefs.temperature), 0, 2, 0.7)
@@ -233,8 +233,8 @@ export function mergeConfig(current, patch) {
         }
       })
     next.activeProfileId = patch.activeProfileId === 'site-default'
-      ? current.activeProfileId
-      : patch.activeProfileId || next.profiles[0]?.id || null
+      ? 'site-default'
+      : patch.activeProfileId || (current.activeProfileId === 'site-default' ? 'site-default' : next.profiles[0]?.id || null)
   }
   return normalizeConfig(next)
 }

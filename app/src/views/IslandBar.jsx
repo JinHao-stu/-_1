@@ -37,18 +37,6 @@ export default function IslandBar({
     if (activeId) setPreviewId(activeId)
   }, [activeId])
 
-  // 多模型时只轮替显示一个；悬停或展开面板时暂停，点击圆点可直接切换。
-  useEffect(() => {
-    if (open || paused || profiles.length < 2) return undefined
-    const timer = setInterval(() => {
-      setPreviewId((current) => {
-        const index = profiles.findIndex((p) => p.id === current)
-        return profiles[(index + 1) % profiles.length]?.id || current
-      })
-    }, 4200)
-    return () => clearInterval(timer)
-  }, [open, paused, profiles])
-
   useEffect(() => {
     if (!open) return undefined
     const onDown = (e) => { if (ref.current && !ref.current.contains(e.target)) setOpen(false) }
