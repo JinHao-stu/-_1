@@ -586,13 +586,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     let status = 'succeeded'
 
     try {
-      const res = await streamChatWithReasoning({
-        messages: apiMessages,
-        system,
-        profileId: activeProfile.id,
-        temperature: config?.prefs?.temperature,
-        maxTokens: config?.prefs?.maxTokens,
-      }, {
+      const streamHandlers = {
         onDelta: (delta) => {
           if (!threadsRef.current.isCurrent(token)) return
           acc += delta
@@ -610,7 +604,29 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
           }), token)
         },
         signal: controller.signal,
-      })
+      }
+      let res
+      try {
+        res = await streamChatWithReasoning({
+          messages: apiMessages,
+          system,
+          profileId: activeProfile.id,
+          temperature: config?.prefs?.temperature,
+          maxTokens: config?.prefs?.maxTokens,
+        }, streamHandlers)
+      } catch (streamError) {
+        // 部分上游会把长系统提示或工具说明误判为风险内容；在还没有输出时用精简上下文重试一次。
+        const moderation = /安全|敏感|拦截|风险|risk|sensitive|filter|moderation/i.test(streamError?.message || '')
+        if (acc || !moderation) throw streamError
+        showToast('上游触发了安全策略，正在用精简上下文重试一次', 'info')
+        res = await streamChatWithReasoning({
+          messages: apiMessages.slice(-1),
+          system: '你是 COISLE 学习助手。只回答用户当前问题，用中文 Markdown，简洁、可验证；材料不足时明确说明。',
+          profileId: activeProfile.id,
+          temperature: 0.4,
+          maxTokens: Math.min(1200, Number(config?.prefs?.maxTokens) || 2048),
+        }, streamHandlers)
+      }
       if (!threadsRef.current.isCurrent(token)) return
       const aborted = Boolean(res?.aborted) || controller.signal.aborted
       if (aborted) status = 'stopped'

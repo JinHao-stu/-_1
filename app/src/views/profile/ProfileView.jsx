@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Brain, Camera, Layers, Pencil, ReceiptText, Sparkles,
+  Brain, Camera, Layers, Pencil, ReceiptText, ShieldCheck, Sparkles,
   Star, Trash2, Trophy, TrendingUp,
 } from 'lucide-react'
 import SpotlightCard from '../../components/bits/comp/SpotlightCard.jsx'
@@ -17,8 +17,9 @@ import Stepper from '../../components/Stepper.jsx'
 import UsageDashboard from '../../components/UsageDashboard.jsx'
 import StatusMark from '../../components/StatusMark.jsx'
 import {
-  ACCENT_OPTIONS, STATUS_PRESETS, fileToAvatarDataUrl, loadProfileSettings, saveProfileField,
+  ACCENT_OPTIONS, STATUS_PRESETS, fileToAvatarDataUrl, loadMemberCode, loadProfileSettings, saveProfileField,
 } from '../../components/personalization.js'
+import { getAdminIdentity } from '../../lib/api.js'
 import { useToast } from '../shared.js'
 import { useApp } from '../../lib/app-context.jsx'
 import '../../styles/polish.css'
@@ -26,6 +27,8 @@ import '../../styles/polish.css'
 export default function ProfileView({ onNavigate }) {
   const { vault, cards, runs, memory, conversations, config, cloud } = useApp()
   const [profile, setProfile] = useState(loadProfileSettings)
+  const [memberCode] = useState(loadMemberCode)
+  const [adminIdentity, setAdminIdentity] = useState(null)
   const [editOpen, setEditOpen] = useState(false)
   const [form, setForm] = useState({ name: '', bio: '', status: '', statusIcon: 'focus' })
   const [avatarBusy, setAvatarBusy] = useState(false)
@@ -46,6 +49,14 @@ export default function ProfileView({ onNavigate }) {
       }
     } catch { /* ignore */ }
     return () => clearTimeout(timer)
+  }, [])
+
+  useEffect(() => {
+    let alive = true
+    getAdminIdentity()
+      .then((data) => { if (alive) setAdminIdentity(data || null) })
+      .catch(() => { if (alive) setAdminIdentity(null) })
+    return () => { alive = false }
   }, [])
 
   const openOnboarding = () => {
@@ -203,6 +214,7 @@ export default function ProfileView({ onNavigate }) {
               bio={profile.bio}
               status={profile.status}
               accent={profile.cardAccent}
+              memberCode={memberCode}
             />
             <div style={{ flex: 1, minWidth: 260 }}>
               <div className="ui-mono">IDENTITY · 身份卡</div>
@@ -250,6 +262,16 @@ export default function ProfileView({ onNavigate }) {
                 {profile.avatar && (
                   <Btn size="sm" variant="ghost" onClick={removeAvatar} icon={<Trash2 size={12} />}>移除头像</Btn>
                 )}
+                {adminIdentity?.isAdmin ? (
+                  <Btn
+                    size="sm"
+                    variant="ghost"
+                    icon={<ShieldCheck size={12} />}
+                    onClick={() => { try { window.location.hash = 'admin' } catch { /* ignore */ } onNavigate?.('settings') }}
+                  >
+                    {adminIdentity.isOwner ? '站长管理' : '管理员'}
+                  </Btn>
+                ) : null}
               </div>
             </div>
           </div>

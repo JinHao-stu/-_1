@@ -10,6 +10,7 @@ export const PROFILE_KEYS = {
   avatar: 'coisle.profile.avatar',
   cardAccent: 'coisle.profile.cardAccent',
   themeAccent: 'coisle.theme.accent',
+  memberCode: 'coisle.profile.memberCode',
   onboarded: 'coisle.onboarded',
   admin: 'coisle.admin',
 }
@@ -75,6 +76,24 @@ const isAccent = (key) => ACCENT_OPTIONS.some((o) => o.key === key)
 
 function read(key, fallback = '') {
   try { return readScoped(key) ?? fallback } catch { return fallback }
+}
+
+export function loadMemberCode() {
+  const existing = read(PROFILE_KEYS.memberCode, '')
+  if (/^MEM-[0-9A-Z]{4}-[0-9A-Z]{4}$/.test(existing)) return existing
+  const alphabet = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+  const random = (length) => {
+    try {
+      const bytes = new Uint8Array(length)
+      crypto.getRandomValues(bytes)
+      return [...bytes].map((byte) => alphabet[byte % alphabet.length]).join('')
+    } catch {
+      return Array.from({ length }, () => alphabet[Math.floor(Math.random() * alphabet.length)]).join('')
+    }
+  }
+  const code = `MEM-${random(4)}-${random(4)}`
+  try { writeScoped(PROFILE_KEYS.memberCode, code) } catch { /* 本地存储被拒时仍返回本次编号 */ }
+  return code
 }
 
 export function loadProfileSettings() {

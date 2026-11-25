@@ -1367,7 +1367,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     if (!ownerId) return fail(401, '登录 Qoder 后即可使用云端功能', 'login_required')
 
     try {
-      if (path === '/api/admin/auth' || path === '/api/admin/auth/login' || path === '/api/admin/auth/password'
+      if (path === '/api/admin/identity' || path === '/api/admin/auth' || path === '/api/admin/auth/login' || path === '/api/admin/auth/password'
         || path === '/api/admin/owners' || path.startsWith('/api/admin/owners/')
         || path === '/api/admin/logs' || path === '/api/admin/cache/clear'
         || path === '/api/admin/site' || path === '/api/admin/site/test' || path === '/api/admin/site/policy'
@@ -1377,6 +1377,20 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         if (requestOrigin && new URL(requestOrigin).host !== new URL(request.url).host) {
           return fail(404, '接口不存在', 'not_found')
         }
+        if (path === '/api/admin/identity' && method === 'GET') {
+          const adminDoc = await loadAdminDoc()
+          const siteDoc = await readDoc(db, SITE_DOC.ownerId, SITE_DOC.key).catch(() => null)
+          const siteOwnerId = String(siteDoc?.ownerId || '')
+          const listed = adminDoc.owners.find((item) => item.id === ownerId)
+          const isSiteOwner = Boolean(siteOwnerId && siteOwnerId === ownerId)
+          return json({
+            isAdmin: isSiteOwner || Boolean(listed),
+            isOwner: isSiteOwner || adminDoc.owners[0]?.id === ownerId,
+            hasPassword: Boolean(adminDoc.hasPassword),
+            totpEnabled: Boolean(adminDoc.totp?.enabled),
+          })
+        }
+
         if (path === '/api/admin/auth' && method === 'GET') {
           const token = String(request.headers.get('x-coisle-admin-token') || '').trim()
           const verified = await verifyAdminToken(token, adminDoc)

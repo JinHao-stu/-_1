@@ -435,13 +435,28 @@ export function AppProvider({ children }) {
   const saveConfig = useCallback((patch) => {
     const run = async () => {
       const base = configRef.current
+      let optimistic = null
+      if (!offlineRef.current && patch?.activeProfileId && base?.profiles?.some((profile) => profile.id === patch.activeProfileId)) {
+        optimistic = normalizeAppConfig({ ...base, activeProfileId: patch.activeProfileId }, base)
+        configRef.current = optimistic
+        setConfig(optimistic)
+      }
       if (offlineRef.current) {
         const next = normalizeAppConfig({ ...base, ...patch, profiles: patch.profiles || base?.profiles }, base)
         configRef.current = next
         setConfig(next)
         return next
       }
-      const saved = normalizeAppConfig(await api.saveConfigApi(patch), base)
+      let saved
+      try {
+        saved = normalizeAppConfig(await api.saveConfigApi(patch), base)
+      } catch (error) {
+        if (optimistic && configRef.current === optimistic) {
+          configRef.current = base
+          setConfig(base)
+        }
+        throw error
+      }
       configRef.current = saved
       setConfig(saved)
       if (patch.vaultPath !== undefined) {

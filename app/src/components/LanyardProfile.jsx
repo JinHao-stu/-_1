@@ -1,3 +1,4 @@
+import Code39 from '../lib/code39.jsx'
 import React, {
   useCallback, useEffect, useId, useLayoutEffect, useRef,
 } from 'react'
@@ -32,6 +33,7 @@ export default function LanyardProfile({
   bio = '',
   status = '',
   accent = 'rose',
+  memberCode = '',
   className = '',
 }) {
   const initial = (name || '学').trim().slice(0, 1) || '学'
@@ -240,10 +242,10 @@ export default function LanyardProfile({
         {bio ? <div className="lanyard-bio">{bio}</div> : null}
 
         <div className="lanyard-meta">
-          <span>MEMBER · 001</span>
+          <span>MEMBER · {memberCode || 'MEM-LOCAL'}</span>
           <span className="lanyard-signal" aria-hidden="true" />
         </div>
-        <div className="lanyard-barcode" aria-hidden="true" />
+        <div className="lanyard-barcode">{memberCode ? <Code39 value={memberCode.replace(/-/g, '')} height={30} /> : null}</div>
       </motion.div>
     </div>
   )

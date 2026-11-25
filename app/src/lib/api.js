@@ -92,6 +92,7 @@ const adminHeaders = () => {
 const adminApi = (path, options = {}) => api(path, { ...options, headers: { ...adminHeaders(), ...(options.headers || {}) } })
 
 export const getMyUsage = () => api('/api/usage/me')
+export const getAdminIdentity = () => api('/api/admin/identity')
 export const getAdminUsers = () => adminApi('/api/admin/users')
 export const getAdminUser = (ownerId) => adminApi(`/api/admin/users/${encodeURIComponent(ownerId)}`)
 export const getAdminUsageSeries = () => adminApi('/api/admin/usage/series')

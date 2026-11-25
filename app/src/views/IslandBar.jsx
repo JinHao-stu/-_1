@@ -33,6 +33,10 @@ export default function IslandBar({
     setPreviewId((current) => (current && profiles.some((p) => p.id === current) ? current : (activeId || profiles[0].id)))
   }, [profiles, activeId])
 
+  useEffect(() => {
+    if (activeId) setPreviewId(activeId)
+  }, [activeId])
+
   // 多模型时只轮替显示一个；悬停或展开面板时暂停，点击圆点可直接切换。
   useEffect(() => {
     if (open || paused || profiles.length < 2) return undefined
@@ -93,7 +97,7 @@ export default function IslandBar({
               className={`island-quick-model${previewModel.id === activeId ? ' is-on' : ' is-preview'}`}
               onClick={() => {
                 if (previewModel.id === activeId) setOpen((value) => !value)
-                else onSelectModel?.(previewModel.id)
+                else { setPreviewId(previewModel.id); onSelectModel?.(previewModel.id) }
               }}
               title={previewModel.id === activeId ? `${previewModel.name} · ${previewModel.type}` : `点击切换到 ${previewModel.name}`}
             >
@@ -121,7 +125,7 @@ export default function IslandBar({
                   type="button"
                   className={`island-model-dot${p.id === activeId ? ' is-on' : ''}${p.id === previewModel?.id ? ' is-preview' : ''}`}
                   aria-label={`切换到 ${p.model}`}
-                  onClick={(event) => { event.stopPropagation(); onSelectModel?.(p.id) }}
+                  onClick={(event) => { event.stopPropagation(); setPreviewId(p.id); onSelectModel?.(p.id) }}
                 />
               ))}
             </span>

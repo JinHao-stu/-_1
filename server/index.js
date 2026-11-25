@@ -2446,6 +2446,9 @@ async function handleLocalAdmin(req, res, url) {
   const verified = await admin.verifyAdminToken(token, current)
   const authorized = Boolean(verified && verified.userId === LOCAL_ADMIN_OWNER)
 
+  if (url.pathname === '/api/admin/identity' && req.method === 'GET') {
+    return json(res, 200, { isAdmin: true, isOwner: true, hasPassword: Boolean(current.hasPassword), totpEnabled: Boolean(current.totp?.enabled) })
+  }
   if (url.pathname === '/api/admin/auth' && req.method === 'GET') {
     if (!authorized) return json(res, 200, { authenticated: false })
     return json(res, 200, {
@@ -2660,7 +2663,7 @@ async function route(req, res) {
     if (pathname === '/api/config') return await handleConfig(req, res, url)
     if (pathname === '/api/config/test') return await handleConfigTest(req, res)
     if (pathname === '/api/config/models') return await handleConfigModels(req, res)
-    if (pathname === '/api/admin/auth' || pathname === '/api/admin/auth/login' || pathname === '/api/admin/auth/password'
+    if (pathname === '/api/admin/identity' || pathname === '/api/admin/auth' || pathname === '/api/admin/auth/login' || pathname === '/api/admin/auth/password'
       || pathname === '/api/admin/owners' || pathname.startsWith('/api/admin/owners/')
       || pathname === '/api/admin/logs' || pathname === '/api/admin/cache/clear'
       || pathname === '/api/admin/users' || pathname.startsWith('/api/admin/users/') || pathname === '/api/admin/usage/series'
