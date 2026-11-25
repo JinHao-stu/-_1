@@ -244,6 +244,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     deleteConversation, logRunQuietly, updateRun, refreshConversations, refreshVault,
   } = useApp()
   const plugins = Array.isArray(pluginsRaw) ? pluginsRaw : []
+  const sttProfileIdEffective = config?.prefs?.sttProfileId || (config?.profiles || []).find((profile) => profile.type === 'openai' && !profile.site)?.id || ''
   const reduceMotion = useReducedMotion()
 
   const [messages, setMessages] = useState([])
@@ -1704,7 +1705,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
               onSelectProfile={switchProfile}
               onManageModels={() => onNavigate?.('settings')}
               onCreateProfile={() => onNavigate?.('settings', { addProfile: true })}
-              sttProfileId={config?.prefs?.sttProfileId || ''}
+              sttProfileId={sttProfileIdEffective}
               sttModel={config?.prefs?.sttModel || 'whisper-1'}
               sttPreferServer={Boolean(config?.prefs?.sttProfileId)}
               onOpenSettings={() => onNavigate?.('settings')}
@@ -1772,7 +1773,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
                 onSelectProfile={switchProfile}
                 onManageModels={() => onNavigate?.('settings')}
                 onCreateProfile={() => onNavigate?.('settings', { addProfile: true })}
-                sttProfileId={config?.prefs?.sttProfileId || ''}
+                sttProfileId={sttProfileIdEffective}
                 sttModel={config?.prefs?.sttModel || 'whisper-1'}
                 sttPreferServer={Boolean(config?.prefs?.sttProfileId)}
                 offline={offline}

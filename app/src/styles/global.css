@@ -153,6 +153,7 @@ body {
 .serif-display { font-family: var(--font-serif); letter-spacing: 0.005em; }
 
 .glass {
+  border-radius: var(--r-card, 20px);
   background-color: var(--bg-glass);
   background-image: var(--sheen);
   backdrop-filter: blur(22px) saturate(1.4);

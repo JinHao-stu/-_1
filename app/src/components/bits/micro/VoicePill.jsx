@@ -322,7 +322,7 @@ export default function VoicePill({
     }
     const recording = c.mode === 'speech' ? await takeMicRecording(st.current) : null;
     if (!recording) {
-      fail('没有听清，请靠近麦克风再试一次');
+      fail('没有听清。国内网络下浏览器识别常不可用；可在 设置 → 模型与 API → 语音转写 绑定 OpenAI 兼容的 whisper 模型后重试。');
       return;
     }
     setPhase('transcribing');
@@ -333,7 +333,7 @@ export default function VoicePill({
       setPhase('idle');
       cfg.current.onTranscript?.(fallback);
     } catch (err) {
-      fail(err?.message || '语音转写失败，请稍后重试');
+      fail(`${err?.message || '语音转写失败'}。可在 设置 → 模型与 API → 语音转写 检查或更换 whisper 配置。`);
     }
   };
 
@@ -402,7 +402,7 @@ export default function VoicePill({
           const res = await transcribeBlob(blob, mime);
           deliver(res?.text);
         } catch (err) {
-          fail(err?.message || '语音转写失败，请稍后重试');
+          fail(`${err?.message || '语音转写失败'}。可在 设置 → 模型与 API → 语音转写 检查或更换 whisper 配置。`);
         }
       };
       recorder.onerror = () => fail('录音失败，请检查麦克风权限');
