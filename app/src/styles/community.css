@@ -1,10 +1,13 @@
 .cm-view {
+  height: 100%;
   max-width: 1000px;
   margin: 0 auto;
   padding: 28px 30px 80px;
   display: flex;
   flex-direction: column;
   gap: 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .cm-hero {

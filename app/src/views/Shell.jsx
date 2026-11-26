@@ -508,7 +508,7 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
             initial={{ opacity: 0, y: 10, filter: 'blur(6px)' }}
             animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
             transition={{ duration: 0.4, ease: out }}
-            style={{ height: '100%', display: view === 'chat' ? 'none' : 'block' }}
+            style={{ height: '100%', display: view === 'chat' ? 'none' : 'block', overflowY: 'auto' }}
           >
             <Suspense fallback={<div className="ui-muted" style={{ padding: 32, textAlign: 'center' }}>正在打开…</div>}>{renderView()}</Suspense>
           </motion.div>
