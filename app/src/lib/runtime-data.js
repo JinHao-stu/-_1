@@ -136,7 +136,7 @@ export function normalizeExperience(raw) {
   }
 }
 
-const planItem = (raw) => copyTextFields(raw, ['id', 'name', 'title', 'text', 'course', 'due', 'start', 'end', 'location', 'teacher', 'note', 'mood'])
+const planItem = (raw) => copyTextFields(raw, ['id', 'name', 'title', 'text', 'course', 'due', 'start', 'end', 'location', 'teacher', 'note', 'mood', 'sourceUrl'])
 
 export function normalizePlan(input) {
   const raw = isRecord(input) ? input : {}

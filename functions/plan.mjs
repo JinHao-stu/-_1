@@ -51,6 +51,11 @@ function advancePlan(input, now = new Date()) {
   return { ...plan, revision: revisionOf(plan) + 1, updatedAt: now.toISOString() }
 }
 
+function sourceUrlOf(value) {
+  const url = str(value, 600)
+  return url ? { sourceUrl: url } : {}
+}
+
 export function normalizePlan(input) {
   const src = input && typeof input === 'object' ? input : {}
   const courses = (Array.isArray(src.courses) ? src.courses : []).slice(0, 80).map((c, i) => {
@@ -76,6 +81,7 @@ export function normalizePlan(input) {
     due: dateOf(a?.due),
     status: ['todo', 'doing', 'done'].includes(a?.status) ? a.status : 'todo',
     note: str(a?.note, 600),
+    ...sourceUrlOf(a?.sourceUrl),
     createdAt: str(a?.createdAt, 40) || new Date().toISOString(),
   }))
   const todos = (Array.isArray(src.todos) ? src.todos : []).slice(0, 400).map((t, i) => ({
@@ -83,6 +89,7 @@ export function normalizePlan(input) {
     text: str(t?.text, 300),
     done: Boolean(t?.done),
     due: dateOf(t?.due),
+    ...sourceUrlOf(t?.sourceUrl),
     createdAt: str(t?.createdAt, 40) || new Date().toISOString(),
   })).filter((t) => t.text)
   const checkins = (Array.isArray(src.checkins) ? src.checkins : []).slice(0, 200).map((c, i) => ({

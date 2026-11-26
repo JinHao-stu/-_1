@@ -1,10 +1,13 @@
 import Code39 from '../lib/code39.jsx'
 import React, {
-  useCallback, useEffect, useId, useLayoutEffect, useRef,
+  useCallback, useEffect, useId, useLayoutEffect, useRef, useState,
 } from 'react'
 import {
   animate, motion, useMotionValue, useMotionValueEvent, useReducedMotion, useSpring, useTransform,
 } from 'framer-motion'
+import QrCode from './QrCode.jsx'
+import Modal from './ui/Modal.jsx'
+import { qrPayload } from '../lib/qr.js'
 import './lanyard.css'
 
 const PULL_RANGE = 130
@@ -34,8 +37,12 @@ export default function LanyardProfile({
   status = '',
   accent = 'rose',
   memberCode = '',
+  uid = '',
+  showCode39 = false,
   className = '',
 }) {
+  const [qrOpen, setQrOpen] = useState(false)
+  const qrValue = qrPayload(memberCode, uid)
   const initial = (name || '学').trim().slice(0, 1) || '学'
   const stageRef = useRef(null)
   const badgeRef = useRef(null)
@@ -182,12 +189,13 @@ export default function LanyardProfile({
   }
 
   return (
-    <div
-      ref={stageRef}
-      className={`lanyard-stage ${className}`.trim()}
-      role="group"
-      aria-label={`COISLE 本地身份卡：${name || '学习者'}`}
-    >
+    <>
+      <div
+        ref={stageRef}
+        className={`lanyard-stage ${className}`.trim()}
+        role="group"
+        aria-label={`COISLE 身份卡：${name || '学习者'}`}
+      >
       <svg
         className="lanyard-rig"
         width="100%"
@@ -228,7 +236,7 @@ export default function LanyardProfile({
         <div className="lanyard-brand" aria-hidden="true">
           <span>COISLE</span>
           <span className="lanyard-brand-dot" />
-          <span>LOCAL ID</span>
+          <span>UNIQUE ID</span>
         </div>
 
         <div className="lanyard-avatar">
@@ -245,8 +253,50 @@ export default function LanyardProfile({
           <span>MEMBER · {memberCode || 'MEM-LOCAL'}</span>
           <span className="lanyard-signal" aria-hidden="true" />
         </div>
-        <div className="lanyard-barcode">{memberCode ? <Code39 value={memberCode.replace(/-/g, '')} height={30} /> : null}</div>
+
+        {qrValue ? (
+          <div className="lanyard-qr">
+            <button
+              type="button"
+              className="lanyard-qr-btn"
+              onClick={() => setQrOpen(true)}
+              onPointerDown={(event) => event.stopPropagation()}
+              aria-label={`放大身份二维码 ${memberCode}`}
+              title="点击放大二维码，方便手机相机扫描"
+            >
+              <QrCode value={qrValue} size={96} dark label={`身份二维码 ${memberCode}`} />
+            </button>
+            <span className="lanyard-qr-caption">{memberCode}</span>
+          </div>
+        ) : null}
+
+        {/* 可选的小号 Code39：默认关闭，仅作怀旧/离线备查，不参与扫码。 */}
+        {showCode39 && memberCode ? (
+          <div className="lanyard-code39 is-shown" aria-hidden="true">
+            <Code39 value={memberCode.replace(/-/g, '')} height={14} />
+          </div>
+        ) : null}
       </motion.div>
-    </div>
+      </div>
+
+      <Modal
+        open={qrOpen && Boolean(qrValue)}
+        onClose={() => setQrOpen(false)}
+        title="身份二维码"
+        subtitle="静态展示 · 手机相机可直接扫描"
+        width={360}
+      >
+        <div className="lanyard-qr-modal">
+          <div className="lanyard-qr-board">
+            <QrCode value={qrValue} size={240} dark label={`身份二维码 ${memberCode}`} />
+          </div>
+          <div className="lanyard-qr-modal-code ui-mono">{memberCode}</div>
+          <div className="lanyard-qr-modal-uid ui-mono" title={uid}>{uid}</div>
+          <p className="lanyard-qr-modal-hint">
+            扫码内容为 COISLE:1:&lt;编号&gt;:&lt;uid&gt;。卡片本身带轻微挂绳位移，扫码请以这个静态大图为准。
+          </p>
+        </div>
+      </Modal>
+    </>
   )
 }

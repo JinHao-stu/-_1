@@ -4,6 +4,8 @@ import { assembleSystem } from '../../../functions/context-budget.mjs'
 import { UI_MODEL_PROTOCOL } from '../../../functions/ui-protocol.mjs'
 import { LAB_MODEL_PROTOCOL } from '../components/labs/registry.js'
 
+const MATH_SYNTAX_RULE = '数学公式只用 $...$（行内）和 $$...$$（独立成行，前后各留空行）；不要用 \\(...\\) 或 \\[...\\]。'
+
 export const MODES = [
   { value: 'teach', label: '讲给我', hint: '先讲原理，再给例子' },
   { value: 'guide', label: '带我做', hint: '一步一步，留出自己动手的位置' },
@@ -696,7 +698,7 @@ export function extractUrls(text) {
 
 const TASKS = {
   flashcards: {
-    system: '你是学习卡片设计师。把材料拆成最小可回忆的问答卡。只输出 JSON。',
+    system: '你是学习卡片设计师。把材料拆成最小可回忆的问答卡。只输出 JSON。' + MATH_SYNTAX_RULE,
     prompt: ({ title, content, count = 6, tags = [], existing = [] }) => `根据下面的笔记生成 ${count} 张闪卡。
 要求：
 - 每张卡只考一个点；正面是一个具体问题，背面是 1–3 句答案。
@@ -712,7 +714,7 @@ const TASKS = {
 ${String(content || '').slice(0, 12000)}`,
   },
   quiz: {
-    system: '你是学习诊断助手。生成一道最小判别题，只输出 JSON。',
+    system: '你是学习诊断助手。生成一道最小判别题，只输出 JSON。' + MATH_SYNTAX_RULE,
     prompt: ({ topic, context = '', count = 1, methods = '', mixTopics = false }) => `围绕「${topic}」生成 ${count} 道最小验证题（单选题）。
 要求：考查是否真的理解，而不是背题干；每题 4 个选项，恰有一个正确；每个错误选项给一句反馈。
 ${mixTopics ? '交错要求：优先从上下文里与「' + topic + '」不同的主题出题，或把两个相近概念放在同一题的选项中，训练学习者先判断题型再作答；不要连续考同一主题。\n' : ''}${methods ? `本轮学习法要求（只改变出题与反馈方式，不降低判题标准）：\n${String(methods).slice(0, 1200)}\n` : ''}输出 JSON：{"cards":[{"type":"quiz","question":"...","options":[{"text":"...","correct":true,"feedback":"..."}],"kTag":"K1–K8 之一 + 简述","explain":"..."}]}
@@ -720,7 +722,7 @@ ${mixTopics ? '交错要求：优先从上下文里与「' + topic + '」不同�
 ${String(context).slice(0, 6000)}`,
   },
   diagnose: {
-    system: '你是学习诊断助手，只输出 JSON。用可修正的假设描述卡点，不下永久标签。',
+    system: '你是学习诊断助手，只输出 JSON。用可修正的假设描述卡点，不下永久标签。' + MATH_SYNTAX_RULE,
     prompt: ({ question, answer = '', context = '' }) => `根据下面这段学习对话，给出 1 个最可能的卡点假设（K1–K8）和一道最小探针题。
 K 分类：K1 遗忘 / K2 先修缺失 / K3 概念理解 / K4 逻辑推理 / K5 方法选择 / K6 迁移 / K7 题意理解 / K8 证据不足。
 输出 JSON：
@@ -731,7 +733,7 @@ AI 回答：${String(answer).slice(0, 3000)}
 用户补充：${String(context).slice(0, 2000)}`,
   },
   note: {
-    system: '你是笔记整理助手。把材料整理成 Obsidian 风格的 Markdown 笔记，只输出 JSON。',
+    system: '你是笔记整理助手。把材料整理成 Obsidian 风格的 Markdown 笔记，只输出 JSON。' + MATH_SYNTAX_RULE,
     prompt: ({ raw, existingTitles = [] }) => `把下面的材料整理成一篇可长期维护的笔记。
 要求：
 - 结构清晰：一句定义 / 关键点 / 例子或反例 / 适用边界 / 待验证问题。

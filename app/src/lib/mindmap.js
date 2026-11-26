@@ -1,8 +1,26 @@
-const MAX_NODES = 240
+export const MAX_IMPORT_NODES = 600
+
+const LAYOUT_MODES = ['balanced', 'tree', 'radial', 'left', 'org', 'timeline', 'fishbone']
+const BRANCH_PALETTE_LIGHT = ['#bc5a7e', '#4a7ba7', '#6d8a5b', '#8b6aa7', '#b07a3f', '#3b8c8a']
+const BRANCH_PALETTE_DARK = ['#d184a0', '#6f9ecb', '#8fae7c', '#ab8cc7', '#d2a05f', '#5fb3b0']
+
+let uidCounter = 0
+
+// 时间戳 + 进程内自增 + 随机串：连续导入同一个文件也不会生成重复 id。
+export function uniqueId(prefix = 'mm') {
+  uidCounter = (uidCounter + 1) % 0xffffff
+  return `${prefix}_${Date.now().toString(36)}${uidCounter.toString(36)}${Math.random().toString(36).slice(2, 8)}`
+}
+
+export function branchColor(branch, theme = 'light') {
+  const palette = theme === 'dark' ? BRANCH_PALETTE_DARK : BRANCH_PALETTE_LIGHT
+  return palette[Math.max(0, Number(branch) || 0) % palette.length]
+}
 
 const cleanText = (value, max = 160) => String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max)
 const escapeXml = (value) => cleanText(value, 1000)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;')
+const clampNumber = (min, max, value) => Math.max(min, Math.min(max, Number(value) || 0))
 
 function normalizeNode(raw) {
   if (!raw || typeof raw !== 'object') return null
@@ -21,7 +39,15 @@ function normalizeNode(raw) {
 }
 
 export function buildMindTree(nodes = [], edges = [], rootId = '') {
-  const safeNodes = (Array.isArray(nodes) ? nodes : []).slice(0, MAX_NODES).map(normalizeNode).filter(Boolean)
+  // 不在构建阶段截断节点：超过上限应由调用方明确提示，而不是静默丢弃。
+  const safeNodes = []
+  const seen = new Set()
+  for (const raw of Array.isArray(nodes) ? nodes : []) {
+    const node = normalizeNode(raw)
+    if (!node || seen.has(node.id)) continue
+    seen.add(node.id)
+    safeNodes.push(node)
+  }
   const byId = new Map(safeNodes.map((node) => [node.id, node]))
   const adjacency = new Map(safeNodes.map((node) => [node.id, []]))
   const usableEdges = (Array.isArray(edges) ? edges : []).filter((edge) => edge
@@ -73,7 +99,261 @@ function allTreeNodes(node, out = []) {
   return out
 }
 
-const LAYOUT_MODES = ['balanced', 'tree', 'radial', 'left', 'org', 'timeline', 'fishbone']
+const visibleChildren = (node) => node.children.filter((child) => child.visible)
+
+// 渲染、fitView、导出共用同一套节点尺寸估算，避免三套尺寸互相打架。
+export function estimateMindNodeBox(node) {
+  const depth = Math.max(0, Number(node?.depth) || 0)
+  const title = String(node?.title ?? '')
+  const charWidth = depth === 0 ? 15 : depth === 1 ? 13 : 12
+  const width = depth === 0
+    ? clampNumber(176, 300, title.length * charWidth + 64)
+    : depth === 1
+      ? clampNumber(120, 240, title.length * charWidth + 48)
+      : clampNumber(96, 224, title.length * charWidth + 32)
+  return {
+    w: Math.round(width / 8) * 8,
+    h: depth === 0 ? 64 : depth === 1 ? 48 : 40,
+    r: depth === 0 ? 20 : depth === 1 ? 14 : 12,
+    charWidth,
+  }
+}
+
+export function wrapMindTitle(title, box, maxLines = 2) {
+  const text = String(title ?? '')
+  const perLine = Math.max(3, Math.floor((box.w - 24) / box.charWidth))
+  if (maxLines <= 1) return [text.length > perLine ? `${text.slice(0, Math.max(1, perLine - 1))}…` : text]
+  if (text.length <= perLine) return [text]
+  const first = text.slice(0, perLine)
+  const rest = text.slice(perLine)
+  if (rest.length <= perLine) return [first, rest]
+  return [first, `${rest.slice(0, Math.max(1, perLine - 1))}…`]
+}
+
+function rectAnchor(from, to) {
+  const dx = to.x - from.x
+  const dy = to.y - from.y
+  const halfW = from.box.w / 2 + 2
+  const halfH = from.box.h / 2 + 2
+  if (!dx && !dy) return { x: from.x, y: from.y }
+  const scale = Math.min(dx ? halfW / Math.abs(dx) : Infinity, dy ? halfH / Math.abs(dy) : Infinity)
+  return { x: from.x + dx * scale, y: from.y + dy * scale }
+}
+
+function layoutBalanced(rootCopy, nodes, width, height) {
+  const centerX = Math.round(width / 2)
+  const centerY = Math.round(height / 2)
+  rootCopy.x = centerX
+  rootCopy.y = centerY
+  const branches = visibleChildren(rootCopy)
+  const visibleNodes = nodes.filter((node) => node.visible)
+  const maxDepth = Math.max(0, ...visibleNodes.map((node) => node.depth))
+  const columnWidth = new Array(maxDepth + 1).fill(0)
+  for (const node of visibleNodes) columnWidth[node.depth] = Math.max(columnWidth[node.depth], node.box.w)
+
+  const offsets = [0]
+  let cursor = rootCopy.box.w / 2
+  for (let depth = 1; depth <= maxDepth; depth += 1) {
+    cursor += 40 + columnWidth[depth] / 2
+    offsets[depth] = cursor
+    cursor += columnWidth[depth] / 2
+  }
+  const maxOffset = offsets[maxDepth] || 0
+  const scaleX = maxOffset > centerX - 24 ? (centerX - 24) / maxOffset : 1
+
+  const half = Math.ceil(branches.length / 2)
+  const sides = [
+    { dir: 1, branches: branches.slice(0, half) },
+    { dir: -1, branches: branches.slice(half) },
+  ]
+  for (const side of sides) {
+    const leaves = []
+    const collect = (node) => {
+      const children = visibleChildren(node)
+      if (!children.length) { leaves.push(node); return }
+      children.forEach(collect)
+    }
+    side.branches.forEach(collect)
+    let acc = 0
+    for (const leaf of leaves) {
+      leaf._row = acc + leaf.box.h / 2
+      acc += leaf.box.h + 16
+    }
+    const total = Math.max(0, acc - 16)
+    const scaleY = total > height - 48 ? (height - 48) / total : 1
+    const base = centerY - (total * scaleY) / 2
+    for (const leaf of leaves) leaf._y = base + leaf._row * scaleY
+    const setY = (node) => {
+      const children = visibleChildren(node)
+      if (!children.length) return
+      children.forEach(setY)
+      node._y = children.reduce((sum, child) => sum + child._y, 0) / children.length
+    }
+    side.branches.forEach(setY)
+    const setPosition = (node) => {
+      node.x = Math.round(centerX + side.dir * offsets[node.depth] * scaleX)
+      node.y = Math.round(node._y)
+      visibleChildren(node).forEach(setPosition)
+    }
+    side.branches.forEach(setPosition)
+  }
+}
+
+function layoutTree(rootCopy, nodes, width, height, mode) {
+  const visibleNodes = nodes.filter((node) => node.visible)
+  const leaves = []
+  const assignLeafX = (node) => {
+    const children = visibleChildren(node)
+    if (!children.length) {
+      leaves.push(node)
+      return node._x
+    }
+    children.forEach(assignLeafX)
+    node._x = children.reduce((sum, child) => sum + child._x, 0) / children.length
+    return node._x
+  }
+  assignLeafX(rootCopy)
+
+  const gap = 32
+  let cursor = 0
+  for (const leaf of leaves) {
+    leaf._x = cursor + leaf.box.w / 2
+    cursor += leaf.box.w + gap
+  }
+  const span = Math.max(1, cursor - gap)
+  const margin = 24
+  const available = Math.max(1, width - margin * 2)
+  const scaleX = span > available ? available / span : 1
+  const maxHalf = Math.max(rootCopy.box.w / 2, ...leaves.map((leaf) => leaf.box.w / 2))
+  const offset = margin + maxHalf * (1 - scaleX)
+  for (const leaf of leaves) leaf._x = offset + leaf._x * scaleX
+
+  const setParentX = (node) => {
+    const children = visibleChildren(node)
+    if (!children.length) return
+    children.forEach(setParentX)
+    node._x = children.reduce((sum, child) => sum + child._x, 0) / children.length
+  }
+  setParentX(rootCopy)
+
+  const maxDepth = Math.max(0, ...visibleNodes.map((node) => node.depth))
+  const rowHeight = new Array(maxDepth + 1).fill(0)
+  for (const node of visibleNodes) rowHeight[node.depth] = Math.max(rowHeight[node.depth], node.box.h)
+  const rowY = [24 + (rowHeight[0] || 0) / 2]
+  for (let depth = 1; depth <= maxDepth; depth += 1) {
+    rowY[depth] = rowY[depth - 1] + (rowHeight[depth - 1] || 40) / 2 + 40 + (rowHeight[depth] || 40) / 2
+  }
+  const first = rowY[0]
+  const last = rowY[maxDepth] || first
+  const targetFirst = 24 + (rowHeight[0] || 0) / 2
+  const targetLast = height - 24 - (rowHeight[maxDepth] || 0) / 2
+  const scaleY = last > first ? Math.min(1, Math.max(0.2, (targetLast - targetFirst) / (last - first))) : 1
+  const yFor = (depth) => Math.round(targetFirst + (rowY[depth] - first) * scaleY)
+
+  if (mode === 'org') {
+    const xs = visibleNodes.map((node) => node._x)
+    const min = Math.min(...xs)
+    const max = Math.max(...xs)
+    const contentSpan = Math.max(1, max - min)
+    const fit = Math.min(1, (width - 48) / contentSpan)
+    const left = 24 + ((width - 48) - contentSpan * fit) / 2
+    for (const node of visibleNodes) node.x = Math.round(left + (node._x - min) * fit)
+  } else {
+    for (const node of visibleNodes) {
+      node.x = Math.round(mode === 'left' ? width - node._x : node._x)
+    }
+  }
+  for (const node of visibleNodes) node.y = yFor(node.depth)
+}
+
+function layoutTimeline(rootCopy, nodes, width, height) {
+  const visibleNodes = nodes.filter((node) => node.visible)
+  const leaves = []
+  const collect = (node) => {
+    const children = visibleChildren(node)
+    if (!children.length) { leaves.push(node); return }
+    children.forEach(collect)
+  }
+  collect(rootCopy)
+  let acc = 0
+  for (const leaf of leaves) {
+    leaf._row = acc + leaf.box.h / 2
+    acc += leaf.box.h + 16
+  }
+  const total = Math.max(0, acc - 16)
+  const scaleY = total > height - 80 ? (height - 80) / total : 1
+  const base = 40 + ((height - 80) - total * scaleY) / 2
+  for (const leaf of leaves) leaf._y = base + leaf._row * scaleY
+  const setY = (node) => {
+    const children = visibleChildren(node)
+    if (!children.length) return
+    children.forEach(setY)
+    node._y = children.reduce((sum, child) => sum + child._y, 0) / children.length
+  }
+  setY(rootCopy)
+  const maxDepth = Math.max(0, ...visibleNodes.map((node) => node.depth))
+  const step = Math.min(220, Math.max(120, (width - 160) / Math.max(1, maxDepth)))
+  for (const node of visibleNodes) {
+    node.x = Math.round(80 + node.depth * step)
+    node.y = Math.round(node._y)
+  }
+}
+
+function layoutFishbone(rootCopy, nodes, width, height) {
+  const visibleNodes = nodes.filter((node) => node.visible)
+  const maxDepth = Math.max(0, ...visibleNodes.map((node) => node.depth))
+  const step = Math.min(240, Math.max(150, (width - 120) / Math.max(1, maxDepth + 1)))
+  const byDepth = new Map()
+  for (const node of visibleNodes) {
+    const index = byDepth.get(node.depth) || 0
+    byDepth.set(node.depth, index + 1)
+    const spread = node.depth === 0 ? 0 : (index % 2 === 0 ? -1 : 1) * Math.min(height / 2 - 60, 40 + node.depth * 34 + Math.floor(index / 2) * 26)
+    node.x = Math.round(90 + node.depth * step)
+    node.y = Math.round(clampNumber(60, height - 60, height / 2 + spread))
+  }
+  rootCopy.x = 70
+  rootCopy.y = Math.round(height / 2)
+}
+
+function layoutRadial(rootCopy, nodes, width, height) {
+  const centerX = Math.round(width / 2)
+  const centerY = Math.round(height / 2)
+  rootCopy.x = centerX
+  rootCopy.y = centerY
+  const visibleNodes = nodes.filter((node) => node.visible)
+  const maxDepth = Math.max(0, ...visibleNodes.map((node) => node.depth))
+  const ringWidth = new Array(maxDepth + 1).fill(0)
+  for (const node of visibleNodes) ringWidth[node.depth] = Math.max(ringWidth[node.depth], node.box.w)
+  const radiusFor = [0]
+  let radius = 0
+  for (let depth = 1; depth <= maxDepth; depth += 1) {
+    radius += ringWidth[depth - 1] / 2 + ringWidth[depth] / 2 + 56
+    radiusFor[depth] = radius
+  }
+  const available = Math.min(width, height) / 2 - 24
+  const scale = radius > available ? available / radius : 1
+
+  const place = (node, start, sweep) => {
+    const angle = start + sweep / 2
+    node.x = Math.round(centerX + Math.cos(angle) * radiusFor[node.depth] * scale)
+    node.y = Math.round(centerY + Math.sin(angle) * radiusFor[node.depth] * scale)
+    const children = visibleChildren(node)
+    if (!children.length) return
+    let cursor = start
+    for (const child of children) {
+      const childSweep = sweep / children.length
+      place(child, cursor, childSweep)
+      cursor += childSweep
+    }
+  }
+  const branches = visibleChildren(rootCopy)
+  const sweep = (Math.PI * 2) / Math.max(1, branches.length)
+  let cursor = -Math.PI / 2
+  for (const child of branches) {
+    place(child, cursor, sweep)
+    cursor += sweep
+  }
+}
 
 export function layoutMindMap(tree, options = {}) {
   const mode = LAYOUT_MODES.includes(options.mode) ? options.mode : 'tree'
@@ -83,7 +363,8 @@ export function layoutMindMap(tree, options = {}) {
   const rootCopy = tree?.root ? copyNode(tree.root) : null
   const nodes = allTreeNodes(rootCopy)
   const byId = new Map(nodes.map((node) => [node.id, node]))
-  if (!rootCopy) return { mode, width, height, nodes, edges: [] }
+  if (!rootCopy) return { mode, width, height, nodes, edges: [], crossLinks: [] }
+  for (const node of nodes) node.box = estimateMindNodeBox(node)
 
   const links = []
   const collectLinks = (node) => {
@@ -94,120 +375,19 @@ export function layoutMindMap(tree, options = {}) {
   }
   collectLinks(rootCopy)
 
-  if (mode === 'balanced') {
-    const rootBranches = rootCopy.children.filter((child) => child.visible)
-    const countLeaves = (node) => {
-      const children = node.children.filter((child) => child.visible)
-      return children.length ? children.reduce((sum, child) => sum + countLeaves(child), 0) : 1
-    }
-    const totalLeaves = Math.max(1, rootBranches.reduce((sum, branch) => sum + countLeaves(branch), 0))
-    const gap = Math.max(52, Math.min(94, (height - 140) / totalLeaves))
-    rootCopy.x = Math.round(width / 2)
-    rootCopy.y = Math.round(height / 2)
-    rootCopy.branch = 0
-    const half = Math.ceil(rootBranches.length / 2)
-    const sides = [
-      { dir: 1, branches: rootBranches.slice(0, half) },
-      { dir: -1, branches: rootBranches.slice(half) },
-    ]
-    sides.forEach(({ dir, branches }, sideIndex) => {
-      const leaves = []
-      const assign = (node) => {
-        const children = node.children.filter((child) => child.visible)
-        if (!children.length) { leaves.push(node); return leaves.length - 1 }
-        const slots = children.map(assign)
-        node._slot = slots.reduce((sum, value) => sum + value, 0) / slots.length
-        return node._slot
-      }
-      branches.forEach((branch) => assign(branch))
-      const count = Math.max(1, leaves.length)
-      leaves.forEach((leaf, index) => { leaf._slot = index })
-      const setPosition = (node) => {
-        node.y = Math.round(height / 2 + ((node._slot ?? 0) - (count - 1) / 2) * gap)
-        node.x = Math.round(width / 2 + dir * (170 + Math.max(0, node.depth - 1) * 160))
-        node.children.filter((child) => child.visible).forEach(setPosition)
-      }
-      branches.forEach((branch) => setPosition(branch))
-    })
-    const paint = (node, branch) => {
-      node.branch = branch
-      node.children.forEach((child) => paint(child, branch))
-    }
-    rootBranches.forEach((branch, index) => paint(branch, index + 1))
-    rootCopy.branch = 0
-  } else if (mode !== 'radial') {
-    const leaves = []
-    const assignLeaf = (node) => {
-      const children = node.children.filter((child) => child.visible)
-      if (!children.length) {
-        leaves.push(node.id)
-        return leaves.length - 1
-      }
-      const positions = children.map(assignLeaf)
-      node.x = Math.round(positions.reduce((sum, value) => sum + value, 0) / positions.length)
-      return node.x
-    }
-    assignLeaf(rootCopy)
-    const maxDepth = Math.max(0, ...nodes.map((node) => node.depth))
-    if (mode === 'timeline') {
-      const vertical = Math.max(58, Math.min(100, (height - 100) / Math.max(1, leaves.length)))
-      const horizontal = Math.max(170, Math.min(250, (width - 160) / Math.max(1, maxDepth + 1)))
-      for (const node of nodes) {
-        node.y = Math.round(60 + node.x * vertical)
-        node.x = Math.round(80 + node.depth * horizontal)
-      }
-    } else if (mode === 'fishbone') {
-      const horizontal = Math.max(150, Math.min(240, (width - 120) / Math.max(1, maxDepth + 1)))
-      const byDepth = new Map()
-      for (const node of nodes) {
-        if (!byDepth.has(node.depth)) byDepth.set(node.depth, 0)
-        const index = byDepth.get(node.depth)
-        byDepth.set(node.depth, index + 1)
-        const offset = node.depth === 0 ? 0 : (index % 2 === 0 ? -1 : 1) * Math.min(height / 2 - 60, 40 + node.depth * 34 + Math.floor(index / 2) * 26)
-        node.x = Math.round(90 + node.depth * horizontal)
-        node.y = Math.round(height / 2 + offset)
-      }
-      rootCopy.x = 70
-      rootCopy.y = Math.round(height / 2)
-    } else {
-      const horizontal = Math.max(150, Math.min(260, (width - 180) / Math.max(1, leaves.length)))
-      const vertical = Math.max(72, Math.min(115, (height - 120) / Math.max(1, maxDepth + 1)))
-      for (const node of nodes) {
-        node.x = Math.round(90 + node.x * horizontal)
-        node.y = Math.round(64 + node.depth * vertical)
-      }
-      if (mode === 'left') {
-        for (const node of nodes) node.x = Math.round(width - node.x)
-      } else if (mode === 'org') {
-        const offset = Math.round(width / 2 - rootCopy.x)
-        for (const node of nodes) node.x = Math.round(node.x + offset)
-      }
-    }
-  } else {
-    const childrenOf = (node) => node.children.filter((child) => child.visible)
-    const place = (node, start, sweep, radius) => {
-      const angle = start + sweep / 2
-      node.x = Math.round(width / 2 + Math.cos(angle) * radius)
-      node.y = Math.round(height / 2 + Math.sin(angle) * radius)
-      const children = childrenOf(node)
-      if (!children.length) return
-      let cursor = start
-      for (const child of children) {
-        const childSweep = sweep / children.length
-        place(child, cursor, childSweep, radius + 170)
-        cursor += childSweep
-      }
-    }
-    rootCopy.x = Math.round(width / 2)
-    rootCopy.y = Math.round(height / 2)
-    const branches = childrenOf(rootCopy)
-    let cursor = -Math.PI / 2
-    for (const child of branches) {
-      const sweep = (Math.PI * 2) / Math.max(1, branches.length)
-      place(child, cursor, sweep, Math.min(230, Math.max(150, Math.min(width, height) / 3)))
-      cursor += sweep
-    }
+  if (mode === 'balanced') layoutBalanced(rootCopy, nodes, width, height)
+  else if (mode === 'radial') layoutRadial(rootCopy, nodes, width, height)
+  else if (mode === 'timeline') layoutTimeline(rootCopy, nodes, width, height)
+  else if (mode === 'fishbone') layoutFishbone(rootCopy, nodes, width, height)
+  else layoutTree(rootCopy, nodes, width, height, mode)
+
+  // 所有布局统一继承分支色：根为 0，一级分支依次 1..n，后代跟随所属分支。
+  const paintBranch = (node, branch) => {
+    node.branch = branch
+    for (const child of node.children) paintBranch(child, branch)
   }
+  rootCopy.branch = 0
+  rootCopy.children.forEach((child, index) => paintBranch(child, index + 1))
 
   const fillHiddenCoordinates = (source, fallback) => {
     for (const child of source.children) {
@@ -224,36 +404,97 @@ export function layoutMindMap(tree, options = {}) {
   const layoutEdges = links.map((link) => {
     const a = byId.get(link.from)
     const b = byId.get(link.to)
-    return { from: link.from, to: link.to, depth: link.depth, branch: b.branch || 0, x1: a.x, y1: a.y, x2: b.x, y2: b.y }
+    const start = rectAnchor(a, b)
+    const end = rectAnchor(b, a)
+    return {
+      from: link.from,
+      to: link.to,
+      depth: link.depth,
+      branch: b.branch || 0,
+      label: '',
+      x1: start.x,
+      y1: start.y,
+      x2: end.x,
+      y2: end.y,
+    }
   })
   const crossLinks = (tree.crossLinks || []).map((edge) => {
     const a = byId.get(edge.from)
     const b = byId.get(edge.to)
-    return a?.visible && b?.visible ? { ...edge, x1: a.x, y1: a.y, x2: b.x, y2: b.y } : null
+    if (!a?.visible || !b?.visible) return null
+    const start = rectAnchor(a, b)
+    const end = rectAnchor(b, a)
+    return { ...edge, branch: b.branch || 0, x1: start.x, y1: start.y, x2: end.x, y2: end.y }
   }).filter(Boolean)
   return { mode, width, height, nodes, edges: layoutEdges, crossLinks }
 }
 
+export function mindmapCrossPath(edge) {
+  const { x1, y1, x2, y2 } = edge
+  const controlX = (x1 + x2) / 2
+  const controlY = (y1 + y2) / 2 - Math.min(72, Math.abs(x2 - x1) * 0.18 + 30)
+  return `M ${x1} ${y1} Q ${controlX} ${controlY} ${x2} ${y2}`
+}
+
+export function mindmapCrossLabelPoint(edge) {
+  const { x1, y1, x2, y2 } = edge
+  const controlX = (x1 + x2) / 2
+  const controlY = (y1 + y2) / 2 - Math.min(72, Math.abs(x2 - x1) * 0.18 + 30)
+  return { x: 0.25 * x1 + 0.5 * controlX + 0.25 * x2, y: 0.25 * y1 + 0.5 * controlY + 0.25 * y2 }
+}
+
+export function mindmapEdgePath(edge, mode) {
+  const { x1, y1, x2, y2 } = edge
+  if (mode === 'radial') {
+    const midX = (x1 + x2) / 2
+    const midY = (y1 + y2) / 2
+    const dx = x2 - x1
+    const dy = y2 - y1
+    const length = Math.hypot(dx, dy) || 1
+    const bend = Math.min(54, length * 0.22)
+    return `M ${x1} ${y1} Q ${midX - (dy / length) * bend} ${midY + (dx / length) * bend} ${x2} ${y2}`
+  }
+  if (mode === 'tree') {
+    const midY = (y1 + y2) / 2
+    return `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`
+  }
+  const midX = (x1 + x2) / 2
+  return `M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`
+}
+
 export function importMindmapFromMarkdown(markdown, options = {}) {
-  const maxNodes = Math.max(2, Math.min(MAX_NODES, Number(options.maxNodes) || 120))
-  const nodes = []
-  const edges = []
-  const stack = []
+  const maxNodes = Math.max(2, Math.min(MAX_IMPORT_NODES, Number(options.maxNodes) || MAX_IMPORT_NODES))
+  const entries = []
+  let truncated = false
   for (const rawLine of String(markdown || '').split(/\r?\n/u)) {
     const heading = rawLine.match(/^\s*(#{1,6})\s+(.+?)\s*#*\s*$/u)
     if (!heading) continue
-    const level = heading[1].length
     const title = cleanText(heading[2], 160)
     if (!title) continue
-    const id = `mind_${nodes.length + 1}`
-    nodes.push({ id, title, body: '', kind: 'text' })
-    while (stack.length && stack.at(-1).level >= level) stack.pop()
-    const parent = stack.at(-1)
-    if (parent) edges.push({ id: `mind_edge_${edges.length + 1}`, from: parent.id, to: id, type: 'prerequisite', bidirectional: false })
-    stack.push({ id, level })
-    if (nodes.length >= maxNodes) break
+    if (entries.length >= maxNodes) { truncated = true; break }
+    entries.push({ level: heading[1].length, title })
   }
-  return { nodes, edges }
+
+  const nodes = []
+  const edges = []
+  const stack = []
+  const h1Count = entries.filter((entry) => entry.level === 1).length
+  if (h1Count > 1) {
+    const virtualRoot = { id: uniqueId('mind'), title: '导图', body: '', kind: 'text' }
+    nodes.push(virtualRoot)
+    stack.push({ id: virtualRoot.id, level: 0 })
+  }
+  for (const entry of entries) {
+    const id = uniqueId('mind')
+    nodes.push({ id, title: entry.title, body: '', kind: 'text' })
+    while (stack.length && stack.at(-1).level >= entry.level) stack.pop()
+    const parent = stack.at(-1)
+    if (parent) {
+      edges.push({ id: uniqueId('mind_edge'), from: parent.id, to: id, type: 'prerequisite', bidirectional: false })
+    }
+    stack.push({ id, level: entry.level })
+  }
+  return { nodes, edges, truncated, rootId: nodes[0]?.id || '' }
 }
 
 function cleanMermaidLabel(value) {
@@ -268,18 +509,20 @@ function cleanMermaidLabel(value) {
 }
 
 export function importMindmapFromMermaid(source, options = {}) {
-  const maxNodes = Math.max(2, Math.min(MAX_NODES, Number(options.maxNodes) || 120))
+  const maxNodes = Math.max(2, Math.min(MAX_IMPORT_NODES, Number(options.maxNodes) || MAX_IMPORT_NODES))
   const lines = String(source || '').split(/\r?\n/u)
   const nodes = []
   const edges = []
   const byId = new Map()
+  let truncated = false
   const ensure = (key, label) => {
     if (byId.has(key)) {
       const node = byId.get(key)
       if (label && (!node.title || node.title === key)) node.title = label
       return node
     }
-    const node = { id: `mm_${nodes.length + 1}`, title: label || key, body: '', kind: 'text' }
+    if (nodes.length >= maxNodes) { truncated = true; return null }
+    const node = { id: uniqueId('mm'), title: label || key, body: '', kind: 'text' }
     byId.set(key, node)
     nodes.push(node)
     return node
@@ -293,12 +536,12 @@ export function importMindmapFromMermaid(source, options = {}) {
       const title = cleanText(raw.trim().replace(/^[-+*]\s*/u, ''), 160)
       if (!title) continue
       const node = ensure(`indent_${nodes.length + 1}`, title)
+      if (!node) break
       while (stack.length && stack.at(-1).indent >= indent) stack.pop()
-      if (stack.length) edges.push({ id: `mm_edge_${edges.length + 1}`, from: stack.at(-1).node.id, to: node.id, type: 'prerequisite', bidirectional: false })
+      if (stack.length) edges.push({ id: uniqueId('mm_edge'), from: stack.at(-1).node.id, to: node.id, type: 'prerequisite', bidirectional: false })
       stack.push({ indent, node })
-      if (nodes.length >= maxNodes) break
     }
-    return { nodes, edges }
+    return { nodes, edges, truncated, rootId: nodes[0]?.id || '' }
   }
   for (const raw of lines) {
     const line = raw.trim()
@@ -310,24 +553,62 @@ export function importMindmapFromMermaid(source, options = {}) {
     const keyOf = (token) => token.match(/^[A-Za-z0-9_-]+/u)?.[0] || token
     const from = ensure(keyOf(fromToken), cleanMermaidLabel(fromToken))
     const to = ensure(keyOf(toToken), cleanMermaidLabel(toToken))
-    if (from.id === to.id) continue
+    if (!from || !to || from.id === to.id) continue
     edges.push({
-      id: `mm_edge_${edges.length + 1}`,
+      id: uniqueId('mm_edge'),
       from: from.id,
       to: to.id,
       label: cleanText(match[2] || '', 60),
       type: 'related',
       bidirectional: false,
     })
-    if (nodes.length >= maxNodes) break
+    if (truncated) break
   }
-  return { nodes, edges }
+  return { nodes, edges, truncated, rootId: nodes[0]?.id || '' }
+}
+
+function decodeEntities(value) {
+  return String(value || '')
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"').replace(/&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)))
+    .replace(/&amp;/g, '&')
+}
+
+export function importMindmapFromFreemind(xml, options = {}) {
+  const maxNodes = Math.max(2, Math.min(MAX_IMPORT_NODES, Number(options.maxNodes) || MAX_IMPORT_NODES))
+  const nodes = []
+  const edges = []
+  const stack = []
+  let truncated = false
+  const tokenRe = /<node\b([^>]*?)(\/?)>|<\/node>/giu
+  let match
+  while ((match = tokenRe.exec(String(xml || '')))) {
+    if (match[0].startsWith('</node')) { stack.pop(); continue }
+    if (nodes.length >= maxNodes) { truncated = true; break }
+    const attrText = match[1].match(/\bTEXT\s*=\s*("([^"]*)"|'([^']*)')/iu)
+    const title = cleanText(decodeEntities(attrText?.[2] ?? attrText?.[3] ?? ''), 160)
+    if (!title) {
+      if (!match[2]) stack.push('')
+      continue
+    }
+    const id = uniqueId('fm')
+    nodes.push({ id, title, body: '', kind: 'text' })
+    const parent = stack.at(-1)
+    if (parent) edges.push({ id: uniqueId('fm_edge'), from: parent, to: id, type: 'prerequisite', bidirectional: false })
+    if (!match[2]) stack.push(id)
+  }
+  return { nodes, edges, truncated, rootId: nodes[0]?.id || '' }
+}
+
+function visibleChildrenOf(node) {
+  return node.children.filter((child) => child.visible !== false)
 }
 
 function mermaidTree(node, depth, out) {
-  if (!node) return out
+  if (!node || node.visible === false) return out
   out.push(`${'  '.repeat(depth)}${node.title}`)
-  for (const child of node.children) mermaidTree(child, depth + 1, out)
+  for (const child of visibleChildrenOf(node)) mermaidTree(child, depth + 1, out)
   return out
 }
 
@@ -337,10 +618,10 @@ export function mindmapToMermaid(tree) {
 }
 
 function markdownTree(node, out = []) {
-  if (!node) return out
+  if (!node || node.visible === false) return out
   out.push(`${'#'.repeat(Math.min(6, node.depth + 1))} ${node.title}`, '')
   if (node.body) out.push(node.body, '')
-  for (const child of node.children) markdownTree(child, out)
+  for (const child of visibleChildrenOf(node)) markdownTree(child, out)
   return out
 }
 
@@ -350,7 +631,8 @@ export function mindmapToMarkdown(tree) {
 }
 
 function opmlTree(node) {
-  const children = node.children.map(opmlTree).filter(Boolean)
+  if (!node || node.visible === false) return ''
+  const children = visibleChildrenOf(node).map(opmlTree).filter(Boolean)
   const attributes = `text="${escapeXml(node.title)}"` + (node.body ? ` _note="${escapeXml(node.body)}"` : '')
   return children.length
     ? `<outline ${attributes}>${children.join('')}</outline>`
@@ -361,14 +643,91 @@ export function mindmapToOpml(tree) {
   return `<?xml version="1.0" encoding="UTF-8"?><opml version="2.0"><head><title>COISLE Mind Map</title></head><body>${tree?.root ? opmlTree(tree.root) : ''}</body></opml>`
 }
 
-export function mindmapToSvg(layout) {
-  const { width, height, nodes = [], edges = [] } = layout || {}
-  const paths = edges.map((edge) => `<path d="M ${edge.x1} ${edge.y1} C ${(edge.x1 + edge.x2) / 2} ${edge.y1}, ${(edge.x1 + edge.x2) / 2} ${edge.y2}, ${edge.x2} ${edge.y2}" fill="none" stroke="#bc5a7e" stroke-opacity=".45" stroke-width="1.5" />`).join('')
-  const shapes = nodes.map((node) => {
-    const box = node.depth === 0 ? { w: 196, h: 70, r: 22 } : node.depth === 1 ? { w: 166, h: 54, r: 17 } : { w: 148, h: 48, r: 15 }
-    const limit = node.depth === 0 ? 13 : 10
-    const label = node.title.length > limit ? `${node.title.slice(0, limit)}…` : node.title.slice(0, limit)
-    return `<g><rect x="${node.x - box.w / 2}" y="${node.y - box.h / 2}" width="${box.w}" height="${box.h}" rx="${box.r}" fill="#fbf9f5" stroke="#bc5a7e" stroke-opacity="${node.depth === 0 ? 1 : 0.6}" stroke-width="${node.depth === 0 ? 1.6 : 1.2}" /><text x="${node.x}" y="${node.y + 4}" text-anchor="middle" font-size="${node.depth === 0 ? 14 : 12}" font-weight="${node.depth === 0 ? 700 : 600}" fill="#241f2b">${escapeXml(label)}</text></g>`
+function freemindTree(node) {
+  if (!node || node.visible === false) return ''
+  const children = visibleChildrenOf(node).map(freemindTree).filter(Boolean)
+  const attributes = `TEXT="${escapeXml(node.title)}"` + (node.body ? ` _NOTE="${escapeXml(node.body)}"` : '')
+  return children.length
+    ? `<node ${attributes}>${children.join('')}</node>`
+    : `<node ${attributes} />`
+}
+
+export function mindmapToFreemind(tree) {
+  return `<?xml version="1.0" encoding="UTF-8"?><map version="1.0.1">${tree?.root ? freemindTree(tree.root) : ''}</map>`
+}
+
+// 导出的 SVG 与界面共用布局坐标、节点盒子和分支色；只画可见节点与关系线，背景跟随主题。
+export function mindmapToSvg(layout, options = {}) {
+  const theme = options.theme === 'dark' ? 'dark' : 'light'
+  const width = Math.max(320, Number(layout?.width) || 1200)
+  const height = Math.max(240, Number(layout?.height) || 800)
+  const themePalette = {
+    light: { bg: '#fbf8f3', grid: '#e8e1d6', card: '#fcfaf6', ink: '#241f2b', ink1: '#4c4560', accent: '#a8446a', rootText: '#ffffff' },
+    dark: { bg: '#16141b', grid: '#2a2632', card: '#1d1a22', ink: '#f1eef5', ink1: '#cbc4d8', accent: '#d184a0', rootText: '#2a1220' },
+  }[theme]
+  const accent = options.accent || themePalette.accent
+  const nodes = (layout?.nodes || []).filter((node) => node.visible)
+  const visibleIds = new Set(nodes.map((node) => node.id))
+  const edges = (layout?.edges || []).filter((edge) => visibleIds.has(edge.from) && visibleIds.has(edge.to))
+  const crossLinks = (layout?.crossLinks || []).filter((edge) => visibleIds.has(edge.from) && visibleIds.has(edge.to))
+
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  for (const node of nodes) {
+    const box = node.box || estimateMindNodeBox(node)
+    minX = Math.min(minX, node.x - box.w / 2)
+    maxX = Math.max(maxX, node.x + box.w / 2)
+    minY = Math.min(minY, node.y - box.h / 2)
+    maxY = Math.max(maxY, node.y + box.h / 2)
+  }
+  for (const edge of [...edges, ...crossLinks]) {
+    minX = Math.min(minX, edge.x1, edge.x2)
+    maxX = Math.max(maxX, edge.x1, edge.x2)
+    minY = Math.min(minY, edge.y1, edge.y2)
+    maxY = Math.max(maxY, edge.y1, edge.y2)
+  }
+  const pad = 64
+  if (!Number.isFinite(minX)) { minX = 0; minY = 0; maxX = width; maxY = height }
+  const viewX = Math.floor(minX - pad)
+  const viewY = Math.floor(minY - pad)
+  const viewW = Math.max(1, Math.ceil(maxX - minX + pad * 2))
+  const viewH = Math.max(1, Math.ceil(maxY - minY + pad * 2))
+
+  const edgeSvg = edges.map((edge) => {
+    const color = branchColor(edge.branch, theme)
+    return `<path d="${mindmapEdgePath(edge, layout.mode)}" fill="none" stroke="${color}" stroke-opacity="${edge.depth <= 1 ? 0.72 : 0.4}" stroke-width="${edge.depth <= 1 ? 2.4 : 1.4}" stroke-linecap="round" />`
   }).join('')
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><rect width="100%" height="100%" fill="#fbf8f3"/><pattern id="mm-grid" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="#e8e1d6"/></pattern><rect width="100%" height="100%" fill="url(#mm-grid)"/>${paths}${shapes}</svg>`
+  const crossSvg = crossLinks.map((edge) => {
+    const point = mindmapCrossLabelPoint(edge)
+    const label = edge.label
+      ? `<text x="${point.x.toFixed(1)}" y="${(point.y - 8).toFixed(1)}" text-anchor="middle" font-size="11" fill="${themePalette.ink1}" opacity="0.9">${escapeXml(edge.label)}</text>`
+      : ''
+    return `<path d="${mindmapCrossPath(edge)}" fill="none" stroke="${themePalette.ink1}" stroke-opacity="0.32" stroke-dasharray="5 5" stroke-width="1.3" />${label}`
+  }).join('')
+  const nodeSvg = nodes.map((node) => {
+    const box = node.box || estimateMindNodeBox(node)
+    const color = branchColor(node.branch, theme)
+    const isRoot = node.depth === 0
+    const isBranch = node.depth === 1
+    const lines = wrapMindTitle(node.title, box, isRoot || isBranch ? 2 : 1)
+    const lineHeight = isRoot ? 20 : isBranch ? 17 : 14
+    const fontSize = isRoot ? 15 : isBranch ? 13 : 12
+    const hasCount = node.children.length > 0
+    const shiftUp = hasCount ? 6 : 0
+    const lineStart = -((lines.length - 1) * lineHeight) / 2 + 4 - shiftUp
+    const text = lines.map((line, index) => `<tspan x="${node.x}" y="${(node.y + lineStart + index * lineHeight).toFixed(1)}">${escapeXml(line)}</tspan>`).join('')
+    const fill = isRoot ? accent : isBranch ? themePalette.card : themePalette.card
+    const stroke = isRoot ? accent : color
+    const strokeOpacity = isRoot ? 1 : isBranch ? 0.95 : 0.55
+    const strokeWidth = isRoot ? 1.6 : isBranch ? 2.2 : 1.1
+    const tint = isBranch ? `<rect x="${node.x - box.w / 2}" y="${node.y - box.h / 2}" width="${box.w}" height="${box.h}" rx="${box.r}" fill="${color}" fill-opacity="0.13" />` : ''
+    const count = hasCount
+      ? `<text x="${node.x}" y="${node.y + box.h / 2 - 7}" text-anchor="middle" font-size="9" fill="${themePalette.ink1}" opacity="0.7">${node.children.length} 支</text>`
+      : ''
+    return `<g><rect x="${node.x - box.w / 2}" y="${node.y - box.h / 2}" width="${box.w}" height="${box.h}" rx="${box.r}" fill="${fill}" stroke="${stroke}" stroke-opacity="${strokeOpacity}" stroke-width="${strokeWidth}" />${tint}<text text-anchor="middle" font-size="${fontSize}" font-weight="${isRoot ? 700 : isBranch ? 650 : 520}" fill="${isRoot ? themePalette.rootText : themePalette.ink}">${text}</text>${count}</g>`
+  }).join('')
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${viewW}" height="${viewH}" viewBox="${viewX} ${viewY} ${viewW} ${viewH}"><rect x="${viewX}" y="${viewY}" width="${viewW}" height="${viewH}" fill="${themePalette.bg}"/><pattern id="mm-grid" x="${viewX}" y="${viewY}" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="${themePalette.grid}"/></pattern><rect x="${viewX}" y="${viewY}" width="${viewW}" height="${viewH}" fill="url(#mm-grid)"/>${edgeSvg}${crossSvg}${nodeSvg}</svg>`
 }

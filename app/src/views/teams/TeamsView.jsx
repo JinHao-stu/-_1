@@ -93,7 +93,11 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
 
   const openChat = (team) => {
     if (offline) { showToast('群聊需要连接服务端', 'warn'); return }
-    if (!canChat) { showToast('先在设置里配置一个模型，专家团才能群聊', 'warn'); return }
+    if (!canChat) {
+      showToast('先在设置里配置一个模型，专家团才能群聊', 'warn')
+      onNavigate?.('settings')
+      return
+    }
     setChatRoute(null)
     setChatTeam(team)
   }

@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react'
 import Markdown from '../../lib/markdown.jsx'
+import { MathText } from '../../lib/math.jsx'
 import LabCard from '../labs/LabCard.jsx'
 import { getBuiltinLab } from '../labs/registry.js'
 import { Btn, Tag } from './ui.jsx'
@@ -185,11 +186,11 @@ function CompareBlock({ block }) {
       <div style={{ overflowX: 'auto' }}>
         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
           <thead>
-            <tr>{block.columns.map((column, index) => <th key={index} style={{ textAlign: 'left', padding: 8, borderBottom: '1px solid var(--line)' }}>{column}</th>)}</tr>
+            <tr>{block.columns.map((column, index) => <th key={index} style={{ textAlign: 'left', padding: 8, borderBottom: '1px solid var(--line)' }}><MathText text={column} /></th>)}</tr>
           </thead>
           <tbody>
             {block.rows.map((row, rowIndex) => (
-              <tr key={rowIndex}>{row.map((cell, cellIndex) => <td key={cellIndex} style={{ padding: 8, borderBottom: '1px solid var(--line)' }}>{cell}</td>)}</tr>
+              <tr key={rowIndex}>{row.map((cell, cellIndex) => <td key={cellIndex} style={{ padding: 8, borderBottom: '1px solid var(--line)' }}><MathText text={cell} /></td>)}</tr>
             ))}
           </tbody>
         </table>

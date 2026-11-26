@@ -2,6 +2,7 @@ import React, {
   useCallback, useEffect, useId, useMemo, useRef, useState,
 } from 'react'
 import './labs.css'
+import { MathText } from '../../lib/math.jsx'
 import {
   LAB_PROTOCOL,
   LAB_KIND_LABELS,
@@ -1772,7 +1773,7 @@ function LabQuestions({ questions, onEvent, labId }) {
             {isRevealed && question.reveal ? (
               <div className="lab-reveal">
                 <span className="lab-note-kicker">REVEAL</span>
-                <p>{question.reveal}</p>
+                <p><MathText text={question.reveal} /></p>
               </div>
             ) : null}
           </div>
@@ -1795,7 +1796,7 @@ function LabExplanation({ text }) {
           {paragraph.split('\n').map((line, li) => (
             <React.Fragment key={li}>
               {li > 0 ? <br /> : null}
-              {line}
+              <MathText text={line} />
             </React.Fragment>
           ))}
         </p>

@@ -80,13 +80,31 @@ export default function ChatHome({
 
   const spark = useMemo(() => {
     const max = Math.max(1, ...activity)
-    const points = activity.map((count, i) => {
-      const x = 3 + (i * 134) / 13
-      const y = 40 - (count / max) * 32
-      return [x, y]
-    })
-    const line = points.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ')
-    return { line, area: `${line} L137,42 L3,42 Z` }
+    const width = 280
+    const height = 64
+    const pad = 8
+    const points = activity.map((count, i) => [
+      pad + (i * (width - pad * 2)) / 13,
+      height - pad - (count / max) * (height - pad * 2),
+    ])
+    const line = points.map(([x, y], i) => {
+      if (!i) return `M${x.toFixed(1)},${y.toFixed(1)}`
+      const p0 = points[i - 1]
+      const p2 = points[i + 1] || [x, y]
+      const c1x = p0[0] + (x - (points[i - 2]?.[0] ?? p0[0])) / 6
+      const c1y = p0[1] + (y - (points[i - 2]?.[1] ?? p0[1])) / 6
+      const c2x = x - (p2[0] - p0[0]) / 6
+      const c2y = y - (p2[1] - p0[1]) / 6
+      return `C${c1x.toFixed(1)},${c1y.toFixed(1)} ${c2x.toFixed(1)},${c2y.toFixed(1)} ${x.toFixed(1)},${y.toFixed(1)}`
+    }).join(' ')
+    return {
+      width,
+      height,
+      baseline: height - pad,
+      line,
+      area: `${line} L${width - pad},${height - pad} L${pad},${height - pad} Z`,
+      last: points[points.length - 1],
+    }
   }, [activity])
 
   const bentoCells = [
@@ -287,10 +305,19 @@ export default function ChatHome({
           </div>
 
           <div className="today-spark">
-            <svg viewBox="0 0 140 44" preserveAspectRatio="none" aria-hidden="true">
-              <path d={spark.area} fill="var(--accent-soft)" />
-              <path d={spark.line} fill="none" stroke="var(--accent)" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+            <svg viewBox={`0 0 ${spark.width} ${spark.height}`} preserveAspectRatio="none" aria-hidden="true">
+              <defs>
+                <linearGradient id="today-spark-fill" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.22" />
+                  <stop offset="100%" stopColor="var(--accent)" stopOpacity="0" />
+                </linearGradient>
+              </defs>
+              <line x1={8} y1={spark.baseline} x2={spark.width - 8} y2={spark.baseline} stroke="var(--line)" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+              <path d={spark.area} fill="url(#today-spark-fill)" />
+              <path d={spark.line} fill="none" stroke="var(--accent)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+              <line x1={spark.last[0]} y1={spark.last[1] - 5} x2={spark.last[0]} y2={spark.last[1] + 3} stroke="var(--accent)" strokeWidth="2" vectorEffect="non-scaling-stroke" />
             </svg>
+            <div className="today-spark-axis"><span>14 天前</span><span>7 天前</span><span>今天</span></div>
             <div className="today-rhythm">
               {activity.map((count, i) => (
                 <i key={i} data-level={levelOf(count)} title={`${count} 次活动`} />

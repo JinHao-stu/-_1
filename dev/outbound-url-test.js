@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict')
 const { test } = require('node:test')
-const { assertSafeEvidenceUrl, fetchEvidenceUrl, isPublicAddress } = require('../server/outbound-url.js')
+const { assertSafeEvidenceUrl, extractOpenGraph, fetchEvidenceContent, fetchEvidenceUrl, isPublicAddress } = require('../server/outbound-url.js')
 
 const publicLookup = async () => [{ address: '93.184.216.34' }]
 
@@ -48,4 +48,32 @@ test('non-public address families are rejected', () => {
   }
   assert.equal(isPublicAddress('93.184.216.34'), true)
   assert.equal(isPublicAddress('2606:4700:4700::1111'), true)
+})
+
+test('open graph metadata is extracted and scripts are ignored', () => {
+  const html = '<html><head>'
+    + '<title>Fallback 标题</title>'
+    + '<meta property="og:title" content="线性代数 &amp; 几何">'
+    + '<meta name="description" content="课程简介">'
+    + '<meta property="og:site_name" content="Bilibili">'
+    + '<script>var fake = \'<meta property="og:title" content="脚本里的假标题">\'</script>'
+    + '</head><body></body></html>'
+  assert.deepEqual(extractOpenGraph(html, 'text/html; charset=utf-8'), {
+    title: '线性代数 & 几何',
+    description: '课程简介',
+    siteName: 'Bilibili',
+  })
+  assert.deepEqual(extractOpenGraph('<meta property="og:title" content="x">', 'application/json'), { title: '', description: '', siteName: '' })
+})
+
+test('fetchEvidenceContent returns title and open graph alongside readable text', async () => {
+  const html = '<html><head><title>Fallback</title><meta property="og:title" content="OG 标题"><meta property="og:description" content="OG 摘要"></head><body><p>正文内容</p></body></html>'
+  const result = await fetchEvidenceContent('https://arxiv.org/abs/test', {
+    lookup: publicLookup,
+    fetchImpl: async () => new Response(html, { status: 200, headers: { 'content-type': 'text/html' } }),
+  })
+  assert.equal(result.ok, true)
+  assert.equal(result.title, 'Fallback')
+  assert.deepEqual(result.openGraph, { title: 'OG 标题', description: 'OG 摘要', siteName: '' })
+  assert.match(result.text, /正文内容/)
 })
