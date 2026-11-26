@@ -269,17 +269,16 @@ export default function SettingsView({ payload, onConsumePayload }) {
   useEffect(() => {
     if (!showAdmin) return undefined
     scrollTo('admin', 'auto')
-    const timer = window.setTimeout(() => scrollTo('admin', 'auto'), 180)
-    return () => window.clearTimeout(timer)
+    // 同一跳转若指定了其它分区（如 MCP），不要用延迟回滚覆盖它。
+    const timer = payload?.section ? 0 : window.setTimeout(() => scrollTo('admin', 'auto'), 180)
+    return () => { if (timer) window.clearTimeout(timer) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showAdmin, adminFocus])
 
   useEffect(() => {
     if (!payload?.section) return
-    const target = String(payload.section)
-    const timer = window.setTimeout(() => scrollTo(target), 140)
+    scrollTo(String(payload.section), 'auto')
     onConsumePayload?.()
-    return () => window.clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [payload])
 
