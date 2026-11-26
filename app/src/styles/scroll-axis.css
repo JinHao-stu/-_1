@@ -1,0 +1,68 @@
+.scroll-axis {
+  position: fixed;
+  top: 84px;
+  right: 10px;
+  bottom: 24px;
+  width: 16px;
+  z-index: 45;
+  pointer-events: none;
+}
+
+.scroll-axis-track {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+}
+
+.scroll-axis-track:active { cursor: grabbing; }
+
+.scroll-axis-track::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  transform: translateX(-50%);
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--ink-3) 20%, transparent);
+}
+
+.scroll-axis-thumb {
+  position: absolute;
+  left: 50%;
+  width: 7px;
+  transform: translateX(-50%);
+  border-radius: 99px;
+  background: linear-gradient(180deg, var(--accent), color-mix(in srgb, var(--accent) 62%, var(--ink-2)));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent), 0 4px 14px -4px var(--glow);
+  opacity: .5;
+  transition: opacity .2s ease, width .2s ease, top .09s linear, height .18s ease;
+}
+
+.scroll-axis-track:hover .scroll-axis-thumb,
+.scroll-axis-track:active .scroll-axis-thumb {
+  opacity: 1;
+  width: 10px;
+}
+
+[data-theme='dark'] .scroll-axis-thumb {
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, .16), 0 4px 16px -5px rgba(0, 0, 0, .7);
+}
+
+@media (max-width: 760px) {
+  .scroll-axis {
+    top: 70px;
+    right: 5px;
+    bottom: 86px;
+    width: 13px;
+  }
+  .scroll-axis-thumb { width: 6px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scroll-axis-thumb { transition: none; }
+}

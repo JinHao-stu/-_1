@@ -7,6 +7,7 @@ import {
 import DriftWall from '../components/bits/comp/DriftWall.jsx'
 import SideRail from '../components/SideRail.jsx'
 import MobileDock from '../components/MobileDock.jsx'
+import ScrollAxis from '../components/ScrollAxis.jsx'
 import CoisleMark from '../components/CoisleMark.jsx'
 import NotificationBell from '../components/NotificationBell.jsx'
 import GlobalAssistant from '../components/GlobalAssistant.jsx'
@@ -520,6 +521,8 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
             onAssistant={() => setAssistantSignal((n) => n + 1)}
           />
         )}
+
+        <ScrollAxis view={view} />
       </motion.div>
 
       <Stepper
