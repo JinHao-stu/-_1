@@ -1,0 +1,40 @@
+.thinking-orb {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  border-radius: 50%;
+  overflow: hidden;
+  background:
+    radial-gradient(circle at 32% 26%, #ffffff 0%, #d9dfe6 18%, #b9c0ca 38%, #343a43 72%, #050608 100%);
+  box-shadow:
+    0 10px 26px rgba(24, 18, 30, 0.28),
+    inset 0 0 16px rgba(255, 255, 255, 0.30),
+    inset 0 -8px 14px rgba(0, 0, 0, 0.35);
+  isolation: isolate;
+}
+
+.thinking-orb::before {
+  content: '';
+  position: absolute;
+  inset: -35%;
+  background: conic-gradient(from 0deg, transparent 0deg, rgba(255, 255, 255, 0.55) 70deg, transparent 150deg, rgba(220, 234, 255, 0.35) 230deg, transparent 320deg);
+  mix-blend-mode: screen;
+  animation: thinking-orb-spin 7s linear infinite;
+}
+
+.thinking-orb::after {
+  content: '';
+  position: absolute;
+  inset: 14%;
+  border-radius: 50%;
+  background: radial-gradient(circle at 34% 28%, rgba(255, 255, 255, 0.78), rgba(255, 255, 255, 0.08) 46%, transparent 62%);
+  filter: blur(5px);
+}
+
+@keyframes thinking-orb-spin {
+  to { transform: rotate(1turn); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .thinking-orb::before { animation: none; }
+}

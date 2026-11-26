@@ -11,11 +11,13 @@ import LabCard from '../../components/labs/LabCard.jsx'
 import { parseLabSpec } from '../../components/labs/InteractiveLab.jsx'
 import { getBuiltinLab } from '../../components/labs/registry.js'
 import ThinkTrace from '../../components/chat/ThinkTrace.jsx'
+import ThinkingOrb from '../../components/ThinkingOrb.jsx'
 import PlanCard, { parsePlanBlock } from '../../components/chat/PlanCard.jsx'
 import LiteratureCard from '../../components/chat/LiteratureCard.jsx'
 import SedimentCard from '../../components/chat/SedimentCard.jsx'
 import { focusTimer } from '../../lib/focus-timer.js'
 import { logEvent } from '../../lib/event-log.js'
+import { chooseStance, decide, listen, proposeMoves, rankMoves } from '../../lib/director.js'
 import { parseUiDocument } from '../../lib/ui-protocol.js'
 import UiDocument from '../../components/ui/UiDocument.jsx'
 import { buildPersona, loadProfileSettings, personaPrompt } from '../../components/personalization.js'
@@ -46,6 +48,17 @@ import RefineFrame from '../../components/bits/micro/RefineFrame.jsx'
 import { useToast } from '../shared.js'
 import { dueLabel, isDue } from '../../lib/srs.js'
 import '../../styles/chat-tools.css'
+
+const STANCE_PROMPTS = {
+  encourage: '用户提出了自己的想法。先用一句话肯定其中最有价值的部分（具体到哪一点），再展开；不要泛泛夸奖。',
+  probe: '先问一个能改变下一步的关键问题（本轮最多一个），不要连续追问；问完就停。',
+  pushback: '用户的想法里有绝对化或可疑前提。先指出一个反例或边界，再给建设性的替代；对事不对人。',
+  uncertain: '证据不足时明确说不确定，并给出核验路径；不要为了顺从而编造。',
+  support: '用户可能受挫或连续答错。先降低负担：把问题拆小，给一个能立刻完成的小步骤。',
+  acknowledge: '用户指出你错了。先接受并修正，不要辩解；修正后再继续。',
+}
+const STANCE_LABELS = { encourage: '鼓励', probe: '追问', pushback: '反驳', uncertain: '承认不确定', support: '陪伴', acknowledge: '接受纠正' }
+const MOVE_LABELS = { explain: '讲解', ask: '提问', research: '检索', simulate: '实验', quiz: '测验', note: '记笔记', capture_seed: '记下想法', retrieve: '补先修', plan: '排计划' }
 
 const uid = () => `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
 
@@ -541,6 +554,15 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     const directives = manualChips.map((chip) => (
       `本轮用户手动启用${chip.type === 'plugin' ? '插件' : '技能'}「${chip.name}」。请优先并完整遵循其说明：\n${String(chip.instructions || chip.description || '').slice(0, 4000)}`
     ))
+    const directorSignals = listen(question)
+    const directorTwin = { mastery: Number(learningConcept?.mastery) || 0, dueCards: dueCards.length, confidence: Number(learningConcept?.mastery) || 0.5 }
+    const directorStance = chooseStance(directorSignals, directorTwin)
+    const directorMoves = proposeMoves(directorSignals, directorStance.stance, directorTwin, { budget: 10 })
+    const directorDecision = decide(rankMoves(directorMoves, { stance: directorStance.stance, twin: directorTwin, budget: 10 }))
+    const directionPrompt = `## 本轮姿态（内部判断，不要把标签说给用户）\n${STANCE_PROMPTS[directorStance.stance] || ''}${directorDecision.move ? `\n本轮优先动作：${MOVE_LABELS[directorDecision.move] || directorDecision.move}。` : ''}`
+    logEvent({ type: 'stance.taken', payload: { stance: directorStance.stance, reason: directorStance.reason } })
+    if (directorDecision.move) logEvent({ type: 'move.selected', payload: { move: directorDecision.move, reason: directorDecision.reason } })
+
     const bounded = buildSystemBounded({
       mode,
       style: config?.prefs?.style || 'balanced',
@@ -560,7 +582,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
       concept: learningConcept,
     })
     const contextManifest = bounded.manifest
-    const system = [bounded.system, personaPrompt(buildPersona(loadProfileSettings())), studyMethodPrompt(config?.prefs)].filter(Boolean).join('\n\n')
+    const system = [bounded.system, personaPrompt(buildPersona(loadProfileSettings())), studyMethodPrompt(config?.prefs), directionPrompt].filter(Boolean).join('\n\n')
     const apiMessages = prior
       .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content && !m.error)
       .map((m) => ({ role: m.role, content: m.content }))
@@ -568,6 +590,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     const contextDetail = `${contextNotes.length} 篇笔记${contextExperiences.length ? ` · ${contextExperiences.length} 张经验卡` : ''} · ${usedMemory.length} 条记忆 · 约 ${contextManifest.totalTokens || contextManifest.tokens || 0} tokens`
     const toolNames = [...enabledSkills.map((s) => `技能 ${s.name}`), ...enabledPlugins.map((p) => `插件 ${p.name}`), ...manualChips.map((c) => `本轮 ${c.name}`)]
     const traceSteps = [
+      { id: 'direction', label: '本轮姿态', detail: `${STANCE_LABELS[directorStance.stance] || directorStance.stance}${directorDecision.move ? ` · ${MOVE_LABELS[directorDecision.move] || directorDecision.move}` : ''}`, status: 'done' },
       { id: 'context', label: '检索本地上下文', detail: contextDetail, status: 'done' },
       { id: 'tools', label: '组装技能与插件', detail: toolNames.length ? toolNames.slice(0, 6).join('、') : '未注入技能或插件', status: 'done' },
       { id: 'model', label: `调用 ${activeProfile.model || activeProfile.name}`, detail: '等待首个 token', status: 'running' },
@@ -1583,7 +1606,8 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
 
             {!msg.teamRun && (msg.streaming && !msg.content ? (
               <ElectricBorder speed={4} style={{ borderRadius: 16 }}>
-                <div style={{ padding: '10px 14px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '10px 14px' }}>
+                  <ThinkingOrb size={38} />
                   <ThoughtLine phases={['读取上下文', '思考中', '生成回答']} stepMs={1500} />
                 </div>
               </ElectricBorder>

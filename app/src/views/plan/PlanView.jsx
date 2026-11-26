@@ -727,6 +727,14 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
         </div>
       </header>
 
+      <div className="plan-tabs">
+        {tabs.map((t) => (
+          <button key={t.id} type="button" className={`plan-tab${tab === t.id ? ' is-on' : ''}`} onClick={() => setTab(t.id)}>
+            <t.icon size={13} /> {t.label}
+          </button>
+        ))}
+      </div>
+
       <StudyMethodFlow limit={3} />
       <StudyPrescription onNavigate={onNavigate} dueCount={signals?.path?.summary?.due || 0} />
 
@@ -777,14 +785,6 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
           ) : null}
         </section>
       ) : null}
-
-      <div className="plan-tabs">
-        {tabs.map((t) => (
-          <button key={t.id} type="button" className={`plan-tab${tab === t.id ? ' is-on' : ''}`} onClick={() => setTab(t.id)}>
-            <t.icon size={13} /> {t.label}
-          </button>
-        ))}
-      </div>
 
       {tab === 'today' && renderToday()}
       {tab === 'week' && renderWeek()}

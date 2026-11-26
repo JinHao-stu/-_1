@@ -374,6 +374,31 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
 
       {tab === 'teams' && (
         <>
+          {teamsList.length ? (
+            <div className="team-grid">
+              {teamsList.map((team) => (
+                <TeamCard
+                  key={team.id}
+                  team={team}
+                  busy={busyTeam === team.id}
+                  chatCount={chatCountOf(team.id)}
+                  unread={chatSummaryOf(team.id)?.unread || 0}
+                  onChat={openChat}
+                  onRun={startRun}
+                  onEdit={openEdit}
+                  onDelete={setDeleteTarget}
+                />
+              ))}
+            </div>
+          ) : (
+            <EmptyState
+              icon={<Bot size={22} />}
+              title="还没有专家团"
+              desc="从预设一键建队，或自己定义专家与职责。每个团队最多 5 位专家。"
+              actions={<Btn variant="primary" onClick={() => { setDraft(emptyTeam()); setEditOpen(true) }} icon={<Plus size={13} />}>创建专家团</Btn>}
+            />
+          )}
+
           {agents.length > 0 && (
             <div className="glass team-bots">
               <div className="plan-card-head">
@@ -405,37 +430,13 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
                 {presets.map((p) => (
                   <button key={p.key} type="button" className="team-preset" onClick={() => applyPreset(p)}>
                     <b>{p.name}</b>
-                    <span>{p.members.length} 位专家 · {p.goal.slice(0, 26)}…</span>
+                    <span>{p.members.length} 位专家 · {p.goal}</span>
                   </button>
                 ))}
               </div>
             </div>
           )}
 
-          {teamsList.length ? (
-            <div className="team-grid">
-              {teamsList.map((team) => (
-                <TeamCard
-                  key={team.id}
-                  team={team}
-                  busy={busyTeam === team.id}
-                  chatCount={chatCountOf(team.id)}
-                  unread={chatSummaryOf(team.id)?.unread || 0}
-                  onChat={openChat}
-                  onRun={startRun}
-                  onEdit={openEdit}
-                  onDelete={setDeleteTarget}
-                />
-              ))}
-            </div>
-          ) : (
-            <EmptyState
-              icon={<Bot size={22} />}
-              title="还没有专家团"
-              desc="从预设一键建队，或自己定义专家与职责。每个团队最多 5 位专家。"
-              actions={<Btn variant="primary" onClick={() => { setDraft(emptyTeam()); setEditOpen(true) }} icon={<Plus size={13} />}>创建专家团</Btn>}
-            />
-          )}
         </>
       )}
 
