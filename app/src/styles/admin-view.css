@@ -1,0 +1,64 @@
+.admin-view {
+  height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 26px 30px 84px;
+}
+
+.admin-view-inner {
+  max-width: 1180px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.admin-view-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+
+.admin-view-head h1 {
+  font-size: 36px;
+  line-height: 1.15;
+  margin: 8px 0;
+  color: var(--ink-0);
+}
+
+.admin-kicker {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  color: var(--accent);
+}
+
+.admin-view-sub {
+  margin: 0;
+  max-width: 72ch;
+  line-height: 1.75;
+}
+
+.admin-view-badges {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.admin-view-denied {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 22px 24px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 760px) {
+  .admin-view { padding: 18px 14px 84px; }
+  .admin-view-head h1 { font-size: 28px; }
+}

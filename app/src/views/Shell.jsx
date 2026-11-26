@@ -28,6 +28,7 @@ const CommunityView = React.lazy(() => import('./community/CommunityView.jsx'))
 const ReceiptView = React.lazy(() => import('./receipt/ReceiptView.jsx'))
 const SettingsView = React.lazy(() => import('./settings/SettingsView.jsx'))
 const ProfileView = React.lazy(() => import('./profile/ProfileView.jsx'))
+const AdminView = React.lazy(() => import('./admin/AdminView.jsx'))
 import Stepper from '../components/Stepper.jsx'
 import { useApp } from '../lib/app-context.jsx'
 import { getAdminIdentity } from '../lib/api.js'
@@ -36,7 +37,7 @@ import { focusTimer } from '../lib/focus-timer.js'
 import { readScoped, removeScoped, setOwnerScope, writeScoped } from '../lib/owner-scope.js'
 import { cx, useToast } from './shared.js'
 
-const VIEWS = ['chat', 'vault', 'palace', 'canvas', 'mindmap', 'workflows', 'cards', 'plan', 'teams', 'commons', 'community', 'receipt', 'settings', 'profile']
+const VIEWS = ['chat', 'vault', 'palace', 'canvas', 'mindmap', 'workflows', 'cards', 'plan', 'teams', 'commons', 'community', 'receipt', 'settings', 'profile', 'admin']
 
 export default function Shell({ pendingPrompt = null, onPromptConsumed = null }) {
   const { status, statusError, config, offline, saveConfig, activeProfile, cloud, needsLogin, login } = useApp()
@@ -124,12 +125,35 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
   const adminReady = adminIdentity !== undefined
 
   useEffect(() => {
-    // 直接打开 /#admin 时先进入设置视图，由 SettingsView 做站长身份守卫。
-    if (typeof window !== 'undefined' && window.location.hash === '#admin') {
-      setView('settings')
+    const clearHash = () => {
+      try { history.replaceState(null, '', `${window.location.pathname}${window.location.search}`) } catch { /* ignore */ }
+    }
+    const sync = () => {
+      if (typeof window === 'undefined' || window.location.hash !== '#admin') return
+      if (adminGranted) { setView('admin'); setPayload(null); return }
+      if (adminReady) {
+        clearHash()
+        setView('chat')
+        showToast('无权访问：仅站长可进入管理面板', 'warn')
+      }
+    }
+    sync()
+    window.addEventListener('hashchange', sync)
+    return () => window.removeEventListener('hashchange', sync)
+  }, [adminGranted, adminReady, showToast])
+
+  useEffect(() => {
+    const shortcut = (event) => {
+      if (!(event.metaKey || event.ctrlKey) || !event.shiftKey || event.key.toLowerCase() !== 'a') return
+      event.preventDefault()
+      if (!adminGranted) { showToast('无权访问：仅站长可进入管理面板', 'warn'); return }
+      try { window.location.hash = 'admin' } catch { /* ignore */ }
+      setView('admin')
       setPayload(null)
     }
-  }, [])
+    window.addEventListener('keydown', shortcut)
+    return () => window.removeEventListener('keydown', shortcut)
+  }, [adminGranted, showToast])
 
   useEffect(() => {
     let raf2
@@ -140,6 +164,9 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
 
   const navigate = (next, nextPayload = null) => {
     if (!VIEWS.includes(next)) return
+    if (next !== 'admin' && typeof window !== 'undefined' && window.location.hash === '#admin') {
+      try { history.replaceState(null, '', `${window.location.pathname}${window.location.search}`) } catch { /* ignore */ }
+    }
     if (next === 'chat' && nextPayload?.newChat) {
       setChatKey((k) => k + 1)
       try { removeScoped('coisle.lastConv') } catch { /* ignore */ }
@@ -167,6 +194,9 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
   }
 
   const onItem = (id) => {
+    if (id !== 'admin' && typeof window !== 'undefined' && window.location.hash === '#admin') {
+      try { history.replaceState(null, '', `${window.location.pathname}${window.location.search}`) } catch { /* ignore */ }
+    }
     if (id === 'new') { newChat(); return }
     if (id === 'admin') {
       if (!adminGranted) {
@@ -176,8 +206,8 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
         return
       }
       try { window.location.hash = 'admin' } catch { /* ignore */ }
-      setView('settings')
-      setPayload({ adminSection: Date.now() })
+      setView('admin')
+      setPayload(null)
       return
     }
     if (id === view) return
@@ -210,7 +240,7 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
     { id: 'community', icon: Globe2, label: '知识社区', active: view === 'community' },
     { id: 'receipt', icon: ReceiptText, label: '学习回执', active: view === 'receipt' },
     { id: 'settings', icon: Settings, label: '设置', active: view === 'settings' },
-    ...(adminGranted ? [{ id: 'admin', icon: ShieldCheck, label: adminIdentity.isOwner ? '站长管理' : '管理员', active: false }] : []),
+    ...(adminGranted ? [{ id: 'admin', icon: ShieldCheck, label: adminIdentity.isOwner ? '站长管理' : '管理员', active: view === 'admin' }] : []),
     { id: 'profile', icon: User, label: '个人主页', active: view === 'profile' },
   ]
 
@@ -378,7 +408,8 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
       case 'commons': return <CommonsView />
       case 'community': return <CommunityView onNavigate={navigate} />
       case 'receipt': return <ReceiptView onNavigate={navigate} />
-      case 'settings': return <SettingsView payload={payload} onConsumePayload={() => setPayload(null)} adminReady={adminReady} canAdmin={adminGranted} />
+      case 'settings': return <SettingsView payload={payload} onConsumePayload={() => setPayload(null)} canAdmin={adminGranted} />
+      case 'admin': return <AdminView canAdmin={adminGranted} onBack={() => navigate('chat')} />
       case 'profile': return <ProfileView onNavigate={navigate} />
       default: return null
     }

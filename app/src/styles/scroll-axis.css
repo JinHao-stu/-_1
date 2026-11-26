@@ -1,12 +1,16 @@
 .scroll-axis {
   position: fixed;
-  top: 84px;
-  right: 10px;
+  top: 88px;
+  right: 9px;
   bottom: 24px;
   width: 16px;
   z-index: 45;
   pointer-events: none;
+  opacity: 0;
+  transition: opacity .34s cubic-bezier(.22, 1, .36, 1);
 }
+
+.scroll-axis.is-active { opacity: 1; }
 
 .scroll-axis-track {
   position: relative;
@@ -23,46 +27,48 @@
   content: '';
   position: absolute;
   left: 50%;
-  top: 0;
-  bottom: 0;
-  width: 3px;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
   transform: translateX(-50%);
   border-radius: 99px;
-  background: color-mix(in srgb, var(--ink-3) 20%, transparent);
+  background: linear-gradient(180deg, transparent, color-mix(in srgb, var(--ink-3) 30%, transparent) 12%, color-mix(in srgb, var(--ink-3) 30%, transparent) 88%, transparent);
+  opacity: 0;
+  transition: opacity .3s ease;
 }
+
+.scroll-axis.is-active .scroll-axis-track::before { opacity: .55; }
 
 .scroll-axis-thumb {
   position: absolute;
   left: 50%;
-  width: 7px;
+  width: 5px;
   transform: translateX(-50%);
   border-radius: 99px;
-  background: linear-gradient(180deg, var(--accent), color-mix(in srgb, var(--accent) 62%, var(--ink-2)));
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent), 0 4px 14px -4px var(--glow);
-  opacity: .5;
-  transition: opacity .2s ease, width .2s ease, top .09s linear, height .18s ease;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 78%, white), var(--accent) 55%, color-mix(in srgb, var(--accent) 72%, var(--ink-2)));
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--accent) 24%, transparent),
+    0 2px 10px -2px color-mix(in srgb, var(--accent) 55%, transparent);
+  transition: width .22s ease, top .1s linear, height .2s ease;
 }
 
-.scroll-axis-track:hover .scroll-axis-thumb,
-.scroll-axis-track:active .scroll-axis-thumb {
-  opacity: 1;
-  width: 10px;
-}
+.scroll-axis.is-active .scroll-axis-thumb { width: 7px; }
 
 [data-theme='dark'] .scroll-axis-thumb {
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, .16), 0 4px 16px -5px rgba(0, 0, 0, .7);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, .18),
+    0 3px 14px -3px rgba(0, 0, 0, .7);
 }
 
 @media (max-width: 760px) {
   .scroll-axis {
-    top: 70px;
-    right: 5px;
-    bottom: 86px;
+    top: 74px;
+    right: 4px;
+    bottom: 88px;
     width: 13px;
   }
-  .scroll-axis-thumb { width: 6px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .scroll-axis-thumb { transition: none; }
+  .scroll-axis, .scroll-axis-thumb, .scroll-axis-track::before { transition: none; }
 }

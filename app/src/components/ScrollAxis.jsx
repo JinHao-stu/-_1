@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import '../styles/scroll-axis.css'
 
-const MIN_THUMB_PCT = 9
+const MIN_THUMB_PCT = 7
 const SKIP_CLOSEST = '.tool-dock, .side-rail, .md-pre, .composer-input, .composer-bar'
 
 function findScrollTarget() {
@@ -25,10 +25,21 @@ function findScrollTarget() {
 export default function ScrollAxis({ view }) {
   const [target, setTarget] = useState(null)
   const [metrics, setMetrics] = useState({ progress: 0, thumb: 100, visible: false })
+  const [active, setActive] = useState(false)
   const dragRef = useRef(false)
+  const hoverRef = useRef(false)
+  const hideTimer = useRef(0)
   const trackRef = useRef(null)
   const targetRef = useRef(null)
   const metricsTimer = useRef(0)
+
+  const wake = useCallback(() => {
+    setActive(true)
+    window.clearTimeout(hideTimer.current)
+    hideTimer.current = window.setTimeout(() => {
+      if (!dragRef.current && !hoverRef.current) setActive(false)
+    }, 1250)
+  }, [])
 
   const read = useCallback(() => {
     const el = targetRef.current
@@ -95,6 +106,7 @@ export default function ScrollAxis({ view }) {
     if (!el) { setMetrics({ progress: 0, thumb: 100, visible: false }); return undefined }
     let timer = 0
     const onScroll = () => {
+      wake()
       if (timer) return
       timer = window.setTimeout(() => { timer = 0; read() }, 48)
     }
@@ -104,7 +116,9 @@ export default function ScrollAxis({ view }) {
       el.removeEventListener('scroll', onScroll)
       if (timer) window.clearTimeout(timer)
     }
-  }, [target, read])
+  }, [target, read, wake])
+
+  useEffect(() => () => window.clearTimeout(hideTimer.current), [])
 
   const applyRatio = (ratio) => {
     const el = targetRef.current
@@ -125,6 +139,7 @@ export default function ScrollAxis({ view }) {
     if (!metrics.visible) return
     event.preventDefault()
     dragRef.current = true
+    wake()
     applyRatio(ratioFromEvent(event))
     try { event.currentTarget.setPointerCapture?.(event.pointerId) } catch { /* synthetic pointer */ }
   }
@@ -144,10 +159,12 @@ export default function ScrollAxis({ view }) {
   const thumbTop = metrics.progress * (100 - metrics.thumb)
 
   return (
-    <div className="scroll-axis" data-target={target ? String(target.className || target.tagName).slice(0, 80) : ''}>
+    <div className={`scroll-axis${active ? ' is-active' : ''}`} data-target={target ? String(target.className || target.tagName).slice(0, 80) : ''}>
       <div
         ref={trackRef}
         className="scroll-axis-track"
+        onPointerEnter={() => { hoverRef.current = true; wake() }}
+        onPointerLeave={() => { hoverRef.current = false; wake() }}
         role="scrollbar"
         aria-label="页面滚动位置"
         aria-valuemin={0}
@@ -162,6 +179,7 @@ export default function ScrollAxis({ view }) {
         onWheel={(event) => {
           const el = targetRef.current
           if (!el) return
+          wake()
           el.scrollTop += event.deltaY
           read()
         }}
