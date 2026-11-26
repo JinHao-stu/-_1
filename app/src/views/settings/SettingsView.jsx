@@ -138,6 +138,10 @@ export default function SettingsView({ payload, onConsumePayload }) {
   const [activeSection, setActiveSection] = useState('appearance')
   const [showAdmin, setShowAdmin] = useState(() => typeof window !== 'undefined' && window.location.hash === '#admin')
   const [adminFocus, setAdminFocus] = useState(0)
+  const navSections = useMemo(
+    () => (showAdmin ? [...SECTIONS, { id: 'admin', icon: ShieldCheck, label: '站长管理' }] : SECTIONS),
+    [showAdmin],
+  )
   useEffect(() => {
     const sync = () => {
       const on = window.location.hash === '#admin'
@@ -180,6 +184,7 @@ export default function SettingsView({ payload, onConsumePayload }) {
   const [toast, showToast] = useToast()
   const refs = useRef({})
   const scrollRef = useRef(null)
+  const scrollLockRef = useRef(0)
   const avatarInputRef = useRef(null)
   const [accent, setAccent] = useState(loadAccentTheme)
   const [profile, setProfile] = useState(loadProfileSettings)
@@ -258,6 +263,7 @@ export default function SettingsView({ payload, onConsumePayload }) {
 
   const scrollTo = (id, behavior = reduceMotion ? 'auto' : 'smooth') => {
     setActiveSection(id)
+    scrollLockRef.current = Date.now() + (behavior === 'smooth' ? 650 : 120)
     const container = scrollRef.current
     const el = refs.current[id]
     if (!container || !el) return
@@ -281,6 +287,32 @@ export default function SettingsView({ payload, onConsumePayload }) {
     onConsumePayload?.()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [payload])
+
+  // 滚动内容时反推当前分区，让左侧导航与阅读位置保持同步。
+  useEffect(() => {
+    const container = scrollRef.current
+    if (!container) return undefined
+    let timer = 0
+    const syncFromScroll = () => {
+      if (Date.now() < scrollLockRef.current) return
+      const threshold = container.getBoundingClientRect().top + 148
+      let current = navSections[0]?.id || 'appearance'
+      for (const section of navSections) {
+        const el = refs.current[section.id]
+        if (el && el.getBoundingClientRect().top <= threshold) current = section.id
+      }
+      setActiveSection((prev) => (prev === current ? prev : current))
+    }
+    const onScroll = () => {
+      if (timer) return
+      timer = window.setTimeout(() => { timer = 0; syncFromScroll() }, 70)
+    }
+    container.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      container.removeEventListener('scroll', onScroll)
+      if (timer) window.clearTimeout(timer)
+    }
+  }, [navSections])
 
   const chooseAccent = (key) => {
     setAccent(key)
@@ -570,9 +602,6 @@ export default function SettingsView({ payload, onConsumePayload }) {
   ]
 
   const registerRef = (id) => (el) => { refs.current[id] = el }
-  const sections = showAdmin
-    ? [...SECTIONS, { id: 'admin', icon: ShieldCheck, label: '站长管理' }]
-    : SECTIONS
 
   return (
     <div className="settings-view">
@@ -583,7 +612,7 @@ export default function SettingsView({ payload, onConsumePayload }) {
           <p className="settings-nav-sub">{cloud ? '配置随 Qoder 账号云端同步' : '所有配置优先保存在本机'}</p>
         </div>
         <GooeyNav
-          items={sections}
+          items={navSections}
           value={activeSection}
           onChange={scrollTo}
           orientation="vertical"
@@ -596,7 +625,7 @@ export default function SettingsView({ payload, onConsumePayload }) {
       <div className="settings-scroll" ref={scrollRef}>
         <div className="settings-inner">
           <div className="settings-compact-nav">
-            <SettingsSectionPicker sections={sections} value={activeSection} onChange={scrollTo} />
+            <SettingsSectionPicker sections={navSections} value={activeSection} onChange={scrollTo} />
           </div>
           {/* Hero：身份 / 模型就绪 / 真实计数 */}
           <motion.div

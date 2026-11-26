@@ -1442,8 +1442,10 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         || path === '/api/admin/site' || path === '/api/admin/site/test' || path === '/api/admin/site/policy'
         || path === '/api/admin/totp/setup' || path === '/api/admin/totp/enable' || path === '/api/admin/totp/disable') {
         const adminDoc = await loadAdminDoc()
-        const requestOrigin = String(request.headers.get('origin') || '')
-        if (requestOrigin && new URL(requestOrigin).host !== new URL(request.url).host) {
+        // 站点的 request.url 是边缘网关内网地址，不能拿它和浏览器 Origin 比 host；
+        // 用浏览器可伪造性最低的 Sec-Fetch-Site 拦截跨站请求。
+        const secFetchSite = String(request.headers.get('sec-fetch-site') || '').toLowerCase()
+        if (secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
           return fail(404, '接口不存在', 'not_found')
         }
         if (path === '/api/admin/identity' && method === 'GET') {
