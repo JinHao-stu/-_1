@@ -1486,6 +1486,10 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
             const result = addAdminOwner(doc, ownerId, user.name || ownerId)
             doc = result.doc
             await writeDoc(db, SITE_ADMIN_DOC.ownerId, SITE_ADMIN_DOC.key, doc)
+            const persisted = await loadAdminDoc()
+            if (!persisted.hasPassword || !persisted.owners.some((owner) => owner.id === ownerId)) {
+              return fail(503, '管理员配置未能写入云端存储，请稍后重试', 'ADMIN_PERSIST_FAILED')
+            }
             const token = await issueAdminToken(doc, ownerId)
             await appendAdminLog({ level: 'info', kind: 'admin_bootstrap', actorId: ownerId, path, message: '首位管理员已创建' })
             return json({ token, owners: doc.owners, bootstrap: true })
@@ -1557,6 +1561,9 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           const credential = await hashAdminPassword(body.password)
           const next = createAdminDoc({ ...admin.doc, ...credential })
           await writeDoc(db, SITE_ADMIN_DOC.ownerId, SITE_ADMIN_DOC.key, next)
+          if (!(await loadAdminDoc()).hasPassword) {
+            return fail(503, '管理密码未能写入云端存储，请稍后重试', 'ADMIN_PERSIST_FAILED')
+          }
           const token = await issueAdminToken(next, ownerId)
           await appendAdminLog({ level: 'info', kind: 'admin_password', actorId: ownerId, path, message: '管理密码已轮换' })
           return json({ token, owners: next.owners })

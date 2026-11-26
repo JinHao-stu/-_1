@@ -137,8 +137,13 @@ export default function SettingsView({ payload, onConsumePayload }) {
   } = useApp()
   const [activeSection, setActiveSection] = useState('appearance')
   const [showAdmin, setShowAdmin] = useState(() => typeof window !== 'undefined' && window.location.hash === '#admin')
+  const [adminFocus, setAdminFocus] = useState(0)
   useEffect(() => {
-    const sync = () => setShowAdmin(window.location.hash === '#admin')
+    const sync = () => {
+      const on = window.location.hash === '#admin'
+      setShowAdmin(on)
+      if (on) setAdminFocus((n) => n + 1)
+    }
     const shortcut = (event) => {
       if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'a') {
         event.preventDefault()
@@ -227,6 +232,14 @@ export default function SettingsView({ payload, onConsumePayload }) {
   }, [social?.donate])
 
   useEffect(() => {
+    if (!payload?.adminSection) return
+    setShowAdmin(true)
+    setAdminFocus((n) => n + 1)
+    onConsumePayload?.()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [payload])
+
+  useEffect(() => {
     if (!payload?.addProfile) return
     setEditing({ ...EMPTY_DRAFT, isNew: true })
     setModels(PRESETS[0].models)
@@ -243,14 +256,37 @@ export default function SettingsView({ payload, onConsumePayload }) {
     ? '云端同步 · 正在构建自己的知识库'
     : (profile.status || (cloud ? '云端同步 · 随时可修正' : '本地优先 · 随时可修正'))
 
-  const scrollTo = (id) => {
+  const scrollTo = (id, behavior = reduceMotion ? 'auto' : 'smooth') => {
     setActiveSection(id)
     const container = scrollRef.current
     const el = refs.current[id]
     if (!container || !el) return
     const top = el.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - 8
-    container.scrollTo({ top, behavior: reduceMotion ? 'auto' : 'smooth' })
+    container.scrollTo({ top, behavior })
   }
+
+  // 从侧栏进入站长管理时直接落到卡片，避免在超长设置页里手动翻找。
+  useEffect(() => {
+    if (!showAdmin) return undefined
+    let second = 0
+    const first = window.requestAnimationFrame(() => {
+      second = window.requestAnimationFrame(() => scrollTo('admin', 'auto'))
+    })
+    return () => {
+      window.cancelAnimationFrame(first)
+      if (second) window.cancelAnimationFrame(second)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showAdmin, adminFocus])
+
+  useEffect(() => {
+    if (!payload?.section) return
+    const target = String(payload.section)
+    const timer = window.setTimeout(() => scrollTo(target), 140)
+    onConsumePayload?.()
+    return () => window.clearTimeout(timer)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [payload])
 
   const chooseAccent = (key) => {
     setAccent(key)
@@ -540,6 +576,9 @@ export default function SettingsView({ payload, onConsumePayload }) {
   ]
 
   const registerRef = (id) => (el) => { refs.current[id] = el }
+  const sections = showAdmin
+    ? [...SECTIONS, { id: 'admin', icon: ShieldCheck, label: '站长管理' }]
+    : SECTIONS
 
   return (
     <div className="settings-view">
@@ -550,7 +589,7 @@ export default function SettingsView({ payload, onConsumePayload }) {
           <p className="settings-nav-sub">{cloud ? '配置随 Qoder 账号云端同步' : '所有配置优先保存在本机'}</p>
         </div>
         <GooeyNav
-          items={SECTIONS}
+          items={sections}
           value={activeSection}
           onChange={scrollTo}
           orientation="vertical"
@@ -563,7 +602,7 @@ export default function SettingsView({ payload, onConsumePayload }) {
       <div className="settings-scroll" ref={scrollRef}>
         <div className="settings-inner">
           <div className="settings-compact-nav">
-            <SettingsSectionPicker sections={SECTIONS} value={activeSection} onChange={scrollTo} />
+            <SettingsSectionPicker sections={sections} value={activeSection} onChange={scrollTo} />
           </div>
           {/* Hero：身份 / 模型就绪 / 真实计数 */}
           <motion.div
@@ -857,7 +896,7 @@ export default function SettingsView({ payload, onConsumePayload }) {
               <SettingsHead
                 overline="MEMORY"
                 title="记忆保险箱"
-                desc="记忆是可修正的假设，不是人格标签。只有打开「允许 AI 引用」的条目会进入对话上下文。跨用户共享尚未上线。"
+                desc="记忆是可修正的假设，不是人格标签。只有打开「允许 AI 引用」的条目会进入对话上下文；记忆本身不跨账号共享，经验卡可在知识社区发布。"
                 right={<Btn size="sm" variant="ghost" onClick={() => openMemory()} icon={<Plus size={12} />}>添加记忆</Btn>}
               />
               {memory.length ? ['Fact', 'Lesson', 'Pattern'].map((kind) => (
@@ -1039,7 +1078,7 @@ export default function SettingsView({ payload, onConsumePayload }) {
                   <Switch on={toggles.reuse} onChange={(v) => setToggles((t) => ({ ...t, reuse: v }))} label="经验卡复用通知" />
                   <div>
                     <div className="settings-switch-title">任务提醒</div>
-                    <div className="ui-muted">截止作业与待办会进入顶栏铃铛；经验卡通知仍待跨用户功能上线。</div>
+                    <div className="ui-muted">截止作业与待办会进入顶栏铃铛；经验卡提醒只在本机生效，跨账号分享请到知识社区发布。</div>
                   </div>
                 </div>
               </div>
@@ -1144,9 +1183,9 @@ export default function SettingsView({ payload, onConsumePayload }) {
                   </div>
                 </div>
                 <div className="ui-muted settings-colophon-note">
-                  Real：多模型 API、流式对话、Obsidian 读写与图谱、闪卡 SM-2、回执、记忆、课程会话、伴学计划（课程 / 作业 / 待办 / 打卡 / 课本拆章）、专家团流式群聊与引用线程、思维导图 XMind/Mermaid、主动考核与三路由对抗核验、管理 TOTP 与逐用户用量看板。
+                  Real：多模型 API、流式对话、Obsidian 读写与图谱、闪卡 SM-2、回执、记忆、课程会话、伴学计划（课程 / 作业 / 待办 / 打卡 / 课本拆章）、专家团流式群聊与引用线程、思维导图 XMind/Mermaid、主动考核与三路由对抗核验、MCP 远程工具调用、知识社区（发布 / 导入 / 投票）、管理 TOTP 与逐用户用量看板。
                   Minimal：卡点诊断（模型生成假设与探针，不伪造 BKT 数值）、链接可达性核验（L1）、官方种子经验库。
-                  Planned：跨账号经验共享、同行互评、系统级推送。
+                  Planned：跨账号记忆共享、系统级推送。
                 </div>
               </div>
               <div className="settings-footer">

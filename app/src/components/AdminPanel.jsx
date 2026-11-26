@@ -599,6 +599,9 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
             autoComplete={setupMode ? 'new-password' : 'current-password'}
             placeholder={setupMode ? '至少 8 个字符' : '输入管理密码'}
           />
+          {password.length > 0 && password.length < 8 ? (
+            <span className="ui-field-hint">至少 8 个字符，当前 {password.length} 个；达标后才能创建或登录。</span>
+          ) : null}
         </label>
         {totpNeeded ? (
           <label className="ui-field">
@@ -942,9 +945,9 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
       <div className="ui-card" style={{ padding: 14 }}>
         <div className="ui-between" style={{ alignItems: 'flex-start', marginBottom: 10, flexWrap: 'wrap' }}>
           <div>
-            <div className="ui-section-label" style={{ margin: 0 }}>导入技能 / 连接器（占位）</div>
+            <div className="ui-section-label" style={{ margin: 0 }}>批量导入技能</div>
             <div className="ui-muted" style={{ marginTop: 4 }}>
-              JSON 支持数组、{'{'} skills: [...] {'}'} 或单个技能对象。MCP / 第三方连接器尚未接入，这里只导入{cloud ? '你自己的' : '本地'}技能指令。
+              JSON 支持数组、{'{'} skills: [...] {'}'} 或单个技能对象。连接器请在「设置 → MCP Server」中配置；这里只导入{cloud ? '你自己的' : '本地'}技能指令。
             </div>
           </div>
           <Btn

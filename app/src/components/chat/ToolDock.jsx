@@ -5,8 +5,6 @@ import {
   BookOpen, Check, ChevronRight, FlaskConical, ListTree, Paperclip, Plug, Plus, Puzzle, Sparkles, Timer,
 } from 'lucide-react'
 
-const MCP_NOTE = 'MCP 连接器计划中：当前版本不会伪装成已连接。'
-
 function MenuItem({ onSelect, icon, label, hint, checked, disabled, badge, role = 'menuitem' }) {
   return (
     <button
@@ -40,6 +38,7 @@ export default function ToolDock({
   skills = [],
   plugins = [],
   onPickTool,
+  onMcp,
 }) {
   const [open, setOpen] = useState(false)
   const [pos, setPos] = useState(null)
@@ -239,9 +238,14 @@ export default function ToolDock({
                   onSelect={() => pick({ type: 'plugin', id: plugin.id || plugin.name, name: plugin.name, description: plugin.description, instructions: plugin.instructions })}
                 />
               )) : (
-                <div className="tool-dock-empty">暂无插件。插件工作流尚未接入时，这里会保持为空。</div>
+                <div className="tool-dock-empty">还没有插件包。可在「设置 → 插件与学习」中创建，或从 GitHub README 生成。</div>
               )}
-              <MenuItem icon={<ChevronRight size={13} />} label="MCP" hint={MCP_NOTE} disabled badge="计划中" />
+              <MenuItem
+                icon={<ChevronRight size={13} />}
+                label="MCP Server"
+                hint="已连接的远程工具由服务端自动挂载；点此配置与测试"
+                onSelect={() => { close(); onMcp?.() }}
+              />
             </div>
 
             <div className="tool-dock-foot">技能 / 插件选中后会成为可移除的上下文标签。</div>

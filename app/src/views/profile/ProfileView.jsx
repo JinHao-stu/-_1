@@ -417,10 +417,10 @@ export default function ProfileView({ onNavigate }) {
             <Brain size={16} color="var(--accent)" />
             <div style={{ flex: 1, minWidth: 240 }}>
               <div style={{ fontSize: 13, fontWeight: 600 }}>经验分享</div>
-              <div className="ui-muted">跨用户经验卡与贡献护照需要服务端账号体系和 k-匿名审核，当前版本没有伪造这些数字。</div>
+              <div className="ui-muted">把验证过的经验卡发布到知识社区；别人导入后会进入各自的本地经验库，投票与采用数跨设备累计。</div>
             </div>
-            <Tag tone="outline">Planned</Tag>
-            <Btn size="sm" variant="ghost" onClick={() => onNavigate?.('commons')}>看种子经验库</Btn>
+            <Tag tone="accent">已接入</Tag>
+            <Btn size="sm" variant="ghost" onClick={() => onNavigate?.('community')}>去知识社区</Btn>
           </div>
         </section>
       </div>

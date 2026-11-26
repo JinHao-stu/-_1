@@ -85,10 +85,3 @@ export const passport = {
   nodes: 342,    // 图谱节点数
 }
 
-// —— 首页数据带（全站口径）——
-export const platformStats = {
-  helped: 217,     // 已助学习者（全站）
-  cards: 1284,     // 沉淀经验卡
-  reused: 5639,    // 累计复用次数
-  mine: 5,         // 你发布的经验卡
-}
