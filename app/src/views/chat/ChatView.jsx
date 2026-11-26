@@ -1848,6 +1848,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
                 sttModel={config?.prefs?.sttModel || 'whisper-1'}
                 sttPreferServer={Boolean(config?.prefs?.sttProfileId)}
                 offline={offline}
+                onNavigate={onNavigate}
                 hint={quotaNotice || 'Enter 发送 · Shift + Enter 换行 · ⌘K 新对话'}
                 hintTone={quotaNotice ? 'warn' : undefined}
                 strict={strict}

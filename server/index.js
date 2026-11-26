@@ -539,12 +539,13 @@ async function handleChat(req, res) {
     const started = Date.now()
     let chars = 0
     let lastError = null
+    let lastFinishReason = ''
     for (let attempt = 1; attempt <= 2; attempt += 1) {
       let emitted = false
       let reasoningChars = 0
       chars = 0
       try {
-        await providers.streamProvider(profile, {
+        const streamed = await providers.streamProvider(profile, {
           messages: body.messages,
           system: body.system,
           temperature: attempt > 1 ? Math.max(0.2, (body.temperature ?? cfg.prefs.temperature) - 0.1) : (body.temperature ?? cfg.prefs.temperature),
@@ -558,6 +559,7 @@ async function handleChat(req, res) {
           reasoningChars += text.length
           send({ type: 'reasoning', text })
         })
+        lastFinishReason = String(streamed?.finishReason || '')
       } catch (err) {
         lastError = err
         const plan = relMod.planRetry({ attempt, error: err, signal: controller.signal, maxAttempts: 2 })
@@ -573,7 +575,7 @@ async function handleChat(req, res) {
       if (plan.escalate) budget.maxTokens = budgetMod.escalateBudget(budget).maxTokens
     }
     if (chars === 0 && !controller.signal.aborted) throw lastError || new Error('模型没有返回内容')
-    send({ type: 'done', chars, ms: Date.now() - started, endedAt: nowISO() })
+    send({ type: 'done', chars, ms: Date.now() - started, endedAt: nowISO(), truncated: /length|max_tokens/i.test(lastFinishReason) })
     await appendLocalEvents([{
       type: 'model.completed',
       at: new Date().toISOString(),
@@ -1837,6 +1839,153 @@ async function handleTwin(req, res, url, action) {
   return fail(res, 405, '方法不允许')
 }
 
+async function handleCoach(req, res, url, action, match) {
+  try {
+    const mod = await import('../functions/coach.mjs')
+    const signalsMod = await import('../functions/signals.mjs')
+    const planMod = await import('../functions/plan.mjs')
+    const twinMod = await import('../functions/twin.mjs')
+    const assessmentMod = await import('../functions/assessment.mjs')
+    const teamsMod = await import('../functions/teams.mjs')
+    const coachFile = store.DOC_FILES.coach
+    const loadCoach = () => mod.normalizeCoach(store.readJSON(coachFile, null))
+
+    const loadState = async (coachDoc) => {
+      const cfg = store.loadConfig()
+      const notes = vault.listNotes(cfg).notes
+      const cards = cardsStore.load().cards || []
+      const plan = planMod.normalizePlan(store.readJSON('plan.json', null))
+      const conversations = store.readJSON('conversations.json', []).slice(0, 20)
+      const runs = store.readJSON('runs.json', []).slice(0, 20)
+      const memory = store.readJSON('memory.json', [])
+      const storedTeams = store.readJSON('teams.json', null)
+      const teamsDoc = storedTeams ? teamsMod.normalizeTeamsDoc(storedTeams) : teamsMod.seedTeamsDoc()
+      const assessmentDue = assessmentMod.evaluateAssessmentDue(
+        assessmentMod.normalizeAssessment(store.readJSON('assessment.json', null)),
+        { notes, cards, mastery: plan.mastery },
+      )
+      const signals = signalsMod.computeSignals({
+        notes,
+        cards,
+        plan,
+        mastery: plan.mastery,
+        conversations,
+        runs,
+        memory,
+        chats: teamsDoc.chats || [],
+        assessmentDue,
+      })
+      let twin = twinMod.normalizeTwin(store.readJSON('twin.json', null))
+      const eventsDoc = store.readJSON('events.json', null)
+      const lastSeq = Number(eventsDoc?.lastSeq) || 0
+      if (!Object.keys(twin.concepts).length) {
+        twin = twinMod.deriveTwinFromLegacy({ mastery: plan.mastery, config: cfg, reducedThroughSeq: lastSeq })
+      }
+      if (lastSeq > twin.reducedThroughSeq) {
+        twin = twinMod.reduceTwin(twin, Array.isArray(eventsDoc) ? eventsDoc : (eventsDoc?.events || [])).twin
+      }
+      return {
+        plan,
+        cards,
+        notes,
+        mastery: plan.mastery,
+        signals,
+        twin: twinMod.publicTwin(twin),
+        coach: coachDoc,
+      }
+    }
+
+    if (action === 'today') {
+      if (req.method !== 'GET') return fail(res, 405, '方法不允许')
+      const now = new Date()
+      const coachDoc = loadCoach()
+      const state = await loadState(coachDoc)
+      const result = mod.buildToday(state, now)
+      const displayed = [result.primary, ...result.alternatives].filter(Boolean)
+      const alreadyShown = mod.shownActionIdsToday(coachDoc, now)
+      const fresh = displayed.filter((item) => !alreadyShown.has(item.id))
+      if (fresh.length) {
+        let doc = coachDoc
+        const events = []
+        for (const item of fresh) {
+          const recorded = mod.recordIntervention(doc, {
+            actionId: item.id,
+            kind: item.kind,
+            title: item.title,
+            why: item.why,
+            target: item.target,
+            status: 'shown',
+            score: item.score,
+            expectedGain: item.expectedGain,
+            urgency: item.urgency,
+            payload: item.payload,
+          }, now)
+          doc = recorded.doc
+          if (recorded.event) events.push(recorded.event)
+        }
+        store.writeJSON(coachFile, doc)
+        await appendLocalEvents(events)
+        result.budget = { ...result.budget, used: result.budget.used + fresh.length }
+      }
+      return json(res, 200, result)
+    }
+
+    if (req.method !== 'POST') return fail(res, 405, '方法不允许')
+    let actionId
+    try {
+      actionId = decodeURIComponent(match[1])
+    } catch {
+      return fail(res, 400, '动作 id 无效', 'BAD_COACH_ACTION')
+    }
+    const body = action === 'dismiss' ? await readBody(req) : {}
+    const status = action === 'act' ? 'accepted' : 'dismissed'
+    const now = new Date()
+    const coachDoc = loadCoach()
+    const existing = [...coachDoc.interventions].reverse().find((item) => item.actionId === actionId)
+    let outcome = existing ? mod.updateIntervention(coachDoc, existing.id, { status, reason: body?.reason }, now) : null
+    if (!outcome?.updated) {
+      const state = await loadState(coachDoc)
+      const candidate = mod.candidates(state, now).find((item) => item.id === actionId)
+      if (!candidate) return fail(res, 404, '动作不存在或已过期', 'COACH_ACTION_NOT_FOUND')
+      const scored = mod.score(candidate, state)
+      outcome = mod.recordIntervention(coachDoc, {
+        actionId: candidate.id,
+        kind: candidate.kind,
+        title: candidate.title,
+        why: candidate.why,
+        target: candidate.target,
+        status,
+        reason: body?.reason,
+        score: scored.score,
+        expectedGain: candidate.expectedGain,
+        urgency: candidate.urgency,
+        payload: candidate.payload,
+      }, now)
+    }
+    store.writeJSON(coachFile, outcome.doc)
+    if (outcome.event) await appendLocalEvents([outcome.event])
+    const intervention = outcome.intervention
+    if (action === 'dismiss') return json(res, 200, { dismissed: true, actionId, intervention })
+    return json(res, 200, {
+      accepted: true,
+      actionId,
+      action: {
+        id: intervention.actionId,
+        kind: intervention.kind,
+        title: intervention.title,
+        why: intervention.why,
+        target: intervention.target,
+        payload: intervention.payload,
+        expectedGain: intervention.expectedGain,
+        urgency: intervention.urgency,
+      },
+      intervention,
+    })
+  } catch (err) {
+    return fail(res, err.statusCode || 500, err.message || '服务器内部错误')
+  }
+}
+
 function handleMemory(req, res, url, match) {
   const id = match?.[1]
   const loadMemory = () => {
@@ -2918,6 +3067,11 @@ async function route(req, res) {
     if (pathname === '/api/events') return await handleEvents(req, res, url)
     if (pathname === '/api/twin') return await handleTwin(req, res, url, null)
     if (pathname === '/api/twin/recompute') return await handleTwin(req, res, url, 'recompute')
+    if (pathname === '/api/coach/today') return await handleCoach(req, res, url, 'today', null)
+    if (pathname.startsWith('/api/coach/')) {
+      const coachMatch = pathname.match(/^\/api\/coach\/([^/]+)\/(act|dismiss)$/)
+      if (coachMatch) return await handleCoach(req, res, url, coachMatch[2], coachMatch)
+    }
     if (pathname === '/api/memory') {
       if (req.method === 'GET') return handleMemory(req, res, url, null)
       return await handleMemoryWrite(req, res)

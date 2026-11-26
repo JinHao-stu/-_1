@@ -34,13 +34,13 @@ export async function streamChatWithReasoning(payload, { onMeta, onDelta, onReas
   if (!res.body) throw new ApiError('本地服务没有返回流式内容', { code: 'EMPTY' })
 
   const reader = res.body.getReader()
-  const readWithIdle = async (idleMs = 45000) => {
+  const readWithIdle = async (idleMs = 90000) => {
     let timer
     try {
       return await Promise.race([
         reader.read(),
         new Promise((_, reject) => {
-          timer = setTimeout(() => reject(new ApiError('模型 45 秒没有返回新内容，连接已中断。请重试或更换模型。', { code: 'STALLED' })), idleMs)
+          timer = setTimeout(() => reject(new ApiError('模型 90 秒没有返回新内容，连接已中断。请重试或更换模型。', { code: 'STALLED' })), idleMs)
         }),
       ])
     } finally {
@@ -98,5 +98,5 @@ export async function streamChatWithReasoning(payload, { onMeta, onDelta, onReas
       else if (type === 'aborted') return { meta, done: null, aborted: true }
     }
   }
-  return { meta, done, truncated: !done && !signal?.aborted }
+  return { meta, done, truncated: Boolean(done?.truncated) || (!done && !signal?.aborted) }
 }

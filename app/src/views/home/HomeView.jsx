@@ -11,8 +11,7 @@ import ScrollExpand from '../../components/bits/anim/ScrollExpand.jsx'
 import StatusMark from '../../components/bits/micro/StatusMark.jsx'
 import SplitText from '../../components/bits/text/SplitText.jsx'
 import TechText from '../../components/bits/text/TechText.jsx'
-// 数据
-import { platformStats } from '../../data/demo-cards.js'
+import { useApp } from '../../lib/app-context.jsx'
 
 // ============================================================
 // 首页（§2.3 不对称 Bento 三法则）
@@ -25,10 +24,30 @@ const PRINCIPLES = [
   { title: '不制造焦虑', body: '没有连续打卡，复习队列只说「建议」，从不说「逾期」。空状态就是「今天没有待复习的内容」。' },
   { title: '不贴标签', body: '诊断结果永远是「当前假设」，可修正；自评优先于 AI 评估；你的画像随时可以逐条修正。' },
   { title: '隐私默认私有', body: '记忆与经验卡逐条授权，共享前实时预览脱敏效果——所见即所发。' },
-  { title: 'AI 与真人分明', body: '匿名答疑里真人回答带徽标；学习回执把「AI 做了什么」与「你自己完成了什么」硬性分列。' },
+  { title: 'AI 与真人分明', body: '学习回执把「AI 做了什么」与「你自己完成了什么」硬性分列；社区经验卡标明来源与真实验证次数。' },
 ]
 
 export default function HomeView({ onNavigate }) {
+  const { notes = [], cards, experiences = [], conversations = [], plan } = useApp()
+  const cardItems = cards?.items || []
+  const dueCount = cards?.stats?.due || 0
+  const reviewCount = cards?.reviews?.length || 0
+  const publishedCount = experiences.filter((item) => item.status === 'published').length
+  const openTodos = (plan?.todos || []).filter((item) => !item.done)
+  const latestConversation = conversations[0]
+  const summaryTitle = latestConversation?.title
+    ? `继续「${latestConversation.title}」`
+    : notes[0]?.title
+      ? `从「${notes[0].title}」继续`
+      : '从第一个真实问题开始'
+  const summaryBody = [
+    `${notes.length} 篇笔记`,
+    `${cardItems.length} 张闪卡`,
+    `${experiences.length} 张经验卡`,
+    dueCount ? `今天建议复习 ${dueCount} 张` : '今天没有待复习',
+    reviewCount ? `累计复习 ${reviewCount} 次` : '',
+    openTodos.length ? `${openTodos.length} 件待办` : '',
+  ].filter(Boolean).join(' · ')
   // MagicBento cells 形状：{id, icon, title, desc, status, w, h, onClick}
   const cells = [
     {
@@ -42,7 +61,7 @@ export default function HomeView({ onNavigate }) {
       onClick: () => onNavigate?.('commons'),
     },
     {
-      id: 'receipt', icon: <ReceiptText size={20} />, title: '学习回执', status: 'Minimal', w: 4, h: 1,
+      id: 'receipt', icon: <ReceiptText size={20} />, title: '学习回执', status: 'Real', w: 4, h: 1,
       desc: '我问了什么 / AI 做了什么 / 我自己完成了什么，透明、可改、可导出。',
       onClick: () => onNavigate?.('receipt'),
     },
@@ -80,10 +99,10 @@ export default function HomeView({ onNavigate }) {
           }}
         >
           {[
-            { label: '已助学习者（全站）', value: platformStats.helped, suffix: ' 人' },
-            { label: '沉淀经验卡', value: platformStats.cards, suffix: ' 张' },
-            { label: '累计复用', value: platformStats.reused, suffix: ' 次' },
-            { label: '你发布的经验卡', value: platformStats.mine, suffix: ' 张' },
+            { label: '我的笔记', value: notes.length, suffix: ' 篇' },
+            { label: '闪卡', value: cardItems.length, suffix: ' 张' },
+            { label: '经验卡', value: experiences.length, suffix: ' 张' },
+            { label: '已发布经验', value: publishedCount, suffix: ' 张' },
           ].map((s) => (
             <div key={s.label} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
               <span className="serif-display" style={{ fontSize: 30, color: 'var(--ink-0)', fontVariantNumeric: 'tabular-nums' }}>
@@ -129,10 +148,11 @@ export default function HomeView({ onNavigate }) {
                   <StatusMark status="Real" />
                 </div>
                 <div className="serif-display" style={{ fontSize: 18, color: 'var(--ink-0)' }}>
-                  「p 值口径」卡点已修复
+                  {summaryTitle}
                 </div>
                 <div style={{ fontSize: 13, color: 'var(--ink-1)', lineHeight: 1.7 }}>
-                  图谱 342 节点 · 12 个生长中 · 3 个证据不足待验证。建议下一步：把「两类错误」补一道迁移小测。
+                  {summaryBody}。
+                  {dueCount ? '先做一组主动回忆，再回到对话。' : '把今天的一个真实问题记下来，比空转更有用。'}
                 </div>
                 <button
                   onClick={() => onNavigate?.('chat')}

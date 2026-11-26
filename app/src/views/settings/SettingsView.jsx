@@ -10,6 +10,7 @@ import {
   listProfileModels, pickFolder, revealPath, testProfile,
 } from '../../lib/api.js'
 import Modal from '../../components/ui/Modal.jsx'
+import ShakeField from '../../components/ui/ShakeField.jsx'
 import { Btn, EmptyState, IconBtn, Spinner, Switch, Tag } from '../../components/ui/ui.jsx'
 import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
 import { useToast } from '../shared.js'
@@ -25,6 +26,7 @@ import Counter from '../../components/Counter.jsx'
 import GooeyNav from '../../components/GooeyNav.jsx'
 import TechText from '../../components/bits/text/TechText.jsx'
 import LogoLoop from '../../components/bits/anim/LogoLoop.jsx'
+import ProviderGlyph from './ProviderGlyph.jsx'
 import {
   ACCENT_OPTIONS, STATUS_PRESETS, applyAccentTheme, fileToAvatarDataUrl, loadAccentTheme,
   loadProfileSettings, saveProfileField,
@@ -32,13 +34,13 @@ import {
 import '../../styles/polish.css'
 
 const PRESETS = [
-  { key: 'openai', label: 'OpenAI', type: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', models: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini'] },
-  { key: 'anthropic', label: 'Anthropic', type: 'anthropic', baseUrl: 'https://api.anthropic.com', model: 'claude-sonnet-4-5', models: ['claude-sonnet-4-5', 'claude-opus-4-1'] },
-  { key: 'gemini', label: 'Google Gemini', type: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com', model: 'gemini-2.5-flash', models: ['gemini-2.5-flash', 'gemini-2.5-pro'] },
-  { key: 'deepseek', label: 'DeepSeek', type: 'openai', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', models: ['deepseek-chat', 'deepseek-reasoner'] },
-  { key: 'openrouter', label: 'OpenRouter', type: 'openai', baseUrl: 'https://openrouter.ai/api/v1', model: 'openai/gpt-4o-mini', models: [] },
-  { key: 'ollama', label: 'Ollama（本地）', type: 'ollama', baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b', models: [] },
-  { key: 'custom', label: '自定义端点', type: 'openai', baseUrl: '', model: '', models: [] },
+  { key: 'openai', label: 'OpenAI', type: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', models: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini'], desc: 'api.openai.com · GPT 官方端点' },
+  { key: 'anthropic', label: 'Anthropic', type: 'anthropic', baseUrl: 'https://api.anthropic.com', model: 'claude-sonnet-4-5', models: ['claude-sonnet-4-5', 'claude-opus-4-1'], desc: 'api.anthropic.com · Claude 官方端点' },
+  { key: 'gemini', label: 'Google Gemini', type: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com', model: 'gemini-2.5-flash', models: ['gemini-2.5-flash', 'gemini-2.5-pro'], desc: 'generativelanguage.googleapis.com · Gemini 官方端点' },
+  { key: 'deepseek', label: 'DeepSeek', type: 'openai', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', models: ['deepseek-chat', 'deepseek-reasoner'], desc: 'api.deepseek.com · OpenAI 兼容协议' },
+  { key: 'openrouter', label: 'OpenRouter', type: 'openai', baseUrl: 'https://openrouter.ai/api/v1', model: 'openai/gpt-4o-mini', models: [], desc: 'openrouter.ai · 多模型聚合，OpenAI 兼容' },
+  { key: 'ollama', label: 'Ollama（本地）', type: 'ollama', baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b', models: [], desc: '127.0.0.1:11434 · 本地模型，无需密钥' },
+  { key: 'custom', label: '自定义端点', type: 'openai', baseUrl: '', model: '', models: [], desc: '任意 OpenAI 兼容 Base URL' },
 ]
 
 const TYPE_LABEL = { openai: 'OpenAI 兼容', anthropic: 'Anthropic', gemini: 'Gemini', ollama: 'Ollama' }
@@ -77,7 +79,14 @@ function SettingsSectionPicker({ sections, value, onChange }) {
 }
 const LOCAL_ENDPOINT = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i
 
-const EMPTY_DRAFT = { name: '', type: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: '', model: '' }
+const EMPTY_DRAFT = { name: '', type: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: '', model: '', presetKey: 'openai' }
+
+// 已保存配置反查厂商：Base URL 精确匹配预设，否则回落到自定义端点
+const presetKeyForProfile = (p) => {
+  const preset = PRESETS.find((item) => item.key !== 'custom' && item.baseUrl && item.baseUrl === p.baseUrl)
+  if (preset) return preset.key
+  return p.type === 'ollama' ? 'ollama' : 'custom'
+}
 
 const SECTIONS = [
   { id: 'appearance', icon: Palette, label: '个人与外观' },
@@ -130,41 +139,34 @@ function SettingsHead({ overline, title, desc, right }) {
   )
 }
 
-export default function SettingsView({ payload, onConsumePayload }) {
+export default function SettingsView({ payload, onConsumePayload, adminReady = false, canAdmin = false }) {
   const {
     config, offline, memory, skills = [], status, saveConfig, refreshVault, refreshCards, refreshMemory,
     addMemory, updateMemory, deleteMemory, vault, cloud, social, saveDonate,
   } = useApp()
   const [activeSection, setActiveSection] = useState('appearance')
-  const [showAdmin, setShowAdmin] = useState(() => typeof window !== 'undefined' && window.location.hash === '#admin')
-  useEffect(() => {
-    const sync = () => setShowAdmin(window.location.hash === '#admin')
-    const shortcut = (event) => {
-      if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'a') {
-        event.preventDefault()
-        window.location.hash = 'admin'
-        setShowAdmin(true)
-      }
-    }
-    window.addEventListener('hashchange', sync)
-    window.addEventListener('keydown', shortcut)
-    return () => {
-      window.removeEventListener('hashchange', sync)
-      window.removeEventListener('keydown', shortcut)
-    }
-  }, [])
+  // 管理面板只对站长开放；未确认身份前一律不挂载 AdminPanel。
+  const [showAdmin, setShowAdmin] = useState(() => typeof window !== 'undefined' && window.location.hash === '#admin' && canAdmin)
+  const [adminDenied, setAdminDenied] = useState(false)
+  const [adminFocus, setAdminFocus] = useState(0)
+  const navSections = useMemo(
+    () => (showAdmin ? [...SECTIONS, { id: 'admin', icon: ShieldCheck, label: '站长管理' }] : SECTIONS),
+    [showAdmin],
+  )
   const [editing, setEditing] = useState(null)
   const [deleteProfile, setDeleteProfile] = useState(null)
   const [models, setModels] = useState([])
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState(null)
+  const [apiKeyError, setApiKeyError] = useState('')
+  const [apiKeyShake, setApiKeyShake] = useState(0)
   const [fetchingModels, setFetchingModels] = useState(false)
   const [saving, setSaving] = useState(false)
   const [vaultPath, setVaultPath] = useState(config?.vaultPath || '')
   const [memOpen, setMemOpen] = useState(false)
   const [memEdit, setMemEdit] = useState(null)
   const [memForm, setMemForm] = useState({ kind: 'Fact', text: '', source: '手动添加', quotable: true })
-  const [prefs, setPrefs] = useState(config?.prefs || { defaultMode: 'guide', style: 'balanced', temperature: 0.7, maxTokens: 2048 })
+  const [prefs, setPrefs] = useState(config?.prefs || { defaultMode: 'guide', style: 'balanced', temperature: 0.7, maxTokens: 8192 })
   const [toggles, setToggles] = useState(() => {
     try { return { review: false, reuse: false, ...(JSON.parse(localStorage.getItem('coisle.notify') || '{}')) } } catch { return { review: false, reuse: false } }
   })
@@ -175,6 +177,7 @@ export default function SettingsView({ payload, onConsumePayload }) {
   const [toast, showToast] = useToast()
   const refs = useRef({})
   const scrollRef = useRef(null)
+  const scrollLockRef = useRef(0)
   const avatarInputRef = useRef(null)
   const [accent, setAccent] = useState(loadAccentTheme)
   const [profile, setProfile] = useState(loadProfileSettings)
@@ -187,6 +190,42 @@ export default function SettingsView({ payload, onConsumePayload }) {
   const [donateBusy, setDonateBusy] = useState(false)
   const qrInputRef = useRef(null)
   const reduceMotion = useReducedMotion()
+
+  // #admin 入口守卫：只有站长能打开管理面板；未认证时显示「无权访问」并退回设置页顶部。
+  useEffect(() => {
+    const reject = () => {
+      setShowAdmin(false)
+      setAdminDenied(true)
+      try { history.replaceState(null, '', `${window.location.pathname}${window.location.search}`) } catch { try { window.location.hash = '' } catch { /* ignore */ } }
+      window.setTimeout(() => scrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' }), 60)
+      showToast('无权访问：仅站长可进入管理面板', 'warn')
+    }
+    const sync = () => {
+      if (typeof window === 'undefined') return
+      const wants = window.location.hash === '#admin'
+      if (wants && !canAdmin) {
+        if (adminReady) reject()
+        else setShowAdmin(false)
+        return
+      }
+      setShowAdmin(wants && canAdmin)
+      if (wants && canAdmin) setAdminDenied(false)
+    }
+    const shortcut = (event) => {
+      if (!(event.metaKey || event.ctrlKey) || !event.shiftKey || event.key.toLowerCase() !== 'a') return
+      event.preventDefault()
+      if (!canAdmin) { reject(); return }
+      try { window.location.hash = 'admin' } catch { /* ignore */ }
+      setShowAdmin(true)
+    }
+    sync()
+    window.addEventListener('hashchange', sync)
+    window.addEventListener('keydown', shortcut)
+    return () => {
+      window.removeEventListener('hashchange', sync)
+      window.removeEventListener('keydown', shortcut)
+    }
+  }, [adminReady, canAdmin, showToast])
 
   // 强调色主题：写入 localStorage + documentElement[data-theme-accent]
   useEffect(() => {
@@ -227,6 +266,14 @@ export default function SettingsView({ payload, onConsumePayload }) {
   }, [social?.donate])
 
   useEffect(() => {
+    if (!payload?.adminSection) return
+    setShowAdmin(true)
+    setAdminFocus((n) => n + 1)
+    onConsumePayload?.()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [payload])
+
+  useEffect(() => {
     if (!payload?.addProfile) return
     setEditing({ ...EMPTY_DRAFT, isNew: true })
     setModels(PRESETS[0].models)
@@ -243,14 +290,84 @@ export default function SettingsView({ payload, onConsumePayload }) {
     ? '云端同步 · 正在构建自己的知识库'
     : (profile.status || (cloud ? '云端同步 · 随时可修正' : '本地优先 · 随时可修正'))
 
-  const scrollTo = (id) => {
+  // 厂商卡片：云端不提供本地 Ollama；键盘方向键在 radiogroup 内移动并选中
+  const providerRefs = useRef({})
+  const providerOptions = useMemo(
+    () => PRESETS.filter((p) => !cloud || (p.key !== 'ollama' && !LOCAL_ENDPOINT.test(p.baseUrl))),
+    [cloud],
+  )
+  const onProviderKeyDown = (event, index) => {
+    const total = providerOptions.length
+    if (!total) return
+    let nextIndex = null
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') nextIndex = (index + 1) % total
+    else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') nextIndex = (index - 1 + total) % total
+    else if (event.key === 'Home') nextIndex = 0
+    else if (event.key === 'End') nextIndex = total - 1
+    if (nextIndex === null) return
+    event.preventDefault()
+    const next = providerOptions[nextIndex]
+    applyPreset(next)
+    providerRefs.current[next.key]?.focus()
+  }
+  const activePresetKey = editing && providerOptions.some((p) => p.key === editing.presetKey)
+    ? editing.presetKey
+    : null
+  // 即使当前配置的厂商不在可选列表里（如云端遗留的 Ollama），也保留一个 Tab 落点
+  const presetTabStop = activePresetKey || providerOptions[0]?.key
+
+  const scrollTo = (id, behavior = reduceMotion ? 'auto' : 'smooth') => {
     setActiveSection(id)
+    scrollLockRef.current = Date.now() + (behavior === 'smooth' ? 650 : 120)
     const container = scrollRef.current
     const el = refs.current[id]
     if (!container || !el) return
     const top = el.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - 8
-    container.scrollTo({ top, behavior: reduceMotion ? 'auto' : 'smooth' })
+    container.scrollTo({ top, behavior })
   }
+
+  // 从侧栏进入站长管理时直接落到卡片，避免在超长设置页里手动翻找。
+  useEffect(() => {
+    if (!showAdmin) return undefined
+    scrollTo('admin', 'auto')
+    // 同一跳转若指定了其它分区（如 MCP），不要用延迟回滚覆盖它。
+    const timer = payload?.section ? 0 : window.setTimeout(() => scrollTo('admin', 'auto'), 180)
+    return () => { if (timer) window.clearTimeout(timer) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showAdmin, adminFocus])
+
+  useEffect(() => {
+    if (!payload?.section) return
+    scrollTo(String(payload.section), 'auto')
+    onConsumePayload?.()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [payload])
+
+  // 滚动内容时反推当前分区，让左侧导航与阅读位置保持同步。
+  useEffect(() => {
+    const container = scrollRef.current
+    if (!container) return undefined
+    let timer = 0
+    const syncFromScroll = () => {
+      if (Date.now() < scrollLockRef.current) return
+      const threshold = container.getBoundingClientRect().top + 148
+      let current = navSections[0]?.id || 'appearance'
+      for (const section of navSections) {
+        const el = refs.current[section.id]
+        if (el && el.getBoundingClientRect().top <= threshold) current = section.id
+      }
+      setActiveSection((prev) => (prev === current ? prev : current))
+    }
+    const onScroll = () => {
+      if (timer) return
+      timer = window.setTimeout(() => { timer = 0; syncFromScroll() }, 70)
+    }
+    container.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      container.removeEventListener('scroll', onScroll)
+      if (timer) window.clearTimeout(timer)
+    }
+  }, [navSections])
 
   const chooseAccent = (key) => {
     setAccent(key)
@@ -320,19 +437,33 @@ export default function SettingsView({ payload, onConsumePayload }) {
     setEditing({ ...EMPTY_DRAFT, isNew: true })
     setModels(PRESETS[0].models)
     setTestResult(null)
+    setApiKeyError('')
   }
 
   const openEditProfile = (p) => {
-    setEditing({ id: p.id, name: p.name, type: p.type, baseUrl: p.baseUrl, apiKey: '', model: p.model, hasKey: p.hasKey, isNew: false })
+    setEditing({
+      id: p.id, name: p.name, type: p.type, baseUrl: p.baseUrl, apiKey: '', model: p.model,
+      hasKey: p.hasKey, isNew: false, presetKey: presetKeyForProfile(p),
+    })
     const preset = PRESETS.find((x) => x.baseUrl && x.baseUrl === p.baseUrl)
     setModels(preset?.models || [])
     setTestResult(null)
+    setApiKeyError('')
   }
 
   const applyPreset = (preset) => {
-    setEditing((d) => ({ ...d, type: preset.type, baseUrl: preset.baseUrl, model: preset.model, name: d.name || preset.label }))
+    setEditing((d) => ({
+      ...d, type: preset.type, baseUrl: preset.baseUrl, model: preset.model,
+      name: d.name || preset.label, presetKey: preset.key,
+    }))
     setModels(preset.models)
     setTestResult(null)
+    setApiKeyError('')
+  }
+
+  const flagApiKeyError = (message) => {
+    setApiKeyError(message)
+    setApiKeyShake((count) => count + 1)
   }
 
   const saveProfile = async () => {
@@ -363,13 +494,24 @@ export default function SettingsView({ payload, onConsumePayload }) {
 
   const doTest = async () => {
     if (!editing) return
+    const draft = editing
+    const needsKey = draft.type !== 'ollama' && !LOCAL_ENDPOINT.test(draft.baseUrl || '')
+    if (needsKey && !String(draft.apiKey || '').trim() && !draft.hasKey) {
+      const message = '缺少 API Key：这个端点需要密钥才能测试连接'
+      setTestResult({ ok: false, message })
+      flagApiKeyError(message)
+      return
+    }
     setTesting(true)
     setTestResult(null)
+    setApiKeyError('')
     try {
-      const res = await testProfile({ profileId: editing.id, profile: editing })
+      const res = await testProfile({ profileId: draft.id, profile: draft })
       setTestResult({ ok: true, message: `连接成功 · ${res.latency}ms · 返回「${res.sample || 'OK'}」` })
     } catch (err) {
-      setTestResult({ ok: false, message: err.message })
+      const message = err.message || '连接测试失败'
+      setTestResult({ ok: false, message })
+      flagApiKeyError(`连接测试失败：${message}`)
     } finally {
       setTesting(false)
     }
@@ -550,7 +692,7 @@ export default function SettingsView({ payload, onConsumePayload }) {
           <p className="settings-nav-sub">{cloud ? '配置随 Qoder 账号云端同步' : '所有配置优先保存在本机'}</p>
         </div>
         <GooeyNav
-          items={SECTIONS}
+          items={navSections}
           value={activeSection}
           onChange={scrollTo}
           orientation="vertical"
@@ -562,8 +704,25 @@ export default function SettingsView({ payload, onConsumePayload }) {
 
       <div className="settings-scroll" ref={scrollRef}>
         <div className="settings-inner">
+          {adminDenied ? (
+            <div
+              className="glass"
+              role="alert"
+              style={{
+                display: 'flex', alignItems: 'center', gap: 12, padding: '12px 16px',
+                marginBottom: 16, background: 'var(--sem-warn-soft)', borderColor: 'var(--sem-warn-soft)',
+              }}
+            >
+              <ShieldCheck size={16} color="var(--sem-warn)" />
+              <div style={{ flex: 1 }}>
+                <div className="settings-switch-title" style={{ color: 'var(--sem-warn)' }}>无权访问</div>
+                <div className="ui-muted">当前账号不是站长，管理面板不对普通用户开放。已退回设置。</div>
+              </div>
+              <IconBtn label="关闭提示" onClick={() => setAdminDenied(false)}><X size={13} /></IconBtn>
+            </div>
+          ) : null}
           <div className="settings-compact-nav">
-            <SettingsSectionPicker sections={SECTIONS} value={activeSection} onChange={scrollTo} />
+            <SettingsSectionPicker sections={navSections} value={activeSection} onChange={scrollTo} />
           </div>
           {/* Hero：身份 / 模型就绪 / 真实计数 */}
           <motion.div
@@ -784,6 +943,7 @@ export default function SettingsView({ payload, onConsumePayload }) {
                   {profiles.map((p) => (
                     <div key={p.id} className={`profile-row${p.id === activeProfileId ? ' is-active' : ''}`}>
                       <button type="button" className={`profile-radio${p.id === activeProfileId ? ' is-on' : ''}`} aria-label="设为默认" onClick={() => setActive(p.id)} />
+                      <ProviderGlyph provider={presetKeyForProfile(p)} size={30} className="profile-provider-glyph" />
                       <div className="profile-info">
                         <div className="profile-name">
                           {p.name}
@@ -857,7 +1017,7 @@ export default function SettingsView({ payload, onConsumePayload }) {
               <SettingsHead
                 overline="MEMORY"
                 title="记忆保险箱"
-                desc="记忆是可修正的假设，不是人格标签。只有打开「允许 AI 引用」的条目会进入对话上下文。跨用户共享尚未上线。"
+                desc="记忆是可修正的假设，不是人格标签。只有打开「允许 AI 引用」的条目会进入对话上下文；记忆本身不跨账号共享，经验卡可在知识社区发布。"
                 right={<Btn size="sm" variant="ghost" onClick={() => openMemory()} icon={<Plus size={12} />}>添加记忆</Btn>}
               />
               {memory.length ? ['Fact', 'Lesson', 'Pattern'].map((kind) => (
@@ -990,6 +1150,9 @@ export default function SettingsView({ payload, onConsumePayload }) {
                 <div className="ui-field">
                   <span className="ui-field-label">最大输出 token</span>
                   <input className="ui-input" type="number" min="128" max="32000" value={prefs.maxTokens} onChange={(e) => setPrefs({ ...prefs, maxTokens: Number(e.target.value) })} />
+                  <p className="ui-muted" style={{ fontSize: 11.5, marginTop: 6 }}>
+                    长回答建议 4096–8192；模型在预算内被截断时会显示「已生成部分」。自备 API 不受站点公共额度限制。
+                  </p>
                 </div>
                 <div className="ui-field">
                   <span className="ui-field-label">讲解习惯</span>
@@ -1039,14 +1202,14 @@ export default function SettingsView({ payload, onConsumePayload }) {
                   <Switch on={toggles.reuse} onChange={(v) => setToggles((t) => ({ ...t, reuse: v }))} label="经验卡复用通知" />
                   <div>
                     <div className="settings-switch-title">任务提醒</div>
-                    <div className="ui-muted">截止作业与待办会进入顶栏铃铛；经验卡通知仍待跨用户功能上线。</div>
+                    <div className="ui-muted">截止作业与待办会进入顶栏铃铛；经验卡提醒只在本机生效，跨账号分享请到知识社区发布。</div>
                   </div>
                 </div>
               </div>
             </SettingsCard>
 
             {/* 系统管理 / 高级：#admin 私有入口 */}
-            {showAdmin ? (
+            {showAdmin && canAdmin ? (
             <SettingsCard id="s-admin" register={registerRef('admin')} span={12} index={6}>
               <SettingsHead
                 overline="ADVANCED"
@@ -1144,9 +1307,9 @@ export default function SettingsView({ payload, onConsumePayload }) {
                   </div>
                 </div>
                 <div className="ui-muted settings-colophon-note">
-                  Real：多模型 API、流式对话、Obsidian 读写与图谱、闪卡 SM-2、回执、记忆、课程会话、伴学计划（课程 / 作业 / 待办 / 打卡 / 课本拆章）、专家团流式群聊与引用线程、思维导图 XMind/Mermaid、主动考核与三路由对抗核验、管理 TOTP 与逐用户用量看板。
+                  Real：多模型 API、流式对话、Obsidian 读写与图谱、闪卡 SM-2、回执、记忆、课程会话、伴学计划（课程 / 作业 / 待办 / 打卡 / 课本拆章）、专家团流式群聊与引用线程、思维导图 XMind/Mermaid、主动考核与三路由对抗核验、MCP 远程工具调用、知识社区（发布 / 导入 / 投票）、管理 TOTP 与逐用户用量看板。
                   Minimal：卡点诊断（模型生成假设与探针，不伪造 BKT 数值）、链接可达性核验（L1）、官方种子经验库。
-                  Planned：跨账号经验共享、同行互评、系统级推送。
+                  Planned：跨账号记忆共享、系统级推送。
                 </div>
               </div>
               <div className="settings-footer">
@@ -1185,12 +1348,31 @@ export default function SettingsView({ payload, onConsumePayload }) {
       >
         {editing && (
           <div className="ui-stack">
-            <div className="ui-row" style={{ flexWrap: 'wrap', gap: 6 }}>
-              {PRESETS.filter((p) => !cloud || (p.key !== 'ollama' && !LOCAL_ENDPOINT.test(p.baseUrl))).map((p) => (
-                <button key={p.key} type="button" className={`quick-chip${editing.baseUrl === p.baseUrl ? ' is-on' : ''}`} style={{ padding: '5px 10px', fontSize: 11.5 }} onClick={() => applyPreset(p)}>
-                  {p.label}
-                </button>
-              ))}
+            <div className="provider-grid" role="radiogroup" aria-label="厂商预设">
+              {providerOptions.map((p, index) => {
+                const selected = activePresetKey === p.key
+                return (
+                  <button
+                    key={p.key}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    tabIndex={presetTabStop === p.key ? 0 : -1}
+                    ref={(node) => { providerRefs.current[p.key] = node }}
+                    className={`provider-card${selected ? ' is-on' : ''}`}
+                    data-provider-key={p.key}
+                    onClick={() => applyPreset(p)}
+                    onKeyDown={(event) => onProviderKeyDown(event, index)}
+                  >
+                    <ProviderGlyph provider={p.key} />
+                    <span className="provider-card-copy">
+                      <span className="provider-card-name">{p.label}</span>
+                      <span className="provider-card-desc">{p.desc}</span>
+                    </span>
+                    {selected ? <Check size={13} className="provider-card-check" aria-hidden="true" /> : null}
+                  </button>
+                )
+              })}
             </div>
             <div className="form-grid">
               <div className="ui-field">
@@ -1210,11 +1392,28 @@ export default function SettingsView({ payload, onConsumePayload }) {
                 <span className="ui-field-label">Base URL</span>
                 <input className="ui-input" value={editing.baseUrl} onChange={(e) => setEditing({ ...editing, baseUrl: e.target.value })} placeholder="https://api.deepseek.com/v1" />
               </div>
-              <div className="ui-field span-2">
-                <span className="ui-field-label">API Key {editing.hasKey && <span className="ui-muted">（已保存；留空不修改）</span>}</span>
-                <input className="ui-input" type="password" value={editing.apiKey} onChange={(e) => setEditing({ ...editing, apiKey: e.target.value })} placeholder={editing.hasKey ? '••••••（已保存，留空保持不变）' : 'sk-...'} autoComplete="off" />
-                <span className="ui-field-hint">{cloud ? '密钥随 Qoder 账号保存在站点服务端，接口返回时会脱敏。' : '密钥只写入本机 data/config.json，接口返回时会脱敏。'}</span>
-              </div>
+              <ShakeField
+                className="span-2"
+                label={<>API Key {editing.hasKey && <span className="ui-muted">（已保存；留空不修改）</span>}</>}
+                hint={cloud ? '密钥随 Qoder 账号保存在站点服务端，接口返回时会脱敏。' : '密钥只写入本机 data/config.json，接口返回时会脱敏。'}
+                error={apiKeyError}
+                trigger={apiKeyShake}
+              >
+                {(a11y) => (
+                  <input
+                    className="ui-input"
+                    type="password"
+                    value={editing.apiKey}
+                    onChange={(e) => {
+                      setEditing({ ...editing, apiKey: e.target.value })
+                      if (apiKeyError) setApiKeyError('')
+                    }}
+                    placeholder={editing.hasKey ? '••••••（已保存，留空保持不变）' : 'sk-...'}
+                    autoComplete="off"
+                    {...a11y}
+                  />
+                )}
+              </ShakeField>
               <div className="ui-field span-2">
                 <span className="ui-field-label">模型</span>
                 <div className="ui-row">
@@ -1227,7 +1426,7 @@ export default function SettingsView({ payload, onConsumePayload }) {
               </div>
             </div>
             {testResult && (
-              <div className={`result-line ${testResult.ok ? 'ok' : 'err'}`}>{testResult.ok ? <Check size={11} style={{ verticalAlign: '-1px' }} /> : <X size={11} style={{ verticalAlign: '-1px' }} />} {testResult.message}</div>
+              <div className={`result-line ${testResult.ok ? 'ok' : 'err'}`} role={testResult.ok ? 'status' : 'alert'}>{testResult.ok ? <Check size={11} style={{ verticalAlign: '-1px' }} /> : <X size={11} style={{ verticalAlign: '-1px' }} />} {testResult.message}</div>
             )}
           </div>
         )}

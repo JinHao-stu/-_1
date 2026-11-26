@@ -160,6 +160,9 @@ export const appendEventsApi = (events) => api('/api/events', { method: 'POST', 
 export const getTwin = () => api('/api/twin')
 export const patchTwinApi = (patch) => api('/api/twin', { method: 'PATCH', body: patch })
 export const recomputeTwin = () => api('/api/twin/recompute', { method: 'POST', body: {} })
+export const getCoachToday = () => api('/api/coach/today')
+export const coachAct = (id) => api(`/api/coach/${encodeURIComponent(id)}/act`, { method: 'POST', body: {} })
+export const coachDismiss = (id, reason = '') => api(`/api/coach/${encodeURIComponent(id)}/dismiss`, { method: 'POST', body: { reason } })
 export const patchRunApi = (id, patch) => api(`/api/runs/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch })
 export const clearRunsApi = () => api('/api/runs', { method: 'DELETE' })
 

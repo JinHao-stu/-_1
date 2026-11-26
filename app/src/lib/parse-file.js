@@ -13,6 +13,82 @@ const MAX_PDF_RENDER_PIXELS = 120000000
 const MAX_PDF_PAGE_PIXELS = 6000000
 const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'webp'])
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp'])
+// Unknown extensions are read as plain UTF-8 text only up to this size. Larger
+// or clearly binary payloads are handed to the next import step instead of
+// being force-decoded in the browser.
+const MAX_TEXT_FALLBACK_BYTES = 4 * 1024 * 1024
+const BINARY_EXTENSIONS = new Set([
+  'zip', 'rar', '7z', 'gz', 'gzip', 'bz2', 'xz', 'tar', 'tgz', 'iso', 'dmg',
+  'xls', 'xlsx', 'numbers', 'doc', 'ppt', 'key', 'pages',
+  'gif', 'bmp', 'tif', 'tiff', 'heic', 'heif', 'avif', 'ico', 'psd',
+  'mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg', 'opus', 'wma',
+  'mp4', 'm4v', 'mov', 'avi', 'mkv', 'webm', 'wmv', 'flv',
+  'exe', 'dll', 'dmg', 'pkg', 'apk', 'ipa', 'bin', 'dat',
+  'ttf', 'otf', 'woff', 'woff2',
+])
+const BINARY_MIME_PREFIXES = ['image/', 'audio/', 'video/', 'font/']
+const BINARY_MIME_TYPES = new Set([
+  'application/zip',
+  'application/x-zip-compressed',
+  'application/x-rar-compressed',
+  'application/x-7z-compressed',
+  'application/gzip',
+  'application/x-tar',
+  'application/vnd.ms-excel',
+  'application/vnd.ms-powerpoint',
+  'application/msword',
+])
+
+export function isLikelyBinaryFile(name = '', type = '') {
+  const ext = String(name || '').split('.').pop().toLowerCase()
+  if (ext && BINARY_EXTENSIONS.has(ext)) return true
+  const mime = String(type || '').toLowerCase()
+  if (!mime) return false
+  if (BINARY_MIME_PREFIXES.some((prefix) => mime.startsWith(prefix))) return true
+  return BINARY_MIME_TYPES.has(mime)
+}
+
+function isReadableText(text) {
+  const sample = String(text || '').slice(0, 65536)
+  if (!sample) return false
+  let control = 0
+  let replacement = 0
+  for (const char of sample) {
+    const code = char.codePointAt(0)
+    if (code === 0xfffd) replacement += 1
+    else if (code < 32 && code !== 9 && code !== 10 && code !== 13) control += 1
+  }
+  return replacement / sample.length <= 0.01 && control / sample.length <= 0.02
+}
+
+async function parseTextFallback(file, options = {}) {
+  // Known binary payloads (images/archives/audio/video/old Office) are not
+  // forced through a text decoder; collectImportSources keeps them as a
+  // partial file candidate and lets AI infer from the file name instead.
+  if (isLikelyBinaryFile(file.name, file.type)) return null
+  const limited = file.size > MAX_TEXT_FALLBACK_BYTES
+  const source = limited && typeof file.slice === 'function' ? file.slice(0, MAX_TEXT_FALLBACK_BYTES) : file
+  const buffer = await withAbort(source.arrayBuffer(), options.signal)
+  throwIfAborted(options.signal)
+  const bytes = new Uint8Array(buffer)
+  if (!bytes.length || bytes.includes(0)) return null
+  let text
+  try {
+    text = new TextDecoder('utf-8', { fatal: !limited }).decode(bytes)
+  } catch {
+    return null
+  }
+  const clean = text.replace(/^﻿/, '')
+  if (!isReadableText(clean)) return null
+  const result = tidy(clean)
+  if (!result.text) return null
+  return {
+    ...result,
+    kind: 'text',
+    textFallback: true,
+    ...(limited ? { truncated: true } : {}),
+  }
+}
 
 function tidy(text) {
   const clean = String(text || '')
@@ -615,5 +691,8 @@ export async function parseDocumentFile(file, options = {}) {
     throwIfAborted(options.signal)
     return { ...tidy(text), kind: 'text' }
   }
-  return null
+  // Unknown extension: try a bounded UTF-8 text read. Clearly binary files
+  // return null so the import layer can keep a partial file candidate and,
+  // when a model is configured, let AI infer only from name + MIME.
+  return parseTextFallback(file, options)
 }

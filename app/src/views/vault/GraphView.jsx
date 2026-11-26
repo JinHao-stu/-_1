@@ -3,6 +3,7 @@ import { Compass, Focus, Minus, Plus, Search } from 'lucide-react'
 import { buildGraph, computeLayout, adjacencyMap } from '../../lib/graph-layout.js'
 import { Btn, EmptyState, IconBtn, Tag } from '../../components/ui/ui.jsx'
 import TargetCursor from '../../components/bits/anim/TargetCursor.jsx'
+import ParticleField from '../../components/ParticleField.jsx'
 
 const W = 1000
 const H = 700
@@ -175,6 +176,7 @@ export default function GraphView({ notes, activePath, onOpenNote, initialLocal 
 
       <TargetCursor className="graph-cursor">
       <div className="graph-canvas">
+        <ParticleField />
         <svg
           ref={svgRef}
           viewBox={`0 0 ${W} ${H}`}

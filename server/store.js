@@ -67,7 +67,7 @@ const DEFAULT_CONFIG = {
     customMethods: [],
     methodStats: {},
     temperature: 0.7,
-    maxTokens: 2048,
+    maxTokens: 8192,
   },
 }
 
@@ -88,7 +88,7 @@ function normalizeConfig(input) {
     cfg.activeProfileId = cfg.profiles[0]?.id || null
   }
   cfg.prefs.temperature = clamp(Number(cfg.prefs.temperature), 0, 2, 0.7)
-  cfg.prefs.maxTokens = Math.round(clamp(Number(cfg.prefs.maxTokens), 64, 32000, 2048))
+  cfg.prefs.maxTokens = Math.round(clamp(Number(cfg.prefs.maxTokens), 64, 32000, 8192))
   cfg.prefs.studyMethods = (Array.isArray(cfg.prefs.studyMethods) ? cfg.prefs.studyMethods : [])
     .map((id) => String(id || '').trim().slice(0, 60)).filter(Boolean).slice(0, 6)
   cfg.prefs.customMethods = (Array.isArray(cfg.prefs.customMethods) ? cfg.prefs.customMethods : [])
@@ -168,6 +168,11 @@ function getProfile(cfg, profileId) {
 
 const mutateQueues = new Map()
 
+// 与云端 DOC_KEYS 对应的本地文件名；新增文档型存储时两边保持同名语义。
+const DOC_FILES = Object.freeze({
+  coach: 'coach.json',
+})
+
 /**
  * 串行读-改-写，避免同一文件并发丢更新。mutator 必须是同步函数。
  */
@@ -186,6 +191,7 @@ function mutateJSON(name, fallback, mutator) {
 module.exports = {
   ROOT,
   DATA_DIR,
+  DOC_FILES,
   ensureDir,
   file,
   readJSON,

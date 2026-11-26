@@ -31,6 +31,9 @@ function normalizeNode(raw) {
     title: cleanText(raw.title || '未命名节点', 160),
     body: cleanText(raw.body || raw.content || '', 6000),
     kind: cleanText(raw.kind, 30),
+    // color/free 是向后兼容的可选字段：旧数据没有这两个字段时行为不变。
+    color: cleanText(raw.color, 24),
+    free: Boolean(raw.free),
     children: [],
     collapsed: false,
     visible: true,
@@ -426,7 +429,27 @@ export function layoutMindMap(tree, options = {}) {
     const end = rectAnchor(b, a)
     return { ...edge, branch: b.branch || 0, x1: start.x, y1: start.y, x2: end.x, y2: end.y }
   }).filter(Boolean)
-  return { mode, width, height, nodes, edges: layoutEdges, crossLinks }
+
+  // 自由主题（如从空白处拖出的节点）不参与树布局，保留用户放置的坐标。
+  // 旧数据没有 free 字段，因此不会凭空出现额外节点。
+  const freeNodes = (Array.isArray(options.freeNodes) ? options.freeNodes : [])
+    .filter((raw) => raw?.id && raw.free && !byId.has(String(raw.id)))
+    .slice(0, 80)
+    .map((raw, index) => {
+      const node = normalizeNode(raw)
+      if (!node) return null
+      node.visible = true
+      node.depth = 1
+      node.free = true
+      node.children = []
+      node.collapsed = false
+      node.x = Math.round(clampNumber(-4000, 4000, raw.x))
+      node.y = Math.round(clampNumber(-4000, 4000, raw.y))
+      node.box = estimateMindNodeBox(node)
+      node.branch = (index % 5) + 1
+      return node
+    }).filter(Boolean)
+  return { mode, width, height, nodes: [...nodes, ...freeNodes], edges: layoutEdges, crossLinks }
 }
 
 export function mindmapCrossPath(edge) {
@@ -708,9 +731,10 @@ export function mindmapToSvg(layout, options = {}) {
   }).join('')
   const nodeSvg = nodes.map((node) => {
     const box = node.box || estimateMindNodeBox(node)
-    const color = branchColor(node.branch, theme)
     const isRoot = node.depth === 0
     const isBranch = node.depth === 1
+    const nodeColor = node.color || ''
+    const color = nodeColor || (isRoot ? accent : branchColor(node.branch, theme))
     const lines = wrapMindTitle(node.title, box, isRoot || isBranch ? 2 : 1)
     const lineHeight = isRoot ? 20 : isBranch ? 17 : 14
     const fontSize = isRoot ? 15 : isBranch ? 13 : 12
@@ -718,8 +742,8 @@ export function mindmapToSvg(layout, options = {}) {
     const shiftUp = hasCount ? 6 : 0
     const lineStart = -((lines.length - 1) * lineHeight) / 2 + 4 - shiftUp
     const text = lines.map((line, index) => `<tspan x="${node.x}" y="${(node.y + lineStart + index * lineHeight).toFixed(1)}">${escapeXml(line)}</tspan>`).join('')
-    const fill = isRoot ? accent : isBranch ? themePalette.card : themePalette.card
-    const stroke = isRoot ? accent : color
+    const fill = isRoot ? color : themePalette.card
+    const stroke = color
     const strokeOpacity = isRoot ? 1 : isBranch ? 0.95 : 0.55
     const strokeWidth = isRoot ? 1.6 : isBranch ? 2.2 : 1.1
     const tint = isBranch ? `<rect x="${node.x - box.w / 2}" y="${node.y - box.h / 2}" width="${box.w}" height="${box.h}" rx="${box.r}" fill="${color}" fill-opacity="0.13" />` : ''

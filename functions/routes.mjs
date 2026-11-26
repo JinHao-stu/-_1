@@ -49,6 +49,7 @@ import { normalizeFocus, recordFocusSession } from './focus.mjs'
 import { learnGithub } from './learn.mjs'
 import { reviewCardDocument } from './card-review.mjs'
 import { publicPlan, normalizePlan, importPlanItems, applyMasteryAttempt, mergeMasteryEdit } from './plan.mjs'
+import { buildToday, candidates, normalizeCoach, recordIntervention, score, shownActionIdsToday, updateIntervention } from './coach.mjs'
 import {
   publicTeams, normalizeTeamsDoc, upsertTeam, removeTeam, appendRun, createTask, patchTask, removeTask,
   createSource, removeSource,
@@ -368,6 +369,51 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     return twin
   }
 
+  // 今日教练需要的完整状态：plan/cards/vault/signals/twin/coach。
+  async function loadCoachState(ownerId, coachDoc) {
+    const [vaultDoc, cardsDoc, planDoc, teamsDoc] = await Promise.all([
+      ensureDoc(db, ownerId, DOC_KEYS.vault).catch(() => ({})),
+      ensureDoc(db, ownerId, DOC_KEYS.cards).catch(() => ({})),
+      ensureDoc(db, ownerId, DOC_KEYS.plan).catch(() => ({})),
+      ensureDoc(db, ownerId, DOC_KEYS.teams).catch(() => ({})),
+    ])
+    const [conversations, runs, memory, assessmentDoc, twinDoc] = await Promise.all([
+      readList(ownerId, DOC_KEYS.conversations).catch(() => []),
+      readList(ownerId, DOC_KEYS.runs).catch(() => []),
+      readList(ownerId, DOC_KEYS.memory).catch(() => []),
+      readDoc(db, ownerId, DOC_KEYS.assessment).catch(() => null),
+      loadTwinDoc(ownerId).catch(() => null),
+    ])
+    ensureCards(cardsDoc)
+    const plan = normalizePlan(planDoc)
+    const notes = listNotes(vaultDoc).notes.slice(0, 200)
+    const cards = cardsDoc.cards || []
+    const signals = computeSignals({
+      notes,
+      cards,
+      plan,
+      mastery: plan.mastery,
+      conversations: conversations.slice(0, 20),
+      runs: runs.slice(0, 20),
+      chats: teamsDoc.chats || [],
+      memory,
+      assessmentDue: evaluateAssessmentDue(assessmentDoc, {
+        notes,
+        cards,
+        mastery: plan.mastery,
+      }),
+    })
+    return {
+      plan,
+      cards,
+      notes,
+      mastery: plan.mastery,
+      signals,
+      twin: twinDoc ? publicTwin(twinDoc) : null,
+      coach: normalizeCoach(coachDoc),
+    }
+  }
+
   // 客户端只能写「自己看到的」事件；掌握度/模型调用等事实由服务端写。
   const CLIENT_EVENT_TYPES = new Set([
     'artifact.emitted', 'diagnosis.hypothesized', 'lesson.phase', 'lesson.completed',
@@ -417,12 +463,13 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         try {
           const started = Date.now()
           let lastError = null
+          let lastFinishReason = ''
           for (let attempt = 1; attempt <= 2; attempt += 1) {
             let emitted = false
             let reasoningChars = 0
             chars = 0
             try {
-              await streamProvider(profile, {
+              const streamed = await streamProvider(profile, {
                 messages: body.messages,
                 system: body.system,
                 temperature: attempt > 1 ? Math.max(0.2, (body.temperature ?? cfg.prefs.temperature) - 0.1) : (body.temperature ?? cfg.prefs.temperature),
@@ -436,6 +483,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
                 reasoningChars += text.length
                 send({ type: 'reasoning', text })
               })
+              lastFinishReason = String(streamed?.finishReason || '')
             } catch (error) {
               lastError = error
               const plan = planRetry({ attempt, error, signal: abort.signal, maxAttempts: 2 })
@@ -451,7 +499,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
             if (plan.escalate) budget.maxTokens = escalateBudget(budget).maxTokens
           }
           if (chars === 0 && !abort.signal.aborted) throw lastError || new Error('模型没有返回内容')
-          send({ type: 'done', chars, ms: Date.now() - started, endedAt: nowISO() })
+          send({ type: 'done', chars, ms: Date.now() - started, endedAt: nowISO(), truncated: /length|max_tokens/i.test(lastFinishReason) })
           appendOwnerEvents(ownerId, [{ type: 'model.completed', at: nowISO(), actor: 'agent', payload: { chars, ms: Date.now() - started, model: profile.model, contextTokens: Number(body.contextManifest?.totalTokens || 0) } }]).catch(() => {})
         } catch (error) {
           appendOwnerEvents(ownerId, [{ type: 'model.failed', at: nowISO(), actor: 'agent', payload: { model: profile.model, message: String(error?.message || error || '').slice(0, 300), aborted: error?.name === 'AbortError' } }]).catch(() => {})
@@ -1442,8 +1490,10 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         || path === '/api/admin/site' || path === '/api/admin/site/test' || path === '/api/admin/site/policy'
         || path === '/api/admin/totp/setup' || path === '/api/admin/totp/enable' || path === '/api/admin/totp/disable') {
         const adminDoc = await loadAdminDoc()
-        const requestOrigin = String(request.headers.get('origin') || '')
-        if (requestOrigin && new URL(requestOrigin).host !== new URL(request.url).host) {
+        // 站点的 request.url 是边缘网关内网地址，不能拿它和浏览器 Origin 比 host；
+        // 用浏览器可伪造性最低的 Sec-Fetch-Site 拦截跨站请求。
+        const secFetchSite = String(request.headers.get('sec-fetch-site') || '').toLowerCase()
+        if (secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
           return fail(404, '接口不存在', 'not_found')
         }
         if (path === '/api/admin/identity' && method === 'GET') {
@@ -1486,6 +1536,10 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
             const result = addAdminOwner(doc, ownerId, user.name || ownerId)
             doc = result.doc
             await writeDoc(db, SITE_ADMIN_DOC.ownerId, SITE_ADMIN_DOC.key, doc)
+            const persisted = await loadAdminDoc()
+            if (!persisted.hasPassword || !persisted.owners.some((owner) => owner.id === ownerId)) {
+              return fail(503, '管理员配置未能写入云端存储，请稍后重试', 'ADMIN_PERSIST_FAILED')
+            }
             const token = await issueAdminToken(doc, ownerId)
             await appendAdminLog({ level: 'info', kind: 'admin_bootstrap', actorId: ownerId, path, message: '首位管理员已创建' })
             return json({ token, owners: doc.owners, bootstrap: true })
@@ -1557,6 +1611,9 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           const credential = await hashAdminPassword(body.password)
           const next = createAdminDoc({ ...admin.doc, ...credential })
           await writeDoc(db, SITE_ADMIN_DOC.ownerId, SITE_ADMIN_DOC.key, next)
+          if (!(await loadAdminDoc()).hasPassword) {
+            return fail(503, '管理密码未能写入云端存储，请稍后重试', 'ADMIN_PERSIST_FAILED')
+          }
           const token = await issueAdminToken(next, ownerId)
           await appendAdminLog({ level: 'info', kind: 'admin_password', actorId: ownerId, path, message: '管理密码已轮换' })
           return json({ token, owners: next.owners })
@@ -2098,6 +2155,100 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         const result = reduceTwin(twin, Array.isArray(eventsDoc) ? eventsDoc : (eventsDoc?.events || []))
         await writeDoc(db, ownerId, DOC_KEYS.twin, result.twin)
         return json({ twin: publicTwin(result.twin), applied: result.applied, reducedThroughSeq: result.reducedThroughSeq })
+      }
+
+      if (path === '/api/coach/today' && method === 'GET') {
+        const now = new Date()
+        const coachDoc = normalizeCoach(await readDoc(db, ownerId, DOC_KEYS.coach).catch(() => null))
+        const state = await loadCoachState(ownerId, coachDoc)
+        const result = buildToday(state, now)
+        const displayed = [result.primary, ...result.alternatives].filter(Boolean)
+        const alreadyShown = shownActionIdsToday(coachDoc, now)
+        const fresh = displayed.filter((action) => !alreadyShown.has(action.id))
+        if (fresh.length) {
+          let doc = coachDoc
+          const events = []
+          for (const action of fresh) {
+            const recorded = recordIntervention(doc, {
+              actionId: action.id,
+              kind: action.kind,
+              title: action.title,
+              why: action.why,
+              target: action.target,
+              status: 'shown',
+              score: action.score,
+              expectedGain: action.expectedGain,
+              urgency: action.urgency,
+              payload: action.payload,
+            }, now)
+            doc = recorded.doc
+            if (recorded.event) events.push(recorded.event)
+          }
+          // 教练账本写失败不阻断今天的建议；展示事件同理，按 best-effort 处理。
+          await writeDoc(db, ownerId, DOC_KEYS.coach, doc).catch(() => {})
+          if (events.length) appendOwnerEvents(ownerId, events).catch(() => {})
+          result.budget = { ...result.budget, used: result.budget.used + fresh.length }
+        }
+        return json(result)
+      }
+
+      const coachMatch = path.match(/^\/api\/coach\/([^/]+)\/(act|dismiss)$/)
+      if (coachMatch && method === 'POST') {
+        let actionId
+        try {
+          actionId = decodeURIComponent(coachMatch[1])
+        } catch {
+          return fail(400, '动作 id 无效', 'BAD_COACH_ACTION')
+        }
+        const verb = coachMatch[2]
+        const body = verb === 'dismiss' ? await readJson(request) : {}
+        const status = verb === 'act' ? 'accepted' : 'dismissed'
+        const now = new Date()
+        const coachDoc = normalizeCoach(await readDoc(db, ownerId, DOC_KEYS.coach).catch(() => null))
+        const existing = [...coachDoc.interventions].reverse().find((item) => item.actionId === actionId)
+        let outcome = existing
+          ? updateIntervention(coachDoc, existing.id, { status, reason: body?.reason }, now)
+          : null
+        if (!outcome?.updated) {
+          const state = await loadCoachState(ownerId, coachDoc)
+          const action = candidates(state, now).find((item) => item.id === actionId)
+          if (!action) return fail(404, '动作不存在或已过期', 'COACH_ACTION_NOT_FOUND')
+          const scored = score(action, state)
+          outcome = recordIntervention(coachDoc, {
+            actionId: action.id,
+            kind: action.kind,
+            title: action.title,
+            why: action.why,
+            target: action.target,
+            status,
+            reason: body?.reason,
+            score: scored.score,
+            expectedGain: action.expectedGain,
+            urgency: action.urgency,
+            payload: action.payload,
+          }, now)
+        }
+        await writeDoc(db, ownerId, DOC_KEYS.coach, outcome.doc)
+        if (outcome.event) appendOwnerEvents(ownerId, [outcome.event]).catch(() => {})
+        const intervention = outcome.intervention
+        if (verb === 'dismiss') {
+          return json({ dismissed: true, actionId, intervention })
+        }
+        return json({
+          accepted: true,
+          actionId,
+          action: {
+            id: intervention.actionId,
+            kind: intervention.kind,
+            title: intervention.title,
+            why: intervention.why,
+            target: intervention.target,
+            payload: intervention.payload,
+            expectedGain: intervention.expectedGain,
+            urgency: intervention.urgency,
+          },
+          intervention,
+        })
       }
 
       const runMatch = path.match(/^\/api\/runs\/([^/]+)$/)

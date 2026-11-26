@@ -50,6 +50,7 @@ export default function Composer({
   autoFocus = false,
   strict = false,
   onToggleStrict,
+  onNavigate,
 }) {
   const ref = useRef(null)
   const fileRef = useRef(null)
@@ -339,6 +340,7 @@ export default function Composer({
           skills={skills}
           plugins={plugins}
           onPickTool={onAddToolChip}
+          onMcp={() => onNavigate?.('settings', { section: 'mcp' })}
         />
         {reading && (
           <span className="composer-mode" aria-live="polite" title={importProgress?.name}>

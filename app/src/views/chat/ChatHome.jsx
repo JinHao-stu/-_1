@@ -4,6 +4,7 @@ import {
   Search, ShieldCheck, Sparkles, Stethoscope, StickyNote, WifiOff,
 } from 'lucide-react'
 import Composer from './Composer.jsx'
+import Sparkline from '../../components/ui/Sparkline.jsx'
 import { Btn } from '../../components/ui/ui.jsx'
 import SpotlightCard from '../../components/bits/comp/SpotlightCard.jsx'
 import MagicBento from '../../components/bits/comp/MagicBento.jsx'
@@ -12,6 +13,7 @@ import SplitText from '../../components/bits/text/SplitText.jsx'
 import BorderGlow from '../../components/bits/comp/BorderGlow.jsx'
 import Counter from '../../components/bits/comp/Counter.jsx'
 import LoopStrip from '../../components/LoopStrip.jsx'
+import TodayCoach from '../../components/TodayCoach.jsx'
 
 const DAY_MS = 86400000
 const IS_STATIC_PREVIEW = !/^(localhost|127\.0\.0\.1|\[::1\])$/.test(window.location.hostname)
@@ -35,13 +37,6 @@ function startOfDay(value) {
   return d.getTime()
 }
 
-function levelOf(count) {
-  if (!count) return 0
-  if (count === 1) return 1
-  if (count <= 3) return 2
-  if (count <= 5) return 3
-  return 4
-}
 
 const QUICK = [
   { icon: Stethoscope, label: '诊断我卡住的地方', text: '我卡在……请先用一道最小探针帮我判断：这是知识缺口、推理跳步，还是题意理解问题？' },
@@ -62,7 +57,7 @@ export default function ChatHome({
 }) {
   const dateLabel = new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })
 
-  // 近 14 天的真实活动（笔记修改 + 对话更新），用于 TODAY 卡的 sparkline / 节奏条
+  // 近 14 天的真实活动（笔记修改 + 对话更新），用于 TODAY 卡的 sparkline
   const activity = useMemo(() => {
     const today0 = startOfDay(Date.now())
     const days = Array.from({ length: 14 }, () => 0)
@@ -78,34 +73,11 @@ export default function ChatHome({
     return days
   }, [notes, conversations])
 
-  const spark = useMemo(() => {
-    const max = Math.max(1, ...activity)
-    const width = 280
-    const height = 64
-    const pad = 8
-    const points = activity.map((count, i) => [
-      pad + (i * (width - pad * 2)) / 13,
-      height - pad - (count / max) * (height - pad * 2),
-    ])
-    const line = points.map(([x, y], i) => {
-      if (!i) return `M${x.toFixed(1)},${y.toFixed(1)}`
-      const p0 = points[i - 1]
-      const p2 = points[i + 1] || [x, y]
-      const c1x = p0[0] + (x - (points[i - 2]?.[0] ?? p0[0])) / 6
-      const c1y = p0[1] + (y - (points[i - 2]?.[1] ?? p0[1])) / 6
-      const c2x = x - (p2[0] - p0[0]) / 6
-      const c2y = y - (p2[1] - p0[1]) / 6
-      return `C${c1x.toFixed(1)},${c1y.toFixed(1)} ${c2x.toFixed(1)},${c2y.toFixed(1)} ${x.toFixed(1)},${y.toFixed(1)}`
-    }).join(' ')
-    return {
-      width,
-      height,
-      baseline: height - pad,
-      line,
-      area: `${line} L${width - pad},${height - pad} L${pad},${height - pad} Z`,
-      last: points[points.length - 1],
-    }
-  }, [activity])
+  const activityDates = useMemo(() => {
+    const today0 = startOfDay(Date.now())
+    return Array.from({ length: 14 }, (_, i) => new Date(today0 - (13 - i) * DAY_MS))
+  }, [])
+  const activityTotal = useMemo(() => activity.reduce((sum, count) => sum + count, 0), [activity])
 
   const bentoCells = [
     {
@@ -233,6 +205,7 @@ export default function ChatHome({
                 onTimer={onTimer}
                 strict={strict}
                 onToggleStrict={onToggleStrict}
+                onNavigate={onNavigate}
                 profiles={profiles}
                 activeProfileId={activeProfileId}
                 onSelectProfile={onSelectProfile}
@@ -291,46 +264,45 @@ export default function ChatHome({
           </div>
         </div>
 
+        <TodayCoach onNavigate={onNavigate} />
+
         <SpotlightCard className="today-card">
-          <div className="today-sheen" aria-hidden="true" />
           <div className="today-head">
             <span className="today-label">TODAY</span>
             <span className="today-date">{dateLabel}</span>
           </div>
 
           <div className="today-stats">
-            <div className="today-stat"><b><Counter value={dueCards.length} duration={1.1} /></b><span>待复习</span></div>
-            <div className="today-stat"><b><Counter value={notes.length} duration={1.1} /></b><span>笔记</span></div>
-            <div className="today-stat"><b><Counter value={conversations.length} duration={1.2} /></b><span>对话</span></div>
+            <div className="today-stat"><span>待复习</span><b><Counter value={dueCards.length} duration={1.1} /></b></div>
+            <div className="today-stat"><span>笔记</span><b><Counter value={notes.length} duration={1.1} /></b></div>
+            <div className="today-stat"><span>对话</span><b><Counter value={conversations.length} duration={1.2} /></b></div>
           </div>
 
           <div className="today-spark">
-            <svg viewBox={`0 0 ${spark.width} ${spark.height}`} preserveAspectRatio="none" aria-hidden="true">
-              <defs>
-                <linearGradient id="today-spark-fill" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.22" />
-                  <stop offset="100%" stopColor="var(--accent)" stopOpacity="0" />
-                </linearGradient>
-              </defs>
-              <line x1={8} y1={spark.baseline} x2={spark.width - 8} y2={spark.baseline} stroke="var(--line)" strokeWidth="1" vectorEffect="non-scaling-stroke" />
-              <path d={spark.area} fill="url(#today-spark-fill)" />
-              <path d={spark.line} fill="none" stroke="var(--accent)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
-              <line x1={spark.last[0]} y1={spark.last[1] - 5} x2={spark.last[0]} y2={spark.last[1] + 3} stroke="var(--accent)" strokeWidth="2" vectorEffect="non-scaling-stroke" />
-            </svg>
-            <div className="today-spark-axis"><span>14 天前</span><span>7 天前</span><span>今天</span></div>
-            <div className="today-rhythm">
-              {activity.map((count, i) => (
-                <i key={i} data-level={levelOf(count)} title={`${count} 次活动`} />
-              ))}
+            <div className="today-spark-head">
+              <span>近 14 天活动</span>
+              <span className="ui-mono">{activityTotal} 次</span>
             </div>
+            <Sparkline
+              values={activity}
+              dates={activityDates}
+              height={64}
+              unit="次"
+              xLabels={['14 天前', '7 天前', '今天']}
+              emptyLabel="近 14 天还没有笔记或对话活动"
+              ariaLabel="近 14 天笔记与对话活动趋势"
+            />
           </div>
 
           <div className="today-list">
-            <div className="today-list-label">DUE · 建议先复习</div>
-            {dueCards.length ? dueCards.slice(0, 2).map((c) => (
+            <div className="today-list-label">
+              <span>DUE · 到期复习</span>
+              {dueCards.length ? <span className="today-list-count">{dueCards.length}</span> : null}
+            </div>
+            {dueCards.length ? dueCards.slice(0, 3).map((c) => (
               <button key={c.id} type="button" className="today-row" onClick={() => onNavigate?.('cards', { review: true })}>
                 <span>{c.front}</span>
-                <span className="ui-mono">闪卡</span>
+                <span className="today-due-tag">到期</span>
               </button>
             )) : (
               <div className="today-empty">今天没有到期闪卡。可以继续读一篇笔记，或把对话沉淀成卡片。</div>
@@ -338,7 +310,7 @@ export default function ChatHome({
           </div>
 
           <div className="today-list">
-            <div className="today-list-label">RECENT · 最近打开</div>
+            <div className="today-list-label"><span>RECENT · 最近打开</span></div>
             {notes.length ? (
               <button type="button" className="today-row" onClick={() => onNavigate?.('vault', { path: notes[0].path })}>
                 <span>{notes[0].title}</span>
@@ -356,7 +328,8 @@ export default function ChatHome({
           </div>
 
           <button type="button" className="today-cta" onClick={() => onNavigate?.('cards', { review: true })}>
-            <CalendarCheck size={14} /> 开始今日复习 <ArrowRight size={14} />
+            <span className="today-cta-label"><CalendarCheck size={14} /> 开始今日复习</span>
+            <ArrowRight size={14} />
           </button>
         </SpotlightCard>
       </div>

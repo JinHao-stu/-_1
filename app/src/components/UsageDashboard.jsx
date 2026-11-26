@@ -1,30 +1,75 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { Activity, Coins, TrendingUp } from 'lucide-react'
+import { Coins, TrendingUp } from 'lucide-react'
+import Sparkline from './ui/Sparkline.jsx'
 import { getMyUsage } from '../lib/api.js'
 import { useApp } from '../lib/app-context.jsx'
+
+const RANGES = [7, 30]
+
+const tokensOf = (row) => (Number(row?.prompt_tokens) || 0) + (Number(row?.completion_tokens) || 0)
+const formatFull = (value) => (Number(value) || 0).toLocaleString('zh-CN')
+
+function localKey(date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+}
+
+/** 大数字压缩到 万 / 亿，保留有效小数；完整值放在 title 里。 */
+function formatCompact(value) {
+  const n = Number(value) || 0
+  if (n >= 1e8) return `${(n / 1e8).toFixed(2).replace(/\.?0+$/, '')}亿`
+  if (n >= 1e4) return `${(n / 1e4).toFixed(2).replace(/\.?0+$/, '')}万`
+  return n.toLocaleString('zh-CN')
+}
 
 export default function UsageDashboard() {
   const { offline } = useApp()
   const [rows, setRows] = useState([])
   const [error, setError] = useState('')
+  const [status, setStatus] = useState('loading')
+  const [range, setRange] = useState(30)
 
   useEffect(() => {
-    if (offline) return
-    getMyUsage().then((payload) => setRows(Array.isArray(payload?.rows) ? payload.rows : [])).catch((err) => setError(err.message || '用量读取失败'))
+    if (offline) {
+      setStatus('ready')
+      return undefined
+    }
+    let alive = true
+    setStatus('loading')
+    getMyUsage()
+      .then((payload) => {
+        if (!alive) return
+        setRows(Array.isArray(payload?.rows) ? payload.rows : [])
+        setStatus('ready')
+      })
+      .catch((err) => {
+        if (!alive) return
+        setError(err?.message || '用量读取失败')
+        setStatus('ready')
+      })
+    return () => { alive = false }
   }, [offline])
 
-  const tokensOf = (row) => (Number(row?.prompt_tokens) || 0) + (Number(row?.completion_tokens) || 0)
-  const series = useMemo(() => rows
-    .filter((row) => /^\d{4}-\d{2}-\d{2}$/.test(String(row.period || '')))
-    .sort((a, b) => String(a.period).localeCompare(String(b.period)))
-    .slice(-14), [rows])
+  const byPeriod = useMemo(() => {
+    const map = new Map()
+    for (const row of rows) {
+      const period = String(row?.period || '')
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(period)) continue
+      const prev = map.get(period) || { requests: 0, tokens: 0 }
+      prev.requests += Number(row.requests) || 0
+      prev.tokens += tokensOf(row)
+      map.set(period, prev)
+    }
+    return map
+  }, [rows])
+
   const total = useMemo(() => rows.reduce((sum, row) => sum + tokensOf(row), 0), [rows])
   const requests = useMemo(() => rows.reduce((sum, row) => sum + (Number(row.requests) || 0), 0), [rows])
+
   const todayKeys = useMemo(() => {
     const now = new Date()
-    const local = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
-    return new Set([local, now.toISOString().slice(0, 10)])
+    return new Set([localKey(now), now.toISOString().slice(0, 10)])
   }, [])
+
   const today = useMemo(() => {
     let requestCount = 0
     let tokenCount = 0
@@ -35,52 +80,120 @@ export default function UsageDashboard() {
     }
     return { requests: requestCount, tokens: tokenCount }
   }, [rows, todayKeys])
-  const max = Math.max(1, ...series.map(tokensOf))
-  const width = 320
-  const height = 92
-  const points = series.map((row, index) => {
-    const x = series.length <= 1 ? width / 2 : (index / (series.length - 1)) * width
-    const y = height - 10 - (tokensOf(row) / max) * (height - 24)
-    return { x, y, row, value: tokensOf(row) }
-  })
-  const line = points.map((point) => `${point.x.toFixed(1)},${point.y.toFixed(1)}`).join(' ')
-  const area = points.length ? `M0,${height - 6} L${points.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' L')} L${width},${height - 6} Z` : ''
+
+  const chart = useMemo(() => {
+    const start = new Date()
+    start.setHours(0, 0, 0, 0)
+    const days = []
+    for (let offset = range - 1; offset >= 0; offset -= 1) {
+      const day = new Date(start)
+      day.setDate(start.getDate() - offset)
+      days.push(day)
+    }
+    const values = days.map((day) => byPeriod.get(localKey(day))?.tokens || 0)
+    return { days, values }
+  }, [range, byPeriod])
+
+  const recentDays = useMemo(
+    () => [...byPeriod.entries()]
+      .filter(([, value]) => value.tokens > 0 || value.requests > 0)
+      .sort((a, b) => b[0].localeCompare(a[0]))
+      .slice(0, 5),
+    [byPeriod],
+  )
+
+  const hasData = byPeriod.size > 0
+  const ready = status === 'ready'
+  const showValues = ready && hasData
+
+  const tiles = [
+    { key: 'today-requests', label: '今日请求', value: today.requests, unit: '次', hint: '今天公共 API 的调用次数' },
+    { key: 'today-tokens', label: '今日 Token', value: today.tokens, unit: 'token', hint: '今天输入与输出的 token 总和' },
+    { key: 'total-requests', label: '累计请求', value: requests, unit: '次', hint: '全部历史公共 API 调用' },
+    { key: 'total-tokens', label: '累计 Token', value: total, unit: 'token', hint: '全部历史输入与输出 token' },
+  ]
 
   return (
     <section className="usage-dashboard glass" aria-label="我的 Token 消耗">
       <header>
-        <div><span className="ui-mono">USAGE · 我的消耗</span><h3>Token 仪表盘</h3></div>
-        <Coins size={18} />
-      </header>
-      <div className="usage-stats">
-        <div><b>{today.requests.toLocaleString()}</b><small>今日请求</small></div>
-        <div><b>{today.tokens.toLocaleString()}</b><small>今日 Token</small></div>
-        <div><b>{requests.toLocaleString()}</b><small>累计请求</small></div>
-        <div><b>{total.toLocaleString()}</b><small>累计 Token</small></div>
-      </div>
-      {error ? <div className="result-line err">{error}</div> : null}
-      {series.length ? (
-        <div className="usage-chart">
-          <div className="usage-chart-head"><span><TrendingUp size={12} /> 最近 {series.length} 天 Token</span><b>{today.tokens.toLocaleString()} 今日</b></div>
-          <svg viewBox={`0 0 ${width} ${height}`} className="usage-spark" role="img" aria-label="最近 Token 趋势">
-            <defs>
-              <linearGradient id="usage-area" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="var(--accent)" stopOpacity=".28" />
-                <stop offset="100%" stopColor="var(--accent)" stopOpacity=".02" />
-              </linearGradient>
-            </defs>
-            {[0.25, 0.5, 0.75].map((ratio) => <line key={ratio} x1="0" x2={width} y1={height * ratio} y2={height * ratio} stroke="var(--line)" strokeDasharray="2 5" />)}
-            {area ? <path d={area} fill="url(#usage-area)" /> : null}
-            <polyline points={line} fill="none" stroke="var(--accent)" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
-            {points.map((point) => (
-              <g key={point.row.period}>
-                <circle cx={point.x} cy={point.y} r="3" fill="var(--bg-1)" stroke="var(--accent)" strokeWidth="1.6" />
-                <title>{point.row.period}: {point.value} tokens</title>
-              </g>
-            ))}
-          </svg>
+        <div>
+          <span className="ui-mono">USAGE · 我的消耗</span>
+          <h3>Token 仪表盘</h3>
         </div>
-      ) : <div className="ui-muted"><Activity size={13} /> 还没有公共 API 消耗记录；使用站点公共模型后这里会出现真实曲线。</div>}
+        <Coins size={18} aria-hidden="true" />
+      </header>
+
+      <div className="usage-tiles">
+        {tiles.map((tile) => (
+          <div key={tile.key} className="usage-tile">
+            <span className="usage-tile-label">{tile.label}</span>
+            <div className="usage-tile-value">
+              <b title={showValues ? formatFull(tile.value) : undefined}>
+                {showValues ? formatCompact(tile.value) : '—'}
+              </b>
+              {showValues ? <span className="usage-tile-unit">{tile.unit}</span> : null}
+            </div>
+            <p className="usage-tile-hint">{tile.hint}</p>
+          </div>
+        ))}
+      </div>
+
+      {error ? <div className="usage-error" role="alert">{error}</div> : null}
+
+      <div className="usage-chart">
+        <div className="usage-chart-head">
+          <span className="usage-chart-title"><TrendingUp size={12} aria-hidden="true" /> 真实消耗曲线</span>
+          <div className="usage-range" role="group" aria-label="趋势时间范围">
+            {RANGES.map((value) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={range === value}
+                onClick={() => setRange(value)}
+              >
+                {value} 天
+              </button>
+            ))}
+          </div>
+        </div>
+        {status === 'loading' ? (
+          <div className="usage-placeholder">正在读取用量…</div>
+        ) : (
+          <Sparkline
+            values={chart.values}
+            dates={chart.days}
+            height={92}
+            unit="token"
+            xLabels={[`${range} 天前`, `${Math.round(range / 2)} 天前`, '今天']}
+            emptyLabel="还没有公共 API 消耗记录"
+            ariaLabel={`最近 ${range} 天 Token 消耗趋势`}
+          />
+        )}
+      </div>
+
+      {showValues && recentDays.length ? (
+        <div className="usage-detail">
+          <div className="usage-detail-head">
+            <span>最近明细</span>
+            <span className="ui-mono">按日汇总</span>
+          </div>
+          <table className="usage-table">
+            <thead>
+              <tr><th scope="col">日期</th><th scope="col">请求</th><th scope="col">Token</th></tr>
+            </thead>
+            <tbody>
+              {recentDays.map(([period, value]) => (
+                <tr key={period}>
+                  <td title={period}>{period.slice(5).replace('-', '/')}</td>
+                  <td>{formatFull(value.requests)}</td>
+                  <td>{formatFull(value.tokens)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+
       <footer>只统计站点公共 API；用自己的 Key 不上报、不进入此看板。</footer>
     </section>
   )

@@ -9,6 +9,7 @@ import { seedWorkflows } from './workflows.mjs'
 import { seedMcp } from './mcp.mjs'
 import { normalizeStudyMethods, normalizeCustomMethods, normalizeMethodStats } from './learning-methods.mjs'
 import { emptyTwin } from './twin.mjs'
+import { emptyCoach } from './coach.mjs'
 
 export const DOC_KEYS = {
   config: 'config',
@@ -31,10 +32,11 @@ export const DOC_KEYS = {
   focus: 'focus',
   events: 'events',
   twin: 'twin',
+  coach: 'coach',
 }
 
 
-export const VERSION = '5.70.1'
+export const VERSION = '5.72.0'
 
 const DEFAULT_CONFIG = {
   version: 4,
@@ -51,7 +53,7 @@ const DEFAULT_CONFIG = {
     customMethods: [],
     methodStats: {},
     temperature: 0.7,
-    maxTokens: 2048,
+    maxTokens: 8192,
   },
 }
 
@@ -84,7 +86,7 @@ export function normalizeConfig(input) {
     cfg.activeProfileId = cfg.profiles[0]?.id || null
   }
   cfg.prefs.temperature = clamp(Number(cfg.prefs.temperature), 0, 2, 0.7)
-  cfg.prefs.maxTokens = Math.round(clamp(Number(cfg.prefs.maxTokens), 64, 32000, 2048))
+  cfg.prefs.maxTokens = Math.round(clamp(Number(cfg.prefs.maxTokens), 64, 32000, 8192))
   cfg.prefs.studyMethods = normalizeStudyMethods(cfg.prefs.studyMethods)
   cfg.prefs.customMethods = normalizeCustomMethods(cfg.prefs.customMethods)
   cfg.prefs.methodStats = normalizeMethodStats(cfg.prefs.methodStats)
@@ -353,6 +355,7 @@ export function seedDoc(key) {
   if (key === DOC_KEYS.focus) return { version: 1, sessions: [] }
   if (key === DOC_KEYS.events) return { version: 1, lastSeq: 0, truncatedBeforeSeq: 0, events: [], updatedAt: '' }
   if (key === DOC_KEYS.twin) return emptyTwin()
+  if (key === DOC_KEYS.coach) return emptyCoach()
   return null
 }
 
