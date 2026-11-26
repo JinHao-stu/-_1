@@ -176,7 +176,7 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
       }
       try { window.location.hash = 'admin' } catch { /* ignore */ }
       setView('settings')
-      setPayload(null)
+      setPayload({ adminSection: Date.now() })
       return
     }
     if (id === view) return

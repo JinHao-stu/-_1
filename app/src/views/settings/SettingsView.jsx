@@ -148,6 +148,11 @@ export default function SettingsView({ payload, onConsumePayload, adminReady = f
   // 管理面板只对站长开放；未确认身份前一律不挂载 AdminPanel。
   const [showAdmin, setShowAdmin] = useState(() => typeof window !== 'undefined' && window.location.hash === '#admin' && canAdmin)
   const [adminDenied, setAdminDenied] = useState(false)
+  const [adminFocus, setAdminFocus] = useState(0)
+  const navSections = useMemo(
+    () => (showAdmin ? [...SECTIONS, { id: 'admin', icon: ShieldCheck, label: '站长管理' }] : SECTIONS),
+    [showAdmin],
+  )
   const [editing, setEditing] = useState(null)
   const [deleteProfile, setDeleteProfile] = useState(null)
   const [models, setModels] = useState([])
@@ -172,6 +177,7 @@ export default function SettingsView({ payload, onConsumePayload, adminReady = f
   const [toast, showToast] = useToast()
   const refs = useRef({})
   const scrollRef = useRef(null)
+  const scrollLockRef = useRef(0)
   const avatarInputRef = useRef(null)
   const [accent, setAccent] = useState(loadAccentTheme)
   const [profile, setProfile] = useState(loadProfileSettings)
@@ -260,6 +266,14 @@ export default function SettingsView({ payload, onConsumePayload, adminReady = f
   }, [social?.donate])
 
   useEffect(() => {
+    if (!payload?.adminSection) return
+    setShowAdmin(true)
+    setAdminFocus((n) => n + 1)
+    onConsumePayload?.()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [payload])
+
+  useEffect(() => {
     if (!payload?.addProfile) return
     setEditing({ ...EMPTY_DRAFT, isNew: true })
     setModels(PRESETS[0].models)
@@ -302,14 +316,58 @@ export default function SettingsView({ payload, onConsumePayload, adminReady = f
   // 即使当前配置的厂商不在可选列表里（如云端遗留的 Ollama），也保留一个 Tab 落点
   const presetTabStop = activePresetKey || providerOptions[0]?.key
 
-  const scrollTo = (id) => {
+  const scrollTo = (id, behavior = reduceMotion ? 'auto' : 'smooth') => {
     setActiveSection(id)
+    scrollLockRef.current = Date.now() + (behavior === 'smooth' ? 650 : 120)
     const container = scrollRef.current
     const el = refs.current[id]
     if (!container || !el) return
     const top = el.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - 8
-    container.scrollTo({ top, behavior: reduceMotion ? 'auto' : 'smooth' })
+    container.scrollTo({ top, behavior })
   }
+
+  // 从侧栏进入站长管理时直接落到卡片，避免在超长设置页里手动翻找。
+  useEffect(() => {
+    if (!showAdmin) return undefined
+    scrollTo('admin', 'auto')
+    // 同一跳转若指定了其它分区（如 MCP），不要用延迟回滚覆盖它。
+    const timer = payload?.section ? 0 : window.setTimeout(() => scrollTo('admin', 'auto'), 180)
+    return () => { if (timer) window.clearTimeout(timer) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showAdmin, adminFocus])
+
+  useEffect(() => {
+    if (!payload?.section) return
+    scrollTo(String(payload.section), 'auto')
+    onConsumePayload?.()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [payload])
+
+  // 滚动内容时反推当前分区，让左侧导航与阅读位置保持同步。
+  useEffect(() => {
+    const container = scrollRef.current
+    if (!container) return undefined
+    let timer = 0
+    const syncFromScroll = () => {
+      if (Date.now() < scrollLockRef.current) return
+      const threshold = container.getBoundingClientRect().top + 148
+      let current = navSections[0]?.id || 'appearance'
+      for (const section of navSections) {
+        const el = refs.current[section.id]
+        if (el && el.getBoundingClientRect().top <= threshold) current = section.id
+      }
+      setActiveSection((prev) => (prev === current ? prev : current))
+    }
+    const onScroll = () => {
+      if (timer) return
+      timer = window.setTimeout(() => { timer = 0; syncFromScroll() }, 70)
+    }
+    container.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      container.removeEventListener('scroll', onScroll)
+      if (timer) window.clearTimeout(timer)
+    }
+  }, [navSections])
 
   const chooseAccent = (key) => {
     setAccent(key)
@@ -634,7 +692,7 @@ export default function SettingsView({ payload, onConsumePayload, adminReady = f
           <p className="settings-nav-sub">{cloud ? '配置随 Qoder 账号云端同步' : '所有配置优先保存在本机'}</p>
         </div>
         <GooeyNav
-          items={SECTIONS}
+          items={navSections}
           value={activeSection}
           onChange={scrollTo}
           orientation="vertical"
@@ -664,7 +722,7 @@ export default function SettingsView({ payload, onConsumePayload, adminReady = f
             </div>
           ) : null}
           <div className="settings-compact-nav">
-            <SettingsSectionPicker sections={SECTIONS} value={activeSection} onChange={scrollTo} />
+            <SettingsSectionPicker sections={navSections} value={activeSection} onChange={scrollTo} />
           </div>
           {/* Hero：身份 / 模型就绪 / 真实计数 */}
           <motion.div
@@ -959,7 +1017,7 @@ export default function SettingsView({ payload, onConsumePayload, adminReady = f
               <SettingsHead
                 overline="MEMORY"
                 title="记忆保险箱"
-                desc="记忆是可修正的假设，不是人格标签。只有打开「允许 AI 引用」的条目会进入对话上下文。跨用户共享尚未上线。"
+                desc="记忆是可修正的假设，不是人格标签。只有打开「允许 AI 引用」的条目会进入对话上下文；记忆本身不跨账号共享，经验卡可在知识社区发布。"
                 right={<Btn size="sm" variant="ghost" onClick={() => openMemory()} icon={<Plus size={12} />}>添加记忆</Btn>}
               />
               {memory.length ? ['Fact', 'Lesson', 'Pattern'].map((kind) => (
@@ -1144,7 +1202,7 @@ export default function SettingsView({ payload, onConsumePayload, adminReady = f
                   <Switch on={toggles.reuse} onChange={(v) => setToggles((t) => ({ ...t, reuse: v }))} label="经验卡复用通知" />
                   <div>
                     <div className="settings-switch-title">任务提醒</div>
-                    <div className="ui-muted">截止作业与待办会进入顶栏铃铛；经验卡通知仍待跨用户功能上线。</div>
+                    <div className="ui-muted">截止作业与待办会进入顶栏铃铛；经验卡提醒只在本机生效，跨账号分享请到知识社区发布。</div>
                   </div>
                 </div>
               </div>
@@ -1249,9 +1307,9 @@ export default function SettingsView({ payload, onConsumePayload, adminReady = f
                   </div>
                 </div>
                 <div className="ui-muted settings-colophon-note">
-                  Real：多模型 API、流式对话、Obsidian 读写与图谱、闪卡 SM-2、回执、记忆、课程会话、伴学计划（课程 / 作业 / 待办 / 打卡 / 课本拆章）、专家团流式群聊与引用线程、思维导图 XMind/Mermaid、主动考核与三路由对抗核验、管理 TOTP 与逐用户用量看板。
+                  Real：多模型 API、流式对话、Obsidian 读写与图谱、闪卡 SM-2、回执、记忆、课程会话、伴学计划（课程 / 作业 / 待办 / 打卡 / 课本拆章）、专家团流式群聊与引用线程、思维导图 XMind/Mermaid、主动考核与三路由对抗核验、MCP 远程工具调用、知识社区（发布 / 导入 / 投票）、管理 TOTP 与逐用户用量看板。
                   Minimal：卡点诊断（模型生成假设与探针，不伪造 BKT 数值）、链接可达性核验（L1）、官方种子经验库。
-                  Planned：跨账号经验共享、同行互评、系统级推送。
+                  Planned：跨账号记忆共享、系统级推送。
                 </div>
               </div>
               <div className="settings-footer">

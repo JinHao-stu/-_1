@@ -36,7 +36,7 @@ function parsePermissions(text) {
 }
 
 // 本地插件包：提示包与连接器清单只保存在本机，不会被服务端执行。
-// MCP / 远程连接器仍是计划中，不在这里伪装成已连接。
+// 可执行的 MCP 远程连接在「MCP Server」区块管理。
 export default function PluginsSection({ showToast: showToastProp } = {}) {
   const {
     plugins = [], addPlugin, updatePlugin, deletePlugin, importPlugins, learnGithub, offline, cloud,
@@ -341,7 +341,7 @@ export default function PluginsSection({ showToast: showToastProp } = {}) {
             <div className="plugin-planned-title">MCP / 远程工具连接器</div>
             <div className="ui-muted">远程 HTTP/SSE MCP 已可由服务端实际连接、列出并调用工具；OAuth 与 stdio 执行仍未开放，stdio 条目仅保存配置。</div>
           </div>
-          <Tag tone="warn">计划中</Tag>
+          <Tag tone="info">已接入</Tag>
         </div>
 
         <div className="plugin-gh-card">

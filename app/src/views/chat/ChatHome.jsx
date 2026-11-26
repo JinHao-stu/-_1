@@ -205,6 +205,7 @@ export default function ChatHome({
                 onTimer={onTimer}
                 strict={strict}
                 onToggleStrict={onToggleStrict}
+                onNavigate={onNavigate}
                 profiles={profiles}
                 activeProfileId={activeProfileId}
                 onSelectProfile={onSelectProfile}

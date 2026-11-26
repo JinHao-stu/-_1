@@ -460,7 +460,7 @@ export default function CommonsView() {
           <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10, letterSpacing: '0.12em', color: 'var(--ink-2)' }}>
             ARCHIVE · 本地归档
           </span>
-          <StatusMark status="Minimal" />
+          <StatusMark status="Real" />
         </div>
         {folders.length === 0 && (
           <div className="ui-muted" style={{ padding: '10px 2px' }}>还没有经验卡。新建一张，或从笔记生成第一张候选卡。</div>
@@ -542,7 +542,7 @@ export default function CommonsView() {
                 <strong>{cloud ? '云端同步。' : '本地优先。'}</strong>所有数字都来自{cloud ? '你的' : '本机'}经验卡：反馈会真实累加验证次数，候选卡在 ≥3 次验证后按正反馈比例晋级（≥60% 发布，&lt;40% 退休）。
                 官方种子、导入卡与「我的」卡在卡头明确区分；导出/导入由你手动授权。
               </span>
-              <StatusMark status="Minimal" />
+              <StatusMark status="Real" />
             </div>
             {offline && (
               <div className="setup-banner" style={{ marginTop: 8, borderColor: 'var(--sem-warn)' }}>
@@ -617,7 +617,7 @@ export default function CommonsView() {
               <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10, letterSpacing: '0.12em', color: 'var(--ink-2)' }}>
                 EXPERIENCE CARDS · 经验卡流 · {filtered.length}
               </span>
-              <StatusMark status="Minimal" />
+              <StatusMark status="Real" />
             </div>
             {filtered.length === 0 ? (
               <EmptyState
