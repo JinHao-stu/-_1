@@ -16,6 +16,8 @@ import LiteratureCard from '../../components/chat/LiteratureCard.jsx'
 import SedimentCard from '../../components/chat/SedimentCard.jsx'
 import { focusTimer } from '../../lib/focus-timer.js'
 import { logEvent } from '../../lib/event-log.js'
+import { parseUiDocument } from '../../lib/ui-protocol.js'
+import UiDocument from '../../components/ui/UiDocument.jsx'
 import { buildPersona, loadProfileSettings, personaPrompt } from '../../components/personalization.js'
 import { studyMethodPrompt } from '../../lib/learning-methods.js'
 import { streamChatWithReasoning } from '../../components/chat/chat-stream.js'
@@ -67,6 +69,7 @@ function toSaved(messages) {
       stopped: m.stopped,
       diagnosis: m.diagnosis,
       labs: m.labs,
+      ui: m.ui,
       reasoning: m.reasoning,
       trace: m.trace,
       plan: m.plan,
@@ -81,11 +84,12 @@ function toSaved(messages) {
 }
 
 function parseAssistantOutput(input) {
-  const labbed = parseLabSpec(input)
+  const ui = parseUiDocument(input)
+  const labbed = parseLabSpec(ui.text)
   const planned = parsePlanBlock(labbed.text)
   const tooled = parseToolBlocks(planned.text)
   const cards = parseCardsBlock(tooled.text)
-  return { text: cards.text, cards: cards.cards, labs: labbed.labs, plan: planned.plan, requests: tooled.requests }
+  return { text: cards.text, cards: cards.cards, labs: labbed.labs, plan: planned.plan, requests: tooled.requests, ui: ui.docs }
 }
 
 function literatureQueryOf(text) {
@@ -695,6 +699,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
         content: parsed.text,
         cards: parsed.cards,
         labs: parsed.labs,
+        ui: parsed.ui,
         plan: parsed.plan,
         reasoning: reasoningAcc,
         trace: finalTrace,
@@ -1609,6 +1614,13 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
               />
             )}
             {renderInlineLabs(msg)}
+            {msg.ui?.length ? (
+              <UiDocument
+                doc={msg.ui[0]}
+                onQuiz={() => showToast('答案已提交，等待服务端判分', 'info')}
+                onEvent={(kind, payload) => logEvent({ type: 'artifact.emitted', payload: { kind: `ui:${kind}`, ...(payload?.engine ? { engine: payload.engine } : {}) } })}
+              />
+            ) : null}
             {renderInlineCards(msg)}
             {msg.diagnosis && (
               <DiagnosisCard
