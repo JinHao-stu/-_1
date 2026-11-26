@@ -12,14 +12,14 @@ export default function Math({ tex, block = false, className = '' }) {
   if (error) {
     const Tag = block ? 'pre' : 'code'
     return (
-      <Tag className={`md-math-raw${block ? ' is-block' : ''}${className ? ` ${className}` : ''}`} title={error}>
+      <Tag className={`md-math-raw${block ? ' is-block' : ' is-inline'}${className ? ` ${className}` : ''}`} title={error}>
         {block ? `$$\n${source}\n$$` : `$${source}$`}
       </Tag>
     )
   }
   return (
     <span
-      className={`md-katex${block ? ' is-block' : ''}${className ? ` ${className}` : ''}`}
+      className={`md-katex ${block ? 'is-block' : 'is-inline'}${className ? ` ${className}` : ''}`}
       dangerouslySetInnerHTML={{ __html: html }}
     />
   )

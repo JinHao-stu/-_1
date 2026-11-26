@@ -95,3 +95,36 @@
 .tc-thread-act svg { transition: transform .28s var(--t-spring); }
 .tc-thread-act.is-on svg { transform: rotate(28deg) scale(1.05); }
 .tc-thread-act:hover svg { transform: rotate(-8deg) scale(1.1); }
+
+/* ===== 侧栏可用性收口：主列表滚动 + 系统项常驻 ===== */
+.side-rail-panel { min-height: 0; }
+.side-rail-items:not(.side-rail-pins) {
+  flex: 1 1 auto; min-height: 0;
+  overflow-y: auto; overflow-x: hidden;
+  padding-bottom: 10px;
+  scrollbar-width: none; -ms-overflow-style: none;
+  -webkit-mask-image: linear-gradient(180deg, #000 calc(100% - 18px), transparent 100%);
+  mask-image: linear-gradient(180deg, #000 calc(100% - 18px), transparent 100%);
+}
+.side-rail-items:not(.side-rail-pins)::-webkit-scrollbar { display: none; }
+.side-rail-pins {
+  flex: 0 0 auto; overflow: visible; min-height: 0;
+  flex-direction: row; align-items: flex-start; justify-content: space-between;
+  gap: 4px; margin-top: 4px; padding: 8px 0 0;
+  border-top: 1px solid var(--line);
+  -webkit-mask-image: none; mask-image: none;
+}
+.side-rail-pins .side-rail-item {
+  flex: 1 1 0%; min-width: 0;
+  height: auto !important; padding: 4px 0 2px !important; gap: 3px !important;
+  flex-direction: column; align-items: center; justify-content: flex-start; text-align: center;
+}
+.side-rail-pins .side-rail-icon { width: 34px !important; height: 34px !important; }
+.side-rail-pins .side-rail-label {
+  font-size: 9.5px !important; line-height: 1.3; letter-spacing: 0; max-width: 100%;
+}
+.side-rail.is-collapsed .side-rail-pins { flex-direction: column; align-items: stretch; }
+.side-rail.is-collapsed .side-rail-pins .side-rail-item {
+  flex-direction: row; justify-content: flex-start; padding: 0 8px !important;
+}
+.side-rail.is-collapsed .side-rail-pins .side-rail-label { display: none; }
