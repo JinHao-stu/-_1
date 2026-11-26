@@ -44,6 +44,13 @@ function fail(res, status, message, code) {
   json(res, status, { error: message, code: code || undefined })
 }
 
+async function appendLocalEvents(events) {
+  try {
+    const mod = await import('../functions/events.mjs')
+    await store.mutateJSON('events.json', null, (current) => mod.appendEvents(current, events).doc)
+  } catch { /* 事件写失败不影响主流程 */ }
+}
+
 function httpError(message, statusCode) {
   const err = new Error(message)
   err.statusCode = statusCode
@@ -461,6 +468,14 @@ async function handleCardsWrite(req, res, url, match) {
       if (!result.duplicate) {
         cardsStore.save(result.cards)
         store.writeJSON('plan.json', result.plan)
+        await appendLocalEvents([{
+          type: 'card.reviewed',
+          at: new Date().toISOString(),
+          actor: 'user',
+          conceptId: String(body.conceptId || result.card?.conceptId || ''),
+          requestId: body.requestId || '',
+          payload: { cardId: String(result.card?.id || body.id || ''), grade: Number(body.grade) || 0 },
+        }])
       }
       return json(res, 200, { card: result.card, mastery: planMod.publicPlan(result.plan).mastery, revision: result.plan.revision, data: cardsStore.loadPublic() })
     }
@@ -509,28 +524,69 @@ async function handleChat(req, res) {
   const controller = new AbortController()
   res.on('close', () => { if (!res.writableEnded) controller.abort() })
 
+  const budgetMod = await import('../functions/budget.mjs')
+  const relMod = await import('../functions/reliability.mjs')
+  const budget = budgetMod.resolveTokenBudget({ task: 'chat', requestedMaxTokens: body.maxTokens ?? cfg.prefs.maxTokens, profile })
+
   send({
     type: 'meta',
     profile: { id: profile.id, name: profile.name, model: profile.model, type: profile.type },
     startedAt: nowISO(),
+    budget: { maxTokens: budget.maxTokens, reasoning: budget.reasoning, floorApplied: budget.floorApplied },
   })
 
   try {
     const started = Date.now()
     let chars = 0
-    await providers.streamProvider(profile, {
-      messages: body.messages,
-      system: body.system,
-      temperature: body.temperature ?? cfg.prefs.temperature,
-      maxTokens: body.maxTokens ?? cfg.prefs.maxTokens,
-    }, (text) => {
-      chars += text.length
-      send({ type: 'delta', text })
-    }, controller.signal, (text) => {
-      send({ type: 'reasoning', text })
-    })
+    let lastError = null
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      let emitted = false
+      let reasoningChars = 0
+      chars = 0
+      try {
+        await providers.streamProvider(profile, {
+          messages: body.messages,
+          system: body.system,
+          temperature: attempt > 1 ? Math.max(0.2, (body.temperature ?? cfg.prefs.temperature) - 0.1) : (body.temperature ?? cfg.prefs.temperature),
+          maxTokens: budget.maxTokens,
+        }, (text) => {
+          emitted = true
+          chars += text.length
+          send({ type: 'delta', text })
+        }, controller.signal, (text) => {
+          emitted = true
+          reasoningChars += text.length
+          send({ type: 'reasoning', text })
+        })
+      } catch (err) {
+        lastError = err
+        const plan = relMod.planRetry({ attempt, error: err, signal: controller.signal, maxAttempts: 2 })
+        if ((emitted && chars > 0) || !plan.retry) throw err
+        send({ type: 'retry', attempt, reason: plan.reason, reset: true })
+        if (plan.escalate) budget.maxTokens = budgetMod.escalateBudget(budget).maxTokens
+        continue
+      }
+      if (chars > 0 || controller.signal.aborted) break
+      const plan = relMod.planRetry({ attempt, text: '', reasoningChars, finishReason: reasoningChars ? 'length' : '', signal: controller.signal, maxAttempts: 2 })
+      if (!plan.retry) throw lastError || new Error('模型没有返回内容')
+      send({ type: 'retry', attempt, reason: plan.reason, reset: true })
+      if (plan.escalate) budget.maxTokens = budgetMod.escalateBudget(budget).maxTokens
+    }
+    if (chars === 0 && !controller.signal.aborted) throw lastError || new Error('模型没有返回内容')
     send({ type: 'done', chars, ms: Date.now() - started, endedAt: nowISO() })
+    await appendLocalEvents([{
+      type: 'model.completed',
+      at: new Date().toISOString(),
+      actor: 'agent',
+      payload: { chars, ms: Date.now() - started, model: profile.model, contextTokens: Number(body.contextManifest?.totalTokens || 0) },
+    }])
   } catch (err) {
+    await appendLocalEvents([{
+      type: 'model.failed',
+      at: new Date().toISOString(),
+      actor: 'agent',
+      payload: { model: profile.model, message: String(err?.message || err || '').slice(0, 300), aborted: err?.name === 'AbortError' },
+    }])
     if (err?.name === 'AbortError') {
       send({ type: 'aborted' })
     } else {
@@ -552,12 +608,19 @@ async function handleAIJSON(req, res) {
   const messages = Array.isArray(body.messages) ? body.messages : [{ role: 'user', content: String(body.prompt || '') }]
   const started = Date.now()
   try {
-    const text = await providers.callProvider(profile, {
-      messages,
-      system: body.system,
-      temperature: body.temperature ?? 0.3,
-      maxTokens: body.maxTokens ?? 1600,
-    }, withRequestTimeout(req, res, 120000))
+    const budgetMod = await import('../functions/budget.mjs')
+    const relMod = await import('../functions/reliability.mjs')
+    const budget = budgetMod.resolveTokenBudget({ task: body.task || 'json', requestedMaxTokens: body.maxTokens ?? 1600, profile })
+    const signal = withRequestTimeout(req, res, 120000)
+    const text = await relMod.runWithRetry(async (attempt, hint) => {
+      const maxTokens = hint?.budget?.maxTokens || budget.maxTokens
+      return await providers.callProvider(profile, {
+        messages,
+        system: body.system,
+        temperature: body.temperature ?? 0.3,
+        maxTokens,
+      }, signal)
+    }, { signal, budget })
     const parsed = parseJSONLoose(text)
     return json(res, 200, {
       text,
@@ -675,7 +738,17 @@ async function handlePlan(req, res, action) {
     if (req.method !== 'POST') return fail(res, 405, '方法不允许')
     const body = await readBody(req)
     const result = mod.applyMasteryAttempt(doc, body)
-    if (result.recorded) store.writeJSON('plan.json', result.plan)
+    if (result.recorded) {
+      store.writeJSON('plan.json', result.plan)
+      await appendLocalEvents([{
+        type: 'answer.graded',
+        at: new Date().toISOString(),
+        actor: 'user',
+        conceptId: String(body.conceptId || ''),
+        requestId: body.requestId || '',
+        payload: { correct: body.correct === true, surface: String(body.surface || body.meta?.surface || 'manual').slice(0, 40) },
+      }])
+    }
     return json(res, 200, { mastery: mod.publicPlan(result.plan).mastery, revision: result.plan.revision, recorded: result.recorded, duplicate: result.duplicate })
   }
   if (action === 'mastery') {
@@ -1691,6 +1764,77 @@ async function handleRunsWrite(req, res) {
   return json(res, 200, run)
 }
 
+async function handleEvents(req, res, url) {
+  const mod = await import('../functions/events.mjs')
+  if (req.method === 'GET') {
+    const doc = store.readJSON('events.json', null)
+    const since = Number(url.searchParams.get('since') || 0)
+    return json(res, 200, {
+      events: mod.eventsAfter(doc, since),
+      summary: mod.summarizeEvents(doc),
+      chain: mod.verifyEvents(doc),
+    })
+  }
+  if (req.method !== 'POST') return fail(res, 405, '方法不允许')
+  const body = await readBody(req)
+  const incoming = (Array.isArray(body.events) ? body.events : []).slice(0, 50)
+  const allowed = new Set([
+    'artifact.emitted', 'diagnosis.hypothesized', 'lesson.phase', 'lesson.completed',
+    'ui.unknown', 'committee.applied', 'stance.taken', 'move.selected', 'seed.captured',
+  ])
+  const filtered = incoming.filter((event) => allowed.has(String(event?.type || '')))
+  if (!filtered.length) return json(res, 200, { appended: 0, skipped: incoming.length, lastSeq: 0 })
+  const stats = { appended: 0, skipped: 0, truncated: 0 }
+  const doc = await store.mutateJSON('events.json', null, (current) => {
+    const result = mod.appendEvents(current, filtered)
+    stats.appended = result.appended
+    stats.skipped = result.skipped
+    stats.truncated = result.truncated
+    return result.doc
+  })
+  return json(res, 200, {
+    ...stats,
+    skipped: stats.skipped + (incoming.length - filtered.length),
+    lastSeq: doc.lastSeq,
+    summary: mod.summarizeEvents(doc),
+  })
+}
+
+async function handleTwin(req, res, url, action) {
+  const mod = await import('../functions/twin.mjs')
+  const loadTwin = async () => {
+    let twin = mod.normalizeTwin(store.readJSON('twin.json', null))
+    const eventsDoc = store.readJSON('events.json', null)
+    const lastSeq = Number(eventsDoc?.lastSeq) || 0
+    if (!Object.keys(twin.concepts).length) {
+      const plan = store.readJSON('plan.json', null)
+      twin = mod.deriveTwinFromLegacy({ mastery: plan?.mastery || null, config: store.loadConfig(), reducedThroughSeq: lastSeq })
+    }
+    if (lastSeq > twin.reducedThroughSeq) {
+      twin = mod.reduceTwin(twin, Array.isArray(eventsDoc) ? eventsDoc : (eventsDoc?.events || [])).twin
+    }
+    return twin
+  }
+  if (action === 'recompute') {
+    if (req.method !== 'POST') return fail(res, 405, '方法不允许')
+    const stored = mod.normalizeTwin(store.readJSON('twin.json', null))
+    const eventsDoc = store.readJSON('events.json', null)
+    const list = Array.isArray(eventsDoc) ? eventsDoc : (eventsDoc?.events || [])
+    const applied = list.filter((event) => Number(event?.seq) > stored.reducedThroughSeq).length
+    const twin = await loadTwin()
+    store.writeJSON('twin.json', twin)
+    return json(res, 200, { twin: mod.publicTwin(twin), applied, reducedThroughSeq: twin.reducedThroughSeq })
+  }
+  if (req.method === 'GET') return json(res, 200, { twin: mod.publicTwin(await loadTwin()) })
+  if (req.method === 'PATCH') {
+    const body = await readBody(req)
+    const next = mod.patchTwin(await loadTwin(), body)
+    store.writeJSON('twin.json', next)
+    return json(res, 200, { twin: mod.publicTwin(next) })
+  }
+  return fail(res, 405, '方法不允许')
+}
+
 function handleMemory(req, res, url, match) {
   const id = match?.[1]
   const loadMemory = () => {
@@ -2604,6 +2748,20 @@ async function handleLocalAssessment(req, res, url) {
         if (result.recorded) store.writeJSON('plan.json', result.plan)
         mastery = planMod.publicPlan(result.plan).mastery
       }
+      if (!answered.duplicate) {
+        await appendLocalEvents([{
+          type: 'quiz.answered',
+          at: new Date().toISOString(),
+          actor: 'user',
+          conceptId: answered.result.conceptId || '',
+          requestId: body.requestId || '',
+          payload: {
+            correct: answered.result.correct === true,
+            kTag: String(body.kTag || answered.result.kTag || '').slice(0, 8),
+            confidence: Number.isFinite(Number(body.confidence)) ? Math.max(0, Math.min(1, Number(body.confidence))) : null,
+          },
+        }])
+      }
       return json(res, 200, { ...answered.result, mastery, duplicate: answered.duplicate })
     } catch (err) {
       return fail(res, err.statusCode || 400, err.message, err.code || 'BAD_ASSESSMENT_ANSWER')
@@ -2755,6 +2913,9 @@ async function route(req, res) {
       const match = pathname.match(/^\/api\/runs\/([^/]+)$/)
       if (match) return await handleRunsItem(req, res, decodeURIComponent(match[1]))
     }
+    if (pathname === '/api/events') return await handleEvents(req, res, url)
+    if (pathname === '/api/twin') return await handleTwin(req, res, url, null)
+    if (pathname === '/api/twin/recompute') return await handleTwin(req, res, url, 'recompute')
     if (pathname === '/api/memory') {
       if (req.method === 'GET') return handleMemory(req, res, url, null)
       return await handleMemoryWrite(req, res)

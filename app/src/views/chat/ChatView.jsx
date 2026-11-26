@@ -15,13 +15,14 @@ import PlanCard, { parsePlanBlock } from '../../components/chat/PlanCard.jsx'
 import LiteratureCard from '../../components/chat/LiteratureCard.jsx'
 import SedimentCard from '../../components/chat/SedimentCard.jsx'
 import { focusTimer } from '../../lib/focus-timer.js'
+import { logEvent } from '../../lib/event-log.js'
 import { buildPersona, loadProfileSettings, personaPrompt } from '../../components/personalization.js'
 import { studyMethodPrompt } from '../../lib/learning-methods.js'
 import { streamChatWithReasoning } from '../../components/chat/chat-stream.js'
 import Markdown from '../../lib/markdown.jsx'
 import { useApp } from '../../lib/app-context.jsx'
 import {
-  buildSystem, parseCardsBlock, parseToolBlocks, searchNotes, searchExperiences, extractUrls,
+  buildSystem, buildSystemBounded, parseCardsBlock, parseToolBlocks, searchNotes, searchExperiences, extractUrls,
   profileLabel, MODES, runJsonTask, detectToolIntents,
 } from '../../lib/ai.js'
 import { checkEvidence, createAssessment, importNotesApi, verifyAdversarial } from '../../lib/api.js'
@@ -536,7 +537,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     const directives = manualChips.map((chip) => (
       `本轮用户手动启用${chip.type === 'plugin' ? '插件' : '技能'}「${chip.name}」。请优先并完整遵循其说明：\n${String(chip.instructions || chip.description || '').slice(0, 4000)}`
     ))
-    const system = buildSystem({
+    const bounded = buildSystemBounded({
       mode,
       style: config?.prefs?.style || 'balanced',
       explainStyle: config?.prefs?.explainStyle || 'auto',
@@ -553,12 +554,14 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
       query: searchQuery || question,
       profileName: activeProfile.model || activeProfile.name,
       concept: learningConcept,
-    }) + `\n\n${personaPrompt(buildPersona(loadProfileSettings()))}` + (studyMethodPrompt(config?.prefs) ? `\n\n${studyMethodPrompt(config?.prefs)}` : '')
+    })
+    const contextManifest = bounded.manifest
+    const system = [bounded.system, personaPrompt(buildPersona(loadProfileSettings())), studyMethodPrompt(config?.prefs)].filter(Boolean).join('\n\n')
     const apiMessages = prior
       .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content && !m.error)
       .map((m) => ({ role: m.role, content: m.content }))
 
-    const contextDetail = `${contextNotes.length} 篇笔记${contextExperiences.length ? ` · ${contextExperiences.length} 张经验卡` : ''} · ${usedMemory.length} 条记忆`
+    const contextDetail = `${contextNotes.length} 篇笔记${contextExperiences.length ? ` · ${contextExperiences.length} 张经验卡` : ''} · ${usedMemory.length} 条记忆 · 约 ${contextManifest.totalTokens || contextManifest.tokens || 0} tokens`
     const toolNames = [...enabledSkills.map((s) => `技能 ${s.name}`), ...enabledPlugins.map((p) => `插件 ${p.name}`), ...manualChips.map((c) => `本轮 ${c.name}`)]
     const traceSteps = [
       { id: 'context', label: '检索本地上下文', detail: contextDetail, status: 'done' },
@@ -604,6 +607,28 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
             trace: (m.trace || []).map((s) => (s.id === 'model' ? { ...s, detail: `已返回 ${reasoningAcc.length} 字推理` } : s)),
           }), token)
         },
+        onRetry: (info) => {
+          if (!threadsRef.current.isCurrent(token)) return
+          updateMessage(assistantId, (m) => ({
+            ...m,
+            trace: (m.trace || []).map((s) => (s.id === 'model' ? { ...s, detail: `模型空响应，正在重试一次（${info?.reason || 'retry'}）` } : s)),
+          }), token)
+        },
+        onReset: () => {
+          if (!threadsRef.current.isCurrent(token)) return
+          acc = ''
+          reasoningAcc = ''
+          if (liveRef.current?.token === token) {
+            liveRef.current.acc = ''
+            liveRef.current.reasoning = ''
+          }
+          updateMessage(assistantId, (m) => ({
+            ...m,
+            content: '',
+            reasoning: '',
+            trace: (m.trace || []).map((s) => (s.id === 'model' ? { ...s, detail: '正在重试一次…' } : s)),
+          }), token)
+        },
         signal: controller.signal,
       }
       let res
@@ -611,6 +636,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
         res = await streamChatWithReasoning({
           messages: apiMessages,
           system,
+          contextManifest,
           profileId: activeProfile.id,
           temperature: config?.prefs?.temperature,
           maxTokens: config?.prefs?.maxTokens,
@@ -1260,6 +1286,15 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
       const json = await runJsonTask('diagnose', { question, answer: msg.content, context: meta.title || '' })
       if (!threadsRef.current.isCurrent(token)) return
       if (!json?.hypothesis) throw new Error('模型没有返回可用的诊断假设，请重试或换一个模型')
+      logEvent({
+        type: 'diagnosis.hypothesized',
+        payload: {
+          code: json.hypothesis.code || '',
+          confidence: Number(json.hypothesis.confidence) || 0,
+          conceptId: json.quiz?.conceptId || msg.conceptId || currentConcept?.id || '',
+          messageId: msg.id,
+        },
+      })
       const finalMessages = updateMessage(msg.id, {
         diagnosis: {
           ...json,

@@ -40,6 +40,10 @@ import {
 import { callProvider as defaultCallProvider, streamProvider, listModels, testConnection, guessDefaultBase } from './providers.mjs'
 import { assessTextSupport, bindEvidenceRecords, createLiteratureSnapshotStore, search as researchSearch, status as researchStatus, validateLiteratureClaims } from './research.mjs'
 import { adversarialVerify } from './verification.mjs'
+import { appendEvents, eventsAfter, summarizeEvents, verifyEvents, EVENT_TYPES } from './events.mjs'
+import { resolveTokenBudget, escalateBudget } from './budget.mjs'
+import { planRetry, runWithRetry } from './reliability.mjs'
+import { deriveTwinFromLegacy, normalizeTwin, patchTwin, publicTwin, reduceTwin } from './twin.mjs'
 import { ingestTextbook, listTextbooks, normalizeTextbook, removeTextbook, textbookChapter } from './textbook.mjs'
 import { normalizeFocus, recordFocusSession } from './focus.mjs'
 import { learnGithub } from './learn.mjs'
@@ -338,6 +342,38 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     return Array.isArray(doc) ? doc : []
   }
 
+  async function appendOwnerEvents(ownerId, events) {
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const meta = await readDocMeta(db, ownerId, DOC_KEYS.events)
+      const result = appendEvents(meta?.content ?? null, events)
+      if (await writeDocIfUnchanged(db, ownerId, DOC_KEYS.events, result.doc, meta?.updated_at || null)) return result
+    }
+    throw new Error('events_write_conflict')
+  }
+
+  async function loadTwinDoc(ownerId) {
+    let twin = normalizeTwin(await readDoc(db, ownerId, DOC_KEYS.twin))
+    const eventsDoc = await readDoc(db, ownerId, DOC_KEYS.events).catch(() => null)
+    const lastSeq = Number(eventsDoc?.lastSeq) || 0
+    if (!Object.keys(twin.concepts).length) {
+      const [plan, cfg] = await Promise.all([
+        readDoc(db, ownerId, DOC_KEYS.plan).catch(() => null),
+        loadConfigDoc(ownerId).catch(() => null),
+      ])
+      twin = deriveTwinFromLegacy({ mastery: plan?.mastery || null, config: cfg, reducedThroughSeq: lastSeq })
+    }
+    if (lastSeq > twin.reducedThroughSeq) {
+      twin = reduceTwin(twin, Array.isArray(eventsDoc) ? eventsDoc : (eventsDoc?.events || [])).twin
+    }
+    return twin
+  }
+
+  // 客户端只能写「自己看到的」事件；掌握度/模型调用等事实由服务端写。
+  const CLIENT_EVENT_TYPES = new Set([
+    'artifact.emitted', 'diagnosis.hypothesized', 'lesson.phase', 'lesson.completed',
+    'ui.unknown', 'committee.applied', 'stance.taken', 'move.selected', 'seed.captured',
+  ])
+
   async function guardSiteAccess(ownerId, profile) {
     if (!profile?.site) return null
     const result = await checkQuota(db, ownerId, sitePolicy(), { siteOwnerId: siteOwner().id })
@@ -375,23 +411,50 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           try { controller.enqueue(encoder.encode(`data: ${JSON.stringify(obj)}\n\n`)) } catch { /* closed */ }
         }
         const startedAt = nowISO()
-        send({ type: 'meta', profile: profileSummary(profile), startedAt, cloud: true, quota: access?.quota || null })
+        const budget = resolveTokenBudget({ task: 'chat', requestedMaxTokens: body.maxTokens ?? cfg.prefs.maxTokens, profile })
+        send({ type: 'meta', profile: profileSummary(profile), startedAt, cloud: true, quota: access?.quota || null, budget: { maxTokens: budget.maxTokens, reasoning: budget.reasoning, floorApplied: budget.floorApplied } })
         let chars = 0
         try {
           const started = Date.now()
-          await streamProvider(profile, {
-            messages: body.messages,
-            system: body.system,
-            temperature: body.temperature ?? cfg.prefs.temperature,
-            maxTokens: body.maxTokens ?? cfg.prefs.maxTokens,
-          }, (text) => {
-            chars += text.length
-            send({ type: 'delta', text })
-          }, abort.signal, (text) => {
-            send({ type: 'reasoning', text })
-          })
+          let lastError = null
+          for (let attempt = 1; attempt <= 2; attempt += 1) {
+            let emitted = false
+            let reasoningChars = 0
+            chars = 0
+            try {
+              await streamProvider(profile, {
+                messages: body.messages,
+                system: body.system,
+                temperature: attempt > 1 ? Math.max(0.2, (body.temperature ?? cfg.prefs.temperature) - 0.1) : (body.temperature ?? cfg.prefs.temperature),
+                maxTokens: budget.maxTokens,
+              }, (text) => {
+                emitted = true
+                chars += text.length
+                send({ type: 'delta', text })
+              }, abort.signal, (text) => {
+                emitted = true
+                reasoningChars += text.length
+                send({ type: 'reasoning', text })
+              })
+            } catch (error) {
+              lastError = error
+              const plan = planRetry({ attempt, error, signal: abort.signal, maxAttempts: 2 })
+              if ((emitted && chars > 0) || !plan.retry) throw error
+              send({ type: 'retry', attempt, reason: plan.reason, reset: true })
+              if (plan.escalate) budget.maxTokens = escalateBudget(budget).maxTokens
+              continue
+            }
+            if (chars > 0 || abort.signal.aborted) break
+            const plan = planRetry({ attempt, text: '', reasoningChars, finishReason: reasoningChars ? 'length' : '', signal: abort.signal, maxAttempts: 2 })
+            if (!plan.retry) throw lastError || new Error('模型没有返回内容')
+            send({ type: 'retry', attempt, reason: plan.reason, reset: true })
+            if (plan.escalate) budget.maxTokens = escalateBudget(budget).maxTokens
+          }
+          if (chars === 0 && !abort.signal.aborted) throw lastError || new Error('模型没有返回内容')
           send({ type: 'done', chars, ms: Date.now() - started, endedAt: nowISO() })
+          appendOwnerEvents(ownerId, [{ type: 'model.completed', at: nowISO(), actor: 'agent', payload: { chars, ms: Date.now() - started, model: profile.model, contextTokens: Number(body.contextManifest?.totalTokens || 0) } }]).catch(() => {})
         } catch (error) {
+          appendOwnerEvents(ownerId, [{ type: 'model.failed', at: nowISO(), actor: 'agent', payload: { model: profile.model, message: String(error?.message || error || '').slice(0, 300), aborted: error?.name === 'AbortError' } }]).catch(() => {})
           if (error?.name === 'AbortError') send({ type: 'aborted' })
           else send({ type: 'error', message: String(error?.message || error).slice(0, 500) })
         } finally {
@@ -670,12 +733,16 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     const messages = Array.isArray(body.messages) ? body.messages : [{ role: 'user', content: String(body.prompt || '') }]
     const started = Date.now()
     try {
-      const text = await callProvider(profile, {
-        messages,
-        system: body.system,
-        temperature: body.temperature ?? 0.3,
-        maxTokens: body.maxTokens ?? 1600,
-      }, withRequestTimeout(request, 120000))
+      const budget = resolveTokenBudget({ task: body.task || 'json', requestedMaxTokens: body.maxTokens ?? 1600, profile })
+      const text = await runWithRetry(async (attempt, hint) => {
+        const maxTokens = hint?.budget?.maxTokens || budget.maxTokens
+        return await callProvider(profile, {
+          messages,
+          system: body.system,
+          temperature: body.temperature ?? 0.3,
+          maxTokens,
+        }, withRequestTimeout(request, 120000))
+      }, { signal: request.signal, budget })
       const parsed = parseJSONLoose(text)
       if (profile.site) {
         await trackUsage(ownerId, {
@@ -1873,6 +1940,14 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
             const cardsWritten = await writeDocIfUnchanged(db, ownerId, DOC_KEYS.cards, result.cards, cardsMeta?.updated_at || null)
             if (!cardsWritten) continue
           }
+          appendOwnerEvents(ownerId, [{
+            type: 'card.reviewed',
+            at: nowISO(),
+            actor: 'user',
+            conceptId: String(body.conceptId || result.card?.conceptId || ''),
+            requestId: body.requestId || '',
+            payload: { cardId: String(result.card?.id || body.id || ''), grade: Number(body.grade) || 0 },
+          }]).catch(() => {})
           return json({ card: result.card, mastery: publicPlan(result.plan).mastery, revision: result.plan.revision, data: publicCards(result.cards) })
         }
         throw Object.assign(new Error('复习更新太频繁，请稍后重试'), { statusCode: 409, code: 'CARD_REVIEW_CONFLICT' })
@@ -1967,6 +2042,60 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           return json(run)
         }
         return fail(405, '方法不允许')
+      }
+
+      if (path === '/api/events') {
+        if (method === 'GET') {
+          const doc = await readDoc(db, ownerId, DOC_KEYS.events)
+          const since = Number(new URL(request.url).searchParams.get('since') || 0)
+          return json({
+            events: eventsAfter(doc, since),
+            summary: summarizeEvents(doc),
+            chain: verifyEvents(doc),
+          })
+        }
+        if (method === 'POST') {
+          const body = await readJson(request)
+          const incoming = (Array.isArray(body.events) ? body.events : []).slice(0, 50)
+          const filtered = incoming.filter((event) => CLIENT_EVENT_TYPES.has(String(event?.type || '')))
+          if (!filtered.length) return json({ appended: 0, skipped: incoming.length, lastSeq: 0 })
+          const result = await appendOwnerEvents(ownerId, filtered)
+          return json({
+            appended: result.appended,
+            skipped: result.skipped + (incoming.length - filtered.length),
+            truncated: result.truncated,
+            lastSeq: result.doc.lastSeq,
+            summary: summarizeEvents(result.doc),
+          })
+        }
+        return fail(405, '方法不允许')
+      }
+
+      if (path === '/api/twin') {
+        if (method === 'GET') return json({ twin: publicTwin(await loadTwinDoc(ownerId)) })
+        if (method === 'PATCH') {
+          const body = await readJson(request)
+          const next = patchTwin(await loadTwinDoc(ownerId), body)
+          await writeDoc(db, ownerId, DOC_KEYS.twin, next)
+          return json({ twin: publicTwin(next) })
+        }
+        return fail(405, '方法不允许')
+      }
+
+      if (path === '/api/twin/recompute' && method === 'POST') {
+        const eventsDoc = await readDoc(db, ownerId, DOC_KEYS.events).catch(() => null)
+        const lastSeq = Number(eventsDoc?.lastSeq) || 0
+        let twin = normalizeTwin(await readDoc(db, ownerId, DOC_KEYS.twin))
+        if (!Object.keys(twin.concepts).length) {
+          const [plan, cfg] = await Promise.all([
+            readDoc(db, ownerId, DOC_KEYS.plan).catch(() => null),
+            loadConfigDoc(ownerId).catch(() => null),
+          ])
+          twin = deriveTwinFromLegacy({ mastery: plan?.mastery || null, config: cfg, reducedThroughSeq: lastSeq })
+        }
+        const result = reduceTwin(twin, Array.isArray(eventsDoc) ? eventsDoc : (eventsDoc?.events || []))
+        await writeDoc(db, ownerId, DOC_KEYS.twin, result.twin)
+        return json({ twin: publicTwin(result.twin), applied: result.applied, reducedThroughSeq: result.reducedThroughSeq })
       }
 
       const runMatch = path.match(/^\/api\/runs\/([^/]+)$/)
@@ -2444,6 +2573,18 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
             break
           }
         }
+        appendOwnerEvents(ownerId, [{
+          type: 'quiz.answered',
+          at: nowISO(),
+          actor: 'user',
+          conceptId: answered.result.conceptId || '',
+          requestId: body.requestId || '',
+          payload: {
+            correct: answered.result.correct === true,
+            kTag: String(body.kTag || answered.result.kTag || '').slice(0, 8),
+            confidence: Number.isFinite(Number(body.confidence)) ? Math.max(0, Math.min(1, Number(body.confidence))) : null,
+          },
+        }]).catch(() => {})
         return json({ ...answered.result, mastery, duplicate: answered.duplicate })
       }
 
@@ -2502,6 +2643,17 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
             const written = await writeDocIfUnchanged(db, ownerId, DOC_KEYS.plan, result.plan, meta?.updated_at || null)
             if (!written) continue
           }
+          appendOwnerEvents(ownerId, [{
+            type: 'answer.graded',
+            at: nowISO(),
+            actor: 'user',
+            conceptId: String(body.conceptId || ''),
+            requestId: body.requestId || '',
+            payload: {
+              correct: body.correct === true,
+              surface: String(body.surface || body.meta?.surface || 'manual').slice(0, 40),
+            },
+          }]).catch(() => {})
           return json({ mastery: publicPlan(result.plan).mastery, revision: result.plan.revision, recorded: result.recorded, duplicate: result.duplicate })
         }
         throw Object.assign(new Error('掌握度更新太频繁，请稍后重试'), { statusCode: 409, code: 'MASTERY_ATTEMPT_CONFLICT' })

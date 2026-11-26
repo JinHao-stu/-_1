@@ -166,6 +166,23 @@ function getProfile(cfg, profileId) {
   return cfg.profiles.find((p) => p.id === profileId) || cfg.profiles.find((p) => p.id === cfg.activeProfileId) || cfg.profiles[0]
 }
 
+const mutateQueues = new Map()
+
+/**
+ * 串行读-改-写，避免同一文件并发丢更新。mutator 必须是同步函数。
+ */
+function mutateJSON(name, fallback, mutator) {
+  const previous = mutateQueues.get(name) || Promise.resolve()
+  const task = previous.then(() => {
+    const current = readJSON(name, fallback)
+    const next = mutator(current)
+    writeJSON(name, next)
+    return next
+  })
+  mutateQueues.set(name, task.then(() => {}, () => {}))
+  return task
+}
+
 module.exports = {
   ROOT,
   DATA_DIR,
@@ -174,6 +191,7 @@ module.exports = {
   readJSON,
   readJSONStrict,
   writeJSON,
+  mutateJSON,
   loadConfig,
   saveConfig,
   mergeConfig,

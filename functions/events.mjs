@@ -1,0 +1,236 @@
+/**
+ * COISLE v6 · 事件账本（append-only）
+ * ------------------------------------------------------------
+ * 只记录「已经发生的事实」，不存业务状态。业务状态仍在 plan/cards/teams 等文档里。
+ * 设计约束（见方案 5 节）：
+ *  - 单条 ≤8KB；不存原始答案、模型推理、笔记正文；只存 id、分数、长度、路径、计数、哈希。
+ *  - 最多 2000 条，超出丢弃最旧 25%，记 truncatedBeforeSeq。
+ *  - 幂等：id 或 `${type}:${requestId}` 只记一次。
+ *  - 哈希链：每条存 prevHash/hash，verifyEvents 可检出篡改。
+ *  - 所有时间由调用方注入，保证重放可复现。
+ */
+import { sha256Hex } from './site-logs.mjs'
+
+export const EVENT_VERSION = 1
+export const MAX_EVENTS = 2000
+export const MAX_BATCH = 50
+export const MAX_EVENT_CHARS = 8000
+export const TRUNCATE_RATIO = 0.25
+
+export const EVENT_TYPES = Object.freeze([
+  'run.started',
+  'context.built',
+  'model.requested',
+  'model.completed',
+  'model.failed',
+  'tool.called',
+  'artifact.emitted',
+  'answer.graded',
+  'quiz.answered',
+  'card.reviewed',
+  'lesson.phase',
+  'lesson.completed',
+  'diagnosis.hypothesized',
+  'assessment.created',
+  'committee.reviewed',
+  'committee.applied',
+  'twin.updated',
+  'seed.captured',
+  'seed.promoted',
+  'review.completed',
+  'scout.proposed',
+  'ui.unknown',
+  'stance.taken',
+  'move.selected',
+])
+
+const ACTORS = new Set(['user', 'agent', 'system'])
+const HEX64 = /^[0-9a-f]{64}$/
+
+const text = (value, max) => String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max)
+const iso = (value, fallback = '') => {
+  if (value === null || value === undefined || value === '') return fallback
+  const date = value instanceof Date ? value : new Date(value)
+  return Number.isFinite(date.getTime()) ? date.toISOString() : fallback
+}
+
+export function newEventId() {
+  const uuid = globalThis.crypto?.randomUUID?.()
+  if (uuid) return `evt_${uuid.replace(/-/g, '').slice(0, 20)}`
+  return `evt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
+}
+
+/** 只保留允许入库的标量；对象/数组压成 JSON 字符串并截断。 */
+function sanitizePayload(payload) {
+  if (payload === null || payload === undefined) return {}
+  if (typeof payload !== 'object') return { value: text(payload, 400) }
+  const out = {}
+  for (const [key, value] of Object.entries(payload)) {
+    const name = text(key, 60)
+    if (!name) continue
+    if (value === null || value === undefined) continue
+    if (typeof value === 'string') out[name] = text(value, 1200)
+    else if (typeof value === 'number') out[name] = Number.isFinite(value) ? value : null
+    else if (typeof value === 'boolean') out[name] = value
+    else if (Array.isArray(value)) out[name] = value.slice(0, 20).map((item) => (typeof item === 'string' ? text(item, 200) : Number.isFinite(Number(item)) ? Number(item) : null))
+    else out[name] = text(JSON.stringify(value), 800)
+  }
+  return out
+}
+
+function chainPayload(event) {
+  return JSON.stringify([event.id, event.seq, event.at, event.type, event.actor, event.runId, event.sessionId, event.conceptId, event.requestId, event.payload])
+}
+
+export function emptyEventDoc() {
+  return { version: EVENT_VERSION, lastSeq: 0, truncatedBeforeSeq: 0, events: [], updatedAt: '' }
+}
+
+export function normalizeEvent(input, { seq = 0 } = {}) {
+  if (!input || typeof input !== 'object') return null
+  const id = text(input.id, 100)
+  const type = text(input.type, 60)
+  const at = iso(input.at)
+  if (!id || !type || !at) return null
+  // 未知类型保留（向前兼容），但记录时前端会看到 ui.unknown 之外的原始 type。
+  const payload = sanitizePayload(input.payload)
+  const event = {
+    id,
+    seq: Number.isFinite(Number(input.seq)) && Number(input.seq) > 0 ? Math.floor(Number(input.seq)) : seq,
+    v: EVENT_VERSION,
+    at,
+    type,
+    actor: ACTORS.has(input.actor) ? input.actor : 'system',
+    runId: text(input.runId, 100),
+    sessionId: text(input.sessionId, 100),
+    conceptId: text(input.conceptId, 160),
+    requestId: text(input.requestId, 120),
+    payload,
+    prevHash: HEX64.test(String(input.prevHash || '')) ? String(input.prevHash) : '',
+    hash: HEX64.test(String(input.hash || '')) ? String(input.hash) : '',
+  }
+  if (chainPayload(event).length > MAX_EVENT_CHARS) {
+    event.payload = { truncated: true }
+  }
+  return event
+}
+
+/** 接受空、裸数组、对象三种旧形态；不改写既有事件，只做结构归一。 */
+export function normalizeEventDoc(input, { now = new Date() } = {}) {
+  const raw = Array.isArray(input) ? { events: input } : (input && typeof input === 'object' ? input : {})
+  const list = Array.isArray(raw.events) ? raw.events : []
+  const seen = new Set()
+  const events = []
+  let maxSeq = 0
+  for (const item of list) {
+    const candidate = item && typeof item === 'object' && !item.id ? { ...item, id: `evt_legacy_${events.length + 1}` } : item
+    const event = normalizeEvent(candidate, { seq: events.length + 1 })
+    if (!event || seen.has(event.id)) continue
+    seen.add(event.id)
+    maxSeq = Math.max(maxSeq, event.seq)
+    events.push(event)
+  }
+  events.sort((a, b) => a.seq - b.seq)
+  const lastSeq = Math.max(Number(raw.lastSeq) || 0, maxSeq)
+  return {
+    version: EVENT_VERSION,
+    lastSeq,
+    truncatedBeforeSeq: Math.max(0, Math.floor(Number(raw.truncatedBeforeSeq) || 0)),
+    events,
+    updatedAt: iso(raw.updatedAt, ''),
+  }
+}
+
+function dedupeKey(event) {
+  return event.requestId ? `${event.type}:${event.requestId}` : event.id
+}
+
+export function verifyEvents(input) {
+  const doc = normalizeEventDoc(input)
+  let prev = ''
+  let brokenAt = ''
+  for (const event of doc.events) {
+    const expectedPrev = prev
+    if (event.prevHash && event.prevHash !== expectedPrev) {
+      // 允许从截断点开始：首个事件的 prevHash 指向已丢弃的事件。
+      if (event !== doc.events[0]) brokenAt = brokenAt || event.id
+    }
+    const expected = sha256Hex(`${event.prevHash}\n${chainPayload(event)}`)
+    if (event.hash && event.hash !== expected) brokenAt = brokenAt || event.id
+    prev = event.hash || expected
+  }
+  return { ok: !brokenAt, brokenAt, count: doc.events.length }
+}
+
+/**
+ * 追加事件。返回新文档与统计；不修改入参。
+ * @param {object|array} input 旧文档
+ * @param {array} incoming 待追加事件
+ * @param {{now?: Date}} options
+ */
+export function appendEvents(input, incoming = [], { now = new Date() } = {}) {
+  const doc = normalizeEventDoc(input, { now })
+  const incomingList = (Array.isArray(incoming) ? incoming : [incoming]).slice(0, MAX_BATCH)
+  const seen = new Set(doc.events.map(dedupeKey))
+  const events = doc.events.slice()
+  let lastSeq = doc.lastSeq
+  let appended = 0
+  let skipped = 0
+
+  for (const raw of incomingList) {
+    const candidate = raw && typeof raw === 'object' && !raw.id ? { ...raw, id: newEventId() } : raw
+    const event = normalizeEvent(candidate, { seq: lastSeq + 1 })
+    if (!event) { skipped += 1; continue }
+    const key = dedupeKey(event)
+    if (seen.has(key)) { skipped += 1; continue }
+    seen.add(key)
+    lastSeq += 1
+    event.seq = lastSeq
+    event.prevHash = events.length ? events[events.length - 1].hash || '' : ''
+    event.hash = sha256Hex(`${event.prevHash}\n${chainPayload(event)}`)
+    events.push(event)
+    appended += 1
+  }
+
+  let truncated = 0
+  let truncatedBeforeSeq = doc.truncatedBeforeSeq
+  if (events.length > MAX_EVENTS) {
+    const drop = Math.max(1, Math.floor(MAX_EVENTS * TRUNCATE_RATIO))
+    truncated = Math.min(drop, events.length - 1)
+    const dropped = events.splice(0, truncated)
+    truncatedBeforeSeq = dropped[dropped.length - 1]?.seq || truncatedBeforeSeq
+  }
+
+  return {
+    doc: {
+      version: EVENT_VERSION,
+      lastSeq,
+      truncatedBeforeSeq,
+      events,
+      updatedAt: iso(now),
+    },
+    appended,
+    skipped,
+    truncated,
+  }
+}
+
+export function eventsAfter(input, sinceSeq = 0, limit = 200) {
+  const doc = normalizeEventDoc(input)
+  const since = Math.max(0, Math.floor(Number(sinceSeq) || 0))
+  return doc.events.filter((event) => event.seq > since).slice(0, Math.max(1, Math.min(500, Number(limit) || 200)))
+}
+
+/** 给 UI/读心用的摘要：不返回原始 payload，只返回计数与最近的事件类型。 */
+export function summarizeEvents(input, { limit = 20 } = {}) {
+  const doc = normalizeEventDoc(input)
+  const byType = {}
+  for (const event of doc.events) byType[event.type] = (byType[event.type] || 0) + 1
+  return {
+    total: doc.events.length,
+    lastSeq: doc.lastSeq,
+    truncatedBeforeSeq: doc.truncatedBeforeSeq,
+    byType,
+    recent: doc.events.slice(-Math.max(1, Math.min(50, limit))).map((event) => ({ seq: event.seq, at: event.at, type: event.type, actor: event.actor })),
+  }
+}

@@ -12,6 +12,7 @@ import { Btn, Spinner, Tag } from '../../components/ui/ui.jsx'
 import Modal from '../../components/ui/Modal.jsx'
 import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
 import LanyardProfile from '../../components/LanyardProfile.jsx'
+import TwinPanel from '../../components/TwinPanel.jsx'
 import SocialStrip from '../../components/SocialStrip.jsx'
 import Stepper from '../../components/Stepper.jsx'
 import UsageDashboard from '../../components/UsageDashboard.jsx'
@@ -200,6 +201,8 @@ export default function ProfileView({ onNavigate }) {
             </div>
           </div>
         </SpotlightCard>
+
+        <TwinPanel />
 
         <SocialStrip />
 
