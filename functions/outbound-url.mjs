@@ -9,6 +9,15 @@ const ALLOWED_HOSTS = new Set([
   'ieee.org', 'acm.org', 'jstor.org', 'cambridge.org', 'oxfordacademic.com',
 ])
 
+// 视频平台：域名由服务端写死，用户不能自定义主机；这些站点只走 HTTPS。
+// 绕过 DNS 私网校验的原因：透明代理（Clash/Surge 的 fake-IP）会把公网域名解析到
+// 198.18.0.0/15，导致正常公网抓取被误判。白名单 + TLS 证书校验仍能阻止访问内网。
+const MEDIA_HOSTS = [
+  'bilibili.com', 'b23.tv', 'hdslb.com', 'bilivideo.com',
+  'youtube.com', 'youtu.be', 'ytimg.com', 'googlevideo.com',
+]
+const isMediaHost = (host) => MEDIA_HOSTS.some((allowed) => host === allowed || host.endsWith(`.${allowed}`))
+
 export const MAX_EVIDENCE_CONTENT_BYTES = 2 * 1024 * 1024
 export const MAX_EVIDENCE_TEXT_CHARS = 200_000
 
@@ -54,6 +63,10 @@ export async function assertSafeEvidenceUrl(input, { lookup = defaultLookup, all
   if (url.port && !['80', '443'].includes(url.port)) throw new UnsafeUrlError('链接端口不在允许范围内', 'INVALID_PORT')
   const hostname = url.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase()
   if (!allowAllHosts && !allowedHost(hostname)) throw new UnsafeUrlError('该域名不在允许核验的学术站点范围内', 'HOST_NOT_ALLOWED')
+  if (isMediaHost(hostname)) {
+    if (url.protocol !== 'https:') throw new UnsafeUrlError('视频平台链接必须使用 HTTPS', 'INVALID_SCHEME')
+    return url
+  }
   if (isIP(hostname)) {
     if (!isPublicAddress(hostname)) throw new UnsafeUrlError('禁止访问私网或保留地址', 'PRIVATE_ADDRESS')
     return url
@@ -152,7 +165,7 @@ export function publicDocumentToText(body, contentType = '') {
   return String(body || '').replace(/\s+/g, ' ').trim().slice(0, MAX_EVIDENCE_TEXT_CHARS)
 }
 
-async function readEvidenceText(response, maxBytes) {
+async function readEvidenceText(response, maxBytes, maxChars = MAX_EVIDENCE_TEXT_CHARS) {
   const declared = Number(response.headers.get('content-length') || 0)
   if (declared > maxBytes) {
     try { await response.body?.cancel() } catch { /* already closed */ }
@@ -172,7 +185,7 @@ async function readEvidenceText(response, maxBytes) {
       chunks.push(value)
     }
     const text = chunks.map((chunk) => decoder.decode(chunk, { stream: true })).join('') + decoder.decode()
-    return text.slice(0, MAX_EVIDENCE_TEXT_CHARS)
+    return text.slice(0, maxChars)
   } finally {
     if (bytes > maxBytes) {
       try { await reader.cancel() } catch { /* already closed */ }
@@ -238,4 +251,386 @@ export async function fetchEvidenceUrl(input, options = {}) {
     url = await validateEvidenceUrl(new URL(location, url), options)
   }
   throw new UnsafeUrlError('重定向次数超过限制', 'TOO_MANY_REDIRECTS')
+}
+
+// ---------------------------------------------------------------------------
+// 学习链接导入：普通网页、B 站、YouTube。
+// 所有请求都在服务端完成，并在每一跳校验协议、域名、DNS 解析结果与响应大小。
+// ---------------------------------------------------------------------------
+
+const IMPORT_TIMEOUT_MS = 12000
+const IMPORT_MAX_BYTES = 1024 * 1024
+const SUBTITLE_MAX_BYTES = 2 * 1024 * 1024
+const IMPORT_USER_AGENT = 'Mozilla/5.0 (compatible; COISLE-import/1.0; +https://coisle.app)'
+const BILIBILI_REFERER = 'https://www.bilibili.com/'
+const YOUTUBE_WATCH = 'https://www.youtube.com/watch?v='
+
+const hostIs = (host, suffix) => host === suffix || host.endsWith(`.${suffix}`)
+const isBilibiliHost = (url) => hostIs(url.hostname.toLowerCase(), 'bilibili.com')
+const isBilibiliApiHost = (url) => url.hostname.toLowerCase() === 'api.bilibili.com'
+const isBilibiliSubtitleHost = (url) => isBilibiliHost(url) || hostIs(url.hostname.toLowerCase(), 'hdslb.com')
+const isYoutubeHost = (url) => ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'youtube-nocookie.com', 'www.youtube-nocookie.com'].includes(url.hostname.toLowerCase())
+
+export function parseVideoLink(input) {
+  let url
+  try { url = new URL(String(input || '').trim()) } catch { return null }
+  const host = url.hostname.toLowerCase()
+  if (host === 'b23.tv' || host === 'www.b23.tv') {
+    return { platform: 'bilibili', shortUrl: url.toString() }
+  }
+  if (isBilibiliHost(url)) {
+    const bv = url.pathname.match(/\/video\/(BV[0-9A-Za-z]+)/)?.[1] || url.searchParams.get('bvid') || ''
+    const av = url.pathname.match(/\/video\/av(\d+)/i)?.[1] || url.searchParams.get('aid') || ''
+    if (bv) return { platform: 'bilibili', videoId: bv, canonicalUrl: `https://www.bilibili.com/video/${bv}` }
+    if (av) return { platform: 'bilibili', aid: av, canonicalUrl: `https://www.bilibili.com/video/av${av}` }
+    return null
+  }
+  if (host === 'youtu.be') {
+    const id = url.pathname.split('/').filter(Boolean)[0] || ''
+    if (/^[\w-]{6,20}$/.test(id)) return { platform: 'youtube', videoId: id, canonicalUrl: `${YOUTUBE_WATCH}${id}` }
+    return null
+  }
+  if (isYoutubeHost(url)) {
+    const parts = url.pathname.split('/').filter(Boolean)
+    const id = url.searchParams.get('v')
+      || (['shorts', 'embed', 'live'].includes(parts[0]) ? parts[1] : '')
+    if (id && /^[\w-]{6,20}$/.test(id)) return { platform: 'youtube', videoId: id, canonicalUrl: `${YOUTUBE_WATCH}${id}` }
+  }
+  return null
+}
+
+async function safeImportFetchText(input, options = {}) {
+  const resolved = evidenceFetchOptions({ timeoutMs: IMPORT_TIMEOUT_MS, ...options })
+  const maxBytes = Math.max(1, Math.min(IMPORT_MAX_BYTES, Number(options.maxBytes) || IMPORT_MAX_BYTES))
+  const hostAllowed = options.hostAllowed || (() => true)
+  const headers = { 'User-Agent': IMPORT_USER_AGENT, accept: 'application/json,text/html,text/plain;q=0.9,*/*;q=0.1', ...(options.headers || {}) }
+  let url = await validateEvidenceUrl(input, { ...options, allowAllHosts: true })
+  if (!hostAllowed(url)) throw new UnsafeUrlError('该链接不在导入允许的域名范围内', 'HOST_NOT_ALLOWED')
+  for (let redirects = 0; redirects <= 3; redirects += 1) {
+    const response = await resolved.fetchImpl(url, {
+      method: 'GET',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(resolved.timeoutMs),
+      headers,
+    })
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      const location = response.headers.get('location')
+      try { await response.body?.cancel() } catch { /* already closed */ }
+      if (!location) throw new UnsafeUrlError('链接跳转缺少目标地址', 'BAD_REDIRECT')
+      if (redirects === 3) throw new UnsafeUrlError('重定向次数超过限制', 'TOO_MANY_REDIRECTS')
+      url = await validateEvidenceUrl(new URL(location, url), { ...options, allowAllHosts: true })
+      if (!hostAllowed(url)) throw new UnsafeUrlError('链接跳转到了不允许的域名', 'HOST_NOT_ALLOWED')
+      continue
+    }
+    const contentType = String(response.headers.get('content-type') || '')
+    if (!response.ok) {
+      try { await response.body?.cancel() } catch { /* already closed */ }
+      return { ok: false, status: response.status, url: String(url), text: '', contentType }
+    }
+    const text = await readEvidenceText(response, maxBytes, Number(options.maxChars) || MAX_EVIDENCE_TEXT_CHARS)
+    return { ok: true, status: response.status, url: String(url), text, contentType }
+  }
+  throw new UnsafeUrlError('重定向次数超过限制', 'TOO_MANY_REDIRECTS')
+}
+
+function jsonStringField(html, key) {
+  const pattern = new RegExp(`"${key}":"((?:\\\\.|[^"\\\\])*)"`)
+  const match = String(html || '').match(pattern)
+  if (!match) return ''
+  try { return JSON.parse(`"${match[1]}"`) } catch { return '' }
+}
+
+function secondsLabel(seconds) {
+  const total = Math.max(0, Math.round(Number(seconds) || 0))
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`
+}
+
+function clip(value, max) {
+  return String(value == null ? '' : value).replace(/\s+/g, ' ').trim().slice(0, max)
+}
+
+async function bilibiliSubtitle(bvid, aid, pages, options) {
+  const list = []
+  const candidates = (Array.isArray(pages) ? pages : []).slice(0, 3)
+  for (const page of candidates) {
+    const cid = page?.cid
+    if (!cid) continue
+    const params = new URLSearchParams({ cid: String(cid) })
+    if (bvid) params.set('bvid', bvid)
+    else if (aid) params.set('aid', String(aid))
+    let player
+    try {
+      player = await safeImportFetchText(`https://api.bilibili.com/x/player/v2?${params}`, {
+        ...options,
+        hostAllowed: isBilibiliApiHost,
+        headers: { referer: BILIBILI_REFERER, origin: 'https://www.bilibili.com' },
+      })
+    } catch { continue }
+    if (!player.ok) continue
+    let data
+    try { data = JSON.parse(player.text) } catch { continue }
+    const subtitles = data?.data?.subtitle?.subtitles
+    if (!Array.isArray(subtitles) || !subtitles.length) continue
+    const chosen = subtitles.find((item) => /^(zh|ai-zh|zh-CN|zh-Hans)/i.test(String(item?.lan || ''))) || subtitles[0]
+    const raw = String(chosen?.subtitle_url || '')
+    if (!raw) continue
+    const subtitleUrl = raw.startsWith('//') ? `https:${raw}` : raw
+    try {
+      const subtitle = await safeImportFetchText(subtitleUrl, {
+        ...options,
+        maxBytes: SUBTITLE_MAX_BYTES,
+        maxChars: 2_000_000,
+        hostAllowed: isBilibiliSubtitleHost,
+      })
+      if (!subtitle.ok) continue
+      const body = JSON.parse(subtitle.text)?.body
+      if (!Array.isArray(body)) continue
+      for (const line of body) {
+        const content = clip(line?.content, 500)
+        if (!content) continue
+        list.push({ start: Math.max(0, Math.floor(Number(line?.from) || 0)), text: content })
+        if (list.length >= 4000) break
+      }
+      if (list.length) return { available: true, language: clip(chosen?.lan_doc || chosen?.lan, 40), lines: list, scope: Number(page?.page) || 1 }
+    } catch { /* try next page */ }
+    if (list.length) break
+  }
+  return { available: false, language: '', lines: [], reason: '该视频没有可公开读取的字幕' }
+}
+
+async function fetchBilibiliVideo(input, options = {}) {
+  let parsed = parseVideoLink(input)
+  if (parsed?.shortUrl) {
+    const resolved = await safeImportFetchText(parsed.shortUrl, {
+      ...options,
+      hostAllowed: (url) => ['b23.tv', 'www.b23.tv'].includes(url.hostname.toLowerCase()) || isBilibiliHost(url),
+      maxBytes: 64 * 1024,
+    })
+    parsed = parseVideoLink(resolved.url)
+    if (!parsed || parsed.platform !== 'bilibili') throw new UnsafeUrlError('短链接没有跳转到 B 站视频页', 'BAD_REDIRECT')
+  }
+  if (!parsed || parsed.platform !== 'bilibili') throw new UnsafeUrlError('不是 B 站视频链接', 'INVALID_URL')
+  const params = new URLSearchParams()
+  if (parsed.videoId) params.set('bvid', parsed.videoId)
+  else if (parsed.aid) params.set('aid', String(parsed.aid))
+  const response = await safeImportFetchText(`https://api.bilibili.com/x/web-interface/view?${params}`, {
+    ...options,
+    hostAllowed: isBilibiliApiHost,
+    headers: { referer: BILIBILI_REFERER, origin: 'https://www.bilibili.com' },
+  })
+  if (!response.ok) throw new UnsafeUrlError(`B 站接口返回 HTTP ${response.status}`, 'UPSTREAM')
+  let payload
+  try { payload = JSON.parse(response.text) } catch { throw new UnsafeUrlError('B 站接口返回了无法解析的数据', 'BAD_JSON') }
+  if (Number(payload?.code) !== 0 || !payload?.data) {
+    throw new UnsafeUrlError(`B 站接口拒绝读取：${clip(payload?.message || `code ${payload?.code}`, 120)}`, 'UPSTREAM_DENIED')
+  }
+  const data = payload.data
+  const title = clip(data.title, 200)
+  const description = clip(data.desc, 1200)
+  const durationSeconds = Math.max(0, Math.floor(Number(data.duration) || 0))
+  const pages = (Array.isArray(data.pages) ? data.pages : []).map((page) => ({
+    page: Number(page?.page) || 1,
+    title: clip(page?.part, 160),
+    durationSeconds: Math.max(0, Math.floor(Number(page?.duration) || 0)),
+    cid: page?.cid,
+  }))
+  const transcript = await bilibiliSubtitle(parsed.videoId, parsed.aid, pages.length ? pages : [{ cid: data.cid, page: 1 }], options)
+  const media = {
+    platform: 'bilibili',
+    videoId: parsed.videoId || `av${parsed.aid}`,
+    canonicalUrl: parsed.canonicalUrl,
+    title,
+    author: clip(data.owner?.name, 120),
+    cover: clip(data.pic, 600).replace(/^http:/, 'https:'),
+    durationSeconds,
+    pages,
+    transcriptAvailable: transcript.available,
+    transcriptLanguage: transcript.language || '',
+    transcriptLines: transcript.lines,
+    transcriptNotice: transcript.available ? '' : `${transcript.reason}；可粘贴字幕或转写文本，或仅按简介生成不含时间戳的伴学框架`,
+    subtitleScope: transcript.available ? (transcript.scope || 1) : 0,
+    description,
+  }
+  const text = videoToText(media)
+  return {
+    source: {
+      url: String(input),
+      finalUrl: parsed.canonicalUrl,
+      title,
+      description,
+      siteName: '哔哩哔哩',
+      text,
+      chars: text.length,
+    },
+    media,
+  }
+}
+
+async function fetchYoutubeVideo(input, options = {}) {
+  const parsed = parseVideoLink(input)
+  if (!parsed || parsed.platform !== 'youtube') throw new UnsafeUrlError('不是 YouTube 视频链接', 'INVALID_URL')
+  let title = ''
+  let author = ''
+  let cover = ''
+  let description = ''
+  let durationSeconds = 0
+  let readError = ''
+  try {
+    const oembed = await safeImportFetchText(`https://www.youtube.com/oembed?url=${encodeURIComponent(parsed.canonicalUrl)}&format=json`, {
+      ...options,
+      hostAllowed: isYoutubeHost,
+    })
+    if (oembed.ok) {
+      const data = JSON.parse(oembed.text)
+      title = clip(data?.title, 200)
+      author = clip(data?.author_name, 120)
+      cover = clip(data?.thumbnail_url, 600)
+    } else {
+      readError = `oEmbed 返回 HTTP ${oembed.status}`
+    }
+  } catch (error) { readError = clip(error?.message || 'oEmbed 读取失败', 160) }
+  try {
+    const watch = await safeImportFetchText(parsed.canonicalUrl, {
+      ...options,
+      hostAllowed: isYoutubeHost,
+      maxBytes: SUBTITLE_MAX_BYTES,
+      headers: { accept: 'text/html,application/xhtml+xml' },
+    })
+    if (watch.ok) {
+      const shortDescription = jsonStringField(watch.text, 'shortDescription')
+      if (shortDescription) description = clip(shortDescription, 1200)
+      if (!title) {
+        const watchTitle = jsonStringField(watch.text, 'title')
+        if (watchTitle) title = clip(watchTitle, 200)
+      }
+      const length = Number(jsonStringField(watch.text, 'lengthSeconds') || 0)
+      if (Number.isFinite(length) && length > 0) durationSeconds = Math.floor(length)
+      readError = ''
+    } else if (!readError) {
+      readError = `视频页返回 HTTP ${watch.status}`
+    }
+  } catch (error) { /* oEmbed-only metadata is still useful */ }
+  const media = {
+    platform: 'youtube',
+    videoId: parsed.videoId,
+    canonicalUrl: parsed.canonicalUrl,
+    title: title || `YouTube 视频 ${parsed.videoId}`,
+    author,
+    cover,
+    durationSeconds,
+    pages: [],
+    transcriptAvailable: false,
+    transcriptLanguage: '',
+    transcriptLines: [],
+    transcriptNotice: `${readError ? `视频接口读取失败：${readError}；` : ''}YouTube 字幕需要授权接口，本服务不携带密钥；可粘贴字幕或转写文本，或仅按标题与简介生成不含时间戳的伴学框架`,
+    description,
+  }
+  const text = videoToText(media)
+  return {
+    source: {
+      url: String(input),
+      finalUrl: parsed.canonicalUrl,
+      title: media.title,
+      description,
+      siteName: 'YouTube',
+      text,
+      chars: text.length,
+    },
+    media,
+  }
+}
+
+function videoToText(media) {
+  const lines = [
+    `视频标题：${media.title || ''}`,
+    media.author ? `作者：${media.author}` : '',
+    `平台：${media.platform === 'bilibili' ? '哔哩哔哩' : 'YouTube'}`,
+    media.durationSeconds ? `时长：${secondsLabel(media.durationSeconds)}` : '',
+    media.description ? `简介：${media.description}` : '',
+    media.pages?.length > 1 ? `分P：${media.pages.map((page) => `${page.page}. ${page.title || '未命名'}（${secondsLabel(page.durationSeconds)}）`).join('；')}` : '',
+    media.transcriptAvailable
+      ? `字幕（${media.transcriptLanguage || '自动'}，${media.subtitleScope ? `第 ${media.subtitleScope} P` : ''}）：`
+      : `字幕：未获取。${media.transcriptNotice}`,
+  ].filter(Boolean)
+  if (media.transcriptAvailable) {
+    for (const line of media.transcriptLines.slice(0, 4000)) {
+      lines.push(`[${secondsLabel(line.start)}] ${line.text}`)
+    }
+  }
+  return lines.join('\n').slice(0, MAX_EVIDENCE_TEXT_CHARS)
+}
+
+async function genericImportLink(input, options = {}, fallbackMedia = null) {
+  const resolved = evidenceFetchOptions({ timeoutMs: IMPORT_TIMEOUT_MS, ...options })
+  const content = await fetchEvidenceContent(input, {
+    ...resolved,
+    allowAllHosts: true,
+    maxBytes: Math.min(IMPORT_MAX_BYTES, Number(options.maxBytes) || IMPORT_MAX_BYTES),
+  })
+  if (!content.ok) throw new UnsafeUrlError(`页面读取失败（HTTP ${content.status}）`, 'READ_FAILED')
+  const text = String(content.text || '').slice(0, 200000)
+  return {
+    source: {
+      url: String(input),
+      finalUrl: content.finalUrl,
+      title: content.title || content.openGraph?.title || '',
+      description: content.openGraph?.description || '',
+      siteName: content.openGraph?.siteName || '',
+      text,
+      chars: text.length,
+    },
+    media: fallbackMedia,
+  }
+}
+
+// 返回 { source, media }：source 保持 /api/reader 原有字段，media 为视频/字幕等导入增强信息。
+export async function fetchImportLink(input, options = {}) {
+  const parsed = parseVideoLink(input)
+  try {
+    if (parsed?.platform === 'bilibili') return await fetchBilibiliVideo(input, options)
+    if (parsed?.platform === 'youtube') return await fetchYoutubeVideo(input, options)
+  } catch (error) {
+    const notice = `视频接口读取失败：${clip(error?.message, 160)}；可粘贴字幕或转写文本，或稍后重试`
+    const fallbackMedia = parsed ? {
+      platform: parsed.platform,
+      videoId: parsed.videoId || '',
+      canonicalUrl: parsed.canonicalUrl || String(input),
+      title: parsed.platform === 'bilibili' ? `B 站视频 ${parsed.videoId || ''}`.trim() : `YouTube 视频 ${parsed.videoId || ''}`.trim(),
+      transcriptAvailable: false,
+      transcriptLines: [],
+      transcriptNotice: notice,
+      error: clip(error?.message, 200),
+    } : null
+    // 视频接口失败时仍尝试读取页面本身；页面也读不到时保留最小视频来源，
+    // 让导入 UI 显示「降级」与真实原因，而不是整条链接静默失败。
+    try {
+      const fallback = await genericImportLink(input, options, fallbackMedia)
+      if (fallback.media) fallback.media.title = fallback.source.title || fallbackMedia?.title || '视频链接'
+      return fallback
+    } catch (pageError) {
+      if (!fallbackMedia) throw pageError
+      const text = [
+        `视频标题：${fallbackMedia.title}`,
+        `平台：${fallbackMedia.platform === 'bilibili' ? '哔哩哔哩' : 'YouTube'}`,
+        `链接：${fallbackMedia.canonicalUrl}`,
+        `读取状态：${notice}`,
+      ].join('\n')
+      return {
+        source: {
+          url: String(input),
+          finalUrl: fallbackMedia.canonicalUrl,
+          title: fallbackMedia.title,
+          description: '',
+          siteName: fallbackMedia.platform === 'bilibili' ? '哔哩哔哩' : 'YouTube',
+          text,
+          chars: text.length,
+        },
+        media: fallbackMedia,
+      }
+    }
+  }
+  return genericImportLink(input, options)
 }

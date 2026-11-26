@@ -120,18 +120,23 @@ test('unknown extensions fall back to bounded UTF-8 text instead of failing', as
   assert.equal(items[0].sourceType, 'file')
 })
 
-test('binary files degrade to a partial file candidate and keep the filename', async () => {
+test('binary media files keep metadata and degrade to a partial file candidate', async () => {
   const file = fakeFile('课堂录音.mp4', '\u0000\u0001binary', 'video/mp4')
-  assert.equal(await parseDocumentFile(file), null)
+  const parsed = await parseDocumentFile(file)
+  assert.ok(parsed)
+  assert.equal(parsed.kind, 'video')
+  assert.match(parsed.text, /课堂录音\.mp4/)
+  assert.equal(parsed.media.local, true)
 
   const { sources, skipped } = await collectImportSources({ files: [file] })
   assert.equal(skipped.length, 0)
   assert.equal(sources.length, 1)
   const source = sources[0]
   assert.equal(source.type, 'file')
-  assert.equal(source.text, '')
+  assert.equal(source.kind, 'video')
   assert.equal(source.partial, true)
-  assert.match(source.hint, /文本|AI|保留文件引用/)
+  assert.equal(source.status, 'degraded')
+  assert.match(source.statusReason, /转写|字幕/)
 
   const items = await extractCandidates(source, { useAI: false })
   assert.equal(items.length, 1)

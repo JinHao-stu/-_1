@@ -16,7 +16,7 @@ import StudyMethodPicker, { StudyMethodFlow, StudyPrescription } from '../../com
 import { studyMethodPrompt } from '../../lib/learning-methods.js'
 import { deleteTextbook, getJson, getTextbookChapter, getTextbooks, ingestTextbook } from '../../lib/api.js'
 import { parseDocumentFile } from '../../lib/parse-file.js'
-import { collectImportSources, extractCandidates, mergeCandidates, MAX_IMPORT_FILES } from '../../lib/plan-import.js'
+import { collectImportSources, extractCandidates, mergeCandidates, buildVideoNoteMarkdown, collectImportedVideos, MAX_IMPORT_FILES } from '../../lib/plan-import.js'
 import '../../components/bits/bits.css'
 import '../../styles/plan-teams.css'
 
@@ -68,7 +68,7 @@ function Markdownish({ text }) {
 }
 
 export default function PlanView({ payload, onConsumePayload, onNavigate }) {
-  const { plan, savePlan, saveMastery, importPlan, canChat, offline, signals, refreshSignals, cards, createNote } = useApp()
+  const { plan, savePlan, saveMastery, importPlan, canChat, offline, signals, refreshSignals, cards, createNote, notes } = useApp()
   const [tab, setTab] = useState('today')
   const [toast, showToast] = useToast()
   const [courseOpen, setCourseOpen] = useState(false)
@@ -81,6 +81,7 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
   const [importFiles, setImportFiles] = useState([])
   const [importDrag, setImportDrag] = useState(false)
   const [importSkipped, setImportSkipped] = useState([])
+  const [importStatuses, setImportStatuses] = useState([])
   const [importBusy, setImportBusy] = useState(false)
   const [importPreview, setImportPreview] = useState(null)
   const [videoUrl, setVideoUrl] = useState('')
@@ -88,6 +89,9 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
   const [videoTime, setVideoTime] = useState(0)
   const [videoNote, setVideoNote] = useState('')
   const [videoNotes, setVideoNotes] = useState([])
+  const [externalVideo, setExternalVideo] = useState(null)
+  const [externalNote, setExternalNote] = useState('')
+  const [externalTime, setExternalTime] = useState('00:00')
   const videoRef = React.useRef(null)
   const [todoText, setTodoText] = useState('')
   const [aiBusy, setAiBusy] = useState(false)
@@ -233,6 +237,15 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
     if (payload?.import) {
       setImportOpen(true)
       onConsumePayload?.()
+      return
+    }
+    if (payload?.importLink) {
+      // 全局 AI / 外部入口把链接交给导入器：填好链接并自动解析一次
+      const link = String(payload.importLink)
+      setImportOpen(true)
+      setImportUrls(link)
+      onConsumePayload?.()
+      setTimeout(() => { runImport(false, { links: link, text: '' }).catch(() => {}) }, 120)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [payload])
@@ -241,6 +254,7 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
   const assignments = plan?.assignments || []
   const todos = plan?.todos || []
   const checkins = plan?.checkins || []
+  const importedVideos = useMemo(() => collectImportedVideos(notes), [notes])
 
   const today = todayKey()
   const wd = weekdayOf()
@@ -391,12 +405,13 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
 
   const removeImportFile = (index) => setImportFiles((current) => current.filter((_, i) => i !== index))
 
-  const runImport = async (useAI) => {
-    const text = importText.trim()
-    const links = importUrls.trim()
+  const runImport = async (useAI, overrides = {}) => {
+    const text = String(overrides.text ?? importText).trim()
+    const links = String(overrides.links ?? importUrls).trim()
     if (!text && !links && !importFiles.length) { showToast('先粘贴课程表/作业清单、选择或拖入文件，或添加链接', 'warn'); return }
     setImportBusy(true)
     setImportSkipped([])
+    setImportStatuses([])
     try {
       const existingUrls = [
         ...assignments.map((item) => item.sourceUrl),
@@ -404,6 +419,12 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
       ].filter(Boolean)
       const { sources, skipped } = await collectImportSources({ files: importFiles, text, urls: links, existingUrls })
       setImportSkipped(skipped)
+      setImportStatuses(sources.map((source) => ({
+        name: source.name || source.title || source.url || source.kind || '来源',
+        status: source.status || (source.error ? 'failed' : source.partial ? 'degraded' : 'success'),
+        reason: source.statusReason || source.error || source.hint || '',
+        type: source.type,
+      })))
       if (skipped.length) showToast(`有 ${skipped.length} 个来源未导入：${skippedSummary(skipped)}`.slice(0, 220), 'warn')
       if (!sources.length) { showToast('没有可解析的来源，检查下面的原因后可重试', 'warn'); return }
       const ai = useAI && canChat
@@ -431,15 +452,41 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
     if (!importPreview?.length) return
     setImportBusy(true)
     try {
-      const result = await importPlan(importPreview.map(({ key, partial, sourceType, sourceName, hint, error, ...item }) => item))
+      const result = await importPlan(importPreview.map(({ key, partial, sourceType, sourceName, hint, error, videoPlan, ...item }) => item))
+      const videoPlans = []
+      const seenVideos = new Set()
+      for (const item of importPreview) {
+        if (!item.videoPlan) continue
+        const key = item.videoPlan.sourceUrl || item.videoPlan.title
+        if (!key || seenVideos.has(key)) continue
+        seenVideos.add(key)
+        videoPlans.push(item.videoPlan)
+      }
+      let noteFailures = 0
+      for (const videoPlan of videoPlans) {
+        try {
+          await createNote({
+            title: `${videoPlan.title} · 视频伴学`,
+            folder: '视频伴学',
+            content: buildVideoNoteMarkdown(videoPlan),
+          })
+        } catch {
+          noteFailures += 1
+        }
+      }
       const count = result?.imported ? (result.imported.courses + result.imported.assignments + result.imported.todos) : importPreview.length
       setImportOpen(false)
       setImportText('')
       setImportUrls('')
       setImportFiles([])
       setImportSkipped([])
+      setImportStatuses([])
       setImportPreview(null)
-      showToast(`已导入 ${count} 条（课程 ${result?.imported?.courses ?? '—'} · 作业 ${result?.imported?.assignments ?? '—'} · 待办 ${result?.imported?.todos ?? '—'}）`, 'success')
+      if (noteFailures) {
+        showToast(`已导入 ${count} 条，但有 ${noteFailures} 份视频伴学笔记写入失败；请检查笔记目录权限后重试`, 'warn')
+      } else {
+        showToast(`已导入 ${count} 条${videoPlans.length ? ` · ${videoPlans.length} 份视频伴学笔记` : ''}（课程 ${result?.imported?.courses ?? '—'} · 作业 ${result?.imported?.assignments ?? '—'} · 待办 ${result?.imported?.todos ?? '—'}）`, 'success')
+      }
     } catch (err) {
       showToast(err.message || '导入失败', 'warn')
     } finally {
@@ -455,6 +502,22 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
       <div className="ui-mono">未导入 {importSkipped.length} 项及原因</div>
       {importSkipped.map((item, index) => (
         <div key={`${item.name}_${index}`} style={{ color: 'var(--ink-2)' }}>{item.name}：{item.reason}</div>
+      ))}
+    </div>
+  ) : null
+
+  const STATUS_LABELS = { success: '成功', degraded: '降级', failed: '失败' }
+  const renderImportStatuses = () => importStatuses.length ? (
+    <div style={{ display: 'grid', gap: 4, padding: '8px 10px', border: '1px solid var(--line)', borderRadius: 12, background: 'var(--bg-1)', fontSize: 12.5 }}>
+      <div className="ui-mono">逐个来源解析状态</div>
+      {importStatuses.map((item, index) => (
+        <div key={`${item.name}_${index}`} className="ui-row" style={{ gap: 6, alignItems: 'flex-start' }}>
+          <Tag tone={item.status === 'success' ? 'mastered' : item.status === 'failed' ? 'warn' : 'accent'}>{STATUS_LABELS[item.status] || item.status}</Tag>
+          <span style={{ color: 'var(--ink-2)', wordBreak: 'break-word' }}>
+            {item.type === 'file' ? '文件' : item.type === 'url' ? '链接' : '文本'} · {item.name}
+            {item.reason ? `：${item.reason}` : ''}
+          </span>
+        </div>
       ))}
     </div>
   ) : null
@@ -717,6 +780,34 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
     }
   }
 
+  const saveExternalNote = async () => {
+    const text = externalNote.trim()
+    if (!externalVideo || !text) { showToast('先选中一个导入的视频并写一句笔记', 'info'); return }
+    const rawTime = externalTime.trim()
+    if (rawTime && !/^\d{1,2}:\d{2}(?::\d{2})?$/.test(rawTime)) { showToast('时间戳格式应为 mm:ss 或 hh:mm:ss', 'warn'); return }
+    const at = rawTime || '00:00'
+    try {
+      await createNote({
+        title: `${externalVideo.title} · ${at}`,
+        folder: '视频笔记',
+        content: `---\ntitle: ${externalVideo.title} · ${at}\ntags: [视频笔记, 伴学]\ncreated: ${new Date().toISOString().slice(0, 10)}\n---\n\n# ${externalVideo.title} · ${at}\n\n来源视频：${externalVideo.sourceUrl || externalVideo.title}\n平台：${externalVideo.platform || '网页'}\n\n${text}\n\n> 回到原视频后跳到 ${at} 复盘。\n`,
+      })
+      setExternalNote('')
+      showToast('已写入视频笔记', 'success')
+    } catch (err) {
+      showToast(err.message || '视频笔记保存失败')
+    }
+  }
+
+  const askExternalPlan = () => {
+    if (!externalVideo) return
+    const chapters = (externalVideo.chapters || []).map((chapter) => `${chapter.start ? `[${chapter.start}] ` : ''}${chapter.title}`).join('\n')
+    const questions = (externalVideo.questions || []).map((question, index) => `${index + 1}. ${question}`).join('\n')
+    onNavigate?.('chat', {
+      prompt: `我正在学视频《${externalVideo.title}》${externalVideo.sourceUrl ? `（${externalVideo.sourceUrl}）` : ''}。\n\n这份伴学计划来自导入时读取的${externalVideo.transcriptAvailable ? '字幕' : '标题与简介（没有字幕，不要假装看过视频）'}：\n\n摘要：${externalVideo.summary || '无'}\n\n章节：\n${chapters || '无'}\n\n检查点：\n${questions || '无'}\n\n请先判断我最可能卡在哪，再按我偏好的讲解习惯讲透一个关键点，并出一道提交答案后才显示解析的检查题。不要编造视频里没有的内容。`,
+    })
+  }
+
   const askVideoAi = () => {
     if (!videoName) { showToast('先选择一个本地视频', 'info'); return }
     const at = stamp(videoTime)
@@ -908,6 +999,66 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
               <input type="file" accept="video/mp4,video/webm,video/quicktime" hidden onChange={pickVideo} />
             </label>
           </div>
+          {importedVideos.length ? (
+            <div style={{ display: 'grid', gap: 6, marginBottom: 12 }}>
+              <div className="ui-mono">已导入的视频伴学 · {importedVideos.length}</div>
+              {importedVideos.map((video) => (
+                <button
+                  key={video.id}
+                  type="button"
+                  className={`plan-video-note${externalVideo?.id === video.id ? ' is-on' : ''}`}
+                  onClick={() => setExternalVideo(externalVideo?.id === video.id ? null : video)}
+                  style={{ textAlign: 'left' }}
+                >
+                  <span className="ui-row" style={{ flexWrap: 'wrap', gap: 6 }}>
+                    <Clapperboard size={13} />
+                    <b>{video.title}</b>
+                    <Tag tone={video.transcriptAvailable ? 'mastered' : 'warn'}>{video.transcriptAvailable ? '有字幕' : '无字幕'}</Tag>
+                    {video.duration ? <span className="ui-mono">{video.duration}</span> : null}
+                  </span>
+                  <span className="ui-muted" style={{ fontSize: 12 }}>{video.summary?.slice(0, 120) || '点开查看章节与伴学问题'}</span>
+                </button>
+              ))}
+            </div>
+          ) : null}
+          {externalVideo ? (
+            <div style={{ display: 'grid', gap: 8, padding: 12, border: '1px solid var(--line)', borderRadius: 12, background: 'var(--bg-1)', marginBottom: 12 }}>
+              <div className="ui-row" style={{ flexWrap: 'wrap' }}>
+                <b>{externalVideo.title}</b>
+                {externalVideo.sourceUrl ? <a className="ui-btn ui-btn-ghost ui-btn-sm" href={externalVideo.sourceUrl} target="_blank" rel="noreferrer">打开原视频</a> : null}
+                <Btn size="sm" variant="ghost" onClick={askExternalPlan} icon={<Sparkles size={12} />}>就这份计划问 AI</Btn>
+              </div>
+              <div className="ui-muted" style={{ whiteSpace: 'pre-wrap', fontSize: 12.5 }}>{externalVideo.summary}</div>
+              {externalVideo.chapters?.length ? (
+                <div>
+                  <div className="ui-mono">章节</div>
+                  {externalVideo.chapters.map((chapter, index) => (
+                    <div key={`ev_ch_${index}`} style={{ fontSize: 12.5 }}>{chapter.start ? `[${chapter.start}] ` : ''}{chapter.title}</div>
+                  ))}
+                </div>
+              ) : null}
+              {externalVideo.questions?.length ? (
+                <div>
+                  <div className="ui-mono">伴学问题</div>
+                  {externalVideo.questions.map((question, index) => <div key={`ev_q_${index}`} style={{ fontSize: 12.5 }}>{index + 1}. {question}</div>)}
+                </div>
+              ) : null}
+              {externalVideo.checkpoints?.length ? (
+                <div>
+                  <div className="ui-mono">检查点</div>
+                  {externalVideo.checkpoints.map((checkpoint, index) => (
+                    <div key={`ev_cp_${index}`} style={{ fontSize: 12.5 }}>{checkpoint.time ? `[${checkpoint.time}] ` : ''}{checkpoint.question || checkpoint.text}</div>
+                  ))}
+                </div>
+              ) : null}
+              <div className="ui-row" style={{ flexWrap: 'wrap' }}>
+                <input className="ui-input ui-mono" style={{ width: 90 }} value={externalTime} onChange={(event) => setExternalTime(event.target.value)} placeholder="02:30" aria-label="视频时间戳" />
+                <input className="ui-input" style={{ flex: 1, minWidth: 200 }} value={externalNote} onChange={(event) => setExternalNote(event.target.value)} placeholder="这个时间点讲了什么？写一句自己的话" />
+                <Btn size="sm" variant="primary" onClick={saveExternalNote} icon={<StickyNote size={12} />}>记入笔记</Btn>
+              </div>
+              <div className="ui-muted" style={{ fontSize: 12 }}>{externalVideo.transcriptAvailable ? '时间戳来自导入时读取的字幕。' : '没有字幕：请手动填写时间戳；系统不会伪造时间轴。'}</div>
+            </div>
+          ) : null}
           <p className="ui-muted">视频只在本机播放；在关键位置写下自己的话，或就地问 AI，不会假装看过视频。</p>
           {videoUrl ? (
             <div className="plan-video-body">
@@ -984,7 +1135,7 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
         </div>
       </Modal>
 
-      <Modal open={importOpen} onClose={() => { setImportOpen(false); setImportPreview(null) }} title="快速导入清单" subtitle="文件只在本机解析；链接只抓取公网页面标题与正文；AI 解析更适合杂乱文本。" width={680} footer={(
+      <Modal open={importOpen} onClose={() => { setImportOpen(false); setImportPreview(null); setImportStatuses([]) }} title="快速导入清单" subtitle="文件只在本机解析；链接只抓取公网页面标题与正文；AI 解析更适合杂乱文本。" width={680} footer={(
         importPreview ? (
           <>
             <Btn size="sm" variant="ghost" onClick={() => setImportPreview(null)}>返回修改文本</Btn>
@@ -1002,6 +1153,44 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
           <div className="plan-import-preview">
             <p className="ui-muted">这些是识别结果，可以直接修改标题、课程、截止日、备注与来源链接，再确认写入。确认前不会写入任何数据。</p>
             {renderImportSkipped()}
+            {renderImportStatuses()}
+            {importPreview.filter((item) => item.videoPlan).map((item) => {
+              const video = item.videoPlan
+              return (
+                <div key={`video_${item.key}`} style={{ display: 'grid', gap: 6, padding: '10px 12px', border: '1px solid var(--line)', borderRadius: 12, background: 'var(--bg-1)' }}>
+                  <div className="ui-row" style={{ flexWrap: 'wrap' }}>
+                    <Clapperboard size={14} />
+                    <b>{video.title}</b>
+                    <Tag tone={video.transcriptAvailable ? 'mastered' : 'warn'}>{video.transcriptAvailable ? '已读取字幕' : '无字幕 · 不含时间戳'}</Tag>
+                    {video.duration ? <span className="ui-mono">{video.duration}</span> : null}
+                  </div>
+                  <div className="ui-muted" style={{ whiteSpace: 'pre-wrap' }}>{video.summary}</div>
+                  {video.chapters?.length ? (
+                    <div>
+                      <div className="ui-mono">章节</div>
+                      {video.chapters.map((chapter, index) => (
+                        <div key={`${item.key}_ch_${index}`} style={{ fontSize: 12.5 }}>{chapter.start ? `[${chapter.start}] ` : ''}{chapter.title}</div>
+                      ))}
+                    </div>
+                  ) : null}
+                  {video.checkpoints?.length ? (
+                    <div>
+                      <div className="ui-mono">检查点</div>
+                      {video.checkpoints.map((checkpoint, index) => (
+                        <div key={`${item.key}_cp_${index}`} style={{ fontSize: 12.5 }}>{checkpoint.time ? `[${checkpoint.time}] ` : ''}{checkpoint.question}</div>
+                      ))}
+                    </div>
+                  ) : null}
+                  {video.questions?.length ? (
+                    <div>
+                      <div className="ui-mono">伴学问题</div>
+                      {video.questions.map((question, index) => <div key={`${item.key}_q_${index}`} style={{ fontSize: 12.5 }}>{index + 1}. {question}</div>)}
+                    </div>
+                  ) : null}
+                  <div className="ui-muted" style={{ fontSize: 12 }}>确认后会写入「视频伴学」笔记，并把观看任务加入计划。</div>
+                </div>
+              )
+            })}
             {importPreview.map((item) => {
               const title = item.kind === 'course' ? (item.name || '') : item.kind === 'assignment' ? (item.title || '') : (item.text || '')
               const setTitle = (value) => updatePreview(item.key, item.kind === 'course' ? { name: value } : item.kind === 'assignment' ? { title: value } : { text: value })
@@ -1045,7 +1234,7 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
           </div>
         ) : (
         <div className="ui-stack">
-          <p className="ui-muted">支持直接粘贴、选择或拖入文件，或粘贴链接。PDF / Word / PPT / 图片 / TXT / MD / CSV 优先在浏览器本地解析；其他格式会先按 UTF-8 文本尝试读取，仍读不出内容时保留为 partial 待办，配置模型后可交给 AI 依据文件名与类型推断。链接只抓取公网标题与正文，只有标题时降级为 partial。</p>
+          <p className="ui-muted">支持任意文件：PDF / Word / PPT / EPUB / Excel / CSV / 图片 OCR / 字幕 / ZIP 目录 / 音视频元数据；未知格式先按 UTF-8 文本读取，仍读不出内容时保留为 partial 待办。B 站与 YouTube 链接由服务端代理读取标题、简介、分P、时长与公开字幕；没有字幕时明确降级为不含时间戳的伴学框架。单文件上限 12MB。</p>
           <div
             className="ui-stack"
             style={{ gap: 8, padding: 10, border: `1px dashed ${importDrag ? 'var(--accent)' : 'var(--line)'}`, borderRadius: 12, background: 'var(--bg-1)' }}
@@ -1081,6 +1270,7 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
             )}
           </div>
           {renderImportSkipped()}
+          {renderImportStatuses()}
           <textarea className="ui-textarea" rows={8} value={importText} onChange={(e) => setImportText(e.target.value)} placeholder={'周一 08:00-09:40 高等数学 @A101\n作业：实验报告 截止 2026-11-28 课程：物理\n待办：整理错题本'} autoFocus />
           <div className="ui-field">
             <span className="ui-field-label">链接（可选，一行一个，单次最多 5 条；重复链接会自动跳过）</span>

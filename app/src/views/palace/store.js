@@ -1,5 +1,5 @@
 /**
- * 记忆宫殿的本地布局：owner 作用域的 localStorage `coisle.palace.v1.<owner>`。
+ * 知栖的本地布局：owner 作用域的 localStorage `coisle.palace.v1.<owner>`。
  * 保存 {cells:[{id,itemId,kind,col,row,parentId}], groups, camera}；
  * 笔记 / 闪卡 / 计划本身仍然走 COISLE 原有数据层，这里只记用户摆出来的位置。
  * 视觉与交互移植自 dsh-palace（MIT, Copyright (c) 2026 dsh-palace contributors）。

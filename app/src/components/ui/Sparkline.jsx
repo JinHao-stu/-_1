@@ -12,7 +12,7 @@ function formatDay(value) {
 }
 
 /** 单调三次曲线：不会在数据点之间过冲，保持 sparkline 的克制感。 */
-function smoothPath(points) {
+export function smoothPath(points) {
   if (!points.length) return ''
   if (points.length === 1) return `M${points[0].x.toFixed(1)},${points[0].y.toFixed(1)}`
 
@@ -69,6 +69,7 @@ export default function Sparkline({
   formatValue = (v) => Number(v).toLocaleString('zh-CN'),
   color = 'var(--accent)',
   className = '',
+  showAxis = true,
 }) {
   const plotRef = useRef(null)
   const measuredWidth = useRef(0)
@@ -217,7 +218,7 @@ export default function Sparkline({
                 x2={last.x.toFixed(1)}
                 y1={(last.y - 4.5).toFixed(1)}
                 y2={(last.y + 4).toFixed(1)}
-                stroke="var(--accent)"
+                stroke={color}
                 strokeWidth="2"
                 strokeLinecap="round"
               />
@@ -265,11 +266,13 @@ export default function Sparkline({
         ) : null}
       </div>
 
-      <div className="sparkline-axis" aria-hidden="true">
-        <span>{axis[0]}</span>
-        <span>{axis[1]}</span>
-        <span>{axis[2]}</span>
-      </div>
+      {showAxis ? (
+        <div className="sparkline-axis" aria-hidden="true">
+          <span>{axis[0]}</span>
+          <span>{axis[1]}</span>
+          <span>{axis[2]}</span>
+        </div>
+      ) : null}
     </div>
   )
 }

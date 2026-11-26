@@ -3,6 +3,8 @@ export const MAX_IMPORT_NODES = 600
 const LAYOUT_MODES = ['balanced', 'tree', 'radial', 'left', 'org', 'timeline', 'fishbone']
 const BRANCH_PALETTE_LIGHT = ['#bc5a7e', '#4a7ba7', '#6d8a5b', '#8b6aa7', '#b07a3f', '#3b8c8a']
 const BRANCH_PALETTE_DARK = ['#d184a0', '#6f9ecb', '#8fae7c', '#ab8cc7', '#d2a05f', '#5fb3b0']
+// 学术风：低饱和、偏纸墨的六色，避免荧光感。
+const BRANCH_PALETTE_PAPER = ['#8c6d5a', '#5b7083', '#6f7d62', '#7d6b83', '#8a7a4f', '#5d7d7c']
 
 let uidCounter = 0
 
@@ -13,7 +15,7 @@ export function uniqueId(prefix = 'mm') {
 }
 
 export function branchColor(branch, theme = 'light') {
-  const palette = theme === 'dark' ? BRANCH_PALETTE_DARK : BRANCH_PALETTE_LIGHT
+  const palette = theme === 'dark' ? BRANCH_PALETTE_DARK : theme === 'paper' ? BRANCH_PALETTE_PAPER : BRANCH_PALETTE_LIGHT
   return palette[Math.max(0, Number(branch) || 0) % palette.length]
 }
 
@@ -82,6 +84,22 @@ export function buildMindTree(nodes = [], edges = [], rootId = '') {
     .filter((edge) => !treeEdges.has(edge.id))
     .map((edge) => ({ id: edge.id, from: edge.from, to: edge.to, label: cleanText(edge.label, 120) }))
   return { root, crossLinks, nodeCount: visited.size }
+}
+
+// 学术风的层级编号：根不编号，一级分支 1、2…，其后 1.1、1.1.1…。
+// 返回 Map<nodeId, number>，渲染与导出共用同一套编号。
+export function numberMindTree(tree) {
+  const map = new Map()
+  const walk = (node, prefix) => {
+    if (!node) return
+    node.children.forEach((child, index) => {
+      const number = prefix ? `${prefix}.${index + 1}` : `${index + 1}`
+      map.set(child.id, number)
+      walk(child, number)
+    })
+  }
+  if (tree?.root) walk(tree.root, '')
+  return map
 }
 
 export function collapseMindTree(tree, collapsedIds = new Set()) {
@@ -681,13 +699,16 @@ export function mindmapToFreemind(tree) {
 
 // 导出的 SVG 与界面共用布局坐标、节点盒子和分支色；只画可见节点与关系线，背景跟随主题。
 export function mindmapToSvg(layout, options = {}) {
-  const theme = options.theme === 'dark' ? 'dark' : 'light'
+  const theme = options.theme === 'dark' ? 'dark' : options.theme === 'paper' ? 'paper' : 'light'
+  const academic = theme === 'paper' || options.academic === true
   const width = Math.max(320, Number(layout?.width) || 1200)
   const height = Math.max(240, Number(layout?.height) || 800)
   const themePalette = {
     light: { bg: '#fbf8f3', grid: '#e8e1d6', card: '#fcfaf6', ink: '#241f2b', ink1: '#4c4560', accent: '#a8446a', rootText: '#ffffff' },
     dark: { bg: '#16141b', grid: '#2a2632', card: '#1d1a22', ink: '#f1eef5', ink1: '#cbc4d8', accent: '#d184a0', rootText: '#2a1220' },
+    paper: { bg: '#f7f1e6', grid: '#e7ddcb', card: '#fcf8ef', ink: '#2b261f', ink1: '#6b6152', accent: '#7a5a3a', rootText: '#ffffff' },
   }[theme]
+  const fontFamily = academic ? "Newsreader, 'Songti SC', 'STSong', Georgia, serif" : "'Helvetica Neue', 'PingFang SC', system-ui, sans-serif"
   const accent = options.accent || themePalette.accent
   const nodes = (layout?.nodes || []).filter((node) => node.visible)
   const visibleIds = new Set(nodes.map((node) => node.id))
@@ -744,13 +765,21 @@ export function mindmapToSvg(layout, options = {}) {
     const text = lines.map((line, index) => `<tspan x="${node.x}" y="${(node.y + lineStart + index * lineHeight).toFixed(1)}">${escapeXml(line)}</tspan>`).join('')
     const fill = isRoot ? color : themePalette.card
     const stroke = color
-    const strokeOpacity = isRoot ? 1 : isBranch ? 0.95 : 0.55
-    const strokeWidth = isRoot ? 1.6 : isBranch ? 2.2 : 1.1
-    const tint = isBranch ? `<rect x="${node.x - box.w / 2}" y="${node.y - box.h / 2}" width="${box.w}" height="${box.h}" rx="${box.r}" fill="${color}" fill-opacity="0.13" />` : ''
-    const count = hasCount
-      ? `<text x="${node.x}" y="${node.y + box.h / 2 - 7}" text-anchor="middle" font-size="9" fill="${themePalette.ink1}" opacity="0.7">${node.children.length} 支</text>`
+    const strokeOpacity = isRoot ? 1 : isBranch ? (academic ? 0.8 : 0.95) : (academic ? 0.42 : 0.55)
+    const strokeWidth = academic ? (isRoot ? 1.2 : isBranch ? 1.3 : 1) : (isRoot ? 1.6 : isBranch ? 2.2 : 1.1)
+    const tint = isBranch ? `<rect x="${node.x - box.w / 2}" y="${node.y - box.h / 2}" width="${box.w}" height="${box.h}" rx="${box.r}" fill="${color}" fill-opacity="${academic ? 0.08 : 0.13}" />` : ''
+    const number = options.numbers?.get?.(node.id) || ''
+    const numberSvg = number
+      ? `<text x="${node.x - box.w / 2}" y="${node.y - box.h / 2 - 5}" font-size="9.5" font-family="${fontFamily}" fill="${themePalette.ink1}" opacity="0.85">${escapeXml(number)}</text>`
       : ''
-    return `<g><rect x="${node.x - box.w / 2}" y="${node.y - box.h / 2}" width="${box.w}" height="${box.h}" rx="${box.r}" fill="${fill}" stroke="${stroke}" stroke-opacity="${strokeOpacity}" stroke-width="${strokeWidth}" />${tint}<text text-anchor="middle" font-size="${fontSize}" font-weight="${isRoot ? 700 : isBranch ? 650 : 520}" fill="${isRoot ? themePalette.rootText : themePalette.ink}">${text}</text>${count}</g>`
+    const citation = options.citations?.get?.(node.id)
+    const citeSvg = citation
+      ? `<text x="${node.x + box.w / 2 - 7}" y="${node.y - box.h / 2 + 12}" text-anchor="end" font-size="9" font-family="${fontFamily}" fill="${themePalette.ink1}" opacity="0.8">[${citation}]</text>`
+      : ''
+    const count = hasCount
+      ? `<text x="${node.x}" y="${node.y + box.h / 2 - 7}" text-anchor="middle" font-size="9" font-family="${fontFamily}" fill="${themePalette.ink1}" opacity="0.7">${node.children.length} 支</text>`
+      : ''
+    return `<g><rect x="${node.x - box.w / 2}" y="${node.y - box.h / 2}" width="${box.w}" height="${box.h}" rx="${box.r}" fill="${fill}" stroke="${stroke}" stroke-opacity="${strokeOpacity}" stroke-width="${strokeWidth}" />${tint}${numberSvg}${citeSvg}<text text-anchor="middle" font-size="${fontSize}" font-family="${fontFamily}" font-weight="${isRoot ? 700 : isBranch ? 650 : 520}" fill="${isRoot ? themePalette.rootText : themePalette.ink}">${text}</text>${count}</g>`
   }).join('')
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${viewW}" height="${viewH}" viewBox="${viewX} ${viewY} ${viewW} ${viewH}"><rect x="${viewX}" y="${viewY}" width="${viewW}" height="${viewH}" fill="${themePalette.bg}"/><pattern id="mm-grid" x="${viewX}" y="${viewY}" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="${themePalette.grid}"/></pattern><rect x="${viewX}" y="${viewY}" width="${viewW}" height="${viewH}" fill="url(#mm-grid)"/>${edgeSvg}${crossSvg}${nodeSvg}</svg>`

@@ -24,7 +24,7 @@ const SHORTCUTS = [
 ]
 
 const PAGE_LABEL = {
-  chat: '对话', vault: '笔记与图谱', canvas: '画布', mindmap: '思维导图', workflows: '工作流', cards: '闪卡', plan: '伴学计划', teams: '专家团',
+  chat: '对话', palace: '知栖', vault: '笔记与图谱', canvas: '画布', mindmap: '思维导图', workflows: '工作流', cards: '闪卡', plan: '伴学计划', teams: '专家团',
   commons: '经验库', community: '知识社区', receipt: '学习回执', settings: '设置', profile: '个人主页',
 }
 
@@ -128,8 +128,20 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
         if (intent) {
           onNavigate?.(intent.target, intent.payload)
           setThread((prev) => [...prev, { role: 'assistant', text: `> 已执行：${intent.label}` }])
+          setOpen(false)
           return
         }
+      }
+      // 链接 / 视频：交给伴学计划的导入器（服务端统一代理抓取，前端不直连第三方）
+      const urls = text.match(/https?:\/\/[^\s<>"'）)]+/g) || []
+      if (urls.length && /导入|视频|链接|资料|课|学|读|论文|看/.test(text)) {
+        onNavigate?.('plan', { importLink: urls[0], autoImport: true })
+        setThread((prev) => [...prev, {
+          role: 'assistant',
+          text: `> 已交给伴学计划的导入器：${urls[0]}\n\n导入面板会显示解析到的标题、字幕与可加入计划的任务；没有公开字幕时会明确标注，并基于可得文本先生成伴学框架。`,
+        }])
+        setOpen(false)
+        return
       }
       if (!canChat) {
         setThread((prev) => [...prev, { role: 'assistant', text: '这个操作我还不认识，且当前没有可用模型。可以试试：打开伴学计划 / 记个待办：读论文 / 搜索笔记：关键词。' }])
@@ -157,7 +169,7 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
         refreshTeams?.().catch(() => {})
         const warning = routing.warnings.length ? `> 提示：${routing.warnings.join(' ')}\n\n` : ''
         const reply = teamRun.status === 'error'
-          ? `${warning}专家团执行失败：${teamRun.agentOutputs?.find((output) => output.error)?.error || '请检查模型配置后重试。'}`
+          ? `${warning}专家团执行失败：${teamRun.agentOutputs?.find((output) => output?.error)?.error || '请检查模型配置后重试。'}`
           : `${warning}已交给「${teamRun.teamName || '专家团'}」完成协作。`
         setThread((prev) => [...prev, { role: 'assistant', text: reply, run: teamRun }])
         return
@@ -211,7 +223,15 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
       if (routing.warnings.length) reply = `> 提示：${routing.warnings.join(' ')}\n\n${reply}`
       setThread((prev) => [...prev, { role: 'assistant', text: reply, run: teamRun }])
     } catch (err) {
-      setThread((prev) => [...prev, { role: 'assistant', text: err.message || '调用失败，请稍后重试。' }])
+      const raw = String(err?.message || '')
+      const friendly = err?.code === 'OFFLINE'
+        ? '本地服务没有启动，或网络不可达。先确认本地 API 在运行，再试一次。'
+        : err?.status === 401
+          ? '需要先登录 Qoder 账号，或改用本地模型。'
+          : /Cannot read propert|is not a function|undefined is not/.test(raw)
+            ? '这次调用在解析返回时出错了（不是你的问题）。可以重试一次；如果仍然失败，换一个模型或稍后再试。'
+            : raw || '调用失败，请稍后重试。'
+      setThread((prev) => [...prev, { role: 'assistant', text: friendly, retry: text }])
     } finally {
       busyRef.current = false
       setBusy(false)
@@ -265,6 +285,11 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
                 <div key={i} className={`assistant-msg is-${m.role}`}>
                   {m.role === 'assistant' ? <Markdown text={m.text} /> : <p>{m.text}</p>}
                   {m.run ? <div className="assistant-team-run"><RunCard run={m.run} onNavigate={onNavigate} /></div> : null}
+                  {m.retry ? (
+                    <div className="assistant-retry">
+                      <button type="button" onClick={() => send(m.retry)} disabled={busy}>重试一次</button>
+                    </div>
+                  ) : null}
                 </div>
               ))}
               {busy && (

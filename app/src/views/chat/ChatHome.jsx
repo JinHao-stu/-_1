@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react'
 import {
-  ArrowRight, ArrowUpRight, BookOpen, CalendarCheck, Clock3, FlaskConical, KeyRound, Layers, Network, ReceiptText,
-  Search, ShieldCheck, Sparkles, Stethoscope, StickyNote, WifiOff,
+  ArrowUpRight, BookOpen, CalendarCheck, Clock3, FlaskConical, KeyRound, Layers, ReceiptText,
+  Search, Stethoscope, StickyNote, WifiOff,
 } from 'lucide-react'
 import Composer from './Composer.jsx'
 import Sparkline from '../../components/ui/Sparkline.jsx'
@@ -14,6 +14,9 @@ import BorderGlow from '../../components/bits/comp/BorderGlow.jsx'
 import Counter from '../../components/bits/comp/Counter.jsx'
 import LoopStrip from '../../components/LoopStrip.jsx'
 import TodayCoach from '../../components/TodayCoach.jsx'
+import { useApp } from '../../lib/app-context.jsx'
+import { serverDayKey } from '../../components/usage/utils.js'
+import '../../components/usage/today-home.css'
 
 const DAY_MS = 86400000
 const IS_STATIC_PREVIEW = !/^(localhost|127\.0\.0\.1|\[::1\])$/.test(window.location.hostname)
@@ -55,7 +58,12 @@ export default function ChatHome({
   onOpenConversation, dueCards, notes, conversations, offline, needsLogin, onLogin, cloud, statusError,
   planMode, onTogglePlan, toolChips, onAddToolChip, onRemoveToolChip, skills, plugins,
 }) {
-  const dateLabel = new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })
+  const app = useApp()
+  const plan = app?.plan || {}
+  const dateNow = new Date()
+  const dateLabel = dateNow.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })
+  const monthDay = dateNow.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' })
+  const weekdayLabel = dateNow.toLocaleDateString('zh-CN', { weekday: 'long' })
 
   // 近 14 天的真实活动（笔记修改 + 对话更新），用于 TODAY 卡的 sparkline
   const activity = useMemo(() => {
@@ -78,6 +86,138 @@ export default function ChatHome({
     return Array.from({ length: 14 }, (_, i) => new Date(today0 - (13 - i) * DAY_MS))
   }, [])
   const activityTotal = useMemo(() => activity.reduce((sum, count) => sum + count, 0), [activity])
+
+  // TODAY 卡：只使用 app-context 里真实存在的 plan 字段；缺数据时呈现明确空态。
+  const todayPlan = useMemo(() => {
+    const now = new Date()
+    const key = serverDayKey(now)
+    const weekday = ((now.getDay() + 6) % 7) + 1
+    const planToday = plan?.today && plan.today.date === key ? plan.today : null
+    const rawCourses = planToday?.courses?.length ? planToday.courses : (plan?.courses || [])
+    const courses = [...rawCourses]
+      .filter((course) => Number(course.weekday) === weekday)
+      .sort((a, b) => String(a.start || '').localeCompare(String(b.start || '')))
+    const assignments = (plan?.assignments || []).filter((item) => item.status !== 'done')
+    const dueToday = assignments.filter((item) => item.due === key)
+    const overdue = assignments.filter((item) => item.due && item.due < key)
+    const todos = (plan?.todos || []).filter((item) => !item.done)
+    return { key, weekday, courses, dueToday, overdue, todos }
+  }, [plan])
+
+  const agendaData = useMemo(() => {
+    const items = []
+    for (const course of todayPlan.courses.slice(0, 3)) {
+      items.push({
+        key: `course-${course.id || items.length}`,
+        time: course.start ? `${course.start}${course.end ? `–${course.end}` : ''}` : '课程',
+        title: course.name || course.title || '未命名课程',
+        meta: [course.location, course.teacher].filter(Boolean).join(' · '),
+        tone: 'course',
+        view: 'plan',
+      })
+    }
+    for (const item of todayPlan.dueToday.slice(0, 2)) {
+      items.push({
+        key: `due-${item.id || items.length}`,
+        time: '截止',
+        title: item.title || item.name || '未命名作业',
+        meta: item.course || '',
+        tone: 'due',
+        view: 'plan',
+      })
+    }
+    for (const item of todayPlan.overdue.slice(0, 1)) {
+      items.push({
+        key: `overdue-${item.id || items.length}`,
+        time: '逾期',
+        title: item.title || item.name || '未命名作业',
+        meta: item.due || '',
+        tone: 'overdue',
+        view: 'plan',
+      })
+    }
+    for (const item of todayPlan.todos.slice(0, 2)) {
+      items.push({
+        key: `todo-${item.id || items.length}`,
+        time: '待办',
+        title: item.title || item.text || '未命名待办',
+        meta: item.due || '',
+        tone: 'todo',
+        view: 'plan',
+      })
+    }
+    if (items.length) return { items: items.slice(0, 5), fallback: false }
+
+    // 没有课程与任务时，用真实的最近笔记 / 对话补位，而不是留一块空白。
+    for (const note of notes.slice(0, 2)) {
+      items.push({
+        key: `note-${note.path || items.length}`,
+        time: '笔记',
+        title: note.title || note.name || '未命名笔记',
+        meta: note.mtime ? timeAgo(note.mtime) : '',
+        tone: 'note',
+        view: 'vault',
+        payload: { path: note.path },
+      })
+    }
+    for (const conversation of conversations.slice(0, 2)) {
+      items.push({
+        key: `conversation-${conversation.id || items.length}`,
+        time: '对话',
+        title: conversation.title || '未命名对话',
+        meta: conversation.updatedAt ? timeAgo(conversation.updatedAt) : '',
+        tone: 'conversation',
+        conversationId: conversation.id,
+      })
+    }
+    return { items: items.slice(0, 5), fallback: true }
+  }, [todayPlan, notes, conversations])
+
+  const agenda = agendaData.items
+
+  const todayMetrics = [
+    {
+      key: 'courses',
+      icon: BookOpen,
+      label: '今日课程',
+      value: todayPlan.courses.length,
+      unit: '节',
+      sub: todayPlan.courses[0]
+        ? `${todayPlan.courses[0].start || '—'} ${todayPlan.courses[0].name || todayPlan.courses[0].title || ''}`.trim()
+        : '今天没有排课',
+      view: 'plan',
+    },
+    {
+      key: 'due',
+      icon: CalendarCheck,
+      label: '今日截止',
+      value: todayPlan.dueToday.length,
+      unit: '项',
+      sub: todayPlan.overdue.length ? `另有 ${todayPlan.overdue.length} 项逾期` : '没有逾期作业',
+      view: 'plan',
+    },
+    {
+      key: 'todos',
+      icon: Clock3,
+      label: '待办',
+      value: todayPlan.todos.length,
+      unit: '项',
+      sub: todayPlan.todos[0]
+        ? (todayPlan.todos[0].title || todayPlan.todos[0].text || '未命名待办')
+        : '待办已清空',
+      view: 'plan',
+    },
+    {
+      key: 'review',
+      icon: Layers,
+      label: '待复习',
+      value: dueCards.length,
+      unit: '张',
+      sub: dueCards.length ? (dueCards[0].front || '到期闪卡') : '今天没有到期卡',
+      view: 'cards',
+      payload: { review: true },
+    },
+  ]
 
   const bentoCells = [
     {
@@ -264,73 +404,93 @@ export default function ChatHome({
           </div>
         </div>
 
-        <TodayCoach onNavigate={onNavigate} />
-
         <SpotlightCard className="today-card">
-          <div className="today-head">
-            <span className="today-label">TODAY</span>
-            <span className="today-date">{dateLabel}</span>
-          </div>
+          <div className="today2">
+            <header className="today2-head">
+              <div className="today2-head-main">
+                <span className="today2-kicker">TODAY · 今日</span>
+                <h2 className="today2-title">
+                  {monthDay}
+                  <em>{weekdayLabel}</em>
+                </h2>
+              </div>
+              <div className="today2-head-note">
+                <span>{todayPlan.courses.length ? `第一节 ${todayPlan.courses[0].start || '—'}` : '今天没有排课'}</span>
+                <small>{todayPlan.dueToday.length ? `${todayPlan.dueToday.length} 项今天截止` : '没有今天截止的作业'}</small>
+              </div>
+            </header>
 
-          <div className="today-stats">
-            <div className="today-stat"><span>待复习</span><b><Counter value={dueCards.length} duration={1.1} /></b></div>
-            <div className="today-stat"><span>笔记</span><b><Counter value={notes.length} duration={1.1} /></b></div>
-            <div className="today-stat"><span>对话</span><b><Counter value={conversations.length} duration={1.2} /></b></div>
-          </div>
-
-          <div className="today-spark">
-            <div className="today-spark-head">
-              <span>近 14 天活动</span>
-              <span className="ui-mono">{activityTotal} 次</span>
+            <div className="today2-metrics">
+              {todayMetrics.map((metric) => (
+                <button
+                  key={metric.key}
+                  type="button"
+                  className="today2-metric"
+                  onClick={() => onNavigate?.(metric.view, metric.payload)}
+                >
+                  <span className="today2-metric-label">
+                    <metric.icon size={11} aria-hidden="true" />
+                    {metric.label}
+                  </span>
+                  <span className="today2-metric-value">
+                    <b>{metric.value}</b>
+                    <em>{metric.unit}</em>
+                  </span>
+                  <span className="today2-metric-sub" title={metric.sub}>{metric.sub}</span>
+                </button>
+              ))}
             </div>
-            <Sparkline
-              values={activity}
-              dates={activityDates}
-              height={64}
-              unit="次"
-              xLabels={['14 天前', '7 天前', '今天']}
-              emptyLabel="近 14 天还没有笔记或对话活动"
-              ariaLabel="近 14 天笔记与对话活动趋势"
-            />
-          </div>
 
-          <div className="today-list">
-            <div className="today-list-label">
-              <span>DUE · 到期复习</span>
-              {dueCards.length ? <span className="today-list-count">{dueCards.length}</span> : null}
+            <div className="today2-body">
+              <section className="today2-agenda" aria-label={agendaData.fallback ? '最近打开' : '今日安排'}>
+                <div className="today2-section-head">
+                  <span>{agendaData.fallback ? '最近打开' : '今日安排'}</span>
+                  <span className="ui-mono">{agenda.length ? `${agenda.length} 项` : '—'}</span>
+                </div>
+                {agenda.length ? (
+                  <ul className="today2-agenda-list">
+                    {agenda.map((item) => (
+                      <li key={item.key}>
+                        <button
+                          type="button"
+                          className="today2-agenda-row"
+                          onClick={() => {
+                            if (item.conversationId) onOpenConversation?.(item.conversationId)
+                            else onNavigate?.(item.view || 'plan', item.payload)
+                          }}
+                        >
+                          <span className={`today2-agenda-time is-${item.tone}`}>{item.time}</span>
+                          <span className="today2-agenda-title">{item.title}</span>
+                          {item.meta ? <span className="today2-agenda-meta">{item.meta}</span> : null}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="today2-empty">今天没有课程或到期任务。可以在「计划」里添加，或继续一次学习对话。</p>
+                )}
+              </section>
+
+              <div className="today2-side">
+                <TodayCoach compact onNavigate={onNavigate} />
+                <div className="today2-activity">
+                  <div className="today2-activity-head">
+                    <span>近 14 天活动</span>
+                    <span className="ui-mono">{activityTotal} 次</span>
+                  </div>
+                  <Sparkline
+                    values={activity}
+                    dates={activityDates}
+                    height={48}
+                    unit="次"
+                    showAxis={false}
+                    emptyLabel="近 14 天还没有笔记或对话活动"
+                    ariaLabel="近 14 天笔记与对话活动趋势"
+                  />
+                </div>
+              </div>
             </div>
-            {dueCards.length ? dueCards.slice(0, 3).map((c) => (
-              <button key={c.id} type="button" className="today-row" onClick={() => onNavigate?.('cards', { review: true })}>
-                <span>{c.front}</span>
-                <span className="today-due-tag">到期</span>
-              </button>
-            )) : (
-              <div className="today-empty">今天没有到期闪卡。可以继续读一篇笔记，或把对话沉淀成卡片。</div>
-            )}
           </div>
-
-          <div className="today-list">
-            <div className="today-list-label"><span>RECENT · 最近打开</span></div>
-            {notes.length ? (
-              <button type="button" className="today-row" onClick={() => onNavigate?.('vault', { path: notes[0].path })}>
-                <span>{notes[0].title}</span>
-                <span className="ui-mono">{timeAgo(notes[0].mtime)}</span>
-              </button>
-            ) : (
-              <div className="today-empty">还没有笔记。</div>
-            )}
-            {conversations.length ? (
-              <button type="button" className="today-row" onClick={() => onOpenConversation?.(conversations[0].id)}>
-                <span>{conversations[0].title}</span>
-                <span className="ui-mono">{timeAgo(conversations[0].updatedAt)}</span>
-              </button>
-            ) : null}
-          </div>
-
-          <button type="button" className="today-cta" onClick={() => onNavigate?.('cards', { review: true })}>
-            <span className="today-cta-label"><CalendarCheck size={14} /> 开始今日复习</span>
-            <ArrowRight size={14} />
-          </button>
         </SpotlightCard>
       </div>
 

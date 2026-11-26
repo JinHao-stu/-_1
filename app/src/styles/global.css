@@ -3179,3 +3179,60 @@ pre { border-radius: 14px; }
   .today-card { padding: 18px 16px 16px; }
   .today-card .today-stat b { font-size: 26px; }
 }
+
+/* ==========================================================================
+   Markdown · Obsidian 兼容层（2026-11）
+   标注、脚注、嵌入、嵌套列表、对齐表格、块引用
+   ========================================================================== */
+.md-callout { position: relative; }
+.md-callout-title { display: flex; align-items: center; gap: 7px; }
+.md-callout-icon {
+  display: inline-grid; place-items: center; width: 17px; height: 17px; flex: none;
+  border-radius: 6px; background: color-mix(in srgb, currentColor 14%, transparent);
+  font-size: 10px; line-height: 1; font-weight: 700;
+}
+.md-callout-body > .md-p:first-child { margin-top: 2px; }
+.md-callout-body .md-list { margin: 6px 0; }
+.md-callout.is-info { border-left-color: var(--sem-info); background: var(--sem-info-soft); }
+.md-callout.is-info .md-callout-title { color: var(--sem-info); }
+.md-callout.is-mastered { border-left-color: var(--sem-mastered); background: var(--sem-mastered-soft); }
+.md-callout.is-mastered .md-callout-title { color: var(--sem-mastered); }
+.md-callout.is-learning { border-left-color: var(--sem-learning); background: var(--sem-learning-soft); }
+.md-callout.is-learning .md-callout-title { color: var(--sem-learning); }
+.md-callout.is-unverified { border-left-color: var(--sem-unverified); background: var(--sem-unverified-soft); }
+.md-callout.is-unverified .md-callout-title { color: var(--sem-unverified); }
+.md-callout.is-warn { border-left-color: var(--sem-warn); background: var(--sem-warn-soft); }
+.md-callout.is-warn .md-callout-title { color: var(--sem-warn); }
+.md-callout.is-accent { border-left-color: var(--accent); background: var(--accent-soft); }
+.md-callout.is-accent .md-callout-title { color: var(--accent); }
+.md-callout.is-ink { border-left-color: var(--ink-3); background: color-mix(in srgb, var(--ink-0) 4%, transparent); }
+.md-callout.is-ink .md-callout-title { color: var(--ink-1); }
+details.md-callout { padding-top: 10px; }
+details.md-callout > summary { cursor: pointer; list-style: none; }
+details.md-callout > summary::-webkit-details-marker { display: none; }
+details.md-callout > summary::after { content: '⌄'; margin-left: auto; color: var(--ink-3); transition: transform .2s ease; }
+details.md-callout[open] > summary::after { transform: rotate(180deg); }
+.md-quote { border-left-color: var(--line-strong); background: color-mix(in srgb, var(--ink-0) 3%, transparent); }
+.md-quote .md-callout-title { color: var(--ink-2); }
+.md-footnote-ref { font-size: .72em; padding-left: 1px; }
+.md-footnote-ref a { color: var(--accent); text-decoration: none; font-family: var(--font-mono); }
+.md-footnotes { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 12px; color: var(--ink-2); }
+.md-footnotes-title { font-family: var(--font-mono); font-size: 9.5px; letter-spacing: .12em; color: var(--ink-3); margin-bottom: 6px; }
+.md-footnotes ol { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+.md-footnotes li:target { background: var(--accent-soft); border-radius: 6px; }
+.md-transclude {
+  display: block; margin: 10px 0; padding: 10px 12px;
+  border: 1px dashed var(--line-strong); border-radius: 12px; background: var(--bg-1);
+}
+.md-transclude-head { display: block; font-family: var(--font-mono); font-size: 10px; color: var(--ink-3); margin-bottom: 4px; }
+.md-transclude-body { display: block; font-size: 12.5px; color: var(--ink-1); }
+.md-audio { width: 100%; margin: 10px 0; }
+.md-video { width: 100%; border-radius: 12px; margin: 10px 0; background: #000; }
+.md-embed { cursor: pointer; }
+.md-embed:hover { border-color: var(--accent); color: var(--accent); }
+.md-embed.is-missing { color: var(--sem-warn); border-color: var(--sem-warn); }
+.md-li-text { display: inline; }
+.md-h { scroll-margin-top: 80px; }
+.md-list .md-list { margin: 4px 0 0; padding-left: 20px; }
+.md-list > li > .md-list { display: flex; }
+.md-task > input { accent-color: var(--accent); }

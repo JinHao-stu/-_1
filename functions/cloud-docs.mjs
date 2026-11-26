@@ -10,6 +10,7 @@ import { seedMcp } from './mcp.mjs'
 import { normalizeStudyMethods, normalizeCustomMethods, normalizeMethodStats } from './learning-methods.mjs'
 import { emptyTwin } from './twin.mjs'
 import { emptyCoach } from './coach.mjs'
+import { normalizeSeedsDoc, normalizeProjectsDoc, normalizeCommitmentDoc, normalizeCommitmentPrefs } from './growth.mjs'
 
 export const DOC_KEYS = {
   config: 'config',
@@ -33,10 +34,13 @@ export const DOC_KEYS = {
   events: 'events',
   twin: 'twin',
   coach: 'coach',
+  seeds: 'seeds',
+  projects: 'projects',
+  commitment: 'commitment',
 }
 
 
-export const VERSION = '5.73.1'
+export const VERSION = '5.75.0'
 
 const DEFAULT_CONFIG = {
   version: 4,
@@ -52,6 +56,8 @@ const DEFAULT_CONFIG = {
     studyMethods: [],
     customMethods: [],
     methodStats: {},
+    commitment: 'remind',
+    focusMinutes: 25,
     temperature: 0.7,
     maxTokens: 8192,
   },
@@ -90,6 +96,9 @@ export function normalizeConfig(input) {
   cfg.prefs.studyMethods = normalizeStudyMethods(cfg.prefs.studyMethods)
   cfg.prefs.customMethods = normalizeCustomMethods(cfg.prefs.customMethods)
   cfg.prefs.methodStats = normalizeMethodStats(cfg.prefs.methodStats)
+  const commitment = normalizeCommitmentPrefs(cfg.prefs)
+  cfg.prefs.commitment = commitment.level
+  cfg.prefs.focusMinutes = commitment.focusMinutes
   return cfg
 }
 
@@ -356,6 +365,9 @@ export function seedDoc(key) {
   if (key === DOC_KEYS.events) return { version: 1, lastSeq: 0, truncatedBeforeSeq: 0, events: [], updatedAt: '' }
   if (key === DOC_KEYS.twin) return emptyTwin()
   if (key === DOC_KEYS.coach) return emptyCoach()
+  if (key === DOC_KEYS.seeds) return normalizeSeedsDoc(null)
+  if (key === DOC_KEYS.projects) return normalizeProjectsDoc(null)
+  if (key === DOC_KEYS.commitment) return normalizeCommitmentDoc(null)
   return null
 }
 

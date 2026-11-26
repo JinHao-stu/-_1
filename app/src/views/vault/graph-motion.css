@@ -1,0 +1,173 @@
+/* ==========================================================================
+   关系图谱 · 动效层（GraphView 专用）
+   只负责手感与动效：呼吸、hover 放大、边能量、聚焦光环、键盘焦点。
+   颜色与基础排版仍沿用 global.css 的 tokens，不改对比度。
+   ========================================================================== */
+
+.graph-node {
+  cursor: pointer;
+  outline: none;
+  transition: opacity 0.26s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.graph-node-core,
+.graph-node-halo,
+.graph-node-orbit {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition:
+    transform 0.3s var(--t-spring, cubic-bezier(0.2, 1.12, 0.3, 1)),
+    stroke 0.2s ease,
+    stroke-width 0.2s ease,
+    filter 0.25s ease;
+}
+
+/* hover / 键盘聚焦：节点轻微放大；其余节点由 React 的 opacity 过渡降透明 */
+.graph-node.is-hover .graph-node-core,
+.graph-node.is-focused .graph-node-core {
+  transform: scale(1.18);
+}
+
+.graph-node.is-hover .graph-node-orbit,
+.graph-node.is-focused .graph-node-orbit {
+  transform: scale(1.08);
+}
+
+.graph-node.is-active .graph-node-core {
+  filter: drop-shadow(0 0 6px var(--glow));
+}
+
+.graph-node-label {
+  transition: opacity 0.24s ease, fill 0.24s ease;
+}
+
+.graph-node.is-hover .graph-node-label,
+.graph-node.is-focused .graph-node-label,
+.graph-node.is-active .graph-node-label {
+  fill: var(--ink-0);
+}
+
+/* 键盘焦点：核心圆环加深为强调色，保证在两种主题下都清楚可见 */
+.graph-node:focus-visible .graph-node-core {
+  stroke: var(--accent);
+  stroke-width: 3;
+}
+
+.graph-node:focus-visible .graph-node-orbit {
+  stroke: var(--accent);
+  stroke-opacity: 0.8;
+}
+
+/* 正在 hover / 聚焦的关联光晕，缓慢呼吸一次，提示“这是焦点” */
+.graph-node-halo {
+  animation: graph-halo-breathe 3.2s ease-in-out infinite;
+}
+
+.graph-node-orbit {
+  animation: graph-orbit-drift 6.4s ease-in-out infinite;
+}
+
+@keyframes graph-halo-breathe {
+  0%, 100% { opacity: 0.85; transform: scale(1); }
+  50% { opacity: 1; transform: scale(1.06); }
+}
+
+@keyframes graph-orbit-drift {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.045); }
+}
+
+/* 边：hover 高亮与变粗都走过渡，不用硬切 */
+.graph-link {
+  transition: stroke-opacity 0.24s ease, stroke-width 0.24s ease;
+}
+
+.graph-link.is-hot {
+  filter: drop-shadow(0 0 2px var(--glow));
+}
+
+/* 沿边流动的神经脉冲光点 */
+.graph-pulse {
+  fill: var(--accent);
+  pointer-events: none;
+}
+
+.graph-pulse.is-hot {
+  fill: var(--accent-2);
+}
+
+/* 搜索 / 聚焦定位时的一次性光环（不拦截事件） */
+.graph-focus-halo {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.6;
+  stroke-opacity: 0.9;
+  pointer-events: none;
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: graph-focus-pulse 1.4s cubic-bezier(0.2, 0.7, 0.3, 1) forwards;
+}
+
+@keyframes graph-focus-pulse {
+  0% { transform: scale(0.35); opacity: 0.9; }
+  55% { opacity: 0.5; }
+  100% { transform: scale(2.5); opacity: 0; }
+}
+
+/* 图例改成可点击的“文件夹聚焦”按钮 */
+.graph-legend-item {
+  margin: 0 -4px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.18s ease, transform 0.2s var(--t-spring, cubic-bezier(0.2, 1.12, 0.3, 1));
+}
+
+.graph-legend-item:hover {
+  background: var(--hover-soft);
+  transform: translateX(-1px);
+}
+
+.graph-legend-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* reduced-motion：关闭所有补间与循环动画，保留高亮、聚焦、键盘等全部功能 */
+@media (prefers-reduced-motion: reduce) {
+  .graph-node,
+  .graph-node-core,
+  .graph-node-halo,
+  .graph-node-orbit,
+  .graph-node-label,
+  .graph-link,
+  .graph-legend-item {
+    transition: none !important;
+    animation: none !important;
+  }
+
+  .graph-node.is-hover .graph-node-core,
+  .graph-node.is-focused .graph-node-core,
+  .graph-node.is-hover .graph-node-orbit,
+  .graph-node.is-focused .graph-node-orbit,
+  .graph-node-halo,
+  .graph-node-orbit {
+    transform: none !important;
+  }
+
+  .graph-focus-halo {
+    animation: none !important;
+    opacity: 0.75;
+    transform: scale(1.5);
+  }
+
+  .graph-link.is-hot {
+    filter: none;
+  }
+}

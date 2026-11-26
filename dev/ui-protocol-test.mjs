@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { parseUiDocument, normalizeUiDocument, UI_PROTOCOL, validateBlocksForServer } from '../functions/ui-protocol.mjs'
+import {
+  UI_BLOCK_TYPES,
+  UI_MODEL_PROTOCOL,
+  UI_PROTOCOL,
+  evaluateExpression,
+  normalizeUiDocument,
+  parseUiDocument,
+  validateBlocksForServer,
+  validateExpression,
+} from '../functions/ui-protocol.mjs'
 
 const quiz = {
   type: 'quiz',
@@ -81,4 +90,258 @@ test('bad JSON is dropped but text survives', () => {
 test('server validation returns normalized doc and rejects garbage', () => {
   assert.equal(validateBlocksForServer([{ type: 'prose', md: 'x' }]).ok, true)
   assert.equal(validateBlocksForServer([]).ok, false)
+})
+// ------------------------------------------------------------------
+// v7 新块：svg / icon / diagram / plot / image / game / sim model
+// ------------------------------------------------------------------
+
+test('v7 block list includes the new generative blocks', () => {
+  for (const type of ['svg', 'icon', 'diagram', 'plot', 'image']) {
+    assert.ok(UI_BLOCK_TYPES.includes(type), `${type} should be whitelisted`)
+  }
+})
+
+test('svg only keeps whitelisted elements and attributes', () => {
+  const { doc } = normalizeUiDocument({
+    protocol: UI_PROTOCOL,
+    blocks: [{
+      type: 'svg',
+      viewBox: '0 0 100 100',
+      title: '受控矢量图',
+      elements: [
+        { el: 'script', text: 'alert(1)' },
+        { el: 'foreignObject', children: [{ el: 'rect', x: 0, y: 0, width: 1, height: 1 }] },
+        { el: 'rect', x: 10, y: 10, width: 20, height: 20, onclick: 'alert(1)', fill: 'url(https://evil.example/x)', stroke: 'var(--accent)' },
+        { el: 'path', d: 'M0 0 L10 10', fill: 'none', stroke: '#abc' },
+        { el: 'path', d: 'M0 0 <script>alert(1)</script>' },
+        { el: 'text', x: 5, y: 5, text: 'hello', fill: 'var(--ink-1)' },
+        { el: 'rect', x: 0, y: 0, width: 5, height: 5, fill: 'var(--danger)' },
+      ],
+    }],
+  })
+  const block = doc.blocks[0]
+  assert.equal(block.type, 'svg')
+  assert.equal(block.title, '受控矢量图')
+  const serialized = JSON.stringify(block)
+  assert.equal(serialized.includes('script'), false)
+  assert.equal(serialized.includes('foreignObject'), false)
+  assert.equal(serialized.includes('onclick'), false)
+  assert.equal(serialized.includes('evil.example'), false)
+  assert.equal(serialized.includes('--danger'), false)
+  assert.ok(serialized.includes('var(--accent)'))
+  assert.ok(serialized.includes('hello'))
+})
+
+test('svg gradient references only resolve to ids defined in the same block', () => {
+  const { doc } = normalizeUiDocument({
+    protocol: UI_PROTOCOL,
+    blocks: [{
+      type: 'svg',
+      elements: [
+        { el: 'defs', children: [{ el: 'linearGradient', id: 'g1', children: [{ el: 'stop', offset: '0%', stopColor: '#fff' }, { el: 'stop', offset: '1', stopColor: 'var(--accent)' }] }] },
+        { el: 'rect', x: 0, y: 0, width: 10, height: 10, fill: 'url(#g1)' },
+        { el: 'rect', x: 0, y: 0, width: 10, height: 10, fill: 'url(#missing)' },
+      ],
+    }],
+  })
+  const elements = doc.blocks[0].elements
+  assert.equal(elements[0].children[0].el, 'linearGradient')
+  assert.equal(elements[1].attrs.fill, 'url(#g1)')
+  assert.equal(elements[2].attrs.fill, undefined)
+})
+
+test('icon accepts the path shorthand and rejects non-SVG content', () => {
+  const { doc } = normalizeUiDocument({
+    protocol: UI_PROTOCOL,
+    blocks: [
+      { type: 'icon', label: '箭头', path: 'M12 2 L22 22' },
+      { type: 'icon', elements: [{ el: 'script', text: 'x' }] },
+    ],
+  })
+  assert.equal(doc.blocks.length, 1)
+  assert.equal(doc.blocks[0].elements.length, 1)
+  assert.equal(doc.blocks[0].elements[0].attrs.stroke, 'currentColor')
+})
+
+test('diagram normalizes a tree, caps depth and maps horizontal layout', () => {
+  const { doc } = normalizeUiDocument({
+    protocol: UI_PROTOCOL,
+    blocks: [{
+      type: 'diagram',
+      layout: 'horizontal',
+      tree: {
+        title: '根',
+        children: [
+          { title: 'A', children: [{ title: 'A1' }] },
+          { title: 'B' },
+          { title: '', children: [{ title: 'bad' }] },
+        ],
+      },
+    }],
+  })
+  const block = doc.blocks[0]
+  assert.equal(block.layout, 'balanced')
+  assert.equal(block.tree.id, 'd0')
+  assert.equal(block.tree.children.length, 2)
+  assert.equal(block.tree.children[0].children[0].title, 'A1')
+})
+
+test('plot keeps valid expressions, drops unsafe ones and rejects reserved param ids', () => {
+  const { doc } = normalizeUiDocument({
+    protocol: UI_PROTOCOL,
+    blocks: [{
+      type: 'plot',
+      x: { min: 0, max: 5 },
+      params: [{ id: 'sin', min: 0, max: 1, value: 0.5 }, { id: 'k', min: 0, max: 2, value: 1 }],
+      series: [
+        { label: 'sin', expr: 'sin(x)' },
+        { expr: 'constructor.constructor("alert(1)")' },
+        { expr: 'x)' },
+        { expr: 'k*x' },
+      ],
+    }],
+  })
+  const block = doc.blocks[0]
+  assert.equal(block.type, 'plot')
+  assert.equal(block.series.length, 2)
+  assert.equal(block.params.length, 1)
+  assert.equal(block.params[0].id, 'k')
+  assert.equal(block.xMin, 0)
+  assert.equal(block.xMax, 5)
+})
+
+test('expression evaluator is safe and handles Math functions', () => {
+  assert.equal(evaluateExpression('2*sin(pi/2)+x', { x: 1 }), 3)
+  assert.ok(Math.abs(evaluateExpression('exp(-0.2*x)*cos(2*x)', { x: 1 }) - Math.exp(-0.2) * Math.cos(2)) < 1e-12)
+  assert.equal(validateExpression('process.exit()'), false)
+  assert.equal(validateExpression('window["alert"](1)'), false)
+  assert.equal(validateExpression('a.constructor'), false)
+  assert.equal(validateExpression('sin('), false)
+  assert.ok(Number.isNaN(evaluateExpression('1/0')))
+  assert.ok(Number.isNaN(evaluateExpression('unknownVar + 1')))
+})
+
+test('image accepts https and sanitized inline SVG data URLs only', () => {
+  const good = normalizeUiDocument({
+    protocol: UI_PROTOCOL,
+    blocks: [
+      { type: 'image', src: 'https://example.com/a.png', alt: '示意图' },
+      {
+        type: 'image',
+        src: `data:image/svg+xml;utf8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>')}`,
+        alt: '内联图',
+      },
+    ],
+  })
+  assert.equal(good.doc.blocks.length, 2)
+  assert.ok(good.doc.blocks[1].src.startsWith('data:image/svg+xml'))
+
+  const bad = normalizeUiDocument({
+    protocol: UI_PROTOCOL,
+    blocks: [{ type: 'image', src: 'http://example.com/a.png' }],
+  })
+  assert.equal(bad.doc, null)
+
+  const malicious = normalizeUiDocument({
+    protocol: UI_PROTOCOL,
+    blocks: [{
+      type: 'image',
+      src: `data:image/svg+xml;utf8,${encodeURIComponent('<svg onload="alert(1)"><script>alert(1)</script></svg>')}`,
+    }],
+  })
+  assert.equal(malicious.doc, null)
+
+  const pngData = normalizeUiDocument({
+    protocol: UI_PROTOCOL,
+    blocks: [{ type: 'image', src: 'data:image/png;base64,iVBORw0KGgo=' }],
+  })
+  assert.equal(pngData.doc, null)
+})
+
+test('game supports memory, connect and rush with validated items', () => {
+  const memory = normalizeUiDocument({
+    protocol: UI_PROTOCOL,
+    blocks: [{ type: 'game', game: 'memory', items: [{ a: '线粒体', b: '供能' }, { a: '核糖体', b: '翻译' }] }],
+  })
+  assert.equal(memory.doc.blocks[0].items.length, 2)
+
+  const missingPair = normalizeUiDocument({
+    protocol: UI_PROTOCOL,
+    blocks: [{ type: 'game', game: 'memory', items: [{ a: '只有左边' }] }],
+  })
+  assert.equal(missingPair.doc, null)
+
+  const rush = normalizeUiDocument({
+    protocol: UI_PROTOCOL,
+    blocks: [{
+      type: 'game',
+      game: 'rush',
+      timeLimitSec: 15,
+      questions: [
+        { question: '2+2=?', options: [{ text: '3', correct: false }, { text: '4', correct: true }] },
+        { question: '3*3=?', options: [{ text: '9', correct: true }, { text: '6', correct: false }] },
+      ],
+    }],
+  })
+  assert.equal(rush.doc.blocks[0].questions.length, 2)
+  assert.equal(rush.doc.blocks[0].questions[0].options.filter((option) => option.correct).length, 1)
+
+  const noAnswer = normalizeUiDocument({
+    protocol: UI_PROTOCOL,
+    blocks: [{ type: 'game', game: 'rush', questions: [{ question: 'q', options: [{ text: 'a' }, { text: 'b' }] }] }],
+  })
+  assert.equal(noAnswer.doc, null)
+
+  const unknown = normalizeUiDocument({
+    protocol: UI_PROTOCOL,
+    blocks: [{ type: 'game', game: 'chess', items: ['a', 'b'] }],
+  })
+  assert.equal(unknown.doc, null)
+})
+
+test('sim model engine validates the declarative model expressions', () => {
+  const { doc } = normalizeUiDocument({
+    protocol: UI_PROTOCOL,
+    blocks: [{
+      type: 'sim',
+      engine: 'model',
+      title: '阻尼振动',
+      controls: [{ id: 'k', label: '阻尼', min: 0, max: 1, step: 0.05, value: 0.2 }],
+      model: {
+        var: 't',
+        range: { min: 0, max: 10, samples: 120 },
+        series: [{ label: '位移', y: 'exp(-k*t)*cos(2*t)' }],
+      },
+    }],
+  })
+  assert.equal(doc.blocks[0].engine, 'model')
+  assert.equal(doc.blocks[0].model.series.length, 1)
+
+  const bad = normalizeUiDocument({
+    protocol: UI_PROTOCOL,
+    blocks: [{ type: 'sim', engine: 'model', model: { series: [{ y: 'alert(1)' }] } }],
+  })
+  assert.equal(bad.doc, null)
+})
+
+test('unknown blocks are dropped and fallbackText is always available', () => {
+  const { doc, dropped } = normalizeUiDocument({
+    protocol: UI_PROTOCOL,
+    blocks: [{ type: 'hologram', md: '降级文字' }, { type: 'prose', md: '正文仍然保留' }],
+  })
+  assert.equal(doc.blocks.length, 1)
+  assert.equal(doc.blocks[0].type, 'prose')
+  assert.equal(dropped[0].reason, 'unknown_type')
+  assert.ok(doc.meta.fallbackText.includes('正文仍然保留'))
+})
+
+test('prompt examples are valid coisle.ui/v1 documents', () => {
+  const fences = [...UI_MODEL_PROTOCOL.matchAll(/```coisle-ui\s*([\s\S]*?)```/g)]
+  assert.ok(fences.length >= 4, 'prompt should include a skeleton and 3 examples')
+  for (const [, body] of fences) {
+    const parsed = JSON.parse(body)
+    const { doc } = normalizeUiDocument(parsed)
+    assert.ok(doc, 'each prompt example must normalize to a document')
+    assert.ok(doc.meta.fallbackText)
+  }
 })

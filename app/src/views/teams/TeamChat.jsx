@@ -1,25 +1,30 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Archive, ArchiveRestore, ArrowLeft, AtSign, BookOpen, Bot, Brain, ChevronDown, Download, FilePlus2, Github, Layers3, MessageCircle, Pin, Play, Plus, Reply, RotateCcw,
-  Search, Send, Sparkles, Square, StickyNote, Trash2, Wand2, Wrench, X,
+  AlertTriangle, Archive, ArchiveRestore, ArrowDown, ArrowLeft, AtSign, BookOpen, Bot, Brain,
+  ChevronDown, FilePlus2, Github, Info, MessageCircle, Pause, Pin, Play, Reply, RotateCcw,
+  Search, Send, Square, Wrench, X,
 } from 'lucide-react'
 import Markdown from '../../lib/markdown.jsx'
 import Modal from '../../components/ui/Modal.jsx'
-import { Btn, EmptyState, IconBtn, Spinner, Tag } from '../../components/ui/ui.jsx'
+import { Btn, IconBtn, Spinner } from '../../components/ui/ui.jsx'
 import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
-import ElectricBorder from '../../components/bits/anim/ElectricBorder.jsx'
 import { useToast } from '../shared.js'
 import { useApp } from '../../lib/app-context.jsx'
 import { buildMentionCatalog, buildMentionTask, prepareMentionRoute } from '../../lib/mentions.js'
 import { addTeamTaskApi, clearTeamChat, deleteTeamTaskApi, getTeamChat, getTeamTasks, patchTeamChatMeta, patchTeamTaskApi, sendTeamChat, streamTeamChat } from '../../lib/api.js'
-import { OutputActions, RunCard, memberTone } from './team-cards.jsx'
+import { OutputActions } from './team-cards.jsx'
 import ResearchDesk from './ResearchDesk.jsx'
 import AgentAvatar from '../../components/AgentAvatar.jsx'
 import BloubAvatar from '../../components/BloubAvatar.jsx'
+import {
+  CLAIM_TONE_LABEL, buildBoard, clockTime, estimateTokens, firstLine, formatTokens, relativeTime,
+} from './team-board.js'
 import '../../components/bits/bits.css'
 import '../../styles/plan-teams.css'
+import './teams.css'
 
 const THREAD_STORE_KEY = 'coisle.teamThreads.v1'
+const MUTE_STORE_KEY = 'coisle.teamMuted.v1'
 const TASK_STATUS_LABEL = { pending: '待审批', approved: '已批准', running: '执行中', done: '已完成', failed: '失败', rejected: '已拒绝' }
 const threadStoreKey = (teamId, memberId = '') => `${teamId}::${memberId || 'group'}`
 
@@ -49,8 +54,72 @@ function writeThreadMeta(teamId, memberId = '', patch = {}) {
   } catch { /* drafts are best effort */ }
 }
 
+function readMuted(teamId) {
+  try {
+    const all = JSON.parse(localStorage.getItem(MUTE_STORE_KEY) || '{}')
+    return Array.isArray(all?.[teamId]) ? all[teamId].filter((id) => typeof id === 'string') : []
+  } catch { return [] }
+}
+
+function writeMuted(teamId, ids) {
+  try {
+    const all = JSON.parse(localStorage.getItem(MUTE_STORE_KEY) || '{}')
+    all[teamId] = ids.slice(0, 12)
+    localStorage.setItem(MUTE_STORE_KEY, JSON.stringify(all))
+  } catch { /* best effort */ }
+}
+
+function handoffNames(content, members) {
+  const text = String(content || '')
+  if (!text) return []
+  const names = members
+    .filter((member) => member?.name && text.includes(`@${member.name}`))
+    .map((member) => member.name)
+  if (/指派给|并行交给|转交|接力/.test(text)) {
+    for (const member of members) {
+      if (member?.name && text.includes(member.name) && !names.includes(member.name)) names.push(member.name)
+    }
+  }
+  return [...new Set(names)].slice(0, 4)
+}
+
+function MessageBody({ text, limit = 900, empty = '（这条消息没有内容）' }) {
+  const [open, setOpen] = useState(false)
+  const value = String(text || '')
+  if (!value.trim()) return <div className="tg-empty-output">{empty}</div>
+  const long = value.length > limit
+  return (
+    <div className="tg-md-wrap">
+      <div className={`tg-md${long && !open ? ' is-clamped' : ''}`}>
+        <Markdown text={value} />
+      </div>
+      {long ? (
+        <button type="button" className="tg-expand" onClick={() => setOpen((next) => !next)} aria-expanded={open}>
+          {open ? '收起' : `展开全文 · ${value.length} 字`}
+        </button>
+      ) : null}
+    </div>
+  )
+}
+
+function TypingLine({ names, speaker, start }) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [])
+  const elapsed = start ? Math.max(1, Math.round((now - start) / 1000)) : 0
+  return (
+    <div className="tg-typing" aria-live="polite">
+      <AgentAvatar name={speaker?.name || '专家'} role={speaker?.role || ''} size={22} />
+      <span>{names.join('、') || '专家'} 正在思考{elapsed ? ` · ${elapsed}s` : ''}</span>
+      <i /><i /><i />
+    </div>
+  )
+}
+
 function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, runs = [], initialPrompt = '', initialMemberId = '', initialNotice = '' }) {
-  const { conversations, teams: teamsData, loadConversation, skills = [], config, memory = [], addMemory, deleteMemory } = useApp()
+  const { conversations, teams: teamsData, loadConversation, skills = [], config, memory = [], addMemory, deleteMemory, createNote } = useApp()
   const [dmMember, setDmMember] = useState(null)
   const activeMemberId = dmMember?.id || ''
   const [messages, setMessages] = useState([])
@@ -75,6 +144,18 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
     ? team.members.find((member) => member.id === initialMemberId) || null
     : null)
   const [toast, showToast] = useToast()
+  const [paused, setPaused] = useState(false)
+  const [activeSpeakers, setActiveSpeakers] = useState([])
+  const [muted, setMuted] = useState(() => readMuted(team.id))
+  const [pane, setPane] = useState('stream')
+  const [boardTab, setBoardTab] = useState('claims')
+  const [savedIds, setSavedIds] = useState({})
+  const [savingKey, setSavingKey] = useState('')
+  const [atBottom, setAtBottom] = useState(true)
+  const [reloadKey, setReloadKey] = useState(0)
+  const [nowTick, setNowTick] = useState(() => Date.now())
+  const [roundStart, setRoundStart] = useState(0)
+  const [durations, setDurations] = useState({})
   const scroller = useRef(null)
   const inputRef = useRef(null)
   const sendingRef = useRef(false)
@@ -82,6 +163,8 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
   const activeMemberRef = useRef(activeMemberId)
   const queueRef = useRef(queue)
   const sendRef = useRef(null)
+  const speakerStartRef = useRef({})
+  const stickRef = useRef(true)
   const mentionCatalog = useMemo(() => buildMentionCatalog({ conversations, teamsData }), [conversations, teamsData])
   const mentionMatch = input.match(/(?:^|\s)@([^\s@]{0,20})$/)
   const mentionOptions = mentionMatch
@@ -102,8 +185,9 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
   const openDm = (member) => {
     if (!member) return
     setDmMember(member)
+    setPane('stream')
   }
-  const openGroup = () => setDmMember(null)
+  const openGroup = () => { setDmMember(null); setPane('stream') }
 
   useEffect(() => {
     const next = activeMemberId
@@ -119,29 +203,26 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
     setReplyMember(null)
     setLoading(true)
     setDeskOpen(false)
+    setPaused(false)
+    setActiveSpeakers([])
+    setBoardTab('claims')
+    stickRef.current = true
+    setAtBottom(true)
   }, [activeMemberId, team.id])
 
   useEffect(() => {
-    if (sending || !queue.length || !canChat) return
+    if (sending || paused || !queue.length || !canChat) return
     const [next, ...rest] = queue
     updateQueue(rest)
     const task = sendRef.current?.(next)
     if (task && typeof task.finally === 'function') task.finally(() => {})
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sending, queue, canChat])
+  }, [sending, queue, canChat, paused])
 
-  const memberStatus = useMemo(() => {
-    const status = {}
-    for (const member of team.members) {
-      const last = [...messages].reverse().find((message) => message.role === 'assistant' && message.name === member.name)
-      if (!last) { status[member.name] = ''; continue }
-      const at = Date.parse(last.at || '')
-      if (!Number.isFinite(at)) { status[member.name] = '已发言'; continue }
-      const minutes = Math.round((Date.now() - at) / 60000)
-      status[member.name] = minutes <= 2 ? '刚刚发言' : minutes < 60 ? `${minutes} 分钟前` : '已发言'
-    }
-    return status
-  }, [messages, team.members])
+  useEffect(() => {
+    const timer = setInterval(() => setNowTick(Date.now()), 20000)
+    return () => clearInterval(timer)
+  }, [])
 
   useEffect(() => {
     let alive = true
@@ -181,12 +262,27 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
     const onFocus = () => load(false)
     window.addEventListener('focus', onFocus)
     return () => { alive = false; clearInterval(timer); window.removeEventListener('focus', onFocus) }
-  }, [team.id, activeMemberId, sending])
+  }, [team.id, activeMemberId, sending, reloadKey])
 
   useEffect(() => {
     const el = scroller.current
+    if (!el) return
+    if (stickRef.current) el.scrollTop = el.scrollHeight
+  }, [messages, sending, loading, activeMemberId])
+
+  const handleScroll = () => {
+    const el = scroller.current
+    if (!el) return
+    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 90
+    stickRef.current = near
+    setAtBottom(near)
+  }
+  const jumpToLatest = () => {
+    const el = scroller.current
     if (el) el.scrollTop = el.scrollHeight
-  }, [messages, sending])
+    stickRef.current = true
+    setAtBottom(true)
+  }
 
   const mention = (name) => {
     setReplyMember(team.members.find((member) => member.name === name) || null)
@@ -196,6 +292,19 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
       writeThreadMeta(team.id, activeMemberRef.current, { draft: next })
       return next
     })
+    inputRef.current?.focus()
+  }
+
+  const mentionEveryone = () => {
+    const active = team.members.filter((member) => !muted.includes(member.id) && !summaryFor(member.id)?.archived)
+    if (!active.length) { showToast('所有成员都已暂停，先恢复至少一位', 'warn'); return }
+    setInput((prev) => {
+      const base = prev.trim() ? `${prev.trim()} ` : ''
+      const next = `${base}${active.map((member) => `@${member.name}`).join(' ')} `
+      writeThreadMeta(team.id, activeMemberRef.current, { draft: next })
+      return next
+    })
+    if (muted.length) showToast(`已跳过 ${muted.length} 位暂停成员`, 'info')
     inputRef.current?.focus()
   }
 
@@ -219,8 +328,41 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
     inputRef.current?.focus()
   }
 
-  const stop = () => {
+  const pauseRound = () => {
+    if (!sendingRef.current) { setPaused(true); return }
     abortRef.current?.abort()
+    setPaused(true)
+    showToast('已暂停：当前流式回复中断，跟进队列保留', 'info')
+  }
+
+  const resumeRound = () => {
+    setPaused(false)
+    showToast(queueRef.current.length ? '已继续，跟进队列会自动发送' : '已继续', 'info')
+  }
+
+  const stopAll = () => {
+    const wasSending = sendingRef.current
+    if (wasSending) abortRef.current?.abort()
+    updateQueue([])
+    setPaused(false)
+    if (wasSending) showToast('已停止本轮，并清空跟进队列', 'info')
+  }
+
+  const toggleMemberPause = (member) => {
+    const next = muted.includes(member.id) ? muted.filter((id) => id !== member.id) : [...muted, member.id]
+    setMuted(next)
+    writeMuted(team.id, next)
+    showToast(next.includes(member.id) ? `${member.name} 已暂停参与 @everyone` : `${member.name} 已恢复参与`, 'info')
+  }
+
+  const rerunMember = (member) => {
+    if (sendingRef.current) { showToast('当前一轮还没结束，先暂停或停止', 'warn'); return }
+    if (dmMember && dmMember.id !== member.id) {
+      showToast(`正在和 ${dmMember.name} 私聊；回群聊后可重跑 ${member.name}`, 'warn')
+      return
+    }
+    setReplyMember(null)
+    send(`@${member.name} 请单独重跑：以「${member.role || member.name}」的职责重新给出本轮产出。先结论，再证据，最后列出仍不确定的部分。`)
   }
 
   const send = async (overrideText = null) => {
@@ -233,10 +375,12 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
       return false
     }
     if (!canChat) { showToast('先在设置里配置一个模型，专家团才能群聊', 'warn'); return false }
+    if (paused) setPaused(false)
     let success = false
     sendingRef.current = true
     setSending(true)
     setError('')
+    setRoundStart(Date.now())
     const sentMemberId = dmMember?.id || ''
     const setDraftForSent = (value) => {
       writeThreadMeta(team.id, sentMemberId, { draft: value })
@@ -283,9 +427,22 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
             signal: controller.signal,
             onEvent: (event, payload) => {
               if (activeMemberRef.current !== sentMemberId) return
-              if (event === 'status' && payload?.note) setNotice(payload.note)
+              if (event === 'status') {
+                if (payload?.note) setNotice(payload.note)
+                const speakers = Array.isArray(payload?.speakers) ? payload.speakers : []
+                setActiveSpeakers(speakers)
+                const startedAt = Date.now()
+                speakerStartRef.current = Object.fromEntries(speakers.filter((speaker) => speaker?.name).map((speaker) => [speaker.name, startedAt]))
+              }
               if (event === 'message' && payload?.message) {
-                setMessages((prev) => prev.some((message) => message.id === payload.message.id) ? prev : [...prev, payload.message])
+                const message = payload.message
+                const startedAt = speakerStartRef.current[message.name]
+                if (startedAt) {
+                  setDurations((prev) => ({ ...prev, [message.name]: Date.now() - startedAt }))
+                  delete speakerStartRef.current[message.name]
+                }
+                setMessages((prev) => prev.some((item) => item.id === message.id) ? prev : [...prev, message])
+                setActiveSpeakers((prev) => prev.filter((speaker) => speaker.name !== message.name))
               }
             },
           })
@@ -319,6 +476,8 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
     } finally {
       sendingRef.current = false
       setSending(false)
+      setActiveSpeakers([])
+      setRoundStart(0)
     }
     return success
   }
@@ -328,6 +487,8 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
     try {
       await clearTeamChat(team.id, activeMemberId)
       setMessages([])
+      setDurations({})
+      speakerStartRef.current = {}
       setClearOpen(false)
       onRefresh?.()
       showToast(activeMemberId ? '私聊记录已清空' : '群聊记录已清空', 'success')
@@ -339,11 +500,12 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
   const activeSummary = (teamsData?.chats || []).find((item) => (
     item.teamId === team.id && String(item.memberId || '') === activeMemberId
   ))
-  const speakers = dmMember ? [dmMember] : team.members.slice(0, 2)
-  const historyCount = (activeMemberId ? activeSummary?.count : chatSummary?.count) || messages.length
-  const teamRuns = runs.filter((r) => r.teamId === team.id)
-  const chatMarkdown = messages.map((message) => `### ${message.name || (message.role === 'user' ? '你' : '系统')}\n\n${message.content || ''}`).join('\n\n')
+  const chatSummaries = teamsData?.chats || []
+  const summaryFor = (memberId = '') => chatSummaries.find((c) => c.teamId === team.id && String(c.memberId || '') === memberId)
+  const teamRuns = useMemo(() => runs.filter((r) => r.teamId === team.id), [runs, team.id])
   const lastRun = teamRuns[0]
+  const historyCount = (activeMemberId ? activeSummary?.count : chatSummary?.count) || messages.length
+  const chatMarkdown = messages.map((message) => `### ${message.name || (message.role === 'user' ? '你' : '系统')}\n\n${message.content || ''}`).join('\n\n')
   const leadName = (team.members.find((m) => m.id === team.leadAgentId) || team.members[0] || {}).name || '未指定'
   const leadId = team.leadAgentId || team.members[0]?.id || ''
   const teamSkills = (team.skillIds || []).map((id) => (skills || []).find((skill) => skill.id === id)).filter(Boolean)
@@ -363,6 +525,10 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
     if (labels.length > 1) return `混合模型 ×${labels.length}`
     return labels[0] || ''
   })()
+  const activeSubtitle = dmMember
+    ? `PRIVATE THREAD · ${historyCount} 条消息 · 独立上下文${activeModelLabel ? ` · ${activeModelLabel}` : ''}`
+    : `GROUP CHAT · ${historyCount} 条消息 · ${team.members.length} 位专家${activeModelLabel ? ` · ${activeModelLabel}` : ''}`
+
   const botMemories = dmMember
     ? (memory || []).filter((m) => m.memberId === dmMember.id && (!m.teamId || m.teamId === team.id))
     : []
@@ -452,11 +618,7 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
       setTaskBusy('')
     }
   }
-  const activeSubtitle = dmMember
-    ? `PRIVATE CHAT · ${historyCount} 条消息 · 只有 ${dmMember.name} 会回答${activeModelLabel ? ` · ${activeModelLabel}` : ''}`
-    : `GROUP CHAT · ${historyCount} 条消息 · ${team.members.length} 位专家${activeModelLabel ? ` · ${activeModelLabel}` : ''}`
-  const chatSummaries = teamsData?.chats || []
-  const summaryFor = (memberId = '') => chatSummaries.find((c) => c.teamId === team.id && String(c.memberId || '') === memberId)
+
   const archivedMembers = team.members.filter((m) => summaryFor(m.id)?.archived)
   const liveMembers = team.members.filter((m) => !summaryFor(m.id)?.archived)
   const orderedMembers = [
@@ -471,479 +633,777 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
       showToast(err.message || '线程状态更新失败', 'warn')
     }
   }
+
+  const failedErrorAt = useMemo(() => {
+    const map = new Map()
+    for (const message of messages) {
+      if (message.role !== 'system') continue
+      const match = String(message.content || '').match(/「(.+?)」调用失败/)
+      if (match) map.set(match[1], message.at || '')
+    }
+    return map
+  }, [messages])
+
+  const memberStats = useMemo(() => {
+    const run = teamRuns[0]
+    return team.members.map((member) => {
+      const mine = messages.filter((message) => (
+        (message.role === 'member' || message.role === 'assistant')
+        && (message.memberId === member.id || message.name === member.name)
+      ))
+      const last = mine[mine.length - 1]
+      const lastAt = Date.parse(last?.at || '')
+      const runAt = Date.parse(run?.at || '')
+      const thinking = activeSpeakers.some((speaker) => speaker.id === member.id || speaker.name === member.name)
+      const isPaused = muted.includes(member.id)
+      const errorAt = Date.parse(failedErrorAt.get(member.name) || '')
+      const runOutput = run?.agentOutputs?.find((output) => output.name === member.name)
+      const freshRunOutput = runOutput && (!Number.isFinite(lastAt) || (Number.isFinite(runAt) && lastAt < runAt)) ? runOutput : null
+      const hasRunOutput = Boolean(freshRunOutput?.output && !freshRunOutput.error)
+      const failed = Number.isFinite(errorAt) && (!Number.isFinite(lastAt) || errorAt >= lastAt)
+        || (freshRunOutput?.error && (!Number.isFinite(lastAt) || lastAt < runAt))
+      const status = thinking ? 'thinking' : isPaused ? 'paused' : failed ? 'failed' : (last || hasRunOutput) ? 'done' : sending ? 'waiting' : 'idle'
+      const runTaskText = run?.task && (!last || lastAt < runAt) ? `本轮：${run.task}` : ''
+      const task = thinking ? '正在思考…' : last ? firstLine(last.content, 46) : runTaskText || '等待下一轮任务'
+      const chars = mine.reduce((sum, message) => sum + String(message.content || '').length, 0)
+        + (hasRunOutput ? String(freshRunOutput.output).length : 0)
+      return {
+        member,
+        last,
+        count: mine.length,
+        hasRunOutput,
+        tokens: estimateTokens(chars),
+        duration: durations[member.name] || 0,
+        ago: last ? relativeTime(last.at, nowTick) : hasRunOutput ? relativeTime(run?.at, nowTick) : '',
+        status,
+        task,
+      }
+    })
+  }, [team.members, teamRuns, messages, activeSpeakers, muted, sending, failedErrorAt, nowTick, durations])
+
+  const board = useMemo(() => buildBoard({
+    messages,
+    runs: activeMemberId ? [] : teamRuns,
+    tasks: activeMemberId ? tasks.filter((task) => task.memberId === activeMemberId) : tasks,
+    members: team.members,
+  }), [messages, teamRuns, tasks, team.members, activeMemberId])
+
+  const boardCounts = {
+    claims: board.claims.length,
+    decisions: board.decisions.length,
+    artifacts: board.artifacts.length,
+    dissent: board.disagreements.length,
+  }
+  const coverageStatus = (() => {
+    if (!board.coverage) return null
+    const { ok, total, failed, empty } = board.coverage
+    if (!ok) return { label: `${failed + empty}/${total} 未产出`, tone: 'is-error' }
+    if (failed || empty) return { label: `${ok}/${total} 有产出 · ${failed + empty} 未完成`, tone: 'is-partial' }
+    return { label: `${ok}/${total} 有产出`, tone: 'is-ok' }
+  })()
+
+  const totalChars = messages.reduce((sum, message) => {
+    const counted = message.role !== 'system' || message.kind === 'synthesis' || message.kind === 'coordinator'
+    return counted ? sum + String(message.content || '').length : sum
+  }, 0)
+  const costTokens = estimateTokens(totalChars)
+  const memberMessages = messages.filter((message) => message.role === 'member' || message.role === 'assistant').length
+  const callCount = memberMessages
+    + messages.filter((message) => message.kind === 'synthesis' || message.kind === 'coordinator').length
+    + activeSpeakers.length
+  const latestSynthesis = [...messages].reverse().find((message) => message.kind === 'synthesis' && String(message.content || '').trim())
+  const roundArtifact = latestSynthesis
+    ? { key: `msg-${latestSynthesis.id}`, title: '协作记录', text: chatMarkdown || latestSynthesis.content }
+    : lastRun?.synthesis
+      ? { key: `run-${lastRun.id}`, title: lastRun.task || '协作结论', text: lastRun.synthesis }
+      : null
+  const roundSaved = Boolean(roundArtifact && savedIds[roundArtifact.key])
+
+  const saveText = async (key, title, text) => {
+    if (!text || savingKey) return
+    setSavingKey(key)
+    try {
+      await createNote({ title: String(title || '专家团产出').slice(0, 80), folder: '专家团', content: text })
+      setSavedIds((prev) => ({ ...prev, [key]: true }))
+      showToast('已存入知识库', 'success')
+    } catch (err) {
+      showToast(err.message || '保存失败', 'warn')
+    } finally {
+      setSavingKey('')
+    }
+  }
+  const saveRound = () => {
+    if (!roundArtifact || roundSaved) return
+    saveText(roundArtifact.key, `${team.name} · ${roundArtifact.title}`, roundArtifact.text)
+  }
+
+  const visibleMessages = threadFilter
+    ? messages.filter((m) => (m.threadId || '') === threadFilter || m.id === threadFilter || m.replyTo?.id === threadFilter)
+    : messages
+
+  const runState = paused
+    ? { label: '已暂停', tone: 'is-paused' }
+    : sending
+      ? { label: '运行中', tone: 'is-live' }
+      : lastRun?.status === 'error'
+        ? { label: '上轮失败', tone: 'is-error' }
+        : lastRun?.status === 'partial'
+          ? { label: '部分完成', tone: 'is-paused' }
+          : lastRun
+            ? { label: '空闲', tone: 'is-done' }
+            : { label: '待命', tone: '' }
+
+  const speakerNames = activeSpeakers.length
+    ? activeSpeakers.map((speaker) => speaker.name).filter(Boolean)
+    : (dmMember ? [dmMember.name] : team.members.slice(0, 2).map((member) => member.name))
+  const typingSpeaker = activeSpeakers[0] || (dmMember || team.members[0] || null)
+
   const memberRow = (m, archived = false) => {
     const summary = summaryFor(m.id)
     const pinned = summary?.pinned === true
     const unread = Number(summary?.unread) || 0
+    const stats = memberStats.find((item) => item.member.id === m.id) || { status: 'idle', task: '', tokens: 0, count: 0, ago: '' }
+    const statusLabel = {
+      thinking: '思考中',
+      waiting: '等待',
+      done: '完成',
+      failed: '失败',
+      paused: '已暂停',
+      idle: '待命',
+    }[stats.status] || '待命'
+    const isPaused = muted.includes(m.id)
     return (
-      <div key={m.id} className={`tc-member${activeMemberId === m.id ? ' is-dm' : ''}${archived ? ' is-archived' : ''}`}>
+      <div key={m.id} className={`tg-mc${activeMemberId === m.id ? ' is-active' : ''}${archived ? ' is-archived' : ''}`}>
         <button
           type="button"
-          className="tc-member-hit"
+          className="tg-mc-hit"
           onClick={() => (dmMember || archived ? openDm(m) : mention(m.name))}
-          title={archived ? `打开已归档的私聊：${m.name}` : (dmMember ? `继续和 ${m.name} 私聊` : m.instructions)}
+          title={archived ? `打开已归档的私聊：${m.name}` : (dmMember ? `继续和 ${m.name} 私聊` : `@${m.name} · ${m.instructions}`)}
         >
-          <AgentAvatar name={m.name} role={m.role} size={32} status={memberStatus[m.name] ? 'online' : ''} />
-          <span className="tc-member-id">
-            <b>{m.name}{m.id === leadId ? <span className="tc-lead-badge">主</span> : null}</b>
-            <small>{m.role}{memberStatus[m.name] ? ` · ${memberStatus[m.name]}` : ''}</small>
+          <AgentAvatar name={m.name} role={m.role} size={28} state={stats.status === 'thinking' ? 'thinking' : 'idle'} status={stats.status === 'thinking' ? '' : 'online'} />
+          <span className="tg-mc-id">
+            <b>
+              <span title={m.name}>{m.name}</span>
+              {m.id === leadId ? <span className="tg-lead-badge">主</span> : null}
+            </b>
+            <small>{m.role}</small>
           </span>
-          {unread ? <span className="tc-unread" title={`${unread} 条未读`}>{unread > 9 ? '9+' : unread}</span> : null}
-          {pinned ? <Pin size={9} className="tc-pin-mark" /> : null}
-          <span className={`tc-status-dot${memberStatus[m.name] ? ' is-active' : ''}`} aria-hidden="true" />
+          {unread ? <span className="tg-unread-pill" title={`${unread} 条未读`}>{unread > 9 ? '9+' : unread}</span> : null}
+          <span className={`tg-dot is-${stats.status}`} title={statusLabel} aria-label={`状态：${statusLabel}`} />
         </button>
-        <span className="tc-thread-acts">
+        <div className="tg-mc-task" title={stats.task}>{stats.task}</div>
+        <div className="tg-mc-meta">
+          <span className={`tg-mc-status is-${stats.status}`}>{statusLabel}</span>
+          <span>{stats.duration ? `耗时 ${Math.max(1, Math.round(stats.duration / 1000))}s · ` : ''}{stats.ago || '—'} · {stats.count ? `${stats.count} 条 · ` : stats.hasRunOutput ? '本轮有产出 · ' : ''}≈{formatTokens(stats.tokens)} tok</span>
+        </div>
+        <div className="tg-mc-actions">
+          <button type="button" className="tg-mc-act" onClick={() => openDm(m)} title={`和 ${m.name} 私聊`} aria-label={`和 ${m.name} 私聊`}><MessageCircle size={10} /></button>
+          <button type="button" className="tg-mc-act" onClick={() => rerunMember(m)} disabled={sending} title={`让 ${m.name} 单独重跑本轮`} aria-label={`让 ${m.name} 单独重跑本轮`}><RotateCcw size={10} /></button>
+          <button type="button" className={`tg-mc-act${isPaused ? ' is-on' : ''}`} onClick={() => toggleMemberPause(m)} title={isPaused ? '恢复参与 @everyone' : '暂停参与 @everyone（点名仍可触发）'} aria-label={isPaused ? '恢复参与' : '暂停参与'} aria-pressed={isPaused}>
+            {isPaused ? <Play size={10} /> : <Pause size={10} />}
+          </button>
+          <button type="button" className={`tg-mc-act${pinned ? ' is-on' : ''}`} onClick={() => patchThread(m.id, { pinned: !pinned })} title={pinned ? '取消置顶' : '置顶私聊'} aria-label={pinned ? '取消置顶' : '置顶私聊'}><Pin size={10} /></button>
           {archived ? (
-            <button type="button" className="tc-thread-act" title="恢复这段私聊" aria-label="恢复这段私聊" onClick={() => patchThread(m.id, { archived: false })}>
-              <ArchiveRestore size={11} />
-            </button>
+            <button type="button" className="tg-mc-act" onClick={() => patchThread(m.id, { archived: false })} title="恢复这段私聊" aria-label="恢复这段私聊"><ArchiveRestore size={10} /></button>
           ) : (
-            <>
-              <button type="button" className={`tc-thread-act${pinned ? ' is-on' : ''}`} title={pinned ? '取消置顶' : '置顶私聊'} aria-label={pinned ? '取消置顶' : '置顶私聊'} onClick={() => patchThread(m.id, { pinned: !pinned })}>
-                <Pin size={11} />
-              </button>
-              <button type="button" className="tc-thread-act" title="归档这段私聊" aria-label="归档这段私聊" onClick={() => patchThread(m.id, { archived: true })}>
-                <Archive size={11} />
-              </button>
-            </>
+            <button type="button" className="tg-mc-act" onClick={() => patchThread(m.id, { archived: true })} title="归档这段私聊" aria-label="归档这段私聊"><Archive size={10} /></button>
           )}
-        </span>
-        <button type="button" className="tc-dm-btn" onClick={() => openDm(m)} title={`和 ${m.name} 私聊`} aria-label={`和 ${m.name} 私聊`}>
-          <MessageCircle size={12} />
-        </button>
+        </div>
       </div>
     )
   }
-  const bentoCells = [
-    {
-      key: 'goal',
-      glow: 'rgba(188, 90, 126, 0.3)',
-      content: (
-        <div className="tc-bento-cell">
-          <span className="ui-mono tc-bento-k">TEAM GOAL</span>
-          <b className="tc-bento-v">{team.goal || '还没有写团队目标'}</b>
-          <small className="tc-bento-s">主 agent：{leadName} · {team.members.length} 位专家 · 保留分歧，不强行统一</small>
+
+  const renderMessage = (message) => {
+    if (message.role === 'system') {
+      if (message.kind === 'synthesis') {
+        const key = `msg-${message.id}`
+        const saved = Boolean(savedIds[key])
+        return (
+          <article key={message.id} className="tg-synth">
+            <div className="tg-synth-head">
+              <Bot size={11} /> {message.name || '主 agent'} · 合并结论
+              <time>{clockTime(message.at)}</time>
+            </div>
+            <MessageBody text={message.content} limit={1100} />
+            <div className="tg-artifact-foot">
+              <span className="tg-mono">保留分歧，不强行统一</span>
+              <button
+                type="button"
+                className={`tg-mini-btn${saved ? ' is-done' : ''}`}
+                disabled={saved || savingKey === key}
+                onClick={() => saveText(key, `${team.name} · 合并结论`, message.content)}
+              >
+                <FilePlus2 size={10} /> {saved ? '已入库' : savingKey === key ? '保存中…' : '确认入库'}
+              </button>
+            </div>
+          </article>
+        )
+      }
+      if (message.kind === 'coordinator') {
+        const handoffs = handoffNames(message.content, team.members)
+        return (
+          <div key={message.id} className="tg-route">
+            <div className="tg-route-head"><Bot size={10} /> <b>{message.name || '主 agent'}</b> · 调度 <time>{clockTime(message.at)}</time></div>
+            <div className="tg-route-text">{message.content}</div>
+            {handoffs.length ? (
+              <div className="tg-route-handoffs">
+                {handoffs.map((name) => <span key={name} className="tg-handoff-chip">↳ @{name}</span>)}
+              </div>
+            ) : null}
+          </div>
+        )
+      }
+      const warn = /失败|错误|无法|异常/.test(String(message.content || ''))
+      return (
+        <div key={message.id} className={`tg-sysline${warn ? ' is-warn' : ''}`}>
+          {warn ? <AlertTriangle size={11} /> : <Info size={11} />}
+          <span>{message.content}</span>
         </div>
-      ),
-    },
-    {
-      key: 'rules',
-      glow: 'rgba(176, 122, 60, 0.26)',
-      content: (
-        <div className="tc-bento-cell">
-          <span className="ui-mono tc-bento-k">团队约定 · INSTRUCTIONS</span>
-          <small className="tc-bento-s">{team.instructions || '还没有写团队约定；编辑团队时可以补上，所有成员每轮都会读到。'}</small>
-        </div>
-      ),
-    },
-    {
-      key: 'runs',
-      glow: 'rgba(122, 107, 168, 0.26)',
-      content: (
-        <div className="tc-bento-cell">
-          <span className="ui-mono tc-bento-k">RUNS</span>
-          <b className="tc-bento-v">{teamRuns.length} 次协作</b>
-          <small className="tc-bento-s">{lastRun ? `${lastRun.at?.slice(5, 10) || ''} · ${lastRun.task?.slice(0, 18) || '上一轮任务'}` : '还没有协作记录'}</small>
-        </div>
-      ),
-    },
-    {
-      key: 'prompts',
-      glow: 'rgba(42, 138, 116, 0.24)',
-      content: (
-        <div className="tc-bento-cell">
-          <span className="ui-mono tc-bento-k">提示词模板</span>
-          <div className="tc-bento-chips">
-            <button type="button" onClick={() => insertPrompt('请精读下面的材料，让每位专家独立给出结论，再交叉验证分歧：')}>精读 · 交叉验证</button>
-            <button type="button" onClick={() => insertPrompt('请找出这些观点之间的矛盾，并指出哪一方证据更弱：')}>找矛盾</button>
-            <button type="button" onClick={() => insertPrompt('把刚才的结论整理成 5 张问答闪卡，只保留可验证的部分。')}>生成复习卡</button>
+      )
+    }
+    if (message.role === 'user') {
+      return (
+        <div key={message.id} className="tg-msg is-user">
+          <div className="tg-bubble is-user">
+            {message.replyTo?.excerpt ? (
+              <button type="button" className="tg-quote" onClick={() => setThreadFilter(message.threadId || message.id)}>
+                回复 {message.replyTo.name}：{message.replyTo.excerpt}
+              </button>
+            ) : null}
+            {message.content}
           </div>
         </div>
-      ),
-    },
-  ]
+      )
+    }
+    const handoffs = handoffNames(message.content, team.members)
+    return (
+      <article key={message.id} className="tg-msg">
+        <AgentAvatar name={message.name} role={message.roleLabel} size={26} />
+        <div className="tg-msg-body">
+          <div className="tg-msg-head">
+            <b>{message.name}</b>
+            <span>{message.roleLabel || '专家'}</span>
+            <time>{clockTime(message.at)}</time>
+            {dmMember ? null : (
+              <button type="button" onClick={() => replyTo(team.members.find((member) => member.name === message.name) || { name: message.name }, message)} title={`回复 ${message.name}`}>
+                <Reply size={10} /> 回复
+              </button>
+            )}
+          </div>
+          <div className="tg-bubble">
+            {message.replyTo?.excerpt ? (
+              <button type="button" className="tg-quote" onClick={() => setThreadFilter(message.threadId || message.id)}>
+                回复 {message.replyTo.name}：{message.replyTo.excerpt}
+              </button>
+            ) : null}
+            <MessageBody text={message.content} />
+            {message.toolCalls?.length ? (
+              <div className="tg-tools">
+                {message.toolCalls.map((tool, index) => (
+                  <span key={index} className="tg-tool"><Search size={9} /> {tool.tool === 'search_knowledge' ? '检索知识库' : tool.tool}：{tool.query} · {tool.hits} 条</span>
+                ))}
+              </div>
+            ) : null}
+            {handoffs.length ? (
+              <div className="tg-handoff">
+                {handoffs.map((name) => <span key={name} className="tg-handoff-chip">↳ handoff · @{name}</span>)}
+              </div>
+            ) : null}
+          </div>
+        </div>
+      </article>
+    )
+  }
+
+  const boardContent = () => {
+    if (dmMember) {
+      return (
+        <>
+          <article className="tg-dm-card">
+            <div className="tg-dm-card-top">
+              <AgentAvatar name={dmMember.name} role={dmMember.role} size={36} status="online" />
+              <div>
+                <b>{dmMember.name}</b>
+                <small>{dmMember.role}{activeModelLabel ? ` · ${activeModelLabel}` : ''}</small>
+              </div>
+            </div>
+            <p>{dmMember.instructions || '还没有写角色指令。编辑团队时补上，会让这位专家的回答更稳定。'}</p>
+            <div className="tg-dm-hint">独立上下文 · 不读入其他 Bot 的私聊 · 只有 {dmMember.name} 回答</div>
+            <div className="tg-artifact-foot">
+              <span className="tg-mono">{botMemories.length} 条私有记忆 · {botTasks.length} 条任务</span>
+              <button type="button" className="tg-mini-btn" onClick={() => setDeskOpen(true)}><BookOpen size={10} /> 研究台</button>
+              <button type="button" className="tg-mini-btn" onClick={openGroup}><MessageCircle size={10} /> 回群聊</button>
+            </div>
+          </article>
+
+          <section className="tg-board-section">
+            <div className="tg-board-sec-head"><span>主张 · THIS THREAD</span><span>{board.claims.length}</span></div>
+            {board.claims.length ? board.claims.map((claim, index) => (
+              <article key={`${claim.author}_${index}`} className={`tg-claim is-${claim.tone}`}>
+                <div className="tg-claim-top">
+                  <span className="tg-claim-author">{claim.author}</span>
+                  <span className="tg-claim-tag">{CLAIM_TONE_LABEL[claim.tone]}</span>
+                </div>
+                <p>{claim.text}</p>
+                <div className="tg-claim-meta"><span>{claim.role || dmMember.role}</span><span>{relativeTime(claim.at, nowTick)}</span></div>
+              </article>
+            )) : (
+              <div className="tg-board-empty"><b>还没有私人主张</b><span>私聊里的回答会自动提炼到这里。</span></div>
+            )}
+          </section>
+
+          <section className="tg-board-section">
+            <div className="tg-board-sec-head"><span>私有记忆 · MEMORY</span><span>{botMemories.length}</span></div>
+            <div className="tg-mem-list">
+              {botMemories.slice(0, 6).map((item) => (
+                <div key={item.id} className="tg-mem-line">
+                  <span>{item.text}</span>
+                  <IconBtn label="删除记忆" onClick={() => removeBotMemory(item.id)}><X size={9} /></IconBtn>
+                </div>
+              ))}
+              {!botMemories.length ? <div className="tg-board-note">只有 {dmMember.name} 会读到这些记忆，其他 Bot 看不到。</div> : null}
+            </div>
+            <div className="tg-inline-add">
+              <input
+                className="ui-input"
+                value={memText}
+                maxLength={300}
+                placeholder={`记住 ${dmMember.name} 的偏好或结论`}
+                onChange={(e) => setMemText(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); saveBotMemory() } }}
+              />
+              <Btn size="sm" variant="ghost" disabled={!memText.trim() || memBusy} onClick={saveBotMemory}>记住</Btn>
+            </div>
+          </section>
+
+          <section className="tg-board-section">
+            <div className="tg-board-sec-head">
+              <span>任务队列 · TASKS</span>
+              <span>{botTasks.filter((task) => ['pending', 'approved', 'running'].includes(task.status)).length} 待处理</span>
+            </div>
+            {botTasks.slice(0, 5).map((task) => (
+              <div key={task.id} className="tg-task">
+                <div className="tg-task-top">
+                  <span className={`tg-task-status is-${task.status}`}>{TASK_STATUS_LABEL[task.status]}</span>
+                  <span className="tg-task-text" title={task.text}>{task.text}</span>
+                </div>
+                <div className="tg-task-actions">
+                  {task.status === 'pending' ? (
+                    <>
+                      <button type="button" disabled={Boolean(taskBusy)} onClick={() => decideTask(task, 'approved')}>批准</button>
+                      <button type="button" disabled={Boolean(taskBusy)} onClick={() => decideTask(task, 'rejected')}>拒绝</button>
+                    </>
+                  ) : null}
+                  {task.status === 'approved' ? (
+                    <>
+                      <button type="button" disabled={Boolean(taskBusy) || sending} onClick={() => runTask(task)}>{taskBusy === task.id ? '执行中…' : '执行'}</button>
+                      <button type="button" disabled={Boolean(taskBusy)} onClick={() => decideTask(task, 'rejected')}>拒绝</button>
+                    </>
+                  ) : null}
+                  {task.status === 'running' ? <span className="tg-mono">执行中…</span> : null}
+                  {['done', 'failed', 'rejected'].includes(task.status) ? (
+                    <button type="button" disabled={Boolean(taskBusy)} onClick={() => dropTask(task)}>删除</button>
+                  ) : null}
+                </div>
+                {task.note ? <small className="tg-task-note">{task.note}</small> : null}
+              </div>
+            ))}
+            {!botTasks.length ? <div className="tg-board-note">先写一条任务，批准后才会真正执行。</div> : null}
+            <div className="tg-inline-add">
+              <input
+                className="ui-input"
+                value={taskText}
+                maxLength={300}
+                placeholder={`给 ${dmMember.name} 排一条待审批任务`}
+                onChange={(e) => setTaskText(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); addTask() } }}
+              />
+              <Btn size="sm" variant="ghost" disabled={!taskText.trim() || Boolean(taskBusy)} onClick={addTask}>添加</Btn>
+            </div>
+          </section>
+        </>
+      )
+    }
+
+    if (boardTab === 'claims') {
+      return board.claims.length ? board.claims.map((claim, index) => (
+        <article key={`${claim.author}_${index}`} className={`tg-claim is-${claim.tone}`}>
+          <div className="tg-claim-top">
+            <span className="tg-claim-author">{claim.author}</span>
+            <span className="tg-claim-tag">{CLAIM_TONE_LABEL[claim.tone]}</span>
+          </div>
+          <p>{claim.text}</p>
+          <div className="tg-claim-meta">
+            <span>{claim.role || '成员'}</span>
+            <span>{claim.source === 'run' ? '并行协作' : '群聊'}</span>
+            <span>{relativeTime(claim.at, nowTick)}</span>
+          </div>
+        </article>
+      )) : (
+        <div className="tg-board-empty">
+          <b>还没有主张</b>
+          <span>发一条消息，成员产出会按「主张 · 决策 · 产出 · 分歧」自动归档。这里只做提炼，不改写原话。</span>
+        </div>
+      )
+    }
+    if (boardTab === 'decisions') {
+      return board.decisions.length ? board.decisions.map((decision, index) => (
+        <div key={`${decision.author}_${index}`} className={`tg-decision${decision.meta === '已完成' ? ' is-done' : ''}`}>
+          <span className="tg-decision-mark">✓</span>
+          <div>
+            <p>{decision.text}</p>
+            <small>{decision.author} · {decision.meta} {decision.at ? `· ${relativeTime(decision.at, nowTick)}` : ''}</small>
+          </div>
+        </div>
+      )) : (
+        <div className="tg-board-empty">
+          <b>还没有可执行的决策</b>
+          <span>主 agent 的「下一步 / 结论」段落，以及你批准的任务，会出现在这里。</span>
+        </div>
+      )
+    }
+    if (boardTab === 'artifacts') {
+      return board.artifacts.length ? board.artifacts.map((artifact) => {
+        const saved = Boolean(savedIds[artifact.key])
+        return (
+          <article key={artifact.key} className="tg-artifact">
+            <div className="tg-artifact-head">
+              <b title={artifact.title}>{artifact.title}</b>
+              <small>{artifact.meta}</small>
+            </div>
+            <div className="tg-artifact-body">
+              <MessageBody text={artifact.text} limit={520} />
+            </div>
+            <div className="tg-artifact-foot">
+              <span className="tg-mono">{relativeTime(artifact.at, nowTick)}</span>
+              <button
+                type="button"
+                className={`tg-mini-btn${saved ? ' is-done' : ''}`}
+                disabled={saved || savingKey === artifact.key}
+                onClick={() => saveText(artifact.key, `${team.name} · ${artifact.title}`, artifact.text)}
+              >
+                <FilePlus2 size={10} /> {saved ? '已入库' : savingKey === artifact.key ? '保存中…' : '确认入库'}
+              </button>
+            </div>
+          </article>
+        )
+      }) : (
+        <div className="tg-board-empty">
+          <b>还没有产出物</b>
+          <span>并行协作的合并结论，以及群聊里主 agent 的合并结果，会作为可入库产出物出现在这里。</span>
+        </div>
+      )
+    }
+    return (
+      <>
+        {board.disagreements.length ? board.disagreements.map((item, index) => (
+          <div key={`${item.author}_${index}`} className="tg-dissent">
+            <div className="tg-dissent-head"><AlertTriangle size={11} /> 分歧 · 未统一</div>
+            <p>{item.text}</p>
+            <small>{item.author}{item.role ? ` · ${item.role}` : ''}{item.at ? ` · ${relativeTime(item.at, nowTick)}` : ''}</small>
+          </div>
+        )) : (
+          <div className="tg-board-empty">
+            <b>没有检测到显式分歧</b>
+            <span>「未统一」不等于「没有分歧」：这里只标注成员明确写出的反对、风险或矛盾。</span>
+          </div>
+        )}
+        <div className="tg-board-note">分歧不会被自动合并。主 agent 只做标注与引用，最终判断留给你。</div>
+      </>
+    )
+  }
+
+  const boardTitle = dmMember ? '私聊工作台' : '共享黑板'
 
   return (
-    <div className="tc-shell">
-      <div className="tc-topbar glass">
-        <div className="ui-row">
+    <div className="tg-console">
+      <div className="tg-topbar">
+        <div className="tg-top-left">
           <IconBtn label="返回团队列表" onClick={onBack}><ArrowLeft size={14} /></IconBtn>
           {dmMember
-            ? <AgentAvatar name={dmMember.name} role={dmMember.role} size={42} status="online" />
-            : <BloubAvatar size={42} state={sending ? 'working' : 'idle'} label={team.name} />}
-          <div>
-            <div className="tc-title">{activeTitle}</div>
-            <div className="ui-mono tc-sub">{activeSubtitle}</div>
+            ? <AgentAvatar name={dmMember.name} role={dmMember.role} size={36} status="online" />
+            : <BloubAvatar size={36} state={sending ? 'working' : 'idle'} label={team.name} />}
+          <div className="tg-title-block">
+            <div className="tg-title-row">
+              <span className="tg-title" title={activeTitle}>{activeTitle}</span>
+              <span className={`tg-run-state ${runState.tone}`}>
+                {sending ? <span className="tg-dot is-thinking" aria-hidden="true" /> : null}
+                {runState.label}
+              </span>
+            </div>
+            <div className="tg-sub" title={activeSubtitle}>{activeSubtitle}</div>
           </div>
         </div>
-        <div className="ui-row tc-top-actions">
+        <div className="tg-top-actions">
           {dmMember ? (
-            <button type="button" className="tc-context-toggle is-active" onClick={openGroup} title="回到团队群聊"><MessageCircle size={10} /> 私聊中 · 回群聊</button>
+            <button type="button" className="tg-chip is-on" onClick={openGroup} title="回到团队群聊"><MessageCircle size={10} /> 回群聊</button>
           ) : null}
-          <button type="button" className="tc-context-toggle" onClick={() => setUseMemory((value) => !value)} aria-pressed={useMemory} title="让专家读取你的长期记忆"><Brain size={10} /> 记忆{useMemory ? '·开' : '·关'}</button>
-          <button type="button" className="tc-context-toggle" onClick={() => setUseLocalSearch((value) => !value)} aria-pressed={useLocalSearch} title="允许检索你的笔记、闪卡与经验"><Wrench size={10} /> 资料{useLocalSearch ? '·开' : '·关'}</button>
-          {dmMember ? <button type="button" className="tc-context-toggle tc-desk-open" onClick={() => setDeskOpen(true)} title={`打开 ${dmMember.name} 的研究台：读网页、存来源、生成审批任务`}><BookOpen size={10} /> 研究台</button> : null}
-          {teamSkills.length ? <span className="tc-context-toggle" title={teamSkills.map((skill) => skill.name).join('、')}><Github size={10} /> 技能·{teamSkills.length}</span> : null}
-          <IconBtn label={dmMember ? '清空这段私聊' : '清空群聊'} onClick={() => setClearOpen(true)} disabled={!messages.length}><RotateCcw size={13} /></IconBtn>
+          <button type="button" className={`tg-chip${useMemory ? ' is-on' : ''}`} onClick={() => setUseMemory((value) => !value)} aria-pressed={useMemory} title="让专家读取你的长期记忆"><Brain size={10} /> 记忆{useMemory ? '·开' : '·关'}</button>
+          <button type="button" className={`tg-chip${useLocalSearch ? ' is-on' : ''}`} onClick={() => setUseLocalSearch((value) => !value)} aria-pressed={useLocalSearch} title="允许检索你的笔记、闪卡与经验"><Wrench size={10} /> 资料{useLocalSearch ? '·开' : '·关'}</button>
+          {dmMember ? <button type="button" className="tg-chip" onClick={() => setDeskOpen(true)} title={`打开 ${dmMember.name} 的研究台`}><BookOpen size={10} /> 研究台</button> : null}
+          {teamSkills.length ? <span className="tg-chip" title={teamSkills.map((skill) => skill.name).join('、')}><Github size={10} /> 技能·{teamSkills.length}</span> : null}
+          <IconBtn label={dmMember ? '清空这段私聊' : '清空群聊'} onClick={() => setClearOpen(true)} disabled={!messages.length}><RotateCcw size={12} /></IconBtn>
         </div>
       </div>
 
-      <div className="tc-body">
-        <aside className="tc-rail">
-          <div className="ui-mono tc-rail-title">会话 · 群聊 / 私聊</div>
-          <div className={`tc-member${activeMemberId ? '' : ' is-dm'}`}>
-            <button type="button" className="tc-member-hit" onClick={openGroup} title="团队群聊：所有专家">
-              <BloubAvatar size={30} state="idle" label="团队群聊" />
-              <span className="tc-member-id">
-                <b>团队群聊</b>
-                <small>所有专家 · 主 agent 路由</small>
-              </span>
-              {chatSummary?.unread ? <span className="tc-unread">{chatSummary.unread > 9 ? '9+' : chatSummary.unread}</span> : null}
-            </button>
+      <div className="tg-pane-tabs" role="tablist" aria-label="群聊分栏">
+        <button type="button" role="tab" aria-selected={pane === 'rail'} className={pane === 'rail' ? 'is-on' : ''} onClick={() => setPane('rail')}>
+          成员 <span>{team.members.length}</span>
+        </button>
+        <button type="button" role="tab" aria-selected={pane === 'board'} className={pane === 'board' ? 'is-on' : ''} onClick={() => setPane('board')}>
+          {dmMember ? '工作台' : '黑板'} <span>{boardTab === 'claims' ? boardCounts.claims : boardTab === 'decisions' ? boardCounts.decisions : boardTab === 'artifacts' ? boardCounts.artifacts : boardCounts.dissent}</span>
+        </button>
+        <button type="button" role="tab" aria-selected={pane === 'stream'} className={pane === 'stream' ? 'is-on' : ''} onClick={() => setPane('stream')}>
+          消息 <span>{messages.length}</span>
+        </button>
+      </div>
+
+      <div className={`tg-panes is-${pane}`}>
+        <aside className="tg-rail" aria-label="团队成员">
+          <div className="tg-rail-head">
+            <span className="tg-label">MEMBERS · 成员</span>
+            <span>{liveMembers.length}/{team.members.length}</span>
           </div>
-          <div className="tc-rail-sep" />
-          {orderedMembers.map((m) => memberRow(m))}
+          <button type="button" className={`tg-channel${activeMemberId ? '' : ' is-on'}`} onClick={openGroup} title="团队群聊：所有专家">
+            <BloubAvatar size={26} state="idle" label="团队群聊" />
+            <span className="tg-channel-id">
+              <b>团队群聊</b>
+              <small>所有专家 · 主 agent 路由</small>
+            </span>
+            {chatSummary?.unread ? <span className="tg-unread-pill">{chatSummary.unread > 9 ? '9+' : chatSummary.unread}</span> : null}
+          </button>
+          <div className="tg-rail-sep" />
+          {orderedMembers.map((member) => memberRow(member))}
           {archivedMembers.length ? (
-            <div className="tc-archived">
-              <button type="button" className="tc-archived-toggle" onClick={() => setShowArchived((v) => !v)} aria-expanded={showArchived}>
-                <Archive size={10} /> 已归档 · {archivedMembers.length}
-                <ChevronDown size={10} className={showArchived ? 'is-open' : ''} />
+            <div>
+              <button type="button" className="tg-archived-toggle" onClick={() => setShowArchived((value) => !value)} aria-expanded={showArchived}>
+                <Archive size={9} /> 已归档 · {archivedMembers.length}
+                <ChevronDown size={9} className={showArchived ? 'is-open' : ''} />
               </button>
-              {showArchived ? archivedMembers.map((m) => memberRow(m, true)) : null}
+              {showArchived ? archivedMembers.map((member) => memberRow(member, true)) : null}
             </div>
           ) : null}
+          <div className="tg-rail-foot">
+            <div className="tg-lead-card">
+              <AgentAvatar name={leadName} role="主 agent" size={26} status="online" />
+              <div>
+                <b>{leadName}</b>
+                <small>主 agent · 路由与合并</small>
+              </div>
+            </div>
+          </div>
         </aside>
 
-        <div className="tc-main">
-          <div className="tc-bento-strip" aria-label="团队概览">
-            {bentoCells.slice(0, 3).map((cell) => (
-              <div key={cell.key} className="tc-bento-tile" style={{ '--bento-glow': cell.glow }}>{cell.content}</div>
-            ))}
-          </div>
-          {messages.length > 0 && <OutputActions title={`${activeTitle}对话记录`} markdown={chatMarkdown} onNavigate={onNavigate} />}
-          {threadFilter ? (
-            <div className="tc-thread-bar">
-              <span>正在查看线程 · {messages.filter((m) => (m.threadId || '') === threadFilter || m.id === threadFilter || m.replyTo?.id === threadFilter).length} 条</span>
-              <button type="button" onClick={() => setThreadFilter('')}><X size={10} /> 退出线程</button>
+        <section className="tg-board" aria-label={boardTitle}>
+          <header className="tg-board-head">
+            <div>
+              <span className="tg-label">{dmMember ? 'PRIVATE DESK' : 'BLACKBOARD'}</span>
+              <h2>{boardTitle}</h2>
+            </div>
+            {coverageStatus ? <span className={`tg-board-status ${coverageStatus.tone}`}>{coverageStatus.label}</span> : null}
+          </header>
+          {!dmMember ? (
+            <div className="tg-board-tabs" role="tablist" aria-label="黑板分类">
+              {[
+                ['claims', '主张', boardCounts.claims],
+                ['decisions', '决策', boardCounts.decisions],
+                ['artifacts', '产出', boardCounts.artifacts],
+                ['dissent', '分歧', boardCounts.dissent],
+              ].map(([key, label, count]) => (
+                <button key={key} type="button" role="tab" aria-selected={boardTab === key} className={`tg-board-tab${boardTab === key ? ' is-on' : ''}`} onClick={() => setBoardTab(key)}>
+                  {label} <span>{count}</span>
+                </button>
+              ))}
             </div>
           ) : null}
-          <div className="tc-scroll" ref={scroller}>
-            {loading ? (
-              <div className="tc-loading"><Spinner size={16} /> 正在读取群聊…</div>
-            ) : messages.length ? (
-              (threadFilter
-                ? messages.filter((m) => (m.threadId || '') === threadFilter || m.id === threadFilter || m.replyTo?.id === threadFilter)
-                : messages).map((m) => {
-                if (m.role === 'system') {
-                  if (m.kind === 'coordinator' || m.kind === 'synthesis') {
-                    return (
-                      <div key={m.id} className={`tc-marker is-${m.kind}`}>
-                        <span className="tc-marker-head"><Bot size={11} /> {m.name} · {m.kind === 'coordinator' ? '调度' : '合并结论'}</span>
-                        {m.kind === 'synthesis' ? <Markdown text={m.content} /> : <span className="tc-marker-text">{m.content}</span>}
-                      </div>
-                    )
-                  }
-                  return <div key={m.id} className="tc-system">{m.content}</div>
-                }
-                if (m.role === 'user') {
-                  return (
-                    <div key={m.id} className="tc-msg is-user">
-                      <div className="tc-bubble is-user">
-                        {m.replyTo?.excerpt ? <button type="button" className="tc-quote" onClick={() => setThreadFilter(m.threadId || m.id)}>回复 {m.replyTo.name}：{m.replyTo.excerpt}</button> : null}
-                        {m.content}
-                      </div>
-                      <span className="tc-who">你</span>
-                    </div>
-                  )
-                }
-                return (
-                  <div key={m.id} className="tc-msg">
-                    <AgentAvatar name={m.name} role={m.roleLabel} size={32} />
-                    <div className="tc-msg-main">
-                      <div className="tc-who"><b>{m.name}</b><span>{m.roleLabel || '专家'}</span>{dmMember ? null : <button type="button" onClick={() => replyTo(team.members.find((member) => member.name === m.name) || { name: m.name }, m)} title={`回复 ${m.name}`}><Reply size={11} /> 回复</button>}</div>
-                      <div className="tc-bubble">
-                        {m.replyTo?.excerpt ? <button type="button" className="tc-quote" onClick={() => setThreadFilter(m.threadId || m.id)}>回复 {m.replyTo.name}：{m.replyTo.excerpt}</button> : null}
-                        <Markdown text={m.content} />
-                        {m.toolCalls?.length ? (
-                          <div className="tc-tools">
-                            {m.toolCalls.map((t, i) => (
-                              <span key={i} className="tc-tool"><Search size={10} /> {t.tool === 'search_knowledge' ? '检索知识库' : t.tool}：{t.query} · {t.hits} 条</span>
-                            ))}
-                          </div>
-                        ) : null}
-                      </div>
-                    </div>
-                  </div>
-                )
-              })
-            ) : dmMember ? (
-              <div className="tc-empty tc-empty-dm">
-                <AgentAvatar name={dmMember.name} role={dmMember.role} size={64} status="online" />
-                <div className="tc-empty-title">和 {dmMember.name} 私聊</div>
-                <div className="ui-muted">{dmMember.role}。这是一条独立线程，只有你和 {dmMember.name}，不会读入其他 Bot 的私聊。</div>
-                <div className="tc-flow">
-                  <span><b>1</b>独立上下文</span>
-                  <i>→</i>
-                  <span><b>2</b>按职责回答</span>
-                  <i>→</i>
-                  <span><b>3</b>需要时回群聊</span>
+          <div className="tg-board-scroll" tabIndex={0} aria-label={`${boardTitle}内容`}>
+            {boardContent()}
+            {!dmMember ? (
+              <details className="tg-info">
+                <summary><span>团队信息与提示词</span><span className="tg-mono">{teamRuns.length} 次协作 · 主 agent {leadName}</span></summary>
+                <div className="tg-info-grid">
+                  <div><span className="tg-label">TEAM GOAL</span><p>{team.goal || '还没有写团队目标'}</p></div>
+                  <div><span className="tg-label">INSTRUCTIONS</span><p>{team.instructions || '还没有团队约定；编辑团队时补充一次即可。'}</p></div>
                 </div>
-                <div className="tc-empty-prompts">
+                {teamSkills.length ? (
+                  <div className="tg-info-chips">
+                    {teamSkills.map((skill) => <span key={skill.id}>{skill.name} · {skill.source === 'github' ? 'GitHub' : '技能'}</span>)}
+                  </div>
+                ) : null}
+                <div className="tg-info-chips">
+                  <button type="button" onClick={() => insertPrompt('请精读下面的材料，让每位专家独立给出结论，再交叉验证分歧：')}>精读 · 交叉验证</button>
+                  <button type="button" onClick={() => insertPrompt('请找出这些观点之间的矛盾，并指出哪一方证据更弱：')}>找矛盾</button>
+                  <button type="button" onClick={() => insertPrompt('把刚才的结论整理成 5 张问答闪卡，只保留可验证的部分。')}>生成复习卡</button>
+                </div>
+              </details>
+            ) : null}
+          </div>
+        </section>
+
+        <section className="tg-stream" aria-label="消息流">
+          <header className="tg-stream-head">
+            <div>
+              <span className="tg-label">{dmMember ? 'PRIVATE THREAD' : 'MESSAGES'}</span>
+              <h2>{dmMember ? `与 ${dmMember.name} 的私聊` : '群聊 · 线程 · 接力'}</h2>
+            </div>
+            <div className="tg-stream-tools">
+              {threadFilter ? (
+                <button type="button" className="tg-thread-pill" onClick={() => setThreadFilter('')} title="退出线程过滤">
+                  <span>线程 · {visibleMessages.length} 条</span><X size={9} />
+                </button>
+              ) : null}
+            </div>
+          </header>
+          {notice ? <div className="tg-notice"><Info size={11} /><span>{notice}</span></div> : null}
+          {error ? (
+            <div className="tg-error" role="alert">
+              <AlertTriangle size={12} />
+              <span>{error}</span>
+              <button type="button" onClick={() => setReloadKey((key) => key + 1)}>重试</button>
+            </div>
+          ) : null}
+          <div className="tg-stream-scroll" ref={scroller} onScroll={handleScroll} tabIndex={0} aria-label="消息列表">
+            {loading ? (
+              <div>
+                <div className="tg-loading"><Spinner size={14} /> 正在读取群聊…</div>
+                <div className="tg-skeleton"><i /><i /><i /></div>
+              </div>
+            ) : visibleMessages.length ? (
+              visibleMessages.map(renderMessage)
+            ) : dmMember ? (
+              <div className="tg-empty-chat">
+                <AgentAvatar name={dmMember.name} role={dmMember.role} size={54} status="online" />
+                <b>和 {dmMember.name} 私聊</b>
+                <p>{dmMember.role}。这是一条独立线程，只有你和 {dmMember.name}，不会读入其他 Bot 的私聊。</p>
+                <div className="tg-empty-prompts">
                   <button type="button" onClick={() => insertPrompt('先判断我现在最该补的是什么，再给我一个最小验证题。')}>诊断我的缺口</button>
                   <button type="button" onClick={() => insertPrompt('把这个问题拆成今天能完成的三步，并说明每一步的完成标准。')}>拆成三步</button>
                   <button type="button" onClick={() => insertPrompt('指出你刚才结论里仍然缺乏依据的部分，并给出可验证的下一步。')}>检查证据缺口</button>
                 </div>
               </div>
             ) : (
-              <div className="tc-empty">
-                <BloubAvatar size={62} state={sending ? 'working' : 'idle'} className="tc-empty-bloub" label={team.name} />
-                <div className="tc-empty-avatars">
+              <div className="tg-empty-chat">
+                <BloubAvatar size={50} state={sending ? 'working' : 'idle'} label={team.name} />
+                <div className="tg-empty-avatars">
                   {team.members.slice(0, 4).map((member, index) => (
-                    <AgentAvatar key={member.id} name={member.name} role={member.role} size={42} status={index === 0 ? 'online' : ''} />
+                    <AgentAvatar key={member.id} name={member.name} role={member.role} size={34} status={index === 0 ? 'online' : ''} />
                   ))}
                 </div>
-                <div className="tc-empty-title">群聊已就绪</div>
-                <div className="ui-muted">直接提问，主 agent 会先路由，再让成员依次或并行发言；用「@名字」点名，用「@everyone」全员回答。</div>
-                <div className="tc-flow">
-                  <span><b>1</b>主 agent 判断意图</span>
-                  <i>→</i>
-                  <span><b>2</b>专家各自发言</span>
-                  <i>→</i>
-                  <span><b>3</b>合并分歧与结论</span>
-                </div>
-                <div className="tc-empty-prompts">
+                <b>群聊已就绪</b>
+                <p>直接提问，主 agent 会先路由，再让成员依次或并行发言；用「@名字」点名，用「@everyone」全员回答。</p>
+                <div className="tg-empty-prompts">
                   <button type="button" onClick={() => insertPrompt('请让每位专家先独立判断这个问题，再指出彼此分歧：')}>让专家先独立判断</button>
                   <button type="button" onClick={() => insertPrompt('请让团队用 @everyone 从不同角色给出方案，并保留反对意见：')}>全员多角色方案</button>
                   <button type="button" onClick={() => insertPrompt('请把上一轮结论整理成可验证的下一步，并标注证据缺口：')}>整理下一步与证据缺口</button>
                 </div>
               </div>
             )}
-            {sending && (
-              <div className="tc-typing">
-                <AgentAvatar name={speakers[0]?.name || '专家'} role={speakers[0]?.role || ''} size={30} />
-                <span>{speakers.map((m) => m.name).join('、')} 正在思考</span>
-                <i /><i /><i />
-              </div>
-            )}
+            {sending ? (
+              <TypingLine names={speakerNames} speaker={typingSpeaker} start={roundStart} />
+            ) : null}
           </div>
+          {!atBottom && visibleMessages.length ? (
+            <button type="button" className="tg-jump" onClick={jumpToLatest}><ArrowDown size={11} /> 最新</button>
+          ) : null}
+          {messages.length ? (
+            <div className="tg-stream-foot">
+              <OutputActions title={`${activeTitle}对话记录`} markdown={chatMarkdown} onNavigate={onNavigate} />
+            </div>
+          ) : null}
+        </section>
+      </div>
 
-          {(error || notice) && <div className="tc-error">{error || notice}</div>}
-
-          <details className="tc-team-info">
-            <summary><span>团队信息与提示词</span><span className="ui-mono">{teamRuns.length} 次协作 · 主 agent {leadName}</span></summary>
-            <div className="tc-team-info-grid">
-              <div><span className="ui-mono">TEAM GOAL</span><p>{team.goal || '还没有写团队目标'}</p></div>
-              <div><span className="ui-mono">INSTRUCTIONS</span><p>{team.instructions || '还没有团队约定；编辑团队时补充一次即可。'}</p></div>
-            </div>
-            {teamSkills.length ? (
-              <div className="tc-team-prompts">
-                {teamSkills.map((skill) => <span key={skill.id} className="team-member-chip"><b>{skill.name}</b><span>{skill.source === 'github' ? 'GitHub' : '技能'}</span></span>)}
-              </div>
-            ) : null}
-            <div className="tc-team-prompts">
-              <button type="button" onClick={() => insertPrompt('请精读下面的材料，让每位专家独立给出结论，再交叉验证分歧：')}>精读 · 交叉验证</button>
-              <button type="button" onClick={() => insertPrompt('请找出这些观点之间的矛盾，并指出哪一方证据更弱：')}>找矛盾</button>
-              <button type="button" onClick={() => insertPrompt('把刚才的结论整理成 5 张问答闪卡，只保留可验证的部分。')}>生成复习卡</button>
-            </div>
-          </details>
-
-          <ElectricBorder speed={4} className="tc-ecomposer" style={{ borderRadius: 18 }}>
-          <form className="tc-composer" onSubmit={(e) => { e.preventDefault(); send() }}>
-            {dmMember ? (
-              <div className="tc-dm-composer-note">
-                <AgentAvatar name={dmMember.name} role={dmMember.role} size={20} />
-                <span title={profileLabelFor(dmMember) ? `独立模型：${profileLabelFor(dmMember)}` : ''}>私聊 · {dmMember.name} · 独立上下文{profileLabelFor(dmMember) ? ` · ${profileLabelFor(dmMember)}` : ''}</span>
-                <button type="button" onClick={openGroup}>回群聊</button>
-              </div>
-            ) : (
-              <>
-                <div className="tc-mentions">
-                  {replyMember && <button type="button" className="tc-mention is-target" onClick={() => setReplyMember(null)}>定向：@{replyMember.name}<X size={10} /></button>}
-                  <button type="button" className="tc-mention is-everyone" onClick={() => mention('everyone')} title="所有人都要回答">@everyone</button>
-                  {team.members.map((m) => (
-                    <button key={m.id} type="button" className="tc-mention" onClick={() => mention(m.name)}>@{m.name}</button>
-                  ))}
-                </div>
-                {mentionOptions.length > 0 && (
-                  <div className="tc-suggest" role="listbox" aria-label="成员补全">
-                    {mentionOptions.map((name) => (
-                      <button key={name} type="button" role="option" aria-selected="false" className="tc-suggest-item" onClick={() => completeMention(name)}>
-                        <AtSign size={10} /> {name}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </>
-            )}
-            {queue.length ? (
-              <div className="tc-followups" aria-label="跟进队列">
-                <span className="ui-mono">NEXT · {queue.length}</span>
-                {queue.map((text, index) => (
-                  <span key={`${index}_${text.slice(0, 12)}`} className="tc-followup">
-                    <b>{index + 1}</b>
-                    <span>{text}</span>
-                    <button type="button" onClick={() => updateQueue(queue.filter((_, i) => i !== index))} aria-label="移除这条跟进"><X size={9} /></button>
-                  </span>
-                ))}
-              </div>
-            ) : null}
-            <div className="tc-input-row">
-              <textarea
-                ref={inputRef}
-                className="tc-input"
-                rows={2}
-                value={input}
-                onChange={(e) => updateInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send() }
-                }}
-                placeholder={dmMember
-                  ? `继续和 ${dmMember.name} 私聊；Enter 发送，发送中按 Enter 会加入跟进队列。`
-                  : '问问团队；Enter 发送，Shift+Enter 换行。支持 @名字、@everyone、@专家/团队ID/成员ID、@对话/对话ID。'}
-              />
-              <Btn type="submit" variant="primary" size="sm" disabled={!input.trim()} icon={<Send size={12} />}>
-                {sending ? '排队' : '发送'}
-              </Btn>
-              {sending ? (
-                <Btn type="button" variant="ghost" size="sm" onClick={stop} icon={<Square size={11} />}>停止</Btn>
-              ) : null}
-            </div>
-            <div className="tc-composer-hint">
-              {dmMember ? '这条私聊不会读入其他 Bot 的私聊上下文。' : '支持点名、线程回复；发送中继续输入会进入跟进队列。'}
-            </div>
-          </form>
-          </ElectricBorder>
+      <footer className="tg-dock">
+        <div className="tg-costbar">
+          <span className="tg-cost-main">
+            <span>估算用量</span>
+            <b title="按消息字符估算，不是真实计费">≈ {formatTokens(costTokens)} tok</b>
+            <span className="tg-meter" aria-hidden="true"><i style={{ width: `${Math.min(100, Math.round(costTokens / 240))}%` }} /></span>
+          </span>
+          <span className="tg-cost-meta">≈ {callCount} 次调用 · {messages.length} 条消息{queue.length ? ` · ${queue.length} 条排队` : ''}</span>
+          <div className="tg-controls">
+            {sending ? <button type="button" className="tg-ctrl" onClick={pauseRound}><Pause size={10} /> 暂停</button> : null}
+            {!sending && paused ? <button type="button" className="tg-ctrl" onClick={resumeRound}><Play size={10} /> 继续</button> : null}
+            {(sending || paused || queue.length > 0) ? <button type="button" className="tg-ctrl is-danger" onClick={stopAll}><Square size={9} /> 停止</button> : null}
+            <button type="button" className="tg-ctrl is-save" onClick={saveRound} disabled={!roundArtifact || roundSaved} title={roundArtifact ? '把本轮产出与结论存入知识库' : '还没有可入库的产出'}>
+              <FilePlus2 size={10} /> {roundSaved ? '已入库' : '确认入库'}
+            </button>
+          </div>
         </div>
 
-        <aside className="tc-activity" aria-label="团队活动">
-          <div className="tc-activity-head">
-            <span className="ui-mono">ACTIVITY</span>
-            <span className="ui-mono">{teamRuns.length} RUNS</span>
-          </div>
-
+        <form className="tg-composer" onSubmit={(e) => { e.preventDefault(); send() }}>
           {dmMember ? (
-            <section className="tc-activity-card tc-dm-context">
-              <div className="tc-activity-title">PRIVATE THREAD</div>
-              <div className="tc-lead-card">
-                <AgentAvatar name={dmMember.name} role={dmMember.role} size={36} status="online" />
-                <div><b>{dmMember.name}</b><small>{dmMember.role}</small></div>
-              </div>
-              <div className="tc-dm-note">独立上下文 · 不读入其他 Bot 私聊</div>
-              <button type="button" className="tc-dm-back" onClick={openGroup}><MessageCircle size={11} /> 回到团队群聊</button>
-            </section>
-          ) : (
-            <section className="tc-activity-card">
-              <div className="tc-activity-title">协作流程</div>
-              <div className="tc-steps">
-                <div className="tc-step is-on"><b>1</b><span>主 agent 判断意图</span></div>
-                <div className={`tc-step${sending ? ' is-on' : ''}`}><b>2</b><span>专家各自发言</span></div>
-                <div className={`tc-step${messages.some((m) => m.kind === 'synthesis') ? ' is-on' : ''}`}><b>3</b><span>合并分歧与结论</span></div>
-              </div>
-            </section>
-          )}
-
-          {dmMember ? (
-            <section className="tc-activity-card tc-bot-memory">
-              <div className="tc-activity-title">这位专家的记忆 <span className="ui-mono">{botMemories.length}</span></div>
-              <div className="tc-bot-memory-list">
-                {botMemories.slice(0, 4).map((item) => (
-                  <div key={item.id} className="tc-bot-memory-line">
-                    <span>{item.text}</span>
-                    <IconBtn label="删除记忆" onClick={() => removeBotMemory(item.id)}><X size={10} /></IconBtn>
-                  </div>
-                ))}
-                {!botMemories.length ? <div className="ui-muted">只有 {dmMember.name} 会读到这些记忆，其他 Bot 看不到。</div> : null}
-              </div>
-              <div className="tc-bot-memory-add">
-                <input
-                  className="ui-input"
-                  value={memText}
-                  maxLength={300}
-                  placeholder={`记住 ${dmMember.name} 的偏好或结论`}
-                  onChange={(e) => setMemText(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); saveBotMemory() } }}
-                />
-                <Btn size="sm" variant="ghost" disabled={!memText.trim() || memBusy} onClick={saveBotMemory}>记住</Btn>
-              </div>
-            </section>
-          ) : null}
-
-          {dmMember ? (
-            <section className="tc-activity-card tc-bot-tasks">
-              <div className="tc-activity-title">任务队列 <span className="ui-mono">{botTasks.filter((task) => ['pending', 'approved', 'running'].includes(task.status)).length} 待处理</span></div>
-              <div className="tc-bot-task-list">
-                {botTasks.slice(0, 4).map((task) => (
-                  <div key={task.id} className={`tc-bot-task is-${task.status}`}>
-                    <div className="tc-bot-task-top">
-                      <span className={`tc-task-status is-${task.status}`}>{TASK_STATUS_LABEL[task.status]}</span>
-                      <span className="tc-bot-task-text" title={task.text}>{task.text}</span>
-                    </div>
-                    <div className="tc-bot-task-actions">
-                      {task.status === 'pending' ? (
-                        <>
-                          <button type="button" disabled={Boolean(taskBusy)} onClick={() => decideTask(task, 'approved')}>批准</button>
-                          <button type="button" disabled={Boolean(taskBusy)} onClick={() => decideTask(task, 'rejected')}>拒绝</button>
-                        </>
-                      ) : null}
-                      {task.status === 'approved' ? (
-                        <>
-                          <button type="button" disabled={Boolean(taskBusy) || sending} onClick={() => runTask(task)}>{taskBusy === task.id ? '执行中…' : '执行'}</button>
-                          <button type="button" disabled={Boolean(taskBusy)} onClick={() => decideTask(task, 'rejected')}>拒绝</button>
-                        </>
-                      ) : null}
-                      {task.status === 'running' ? <span className="ui-mono">执行中…</span> : null}
-                      {['done', 'failed', 'rejected'].includes(task.status) ? (
-                        <button type="button" disabled={Boolean(taskBusy)} onClick={() => dropTask(task)}>删除</button>
-                      ) : null}
-                    </div>
-                    {task.note ? <small className="tc-bot-task-note">{task.note}</small> : null}
-                  </div>
-                ))}
-                {!botTasks.length ? <div className="ui-muted">先写一条任务，批准后才会真正执行。</div> : null}
-              </div>
-              <div className="tc-bot-memory-add">
-                <input
-                  className="ui-input"
-                  value={taskText}
-                  maxLength={300}
-                  placeholder={`给 ${dmMember.name} 排一条待审批任务`}
-                  onChange={(e) => setTaskText(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); addTask() } }}
-                />
-                <Btn size="sm" variant="ghost" disabled={!taskText.trim() || Boolean(taskBusy)} onClick={addTask}>添加</Btn>
-              </div>
-            </section>
-          ) : null}
-
-          <section className="tc-activity-card">
-            <div className="tc-activity-title">主 agent</div>
-            <div className="tc-lead-card">
-              <AgentAvatar name={leadName} role="主 agent" size={36} status="online" />
-              <div><b>{leadName}</b><small>负责路由与合并</small></div>
+            <div className="tg-dm-note">
+              <AgentAvatar name={dmMember.name} role={dmMember.role} size={18} />
+              <span title={profileLabelFor(dmMember) ? `独立模型：${profileLabelFor(dmMember)}` : ''}>私聊 · {dmMember.name} · 独立上下文{profileLabelFor(dmMember) ? ` · ${profileLabelFor(dmMember)}` : ''}</span>
+              <button type="button" onClick={openGroup}>回群聊</button>
             </div>
-          </section>
-
-          <section className="tc-activity-card">
-            <div className="tc-activity-title">最近协作</div>
-            {teamRuns.length ? teamRuns.slice(0, 3).map((run) => (
-              <div key={run.id} className="tc-run-line">
-                <span className={`tc-run-dot is-${run.status || 'done'}`} />
-                <span>{String(run.task || '协作任务').slice(0, 42)}</span>
-                <small>{run.at?.slice(5, 10) || ''}</small>
+          ) : (
+            <>
+              <div className="tg-mention-row">
+                {replyMember ? <button type="button" className="tg-mention is-target" onClick={() => setReplyMember(null)}>定向：@{replyMember.name}<X size={9} /></button> : null}
+                <button type="button" className="tg-mention is-everyone" onClick={mentionEveryone} title={muted.length ? `跳过 ${muted.length} 位暂停成员` : '所有成员都回答'}>
+                  @everyone{muted.length ? ` · ${team.members.length - muted.length} 活跃` : ''}
+                </button>
+                {team.members.map((member) => (
+                  <button
+                    key={member.id}
+                    type="button"
+                    className={`tg-mention${muted.includes(member.id) ? ' is-off' : ''}`}
+                    onClick={() => mention(member.name)}
+                    title={muted.includes(member.id) ? `${member.name} 已暂停 @everyone，点名仍可触发` : `@${member.name}`}
+                  >
+                    @{member.name}
+                  </button>
+                ))}
               </div>
-            )) : <div className="ui-muted">还没有协作记录。</div>}
-          </section>
-
-          <section className="tc-activity-card">
-            <div className="tc-activity-title">团队技能</div>
-            {teamSkills.length ? teamSkills.map((skill) => (
-              <div key={skill.id} className="tc-skill-line">
-                <Github size={11} /><span>{skill.name}</span><small>{skill.source === 'github' ? 'GitHub' : '技能'}</small>
-              </div>
-            )) : <div className="ui-muted">在编辑团队里挂载 GitHub 技能。</div>}
-          </section>
-        </aside>
-      </div>
+              {mentionOptions.length > 0 && (
+                <div className="tg-suggest" role="listbox" aria-label="成员补全">
+                  {mentionOptions.map((name) => (
+                    <button key={name} type="button" role="option" aria-selected="false" className="tg-suggest-item" onClick={() => completeMention(name)}>
+                      <AtSign size={9} /> {name}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+          {queue.length ? (
+            <div className="tg-queue" aria-label="跟进队列">
+              <span className="tg-label">NEXT · {queue.length}</span>
+              {queue.map((text, index) => (
+                <span key={`${index}_${text.slice(0, 12)}`} className="tg-queue-item">
+                  <b>{index + 1}</b>
+                  <span>{text}</span>
+                  <button type="button" onClick={() => updateQueue(queue.filter((_, i) => i !== index))} aria-label="移除这条跟进"><X size={9} /></button>
+                </span>
+              ))}
+            </div>
+          ) : null}
+          <div className="tg-input-row">
+            <textarea
+              ref={inputRef}
+              className="tg-textarea"
+              rows={2}
+              value={input}
+              onChange={(e) => updateInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send() }
+              }}
+              placeholder={dmMember
+                ? `继续和 ${dmMember.name} 私聊；Enter 发送。`
+                : '问问团队；支持 @点名、@everyone。Enter 发送。'}
+            />
+            <Btn type="submit" className="tg-send" variant="primary" size="sm" disabled={!input.trim()} icon={<Send size={11} />}>
+              {sending ? '排队' : '发送'}
+            </Btn>
+          </div>
+          <div className="tg-hint">
+            <span>{dmMember ? '这条私聊不会读入其他 Bot 的私聊上下文。' : '支持点名、线程回复；发送中继续输入会进入跟进队列。'}</span>
+            <span className="tg-mono">ENTER 发送 · SHIFT+ENTER 换行 · 成本为估算</span>
+          </div>
+        </form>
+      </footer>
 
       <Modal
         open={clearOpen}

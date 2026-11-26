@@ -229,7 +229,7 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
     { id: 'new', icon: Plus, label: '新对话', active: false },
     { id: 'chat', icon: MessagesSquare, label: '对话', active: view === 'chat' },
     { id: 'vault', icon: Network, label: '笔记与图谱', active: view === 'vault' },
-    { id: 'palace', icon: Castle, label: '记忆宫殿', active: view === 'palace' },
+    { id: 'palace', icon: Castle, label: '知栖', active: view === 'palace' },
     { id: 'canvas', icon: Frame, label: '画布', active: view === 'canvas' },
     { id: 'mindmap', icon: Brain, label: '思维导图', active: view === 'mindmap' },
     { id: 'workflows', icon: Workflow, label: '工作流', active: view === 'workflows' },

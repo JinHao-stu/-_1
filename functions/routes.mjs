@@ -46,6 +46,12 @@ import { planRetry, runWithRetry } from './reliability.mjs'
 import { deriveTwinFromLegacy, normalizeTwin, patchTwin, publicTwin, reduceTwin } from './twin.mjs'
 import { ingestTextbook, listTextbooks, normalizeTextbook, removeTextbook, textbookChapter } from './textbook.mjs'
 import { normalizeFocus, recordFocusSession } from './focus.mjs'
+import {
+  addSeed, patchSeed, deleteSeed, markSeedPromoted, seedNotePayload,
+  addProject, patchProject, deleteProject,
+  normalizeSeedsDoc, normalizeProjectsDoc, normalizeCommitmentDoc, normalizeCommitmentPrefs,
+  validateCommitmentPatch, recordCommitmentSession, commitmentToday, buildWeeklyReview,
+} from './growth.mjs'
 import { learnGithub } from './learn.mjs'
 import { reviewCardDocument } from './card-review.mjs'
 import { publicPlan, normalizePlan, importPlanItems, applyMasteryAttempt, mergeMasteryEdit } from './plan.mjs'
@@ -67,7 +73,7 @@ import { runAgentTurn, buildAgentSystem, KNOWLEDGE_TOOL_HINT, buildTeamCatalog, 
 import { SITE_SOCIAL, normalizeSocialGlobal, normalizeSocialUser, publicSocial, makeTicket } from './social.mjs'
 import { normalizeCanvas, publicCanvas } from './canvas.mjs'
 import { normalizeWorkflowsDoc } from './workflows.mjs'
-import { fetchEvidenceUrl, fetchEvidenceContent } from './outbound-url.mjs'
+import { fetchEvidenceUrl, fetchEvidenceContent, fetchImportLink } from './outbound-url.mjs'
 import { createCloudAssetStore } from './assets.mjs'
 
 const MAX_BODY = 25 * 1024 * 1024
@@ -1318,25 +1324,24 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     const url = String(body.url || '').trim().slice(0, 600)
     if (!/^https?:\/\//i.test(url)) return fail(400, '只支持 HTTP(S) 链接', 'INVALID_URL')
     try {
-      const content = await fetchEvidenceContent(url, {
-        allowAllHosts: true,
+      const { source, media } = await fetchImportLink(url, {
         timeoutMs: 12000,
         maxBytes: 1024 * 1024,
       })
-      if (!content.ok) return fail(422, `页面读取失败（HTTP ${content.status}）`, 'READ_FAILED')
-      const text = String(content.text || '').slice(0, 12000)
-      if (!text) return fail(422, '这个页面没有可读正文', 'EMPTY_CONTENT')
+      const text = String(source?.text || '').slice(0, 200000)
+      if (!text && !media) return fail(422, '这个页面没有可读正文', 'EMPTY_CONTENT')
       return json({
         source: {
           url,
-          finalUrl: content.finalUrl,
-          title: content.title || content.openGraph?.title || '',
-          description: content.openGraph?.description || '',
-          siteName: content.openGraph?.siteName || '',
+          finalUrl: source?.finalUrl || url,
+          title: source?.title || media?.title || '',
+          description: source?.description || media?.description || '',
+          siteName: source?.siteName || '',
           text,
           chars: text.length,
           fetchedAt: nowISO(),
         },
+        media: media || null,
       })
     } catch (error) {
       const code = error?.code || 'READ_FAILED'
@@ -1468,6 +1473,11 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           '/api/textbook/ingest': { post: { summary: '课本拆章' } },
           '/api/textbook/{id}/lesson': { post: { summary: '按章节生成讲解' } },
           '/api/teams/{id}/chat/stream': { post: { summary: '专家团 SSE 群聊' } },
+          '/api/seeds': { get: { summary: '种子列表' }, post: { summary: '记录一条种子' } },
+          '/api/seeds/{id}/promote': { post: { summary: '种子转成笔记或项目' } },
+          '/api/projects': { get: { summary: '项目列表' }, post: { summary: '新建项目' } },
+          '/api/review/weekly': { get: { summary: '本周周检聚合' } },
+          '/api/commitment': { get: { summary: '承诺等级' }, put: { summary: '更新承诺等级' } },
         },
         components: { securitySchemes: { qoderSession: { type: 'apiKey', in: 'cookie', name: 'qoder_session' } } },
       })
@@ -2606,6 +2616,177 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         const result = recordFocusSession(doc, body)
         await writeDoc(db, ownerId, DOC_KEYS.focus, result.doc)
         return json({ session: result.session, sessions: result.doc.sessions.slice(-30).reverse() })
+      }
+
+      // ---- 共同成长：种子 → 项目 / 周检 / 承诺等级 ----
+      if (path === '/api/commitment/session' && method === 'POST') {
+        const body = await readJson(request)
+        const result = recordCommitmentSession(await readDoc(db, ownerId, DOC_KEYS.commitment), body)
+        await writeDoc(db, ownerId, DOC_KEYS.commitment, result.doc)
+        appendOwnerEvents(ownerId, [{
+          type: 'commitment.session', at: nowISO(), actor: 'user',
+          payload: { sessionId: result.session.id, minutes: result.session.minutes, completed: result.session.completed },
+        }]).catch(() => {})
+        return json({
+          session: result.session,
+          sessions: result.doc.sessions.slice(-30).reverse(),
+          today: commitmentToday(result.doc.sessions),
+        })
+      }
+
+      if (path === '/api/commitment' && (method === 'GET' || method === 'PUT')) {
+        const cfg = await loadConfigDoc(ownerId)
+        let prefs = normalizeCommitmentPrefs(cfg)
+        if (method === 'PUT') {
+          const patch = validateCommitmentPatch(await readJson(request))
+          prefs = normalizeCommitmentPrefs({
+            ...cfg.prefs,
+            ...(patch.level !== undefined ? { commitment: patch.level } : {}),
+            ...(patch.focusMinutes !== undefined ? { focusMinutes: patch.focusMinutes } : {}),
+          })
+          cfg.prefs.commitment = prefs.level
+          cfg.prefs.focusMinutes = prefs.focusMinutes
+          await saveConfigDoc(ownerId, cfg)
+          appendOwnerEvents(ownerId, [{
+            type: 'commitment.updated', at: nowISO(), actor: 'user',
+            payload: { level: prefs.level, focusMinutes: prefs.focusMinutes },
+          }]).catch(() => {})
+        }
+        const doc = normalizeCommitmentDoc(await readDoc(db, ownerId, DOC_KEYS.commitment))
+        return json({ ...prefs, sessions: doc.sessions.slice(-30).reverse(), today: commitmentToday(doc.sessions) })
+      }
+
+      if (path === '/api/seeds' && (method === 'GET' || method === 'POST')) {
+        const doc = normalizeSeedsDoc(await ensureDoc(db, ownerId, DOC_KEYS.seeds))
+        if (method === 'GET') return json(doc)
+        const result = addSeed(doc, await readJson(request))
+        await writeDoc(db, ownerId, DOC_KEYS.seeds, result.doc)
+        appendOwnerEvents(ownerId, [{
+          type: 'seed.created', at: nowISO(), actor: 'user',
+          payload: { seedId: result.seed.id, chars: result.seed.text.length, source: result.seed.source },
+        }]).catch(() => {})
+        return json({ seed: result.seed, items: result.doc.items })
+      }
+
+      const seedPromoteMatch = path.match(/^\/api\/seeds\/([^/]+)\/promote$/)
+      if (seedPromoteMatch && method === 'POST') {
+        let seedId
+        try { seedId = decodeURIComponent(seedPromoteMatch[1]) } catch { return fail(400, '种子 ID 无效', 'BAD_SEED_ID') }
+        const body = await readJson(request)
+        if (body.as !== 'note' && body.as !== 'project') return fail(400, 'as 只能是 note 或 project', 'BAD_PROMOTE_TARGET')
+        const seedsDoc = normalizeSeedsDoc(await ensureDoc(db, ownerId, DOC_KEYS.seeds))
+        const seed = seedsDoc.items.find((item) => item.id === seedId)
+        if (!seed) return fail(404, '种子不存在', 'SEED_NOT_FOUND')
+        if (seed.promotedTo) return fail(409, '这条种子已经转出过了，可以在项目或笔记里继续推进', 'SEED_ALREADY_PROMOTED')
+        if (body.as === 'note') {
+          const vaultDoc = await ensureDoc(db, ownerId, DOC_KEYS.vault)
+          const note = createNote(vaultDoc, seedNotePayload(seed, body))
+          await writeDoc(db, ownerId, DOC_KEYS.vault, vaultDoc)
+          const promoted = markSeedPromoted(seedsDoc, seed.id, note.path)
+          await writeDoc(db, ownerId, DOC_KEYS.seeds, promoted.doc)
+          appendOwnerEvents(ownerId, [{
+            type: 'seed.promoted', at: nowISO(), actor: 'user',
+            payload: { seedId: seed.id, as: 'note', notePath: note.path },
+          }]).catch(() => {})
+          return json({ seed: promoted.seed, note: { path: note.path }, items: promoted.doc.items })
+        }
+        const projectsDoc = normalizeProjectsDoc(await ensureDoc(db, ownerId, DOC_KEYS.projects))
+        const created = addProject(projectsDoc, {
+          title: body.title || seed.text.slice(0, 60),
+          question: body.question || seed.text,
+          depth: 'study',
+          seedId: seed.id,
+        })
+        await writeDoc(db, ownerId, DOC_KEYS.projects, created.doc)
+        const promoted = markSeedPromoted(seedsDoc, seed.id, created.project.id)
+        await writeDoc(db, ownerId, DOC_KEYS.seeds, promoted.doc)
+        appendOwnerEvents(ownerId, [
+          {
+            type: 'seed.promoted', at: nowISO(), actor: 'user',
+            payload: { seedId: seed.id, as: 'project', projectId: created.project.id },
+          },
+          {
+            type: 'project.created', at: nowISO(), actor: 'user',
+            payload: { projectId: created.project.id, seedId: seed.id },
+          },
+        ]).catch(() => {})
+        return json({ seed: promoted.seed, project: created.project, items: promoted.doc.items })
+      }
+
+      const seedMatch = path.match(/^\/api\/seeds\/([^/]+)$/)
+      if (seedMatch && (method === 'PATCH' || method === 'DELETE')) {
+        let seedId
+        try { seedId = decodeURIComponent(seedMatch[1]) } catch { return fail(400, '种子 ID 无效', 'BAD_SEED_ID') }
+        const doc = normalizeSeedsDoc(await ensureDoc(db, ownerId, DOC_KEYS.seeds))
+        if (method === 'PATCH') {
+          const result = patchSeed(doc, seedId, await readJson(request))
+          await writeDoc(db, ownerId, DOC_KEYS.seeds, result.doc)
+          appendOwnerEvents(ownerId, [{
+            type: 'seed.updated', at: nowISO(), actor: 'user',
+            payload: { seedId: result.seed.id, status: result.seed.status },
+          }]).catch(() => {})
+          return json({ seed: result.seed, items: result.doc.items })
+        }
+        const result = deleteSeed(doc, seedId)
+        await writeDoc(db, ownerId, DOC_KEYS.seeds, result.doc)
+        appendOwnerEvents(ownerId, [{
+          type: 'seed.deleted', at: nowISO(), actor: 'user',
+          payload: { seedId },
+        }]).catch(() => {})
+        return json({ deleted: true, items: result.doc.items })
+      }
+
+      if (path === '/api/projects' && (method === 'GET' || method === 'POST')) {
+        const doc = normalizeProjectsDoc(await ensureDoc(db, ownerId, DOC_KEYS.projects))
+        if (method === 'GET') return json(doc)
+        const result = addProject(doc, await readJson(request))
+        await writeDoc(db, ownerId, DOC_KEYS.projects, result.doc)
+        appendOwnerEvents(ownerId, [{
+          type: 'project.created', at: nowISO(), actor: 'user',
+          payload: { projectId: result.project.id, seedId: result.project.seedId },
+        }]).catch(() => {})
+        return json({ project: result.project, items: result.doc.items })
+      }
+
+      const projectMatch = path.match(/^\/api\/projects\/([^/]+)$/)
+      if (projectMatch && (method === 'PATCH' || method === 'DELETE')) {
+        let projectId
+        try { projectId = decodeURIComponent(projectMatch[1]) } catch { return fail(400, '项目 ID 无效', 'BAD_PROJECT_ID') }
+        const doc = normalizeProjectsDoc(await ensureDoc(db, ownerId, DOC_KEYS.projects))
+        if (method === 'PATCH') {
+          const result = patchProject(doc, projectId, await readJson(request))
+          await writeDoc(db, ownerId, DOC_KEYS.projects, result.doc)
+          appendOwnerEvents(ownerId, [{
+            type: 'project.updated', at: nowISO(), actor: 'user',
+            payload: { projectId: result.project.id, changed: result.changed },
+          }]).catch(() => {})
+          return json({ project: result.project, items: result.doc.items })
+        }
+        const result = deleteProject(doc, projectId)
+        await writeDoc(db, ownerId, DOC_KEYS.projects, result.doc)
+        appendOwnerEvents(ownerId, [{
+          type: 'project.deleted', at: nowISO(), actor: 'user',
+          payload: { projectId },
+        }]).catch(() => {})
+        return json({ deleted: true, items: result.doc.items })
+      }
+
+      if (path === '/api/review/weekly' && method === 'GET') {
+        const [vaultDoc, cardsDoc, planDoc, focusDoc] = await Promise.all([
+          ensureDoc(db, ownerId, DOC_KEYS.vault).catch(() => ({})),
+          ensureDoc(db, ownerId, DOC_KEYS.cards).catch(() => ({})),
+          ensureDoc(db, ownerId, DOC_KEYS.plan).catch(() => ({})),
+          readDoc(db, ownerId, DOC_KEYS.focus).catch(() => null),
+        ])
+        ensureCards(cardsDoc)
+        const plan = normalizePlan(planDoc)
+        return json(buildWeeklyReview({
+          notes: listNotes(vaultDoc).notes,
+          cards: cardsDoc.cards || [],
+          reviews: cardsDoc.reviews || [],
+          plan,
+          focusSessions: normalizeFocus(focusDoc).sessions,
+        }))
       }
 
       const lessonMatch = path.match(/^\/api\/textbook\/([^/]+)\/lesson$/)

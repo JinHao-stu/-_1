@@ -8,7 +8,7 @@
 import React from 'react'
 import { arcPaths, project } from './projection.js'
 
-const PER_CELL = 5
+const PER_CELL = 3
 const MAX_STRANDS = 5
 
 export function Arcs({ arcs, cells, hover, amount, m, cam, size, B, worldCell }) {
@@ -44,7 +44,7 @@ export function Arcs({ arcs, cells, hover, amount, m, cam, size, B, worldCell })
       <svg className="mp-arcs" width={size.w} height={size.h} style={{ opacity: amount }} aria-hidden="true">
         {drawn.map(({ arc, index, geo, related, fade }) => (
           <g key={`${arc.from}|${arc.to}`} className={`mp-arc ${related ? 'is-related' : hover !== undefined ? 'is-muted' : ''}`}
-            style={hover === undefined ? { opacity: 0.76 * fade } : undefined}>
+            style={hover === undefined ? { opacity: 0.58 * fade } : undefined}>
             {geo.strands.map((d, s) => (
               <g key={s} className="mp-arc-strand" style={{ '--arc-delay': `${-index * 0.73 - s * 1.17}s` }}>
                 <path className="mp-arc-halo" d={d} />

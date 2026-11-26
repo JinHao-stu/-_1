@@ -1,0 +1,310 @@
+/* ==========================================================================
+   TODAY 卡 · 首页第一屏的「今天」总览
+   与 Token 仪表盘共用：纸面、16–18px 圆角、细线分隔、mono 数字。
+   ========================================================================== */
+.today-card > .today2 {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+  min-width: 0;
+}
+
+.today2-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  min-width: 0;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.today2-head-main { min-width: 0; }
+.today2-kicker {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.22em;
+  color: var(--accent);
+  text-transform: uppercase;
+}
+.today2-title {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 4px 0 0;
+  font-family: var(--font-serif);
+  font-size: clamp(26px, 2.6vw, 34px);
+  font-weight: 400;
+  line-height: 1.05;
+  letter-spacing: -0.015em;
+  color: var(--ink-0);
+  white-space: nowrap;
+}
+.today2-title em {
+  font-family: var(--font-serif);
+  font-style: italic;
+  font-size: 14px;
+  letter-spacing: 0.02em;
+  color: var(--ink-2);
+}
+.today2-head-note {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  min-width: 0;
+  text-align: right;
+  font-size: 10.5px;
+  color: var(--ink-2);
+}
+.today2-head-note span,
+.today2-head-note small {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.today2-head-note small {
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  letter-spacing: 0.04em;
+  color: var(--ink-3);
+}
+
+/* ---- 四个关键数字 ------------------------------------------------------ */
+.today2-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+.today2-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--bg-glass-strong) 56%, transparent);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--t-base) var(--ease-out), background var(--t-base) var(--ease-out), transform var(--t-base) var(--ease-out);
+}
+.today2-metric:hover {
+  border-color: var(--line-strong);
+  background: var(--hover-soft);
+  transform: translateY(-1px);
+}
+.today2-metric-label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  letter-spacing: 0.1em;
+  color: color-mix(in srgb, var(--ink-2) 74%, var(--ink-0));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.today2-metric-label svg { flex: none; color: var(--accent); }
+.today2-metric-value {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+}
+.today2-metric-value b {
+  font-family: var(--font-mono);
+  font-size: clamp(24px, 2.2vw, 30px);
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  color: var(--ink-0);
+  font-variant-numeric: tabular-nums;
+}
+.today2-metric-value em {
+  font-style: normal;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  color: var(--ink-2);
+}
+.today2-metric-sub {
+  font-size: 9.5px;
+  line-height: 1.45;
+  color: color-mix(in srgb, var(--ink-2) 72%, var(--ink-0));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---- 今日安排 + 教练 / 活动 ------------------------------------------- */
+.today2-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.18fr) minmax(0, 0.82fr);
+  gap: 12px;
+  align-items: stretch;
+  min-width: 0;
+}
+.today2-agenda {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 12px 14px 10px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--bg-glass-strong) 52%, transparent);
+}
+.today2-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  letter-spacing: 0.16em;
+  color: var(--ink-3);
+  text-transform: uppercase;
+}
+.today2-section-head .ui-mono {
+  flex: none;
+  font-size: 8.5px;
+  letter-spacing: 0.02em;
+  color: var(--ink-3);
+}
+.today2-agenda-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.today2-agenda-row {
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 5px;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--t-fast) var(--ease-out);
+}
+.today2-agenda-list li:first-child .today2-agenda-row { border-top: 0; }
+.today2-agenda-row:hover { background: var(--hover-soft); }
+.today2-agenda-row:hover .today2-agenda-title { color: var(--accent); }
+.today2-agenda-time {
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  letter-spacing: 0.02em;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+.today2-agenda-time.is-course { color: var(--accent); }
+.today2-agenda-time.is-due { color: var(--sem-learning); }
+.today2-agenda-time.is-overdue { color: var(--sem-warn); }
+.today2-agenda-time.is-note { color: var(--accent); }
+.today2-agenda-time.is-conversation { color: var(--sem-info); }
+.today2-agenda-title {
+  min-width: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ink-0);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: color var(--t-fast) var(--ease-out);
+}
+.today2-agenda-meta {
+  max-width: 128px;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.today2-empty {
+  margin: 10px 0 4px;
+  font-size: 11px;
+  line-height: 1.7;
+  color: color-mix(in srgb, var(--ink-2) 75%, var(--ink-0));
+  overflow-wrap: anywhere;
+}
+
+.today2-side {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.today2-activity {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding: 10px 12px 8px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--bg-glass-strong) 52%, transparent);
+}
+.today2-activity-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  letter-spacing: 0.1em;
+  color: var(--ink-3);
+  text-transform: uppercase;
+}
+.today2-activity-head .ui-mono {
+  flex: none;
+  letter-spacing: 0.02em;
+  color: var(--ink-2);
+}
+.today2-activity .sparkline-root { gap: 3px; }
+
+/* ---- 响应式 ------------------------------------------------------------ */
+@media (max-width: 900px) {
+  .today2-body { grid-template-columns: minmax(0, 1fr); }
+  .today2-side { flex-direction: row; align-items: stretch; }
+  .today2-side > * { flex: 1 1 0; }
+}
+@media (max-width: 760px) {
+  .today2-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .today2-head { align-items: flex-start; }
+  .today2-head-note { align-items: flex-start; text-align: left; }
+}
+@media (max-width: 560px) {
+  .today2-side { flex-direction: column; }
+  .today2-agenda-row { grid-template-columns: 42px minmax(0, 1fr); }
+  .today2-agenda-meta { display: none; }
+}
+@media (max-width: 420px) {
+  .today2-title { font-size: 24px; }
+  .today2-title em { font-size: 12.5px; }
+  .today2-metric { padding: 9px 10px; }
+  .today2-metric-value b { font-size: 23px; }
+  .today2-agenda { padding: 11px 11px 8px; }
+  .today2-activity { padding: 9px 10px 7px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .today2-metric,
+  .today2-agenda-title { transition: none; }
+}

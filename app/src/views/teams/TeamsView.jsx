@@ -1,24 +1,21 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import {
-  ArrowLeft, AtSign, Bot, Brain, ChevronDown, ChevronUp, Clock3, Download, ExternalLink, FilePlus2, Github, Layers3, Pencil, Play, Plus,
-  Reply, RotateCcw, Search, Send, Sparkles, Square, Star, StickyNote, Trash2, Wand2, Wrench, X,
+  Bot, Clock3, ExternalLink, Github, Plus, Sparkles, Star, Trash2, Wand2, X,
 } from 'lucide-react'
-import Markdown from '../../lib/markdown.jsx'
 import Modal from '../../components/ui/Modal.jsx'
-import { Btn, EmptyState, IconBtn, Spinner, Tag } from '../../components/ui/ui.jsx'
+import { Btn, IconBtn, Spinner } from '../../components/ui/ui.jsx'
 import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
 import ElectricBorder from '../../components/bits/anim/ElectricBorder.jsx'
 import { useToast } from '../shared.js'
 import { useApp } from '../../lib/app-context.jsx'
-import { buildMentionCatalog, buildMentionTask, prepareMentionRoute } from '../../lib/mentions.js'
-import { exportDoc, exportMarkdown, exportPdf } from '../../lib/exporters.js'
-import { clearTeamChat, getJson, getTeamChat, learnGithub, sendTeamChat, streamTeamChat } from '../../lib/api.js'
-import { TeamCard } from './team-cards.jsx'
+import { getJson, learnGithub } from '../../lib/api.js'
+import { RunCard, TeamCard } from './team-cards.jsx'
 import TeamChat from './TeamChat.jsx'
 import AgentAvatar from '../../components/AgentAvatar.jsx'
 import BloubAvatar from '../../components/BloubAvatar.jsx'
 import '../../components/bits/bits.css'
 import '../../styles/plan-teams.css'
+import './teams.css'
 
 const emptyTeam = () => ({
   name: '',
@@ -90,6 +87,9 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
   const groupChatOf = (id) => chatSummaries.find((c) => c.teamId === id && (!c.memberId || c.scope === 'group')) || null
   const chatCountOf = (id) => groupChatOf(id)?.count || 0
   const chatSummaryOf = (id) => groupChatOf(id)
+
+  const memberCount = useMemo(() => teamsList.reduce((sum, team) => sum + (team.members?.length || 0), 0), [teamsList])
+  const unreadTotal = useMemo(() => chatSummaries.reduce((sum, chat) => sum + (Number(chat.unread) || 0), 0), [chatSummaries])
 
   const openChat = (team) => {
     if (offline) { showToast('群聊需要连接服务端', 'warn'); return }
@@ -325,7 +325,7 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
   if (chatTeam) {
     const live = teamsList.find((t) => t.id === chatTeam.id) || chatTeam
     return (
-      <div className="teams-view">
+      <div className="teams-view tg-console-view">
         <TeamChat
           key={live.id}
           team={live}
@@ -344,38 +344,51 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
   }
 
   return (
-    <div className="teams-view">
-      <header className="plan-header team-hero">
-        <div className="team-hero-main">
-          <BloubAvatar size={58} state="idle" label="COISLE 专家团" />
-          <div>
-            <div className="ui-mono plan-overline">EXPERT TEAMS · 专家团</div>
-            <h1 className="serif-display plan-title">主 agent 拉群组队</h1>
-            <p className="ui-muted">两种协作：进入群聊逐条对话、@ 点名与检索；或交给主 agent 并行产出后合并。保留分歧，不强行统一。</p>
-          </div>
+    <div className="teams-view tg-page">
+      <header className="tg-page-head">
+        <div>
+          <div className="tg-kicker">EXPERT TEAMS · 专家团</div>
+          <h1 className="tg-page-title">主 agent 拉群组队</h1>
+          <p className="tg-page-sub">
+            进入群聊逐条对话、@ 点名与检索，或交给主 agent 并行产出后合并。
+            成员各自独立发言，共享黑板保留主张、决策、产出与分歧，不强行统一。
+          </p>
         </div>
-        <div className="ui-row" style={{ flexWrap: 'wrap' }}>
-          <Btn size="sm" variant="ghost" onClick={() => { setDraft(emptyTeam()); setEditOpen(true) }} icon={<Plus size={12} />}>自建团队</Btn>
+        <div className="tg-head-actions">
+          <BloubAvatar size={40} state={busyTeam ? 'working' : 'idle'} label="COISLE 专家团" />
+          <Btn size="sm" variant="primary" onClick={() => { setDraft(emptyTeam()); setEditOpen(true) }} icon={<Plus size={12} />}>新建团队</Btn>
         </div>
       </header>
 
-      <div className="team-flow-strip glass" aria-label="专家团协作流程">
-        <span><b>主 agent</b> 接任务与路由</span>
-        <i>→</i>
-        <span><b>专家团</b> 按职责独立发言</span>
-        <i>→</i>
-        <span><b>合并</b> 分歧与可验证结论</span>
+      {offline ? (
+        <div className="tg-offline" role="status">
+          <Bot size={13} /> 当前处于离线 / 本地模式，群聊与协作需要连接服务端。
+        </div>
+      ) : null}
+
+      <div className="tg-stats" aria-label="专家团概览">
+        <div className="tg-stat"><b>{teamsList.length}</b><span>专家团</span></div>
+        <div className="tg-stat"><b>{memberCount}</b><span>成员席位 · 每团最多 5</span></div>
+        <div className="tg-stat"><b>{runs.length}</b><span>协作记录</span></div>
+        <div className={`tg-stat${unreadTotal ? ' is-live' : ''}`}><b>{unreadTotal}</b><span>未读消息</span></div>
       </div>
 
-      <div className="plan-tabs">
-        <button type="button" className={`plan-tab${tab === 'teams' ? ' is-on' : ''}`} onClick={() => setTab('teams')}><Bot size={13} /> 团队</button>
-        <button type="button" className={`plan-tab${tab === 'runs' ? ' is-on' : ''}`} onClick={() => setTab('runs')}><Clock3 size={13} /> 协作记录</button>
+      <div className="tg-toolbar">
+        <div className="tg-seg" role="tablist" aria-label="专家团视图">
+          <button type="button" role="tab" aria-selected={tab === 'teams'} className={tab === 'teams' ? 'is-on' : ''} onClick={() => setTab('teams')}>
+            <Bot size={12} /> 团队 <span className="tg-mono">{teamsList.length}</span>
+          </button>
+          <button type="button" role="tab" aria-selected={tab === 'runs'} className={tab === 'runs' ? 'is-on' : ''} onClick={() => setTab('runs')}>
+            <Clock3 size={12} /> 协作记录 <span className="tg-mono">{runs.length}</span>
+          </button>
+        </div>
+        <span className="tg-toolbar-note">MAX 5 EXPERTS / TEAM · 分歧保留 · 证据分层</span>
       </div>
 
       {tab === 'teams' && (
         <>
           {teamsList.length ? (
-            <div className="team-grid">
+            <div className="tg-team-grid">
               {teamsList.map((team) => (
                 <TeamCard
                   key={team.id}
@@ -391,64 +404,78 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
               ))}
             </div>
           ) : (
-            <EmptyState
-              icon={<Bot size={22} />}
-              title="还没有专家团"
-              desc="从预设一键建队，或自己定义专家与职责。每个团队最多 5 位专家。"
-              actions={<Btn variant="primary" onClick={() => { setDraft(emptyTeam()); setEditOpen(true) }} icon={<Plus size={13} />}>创建专家团</Btn>}
-            />
-          )}
-
-          {agents.length > 0 && (
-            <div className="glass team-bots">
-              <div className="plan-card-head">
-                <span className="ui-mono">BOTS · 单 Agent 私聊</span>
-                <Bot size={13} style={{ color: 'var(--accent)' }} />
-              </div>
-              <div className="team-bot-row">
-                {agents.slice(0, 8).map((item) => (
-                  <button key={item.id} type="button" className="team-bot" onClick={() => onOpenAgent?.(item)} title={item.desc}>
-                    <AgentAvatar name={item.name} role={item.desc} size={38} status="online" />
-                    <span className="team-bot-info">
-                      <b>{item.name}</b>
-                      <small>{item.desc || '随时可以开始一段对话'}</small>
-                    </span>
-                    <span className="team-bot-go">私聊 →</span>
-                  </button>
-                ))}
-              </div>
+            <div className="tg-empty">
+              <div className="tg-empty-icon"><Bot size={19} /></div>
+              <div className="tg-empty-title">还没有专家团</div>
+              <div className="tg-empty-desc">从预设一键建队，或自己定义专家与职责。建好后进入群聊，主 agent 会先判断意图，再让成员依次或并行发言。</div>
+              <Btn size="sm" variant="primary" onClick={() => { setDraft(emptyTeam()); setEditOpen(true) }} icon={<Plus size={12} />}>创建专家团</Btn>
             </div>
           )}
 
-          {presets.length > 0 && (
-            <div className="glass team-presets">
-              <div className="plan-card-head">
-                <span className="ui-mono">PRESETS · 一键建队</span>
-                <Sparkles size={13} style={{ color: 'var(--accent)' }} />
-              </div>
-              <div className="team-preset-row">
-                {presets.map((p) => (
-                  <button key={p.key} type="button" className="team-preset" onClick={() => applyPreset(p)}>
-                    <b>{p.name}</b>
-                    <span>{p.members.length} 位专家 · {p.goal}</span>
-                  </button>
-                ))}
-              </div>
+          {(presets.length > 0 || agents.length > 0) && (
+            <div className="tg-lower">
+              {presets.length > 0 && (
+                <section className="tg-panel">
+                  <div className="tg-panel-head">
+                    <span className="tg-label">PRESETS · 一键建队</span>
+                    <Sparkles size={12} style={{ color: 'var(--accent)' }} />
+                  </div>
+                  <div className="tg-preset-list">
+                    {presets.map((p) => (
+                      <button key={p.key} type="button" className="tg-preset" onClick={() => applyPreset(p)}>
+                        <span>
+                          <b>{p.name}</b>
+                          <small>{p.goal}</small>
+                        </span>
+                        <span>{p.members.length} EXPERTS</span>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
+              {agents.length > 0 && (
+                <section className="tg-panel">
+                  <div className="tg-panel-head">
+                    <span className="tg-label">BOTS · 单 Agent 私聊</span>
+                    <Bot size={12} style={{ color: 'var(--accent)' }} />
+                  </div>
+                  <div className="tg-agent-list">
+                    {agents.slice(0, 8).map((item) => (
+                      <button key={item.id} type="button" className="tg-agent" onClick={() => onOpenAgent?.(item)} title={item.desc}>
+                        <AgentAvatar name={item.name} role={item.desc} size={30} status="online" />
+                        <span className="tg-agent-info">
+                          <b>{item.name}</b>
+                          <small>{item.desc || '随时可以开始一段对话'}</small>
+                        </span>
+                        <span className="tg-agent-go">私聊 →</span>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
             </div>
           )}
-
         </>
       )}
 
       {tab === 'runs' && (
         activeRun ? (
-          <div className="team-runs">
-            {lastRun && <div className="team-latest-label ui-mono">刚刚的协作</div>}
+          <div className="tg-runs">
+            <div className="tg-runs-head">
+              <span className="tg-label">{lastRun ? 'JUST NOW · 刚刚的协作' : 'LATEST · 最近协作'}</span>
+              <span className="tg-toolbar-note">{runs.length} 条记录 · 最多保留 30 条</span>
+            </div>
             <RunCard run={activeRun} onNavigate={onNavigate} />
-            {runs.filter((r) => r.id !== activeRun.id).slice(0, 10).map((r) => <RunCard key={r.id} run={r} onNavigate={onNavigate} />)}
+            {runs.filter((r) => r.id !== activeRun.id).slice(0, 10).map((r) => (
+              <RunCard key={r.id} run={r} onNavigate={onNavigate} />
+            ))}
           </div>
         ) : (
-          <EmptyState icon={<Clock3 size={22} />} title="还没有协作记录" desc="选择一个专家团，写下任务，主 agent 会先组队再合并。" />
+          <div className="tg-empty">
+            <div className="tg-empty-icon"><Clock3 size={19} /></div>
+            <div className="tg-empty-title">还没有协作记录</div>
+            <div className="tg-empty-desc">选择一个专家团，写下任务，主 agent 会先组队再合并。记录会显示每位成员的产出、失败与合并结论。</div>
+          </div>
         )
       )}
 

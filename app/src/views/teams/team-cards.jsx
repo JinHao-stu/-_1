@@ -3,89 +3,180 @@ import {
   AtSign, Bot, ChevronDown, ChevronUp, Download, FilePlus2, Layers3, Pencil, Play, StickyNote, Trash2,
 } from 'lucide-react'
 import Markdown from '../../lib/markdown.jsx'
-import { Btn, IconBtn, Spinner, Tag } from '../../components/ui/ui.jsx'
+import { Btn, IconBtn, Spinner } from '../../components/ui/ui.jsx'
 import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
 import { useToast } from '../shared.js'
 import { useApp } from '../../lib/app-context.jsx'
 import { exportDoc, exportMarkdown, exportPdf } from '../../lib/exporters.js'
 import AgentAvatar from '../../components/AgentAvatar.jsx'
 import BloubAvatar from '../../components/BloubAvatar.jsx'
+import { relativeTime } from './team-board.js'
+import './teams.css'
+
+const STATUS_META = {
+  done: { label: '完成', tone: 'is-done' },
+  partial: { label: '部分完成', tone: 'is-partial' },
+  error: { label: '失败', tone: 'is-error' },
+}
+
+function ClampBlock({ text, limit = 760 }) {
+  const [open, setOpen] = useState(false)
+  const value = String(text || '')
+  if (!value.trim()) return <div className="tg-output-empty">（空产出）</div>
+  const long = value.length > limit
+  return (
+    <div className="tg-md-wrap">
+      <div className={`tg-md${long && !open ? ' is-clamped' : ''}`}>
+        <Markdown text={value} />
+      </div>
+      {long ? (
+        <button type="button" className="tg-expand" onClick={() => setOpen((next) => !next)} aria-expanded={open}>
+          {open ? '收起' : `展开全文 · ${value.length} 字`}
+        </button>
+      ) : null}
+    </div>
+  )
+}
 
 export function TeamCard({ team, onRun, onChat, onEdit, onDelete, busy, chatCount, unread = 0 }) {
   const lead = team.members.find((m) => m.id === team.leadAgentId) || team.members[0]
+  const visible = team.members.slice(0, 3)
+  const rest = Math.max(0, team.members.length - visible.length)
   return (
-    <article className="glass team-card">
-      <div className="team-card-head">
-        <BloubAvatar size={44} state={busy ? 'working' : 'idle'} label={team.name} />
-        <div className="team-card-id">
-          <h3 className="team-name">{team.name}</h3>
-          <div className="ui-mono team-meta">
-            主 agent {lead?.name || '未指定'} · {team.members.length} 位专家 · {team.preset ? '预设团队' : '自建团队'}{chatCount ? ` · ${chatCount} 条群聊` : ''}
+    <article className={`tg-team-card${busy ? ' is-busy' : ''}`}>
+      <div className="tg-team-card-top">
+        <BloubAvatar size={38} state={busy ? 'working' : 'idle'} label={team.name} />
+        <div className="tg-team-id">
+          <h3 title={team.name}>{team.name}</h3>
+          <div className="tg-team-meta">
+            {team.preset ? 'PRESET' : 'CUSTOM'} · {team.members.length} EXPERTS
+            {chatCount ? ` · ${chatCount} MSG` : ''}
           </div>
         </div>
-        {unread ? <span className="team-unread ui-mono">{unread > 9 ? '9+' : unread}</span> : null}
-        <div className="ui-row team-card-actions">
-          <IconBtn label="编辑" onClick={() => onEdit(team)}><Pencil size={13} /></IconBtn>
-          <IconBtn label="删除" onClick={() => onDelete(team)}><Trash2 size={13} /></IconBtn>
+        <div className="tg-team-card-actions">
+          <IconBtn label="编辑团队" onClick={() => onEdit(team)}><Pencil size={12} /></IconBtn>
+          <IconBtn label="删除团队" onClick={() => onDelete(team)}><Trash2 size={12} /></IconBtn>
         </div>
       </div>
-      {team.goal ? <p className="ui-muted team-goal">{team.goal}</p> : null}
-      <div className="team-members">
-        {team.members.map((m) => (
-          <span key={m.id} className="team-member-chip" title={m.instructions}>
-            <AgentAvatar name={m.name} role={m.role} size={20} />
-            <b>{m.name}</b><span>{m.role}</span>
-          </span>
+
+      <p className="tg-team-goal" title={team.goal || ''}>
+        {team.goal || '还没有写团队目标 — 编辑团队时写一句，所有成员每轮都会读到。'}
+      </p>
+
+      <div className="tg-roster">
+        {visible.map((member) => (
+          <div key={member.id} className="tg-roster-row">
+            <AgentAvatar name={member.name} role={member.role} size={18} />
+            <b title={member.name}>{member.name}</b>
+            <small title={member.role}>
+              {member.id === lead?.id ? <span className="tg-lead">主</span> : null} {member.role}
+            </small>
+          </div>
         ))}
-        {!team.members.length && <span className="ui-muted">还没有成员</span>}
+        {rest ? <div className="tg-roster-more">+{rest} 位专家</div> : null}
+        {!team.members.length ? <div className="tg-roster-more">还没有成员，先编辑团队补上。</div> : null}
       </div>
-      <div className="team-card-foot">
-        <Btn size="sm" variant="ghost" onClick={() => onChat(team)} disabled={busy || !team.members.length} icon={<AtSign size={12} />}>
-          进入群聊
-        </Btn>
-        <Btn size="sm" variant="primary" onClick={() => onRun(team)} disabled={busy || !team.members.length} icon={busy ? <Spinner size={12} /> : <Play size={12} />}>
-          {busy ? '主 agent 正在组队…' : '拉群协作'}
-        </Btn>
+
+      <div className="tg-team-foot">
+        <span className="tg-mono">
+          {unread ? <span className="tg-unread" title={`${unread} 条未读`}>{unread > 9 ? '9+' : unread}</span> : null}
+          {' '}主 agent {lead?.name || '未指定'}
+        </span>
+        <div className="tg-team-ctas">
+          <Btn size="sm" variant="ghost" onClick={() => onChat(team)} disabled={busy || !team.members.length} icon={<AtSign size={11} />}>
+            群聊
+          </Btn>
+          <Btn size="sm" variant="primary" onClick={() => onRun(team)} disabled={busy || !team.members.length} icon={busy ? <Spinner size={11} /> : <Play size={11} />}>
+            {busy ? '组队中…' : '拉群协作'}
+          </Btn>
+        </div>
       </div>
+      {busy ? <div className="tg-busy-line"><Spinner size={10} /> 所有成员并行产出，主 agent 合并中…</div> : null}
     </article>
   )
 }
 
 export function RunCard({ run, onNavigate }) {
   const [open, setOpen] = useState(false)
+  const outputs = Array.isArray(run.agentOutputs) ? run.agentOutputs : []
+  const ok = outputs.filter((output) => output.output && !output.error).length
+  const failed = outputs.filter((output) => output.error).length
+  const empty = outputs.filter((output) => !output.output && !output.error).length
+  const status = STATUS_META[run.status] || STATUS_META.done
   const markdown = [
     `任务：${run.task || ''}`, '', '## 合并结论', '', run.synthesis || '（没有合并结果）', '',
-    ...(run.agentOutputs || []).flatMap((output) => [`### ${output.name || '专家'}`, '', output.error || output.output || '（空）', '']),
+    ...outputs.flatMap((output) => [
+      `### ${output.name || '专家'}${output.role ? ` · ${output.role}` : ''}`, '',
+      output.error ? `调用失败：${output.error}` : output.output || '（本轮没有产出）', '',
+    ]),
   ].join('\n')
+
   return (
-    <div className="glass team-run">
-      <div className="team-run-head">
-        <div>
-          <div className="ui-mono team-meta">{run.at?.slice(0, 16).replace('T', ' ')} · {run.teamName}</div>
-          <div className="team-run-task">{run.task}</div>
+    <article className={`tg-run ${status.tone}`}>
+      <div className="tg-run-head">
+        <div className="tg-run-head-main">
+          <div className="tg-run-meta">
+            <b>{run.teamName || '专家团'}</b>
+            <span>·</span>
+            <span>{relativeTime(run.at) || '刚刚'}</span>
+            {outputs.length ? <span>· {ok}/{outputs.length} 位有产出</span> : null}
+            {failed ? <span>· {failed} 失败</span> : null}
+            {empty ? <span>· {empty} 空产出</span> : null}
+          </div>
+          <div className="tg-run-task" title={run.task || ''}>{run.task || '（没有任务描述）'}</div>
         </div>
-        <Tag tone={run.status === 'done' ? 'mastered' : run.status === 'partial' ? 'learning' : 'warn'}>
-          {run.status === 'done' ? '完成' : run.status === 'partial' ? '部分完成' : '失败'}
-        </Tag>
+        <span className={`tg-run-status ${status.tone}`}>{status.label}</span>
       </div>
-      <div className="team-run-synthesis">
-        <Markdown text={run.synthesis || '（没有合并结果）'} />
-      </div>
-      <OutputActions title={`${run.teamName || '专家团'}：${run.task || '协作结果'}`} markdown={markdown} onNavigate={onNavigate} />
-      <button type="button" className="team-run-toggle" onClick={() => setOpen((v) => !v)}>
-        {open ? <ChevronUp size={13} /> : <ChevronDown size={13} />} 成员产出 {run.agentOutputs?.length || 0} 份
-      </button>
-      {open && (
-        <div className="team-agent-outputs">
-          {(run.agentOutputs || []).map((o, i) => (
-            <div key={i} className="team-agent-output">
-              <div className="team-agent-name"><Bot size={12} /> {o.name} <span>{o.role}</span></div>
-              {o.error ? <div className="result-line err">{o.error}</div> : <Markdown text={o.output || '（空）'} />}
-            </div>
-          ))}
+
+      {run.status === 'error' ? (
+        <div className="tg-run-alert" role="alert">
+          <Bot size={12} />
+          <span>{run.synthesis || '所有专家调用都失败了。检查模型配置后重试。'}</span>
+        </div>
+      ) : (
+        <div className="tg-run-synth">
+          {String(run.synthesis || '').trim()
+            ? <ClampBlock text={run.synthesis} limit={620} />
+            : <div className="tg-output-empty">主 agent 没有返回合并结果，成员产出仍保留在下方。</div>}
         </div>
       )}
-    </div>
+
+      <OutputActions title={`${run.teamName || '专家团'}：${run.task || '协作结果'}`} markdown={markdown} onNavigate={onNavigate} />
+
+      {outputs.length ? (
+        <>
+          <button type="button" className="tg-run-toggle" onClick={() => setOpen((value) => !value)} aria-expanded={open}>
+            {open ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+            成员产出 · {outputs.length} 份
+            <small>{ok} 有产出 · {empty} 空 · {failed} 失败</small>
+          </button>
+          {open ? (
+            <div className="tg-run-outputs">
+              {outputs.map((output, index) => {
+                const state = output.error ? 'fail' : output.output ? 'ok' : 'empty'
+                return (
+                  <div key={`${output.name || 'member'}_${index}`} className="tg-output">
+                    <div className="tg-output-head">
+                      <Bot size={11} />
+                      <b>{output.name || `专家 ${index + 1}`}</b>
+                      <span>{output.role || ''}</span>
+                      <em className={`is-${state}`}>{state === 'ok' ? '有产出' : state === 'fail' ? '失败' : '空产出'}</em>
+                    </div>
+                    <div className="tg-output-body">
+                      {output.error
+                        ? <div className="tg-output-error" role="alert">{output.error}</div>
+                        : <ClampBlock text={output.output} limit={900} />}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          ) : null}
+        </>
+      ) : (
+        <div className="tg-board-note">这一轮没有记录到成员产出。可能是旧数据，或所有成员都返回了空内容。</div>
+      )}
+    </article>
   )
 }
 
@@ -126,10 +217,10 @@ export function OutputActions({ title, markdown, onNavigate, onSaved }) {
   return (
     <>
       <div className="team-output-actions">
-        <Btn size="sm" variant="ghost" onClick={saveNote} disabled={Boolean(busy)} icon={<FilePlus2 size={12} />}>{busy === 'note' ? '保存中' : '存为笔记'}</Btn>
-        <Btn size="sm" variant="ghost" onClick={saveCards} disabled={Boolean(busy)} icon={<Layers3 size={12} />}>{busy === 'cards' ? '生成中' : '生成闪卡'}</Btn>
-        <Btn size="sm" variant="ghost" onClick={() => onNavigate?.('canvas', { output: { title, body: markdown } })} icon={<StickyNote size={12} />}>加入画布</Btn>
-        <Btn size="sm" variant="ghost" onClick={() => deliver(() => exportMarkdown({ title, markdown }))} icon={<Download size={12} />}>MD</Btn>
+        <Btn size="sm" variant="ghost" onClick={saveNote} disabled={Boolean(busy)} icon={<FilePlus2 size={11} />}>{busy === 'note' ? '保存中' : '存为笔记'}</Btn>
+        <Btn size="sm" variant="ghost" onClick={saveCards} disabled={Boolean(busy)} icon={<Layers3 size={11} />}>{busy === 'cards' ? '生成中' : '生成闪卡'}</Btn>
+        <Btn size="sm" variant="ghost" onClick={() => onNavigate?.('canvas', { output: { title, body: markdown } })} icon={<StickyNote size={11} />}>加入画布</Btn>
+        <Btn size="sm" variant="ghost" onClick={() => deliver(() => exportMarkdown({ title, markdown }))} icon={<Download size={11} />}>MD</Btn>
         <Btn size="sm" variant="ghost" onClick={() => deliver(() => exportDoc({ title, markdown }))}>DOCX</Btn>
         <Btn size="sm" variant="ghost" onClick={() => deliver(() => exportPdf({ title, markdown }))}>PDF</Btn>
       </div>

@@ -291,6 +291,21 @@ export const rateSocialApi = (value) => api('/api/social/rating', { method: 'POS
 export const saveDonateApi = (payload) => api('/api/social/donate', { method: 'PUT', body: payload })
 
 export const recordFocusSession = (payload) => api('/api/focus/session', { method: 'POST', body: payload })
+
+// 共同成长：种子 → 项目 / 周检 / 承诺等级
+export const getSeeds = () => api('/api/seeds')
+export const createSeedApi = (payload) => api('/api/seeds', { method: 'POST', body: payload })
+export const patchSeedApi = (id, patch) => api(`/api/seeds/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch })
+export const deleteSeedApi = (id) => api(`/api/seeds/${encodeURIComponent(id)}`, { method: 'DELETE' })
+export const promoteSeedApi = (id, payload) => api(`/api/seeds/${encodeURIComponent(id)}/promote`, { method: 'POST', body: payload })
+export const getProjects = () => api('/api/projects')
+export const createProjectApi = (payload) => api('/api/projects', { method: 'POST', body: payload })
+export const patchProjectApi = (id, patch) => api(`/api/projects/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch })
+export const deleteProjectApi = (id) => api(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' })
+export const getWeeklyReview = () => api('/api/review/weekly')
+export const getCommitment = () => api('/api/commitment')
+export const saveCommitmentApi = (payload) => api('/api/commitment', { method: 'PUT', body: payload })
+export const recordCommitmentSessionApi = (payload) => api('/api/commitment/session', { method: 'POST', body: payload })
 export const getPendingAssessment = () => api('/api/assessment/pending')
 export const getAssessmentDue = () => api('/api/assessment/due')
 export const createAssessment = (payload) => api('/api/assessment/create', { method: 'POST', body: payload })

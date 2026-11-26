@@ -16,6 +16,10 @@ import TwinPanel from '../../components/TwinPanel.jsx'
 import SocialStrip from '../../components/SocialStrip.jsx'
 import Stepper from '../../components/Stepper.jsx'
 import UsageDashboard from '../../components/UsageDashboard.jsx'
+import WeeklyReview from '../../components/growth/WeeklyReview.jsx'
+import CommitmentCard from '../../components/growth/CommitmentCard.jsx'
+import SeedBoard from '../../components/growth/SeedBoard.jsx'
+import ProjectBoard from '../../components/growth/ProjectBoard.jsx'
 import StatusMark from '../../components/StatusMark.jsx'
 import {
   ACCENT_OPTIONS, STATUS_PRESETS, fileToAvatarDataUrl, loadIdentityCard, loadProfileSettings, saveProfileField,
@@ -25,6 +29,7 @@ import { getAdminIdentity } from '../../lib/api.js'
 import { useToast } from '../shared.js'
 import { useApp } from '../../lib/app-context.jsx'
 import '../../styles/polish.css'
+import '../../styles/growth.css'
 
 export default function ProfileView({ onNavigate }) {
   const { vault, cards, runs, memory, conversations, config, cloud } = useApp()
@@ -36,6 +41,7 @@ export default function ProfileView({ onNavigate }) {
   const [avatarBusy, setAvatarBusy] = useState(false)
   const [onboardOpen, setOnboardOpen] = useState(false)
   const [toast, showToast] = useToast()
+  const [growthVersion, setGrowthVersion] = useState(0)
   const refs = useRef({})
   const avatarInputRef = useRef(null)
 
@@ -237,6 +243,33 @@ export default function ProfileView({ onNavigate }) {
         </SpotlightCard>
 
         <TwinPanel />
+
+        <section id="p-growth" className="growth-section" ref={(el) => { refs.current['p-growth'] = el }} style={{ scrollMarginTop: 16 }}>
+          <div className="growth-section-head">
+            <div>
+              <div className="ui-mono">GROWTH · 共同成长</div>
+              <h2 className="serif-display">把想法养成自己的东西</h2>
+              <p>
+                周检只看已经发生的事实；种子负责起步，项目负责往下走。三者都可以随时放下，
+                这里不制造连续天数，也不替你决定下一步。
+              </p>
+            </div>
+          </div>
+          <WeeklyReview onNavigate={onNavigate} />
+          <CommitmentCard />
+          <div className="growth-grid">
+            <SeedBoard
+              refreshKey={growthVersion}
+              onChanged={() => setGrowthVersion((value) => value + 1)}
+              onNavigate={onNavigate}
+            />
+            <ProjectBoard
+              refreshKey={growthVersion}
+              onChanged={() => setGrowthVersion((value) => value + 1)}
+              onNavigate={onNavigate}
+            />
+          </div>
+        </section>
 
         <SocialStrip />
 

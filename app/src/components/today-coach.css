@@ -62,3 +62,47 @@
   .today-coach { margin-top: 12px; padding: 14px 16px; }
   .today-coach-title { font-size: 18px; }
 }
+
+/* Compact：嵌在 TODAY 卡右侧；与指标卡共用细线、圆角与纸面材质。 */
+.today-coach.is-compact {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 13px 14px 12px;
+  gap: 4px;
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  border-left: 2px solid var(--accent);
+  background: color-mix(in srgb, var(--bg-glass-strong) 60%, transparent);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 40%, transparent);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.today-coach.is-compact .today-coach-kicker { font-size: 8.5px; letter-spacing: 0.16em; }
+.today-coach.is-compact .today-coach-title {
+  font-size: 16px;
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.today-coach.is-compact .today-coach-why {
+  font-size: 10.5px;
+  line-height: 1.6;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.today-coach.is-compact .today-coach-why.is-loading {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.06em;
+  color: var(--ink-3);
+}
+.today-coach.is-compact .today-coach-actions { gap: 6px; margin-top: 4px; }
+.today-coach.is-compact .ui-tag { font-size: 8.5px; }
+.today-coach.is-compact.is-empty { border-left-color: var(--line-strong); }

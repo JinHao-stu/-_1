@@ -144,7 +144,14 @@ export const COMMAND_HELP = [
 
 export function parseAction(reply) {
   const text = String(reply || '')
-  const m = text.match(/^\s*ACTION\s*[：:]\s*([a-z_]+)\s*(?:\|\s*([^\n]*))?/i)
-  if (!m) return null
-  return { key: m[1].toLowerCase(), arg: (m[2] || '').trim(), rest: text.slice(m[0].length).trim() }
+  // 模型常把 ACTION 写在末尾或中间：任意独立行都认，取最后一次，并把它从正文里摘掉，避免泄漏到界面
+  const re = /(?:^|\n)[ \t]*ACTION[ \t]*[：:][ \t]*([a-z_]+)[ \t]*(?:\|[ \t]*([^\n]*))?/gi
+  let m, last = null
+  while ((m = re.exec(text)) !== null) {
+    last = m
+    if (m.index === re.lastIndex) re.lastIndex += 1
+  }
+  if (!last) return null
+  const rest = (text.slice(0, last.index) + text.slice(last.index + last[0].length)).trim()
+  return { key: last[1].toLowerCase(), arg: (last[2] || '').trim(), rest }
 }

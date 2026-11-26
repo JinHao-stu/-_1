@@ -1,5 +1,5 @@
 /**
- * 阅览室：点开笔记 / 课程格子后，这一格在网格里展开。
+ * 知栖阅览室：点开笔记 / 课程格子后，这一格在网格里展开。
  * 外壳与三页结构移植自 dsh-palace（MIT, Copyright (c) 2026 dsh-palace contributors）的 Room.tsx / Notebook，
  * 内容换成 COISLE：进度（字数 / 闪卡 / 最近修改）、卡片（关联闪卡）、灵感（把笔记与问题送进全局对话）。
  */
@@ -19,7 +19,7 @@ const ROOM_TABS = [
 /** 画面顶上的三个舷窗标签。 */
 export function RoomTabs({ tab, onTab, style }) {
   return (
-    <nav className="mp-tabs" role="tablist" aria-label="记忆宫殿阅览室" style={style} onPointerDown={e => e.stopPropagation()}>
+    <nav className="mp-tabs" role="tablist" aria-label="知栖阅览室" style={style} onPointerDown={e => e.stopPropagation()}>
       {ROOM_TABS.map(([id, label]) => (
         <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => onTab(id)}>
           <span className="mp-porthole" aria-hidden="true" /><span>{label}</span>

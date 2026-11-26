@@ -1,4 +1,5 @@
-// 浏览器端文档解析：PDF（pdfjs-dist）、DOCX（mammoth）与图片/扫描 PDF OCR（Tesseract.js WASM）。
+// 浏览器端文档解析：PDF（pdfjs-dist）、DOCX（mammoth）、PPTX/EPUB/XLSX/ZIP（内置 ZIP 读取）、
+// 图片/扫描 PDF OCR（Tesseract.js WASM）与本地音视频元数据。
 // 文件只在浏览器解码；OCR worker、WASM 与语言模型均由应用自身提供，不上传用户文件。
 const MAX_CHARS = 300000
 const MAX_FILE_BYTES = 12 * 1024 * 1024
@@ -11,8 +12,19 @@ const MAX_PDF_TEXT_CHARS = 2000000
 const MAX_PDF_OCR_PAGES = 60
 const MAX_PDF_RENDER_PIXELS = 120000000
 const MAX_PDF_PAGE_PIXELS = 6000000
-const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'webp'])
-const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp'])
+const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'])
+const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/bmp'])
+const MEDIA_EXTENSIONS = new Set([
+  'mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg', 'opus', 'wma',
+  'mp4', 'm4v', 'mov', 'avi', 'mkv', 'webm', 'wmv', 'flv',
+])
+const ARCHIVE_EXTENSIONS = new Set(['zip']) // 只有 ZIP 能在浏览器本地列目录；rar/7z 等降级为待办
+const MAX_ZIP_ENTRIES = 2000
+const MAX_ZIP_ENTRY_BYTES = 8 * 1024 * 1024
+const MAX_EPUB_FILES = 400
+const MAX_XLSX_SHEETS = 50
+const MAX_XLSX_ROWS = 5000
+const MAX_XLSX_CELLS = 20000
 // Unknown extensions are read as plain UTF-8 text only up to this size. Larger
 // or clearly binary payloads are handed to the next import step instead of
 // being force-decoded in the browser.
@@ -76,7 +88,10 @@ async function parseTextFallback(file, options = {}) {
   try {
     text = new TextDecoder('utf-8', { fatal: !limited }).decode(bytes)
   } catch {
-    return null
+    try { text = new TextDecoder('gb18030').decode(bytes) } catch { return null }
+  }
+  if (!isReadableText(text)) {
+    try { text = new TextDecoder('gb18030').decode(bytes) } catch { /* keep utf-8 */ }
   }
   const clean = text.replace(/^﻿/, '')
   if (!isReadableText(clean)) return null
@@ -92,6 +107,7 @@ async function parseTextFallback(file, options = {}) {
 
 function tidy(text) {
   const clean = String(text || '')
+    .replace(/^﻿/, '')
     .replace(/\u0000/g, '')
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{4,}/g, '\n\n\n')
@@ -546,15 +562,15 @@ export function slideXmlToText(xml) {
   return tidy(decodeXmlEntities(text)).text
 }
 
-function zipDirectory(buffer) {
+function zipDirectory(buffer, label = 'ZIP 文件') {
   const bytes = new Uint8Array(buffer)
   const view = new DataView(buffer)
   let eocd = -1
   for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 66000); i -= 1) {
     if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break }
   }
-  if (eocd < 0) throw new Error('不是有效的 PPTX 文件（缺少 ZIP 目录）')
-  const count = view.getUint16(eocd + 10, true)
+  if (eocd < 0) throw new Error(`不是有效的 ${label}（缺少 ZIP 目录）`)
+  const count = Math.min(view.getUint16(eocd + 10, true), MAX_ZIP_ENTRIES + 1)
   let offset = view.getUint32(eocd + 16, true)
   const entries = new Map()
   const decoder = new TextDecoder()
@@ -562,20 +578,22 @@ function zipDirectory(buffer) {
     if (offset + 46 > bytes.length || view.getUint32(offset, true) !== 0x02014b50) break
     const method = view.getUint16(offset + 10, true)
     const compressed = view.getUint32(offset + 20, true)
+    const uncompressed = view.getUint32(offset + 24, true)
     const nameLen = view.getUint16(offset + 28, true)
     const extraLen = view.getUint16(offset + 30, true)
     const commentLen = view.getUint16(offset + 32, true)
     const localOffset = view.getUint32(offset + 42, true)
     const name = decoder.decode(bytes.subarray(offset + 46, offset + 46 + nameLen))
-    entries.set(name, { method, compressed, localOffset })
+    entries.set(name, { method, compressed, uncompressed, localOffset })
     offset += 46 + nameLen + extraLen + commentLen
   }
   return { bytes, view, entries }
 }
 
-async function readZipEntry(zip, name, signal) {
+async function readZipEntry(zip, name, signal, maxBytes = MAX_ZIP_ENTRY_BYTES) {
   const entry = zip.entries.get(name)
   if (!entry) return ''
+  if (entry.uncompressed > maxBytes) throw new Error(`压缩包内文件 ${name} 解压后超过大小上限`)
   const local = entry.localOffset
   if (local + 30 > zip.bytes.length || zip.view.getUint32(local, true) !== 0x04034b50) return ''
   const nameLen = zip.view.getUint16(local + 26, true)
@@ -583,12 +601,16 @@ async function readZipEntry(zip, name, signal) {
   const start = local + 30 + nameLen + extraLen
   const data = zip.bytes.subarray(start, start + entry.compressed)
   throwIfAborted(signal)
-  if (entry.method === 0) return new TextDecoder().decode(data)
-  if (entry.method !== 8) throw new Error('PPTX 使用了不支持的压缩方式')
-  if (typeof DecompressionStream !== 'function') throw new Error('当前浏览器不支持解压 PPTX，请改用 PDF 或图片导入')
+  if (entry.method === 0) {
+    if (data.length > maxBytes) throw new Error(`压缩包内文件 ${name} 超过大小上限`)
+    return new TextDecoder().decode(data)
+  }
+  if (entry.method !== 8) throw new Error(`${name} 使用了不支持的压缩方式`)
+  if (typeof DecompressionStream !== 'function') throw new Error('当前浏览器不支持解压 ZIP 文件，请改用其他格式导入')
   const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))
   const out = await withAbort(new Response(stream).arrayBuffer(), signal)
   throwIfAborted(signal)
+  if (out.byteLength > maxBytes) throw new Error(`压缩包内文件 ${name} 解压后超过大小上限`)
   return new TextDecoder().decode(new Uint8Array(out))
 }
 
@@ -597,7 +619,7 @@ export async function parsePptx(file, options = {}) {
   throwIfAborted(signal)
   const buffer = await withAbort(file.arrayBuffer(), signal)
   throwIfAborted(signal)
-  const zip = zipDirectory(buffer)
+  const zip = zipDirectory(buffer, 'PPTX 文件')
   const slides = [...zip.entries.keys()]
     .filter((name) => /^ppt\/slides\/slide\d+\.xml$/.test(name))
     .sort((a, b) => Number(a.match(/(\d+)\.xml$/)[1]) - Number(b.match(/(\d+)\.xml$/)[1]))
@@ -622,6 +644,273 @@ export async function parsePptx(file, options = {}) {
     kind: 'pptx',
     ocr: false,
     ...(warnings.length ? { warnings } : {}),
+  }
+}
+
+// ---------------------------------------------------------------------------
+// EPUB / XLSX / ZIP / 本地音视频：都在浏览器本地读取，不向第三方上传文件。
+// ---------------------------------------------------------------------------
+
+function xmlAttr(tag, name) {
+  const match = String(tag || '').match(new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i'))
+  return match ? decodeXmlEntities(match[1] ?? match[2] ?? '') : ''
+}
+
+function htmlXmlToText(xml) {
+  const text = String(xml || '')
+    .replace(/<script[\s\S]*?<\/script\s*>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style\s*>/gi, ' ')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|li|h[1-6]|tr|pre|blockquote|section|article|title)>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+  return tidy(decodeXmlEntities(text)
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')).text
+}
+
+function resolveZipPath(baseDir, href) {
+  let clean = String(href || '').split('#')[0]
+  try { clean = decodeURIComponent(clean) } catch { /* keep raw */ }
+  const relative = clean.startsWith('/')
+  const parts = `${relative ? '' : baseDir}${relative ? clean.slice(1) : clean}`.split('/')
+  const out = []
+  for (const part of parts) {
+    if (!part || part === '.') continue
+    if (part === '..') out.pop()
+    else out.push(part)
+  }
+  return out.join('/')
+}
+
+async function parseEpub(file, options = {}) {
+  const { signal } = options
+  const buffer = await withAbort(file.arrayBuffer(), signal)
+  throwIfAborted(signal)
+  const zip = zipDirectory(buffer, 'EPUB 文件')
+  let container = ''
+  try { container = await readZipEntry(zip, 'META-INF/container.xml', signal) } catch { /* fallback below */ }
+  const rootRaw = container.match(/<rootfile\b[^>]*full-path\s*=\s*["']([^"']+)["']/i)?.[1]
+    || [...zip.entries.keys()].find((name) => /\.opf$/i.test(name))
+  if (!rootRaw) throw new Error(`${file.name} 中没有找到 EPUB 目录（OPF）`)
+  let rootPath = rootRaw
+  try { rootPath = decodeURIComponent(rootRaw) } catch { /* keep raw */ }
+  const opf = await readZipEntry(zip, rootPath, signal)
+  const opfDir = rootPath.includes('/') ? `${rootPath.slice(0, rootPath.lastIndexOf('/') + 1)}` : ''
+  const manifest = new Map()
+  for (const match of opf.matchAll(/<item\b[^>]*>/gi)) {
+    const id = xmlAttr(match[0], 'id')
+    const href = xmlAttr(match[0], 'href')
+    if (id && href) manifest.set(id, resolveZipPath(opfDir, href))
+  }
+  const spine = [...opf.matchAll(/<itemref\b[^>]*>/gi)]
+    .map((match) => manifest.get(xmlAttr(match[0], 'idref')))
+    .filter(Boolean)
+  const htmlFiles = spine.length
+    ? [...new Set(spine)]
+    : [...new Set([...manifest.values(), ...zip.entries.keys()])].filter((name) => /\.(xhtml|html|htm)$/i.test(name)).sort()
+  const pages = []
+  let total = 0
+  const warnings = []
+  for (const name of htmlFiles.slice(0, MAX_EPUB_FILES)) {
+    if (total >= MAX_CHARS) break
+    let content = ''
+    try { content = await readZipEntry(zip, name, signal, 4 * 1024 * 1024) } catch (error) {
+      if (error?.name === 'AbortError') throw error
+      warnings.push(`EPUB 内 ${name} 读取失败`)
+      continue
+    }
+    const body = htmlXmlToText(content)
+    if (!body) continue
+    const heading = content.match(/<h[1-3][^>]*>([\s\S]*?)<\/h[1-3]>/i)?.[1]
+    const title = tidy(decodeXmlEntities(String(heading || name.split('/').pop() || '').replace(/<[^>]+>/g, ' '))).text
+    const chapterText = `## ${title || `第 ${pages.length + 1} 节`}\n${body}`
+    pages.push(chapterText)
+    total += chapterText.length
+  }
+  if (!pages.length) throw new Error(`${file.name} 中没有识别到 EPUB 正文`)
+  if (htmlFiles.length > MAX_EPUB_FILES) warnings.push(`仅解析前 ${MAX_EPUB_FILES} 个 EPUB 章节`)
+  return {
+    ...tidy(pages.join('\n\n')),
+    pages: pages.length,
+    kind: 'epub',
+    ocr: false,
+    ...(warnings.length ? { warnings } : {}),
+  }
+}
+
+function xlsxSharedStrings(xml) {
+  const strings = []
+  for (const match of String(xml || '').matchAll(/<si\b[^>]*>([\s\S]*?)<\/si>/gi)) {
+    const parts = [...match[1].matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/gi)].map((item) => decodeXmlEntities(item[1]))
+    strings.push(parts.join(''))
+    if (strings.length > MAX_XLSX_CELLS) break
+  }
+  return strings
+}
+
+function columnIndex(ref) {
+  const letters = String(ref || '').match(/^[A-Z]+/i)?.[0]?.toUpperCase() || ''
+  let index = 0
+  for (const char of letters) index = index * 26 + (char.charCodeAt(0) - 64)
+  return Math.max(0, index - 1)
+}
+
+function xlsxSheetText(xml, shared) {
+  const lines = []
+  let rows = 0
+  let cells = 0
+  for (const rowMatch of String(xml || '').matchAll(/<row\b[^>]*>([\s\S]*?)<\/row>/gi)) {
+    if (rows >= MAX_XLSX_ROWS || cells >= MAX_XLSX_CELLS) break
+    const row = []
+    for (const cellMatch of rowMatch[1].matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/gi)) {
+      const attrs = cellMatch[1]
+      const inner = cellMatch[2] || ''
+      const ref = xmlAttr(attrs, 'r')
+      const type = xmlAttr(attrs, 't')
+      const raw = inner.match(/<v\b[^>]*>([\s\S]*?)<\/v>/i)?.[1]
+        ?? inner.match(/<t\b[^>]*>([\s\S]*?)<\/t>/i)?.[1]
+        ?? ''
+      let value = decodeXmlEntities(String(raw).replace(/<[^>]+>/g, ''))
+      if (type === 's') value = shared[Number(value)] ?? ''
+      if (type === 'b') value = value === '1' ? 'TRUE' : 'FALSE'
+      const index = ref ? columnIndex(ref) : row.length
+      while (row.length < index) row.push('')
+      row[index] = String(value).replace(/\s+/g, ' ').trim()
+      cells += 1
+    }
+    const line = row.join('\t').replace(/\t+$/, '')
+    if (line.trim()) lines.push(line)
+    rows += 1
+  }
+  return lines.join('\n')
+}
+
+async function parseXlsx(file, options = {}) {
+  const { signal } = options
+  const buffer = await withAbort(file.arrayBuffer(), signal)
+  throwIfAborted(signal)
+  const zip = zipDirectory(buffer, 'XLSX 文件')
+  let shared = []
+  try { shared = xlsxSharedStrings(await readZipEntry(zip, 'xl/sharedStrings.xml', signal)) } catch { /* inline strings only */ }
+  const workbook = await readZipEntry(zip, 'xl/workbook.xml', signal).catch(() => '')
+  const rels = await readZipEntry(zip, 'xl/_rels/workbook.xml.rels', signal).catch(() => '')
+  const relTargets = new Map()
+  for (const match of rels.matchAll(/<Relationship\b[^>]*>/gi)) {
+    const id = xmlAttr(match[0], 'Id')
+    const target = xmlAttr(match[0], 'Target')
+    if (id && target) relTargets.set(id, resolveZipPath('xl/', target))
+  }
+  const sheets = []
+  for (const match of workbook.matchAll(/<sheet\b[^>]*>/gi)) {
+    const name = xmlAttr(match[0], 'name') || `工作表 ${sheets.length + 1}`
+    const rid = xmlAttr(match[0], 'r:id')
+    const target = relTargets.get(rid)
+    if (target) sheets.push({ name, path: target })
+  }
+  if (!sheets.length) {
+    const names = [...zip.entries.keys()].filter((name) => /^xl\/worksheets\/sheet\d+\.xml$/i.test(name))
+      .sort((a, b) => Number(a.match(/(\d+)\.xml$/)[1]) - Number(b.match(/(\d+)\.xml$/)[1]))
+    names.forEach((path, index) => sheets.push({ name: `工作表 ${index + 1}`, path }))
+  }
+  const pages = []
+  const warnings = []
+  for (const sheet of sheets.slice(0, MAX_XLSX_SHEETS)) {
+    let xml = ''
+    try { xml = await readZipEntry(zip, sheet.path, signal) } catch (error) {
+      if (error?.name === 'AbortError') throw error
+      warnings.push(`工作表「${sheet.name}」读取失败`)
+      continue
+    }
+    const body = xlsxSheetText(xml, shared)
+    if (body) pages.push(`## ${sheet.name}\n${body}`)
+  }
+  if (!pages.length) throw new Error(`${file.name} 中没有识别到表格文字`)
+  if (sheets.length > MAX_XLSX_SHEETS) warnings.push(`仅解析前 ${MAX_XLSX_SHEETS} 个工作表`)
+  return {
+    ...tidy(pages.join('\n\n')),
+    pages: pages.length,
+    kind: 'xlsx',
+    ocr: false,
+    ...(warnings.length ? { warnings } : {}),
+  }
+}
+
+function formatBytes(bytes) {
+  const size = Math.max(0, Number(bytes) || 0)
+  if (size < 1024) return `${size} B`
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`
+  return `${(size / 1024 / 1024).toFixed(1)} MB`
+}
+
+async function parseZipArchive(file, options = {}) {
+  const { signal } = options
+  const buffer = await withAbort(file.arrayBuffer(), signal)
+  throwIfAborted(signal)
+  const zip = zipDirectory(buffer, 'ZIP 压缩包')
+  const entries = [...zip.entries.entries()]
+    .filter(([name]) => name && !name.endsWith('/') && !name.startsWith('__MACOSX/'))
+  if (!entries.length) throw new Error(`${file.name} 是空压缩包`)
+  const listed = entries.slice(0, 200).map(([name, entry]) => `- ${name}（${formatBytes(entry.uncompressed)}）`)
+  const body = [
+    `压缩包内共 ${entries.length} 个文件：`,
+    ...listed,
+    entries.length > 200 ? `……其余 ${entries.length - 200} 个文件未列出` : '',
+    '',
+    '请解压后逐个导入其中的文件；压缩包本身不会自动展开写入笔记。',
+  ].filter((line) => line !== '').join('\n')
+  return {
+    ...tidy(body),
+    kind: 'zip',
+    pages: entries.length,
+    archiveEntries: entries.slice(0, 200).map(([name, entry]) => ({ name, bytes: entry.uncompressed })),
+    ocr: false,
+    warnings: ['压缩包只列出目录，不自动解压；请解压后逐个导入其中的文件'],
+  }
+}
+
+async function mediaDuration(file) {
+  if (typeof document === 'undefined' || typeof URL?.createObjectURL !== 'function') return 0
+  const ext = (file.name.split('.').pop() || '').toLowerCase()
+  const element = document.createElement(['mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg', 'opus', 'wma'].includes(ext) ? 'audio' : 'video')
+  const url = URL.createObjectURL(file)
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = (value) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      element.removeAttribute('src')
+      try { URL.revokeObjectURL(url) } catch { /* ignore */ }
+      resolve(value)
+    }
+    const timer = setTimeout(() => finish(0), 3000)
+    element.preload = 'metadata'
+    element.onloadedmetadata = () => finish(Number.isFinite(element.duration) ? Math.max(0, Math.floor(element.duration)) : 0)
+    element.onerror = () => finish(0)
+    element.src = url
+  })
+}
+
+async function parseMediaFile(file, options = {}) {
+  throwIfAborted(options.signal)
+  const ext = (file.name.split('.').pop() || '').toLowerCase()
+  const isAudio = ['mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg', 'opus', 'wma'].includes(ext) || String(file.type).startsWith('audio/')
+  const duration = await mediaDuration(file)
+  throwIfAborted(options.signal)
+  const text = [
+    `媒体文件：${file.name}`,
+    `类型：${file.type || (isAudio ? 'audio' : 'video')}`,
+    `大小：${formatBytes(file.size)}`,
+    duration ? `时长：${Math.floor(duration / 60)}:${String(duration % 60).padStart(2, '0')}` : '',
+    '',
+    '浏览器无法直接转写本地音视频。可先导入字幕/转写文本（.srt/.vtt/.txt），或在设置中配置语音转写模型后使用「转写」能力。',
+  ].filter((line) => line !== '').join('\n')
+  return {
+    ...tidy(text),
+    kind: isAudio ? 'audio' : 'video',
+    media: { durationSeconds: duration, mime: String(file.type || ''), name: file.name, local: true },
+    ocr: false,
+    warnings: ['本地音视频未转写；时间轴笔记需要字幕或转写文本'],
   }
 }
 
@@ -659,7 +948,7 @@ export function buildDocumentImportPayloadFiles(parsedFiles, importedAt = new Da
   const imported = (Number.isFinite(date.getTime()) ? date : new Date()).toISOString().slice(0, 10)
   return imports.map((item) => {
     const base = String(item.name || '导入').replace(/\.[^.]+$/, '')
-    if (item.kind === 'text' || /\.(md|markdown|txt|csv|tsv|json|html?)$/i.test(item.name)) {
+    if (item.kind === 'text' || /\.(md|markdown|txt|csv|tsv|json|html?|srt|vtt)$/i.test(item.name)) {
       return {
         path: /\.(md|markdown)$/i.test(item.name) ? item.name : `${base}.md`,
         folder: '导入',
@@ -684,10 +973,20 @@ export async function parseDocumentFile(file, options = {}) {
   if (ext === 'pdf' || file.type === 'application/pdf') return parsePdf(file, options)
   if (ext === 'docx' || file.type.includes('wordprocessingml')) return parseDocx(file, options)
   if (ext === 'pptx' || file.type.includes('presentationml')) return parsePptx(file, options)
+  if (ext === 'epub' || file.type === 'application/epub+zip') return parseEpub(file, options)
+  if (ext === 'xlsx' || file.type.includes('spreadsheetml')) return parseXlsx(file, options)
+  if (ext === 'zip' || file.type === 'application/zip' || file.type === 'application/x-zip-compressed') return parseZipArchive(file, options)
   if (IMAGE_EXTENSIONS.has(ext) || IMAGE_TYPES.has(file.type)) return parseImage(file, options)
+  if (MEDIA_EXTENSIONS.has(ext) || file.type.startsWith('audio/') || file.type.startsWith('video/')) return parseMediaFile(file, options)
   if (['txt', 'md', 'markdown', 'csv', 'tsv', 'json', 'html', 'htm'].includes(ext) || file.type.startsWith('text/')) {
     throwIfAborted(options.signal)
-    const text = await withAbort(file.text(), options.signal)
+    const bytes = new Uint8Array(await withAbort(file.arrayBuffer(), options.signal))
+    throwIfAborted(options.signal)
+    let text
+    try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes) } catch {
+      try { text = new TextDecoder('gb18030').decode(bytes) } catch { text = '' }
+    }
+    if (!text) text = await withAbort(file.text(), options.signal)
     throwIfAborted(options.signal)
     return { ...tidy(text), kind: 'text' }
   }

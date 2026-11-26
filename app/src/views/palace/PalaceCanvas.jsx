@@ -1,10 +1,12 @@
 /**
- * 记忆宫殿画布：无限格子，拖动平移、缩放；拖格子换位置；拖到另一格合并分组；点击打开阅览室。
- * 坐标：世界层用单个 transform matrix 定位（平移 / 缩放只改这一层，200+ 格也不用逐格重排）；
- * 轴测投影再由 projection.js 应用到整个世界层。
+ * 知栖｜Wisdom Nook 画布：无限格子，拖动平移、缩放；拖格子换位置；拖到另一格合并分组；点击打开阅览室。
  *
- * 移植自 dsh-palace（MIT, Copyright (c) 2026 dsh-palace contributors）的 Palace.tsx / projection.ts / orb.ts。
- * 数据层换成 COISLE，聊天复用全局对话入口。
+ * 性能约定（2026-11 重写）：
+ * - 平移 / 缩放只改世界层的 transform，由 rAF 直接写 DOM，不触发 React 重渲染；
+ * - 网格用一块视口大小的 SVG pattern 铺满，patternTransform 跟随镜头，不再用 24000px 的巨大图层；
+ * - 阅览室渲染在屏幕坐标系里（不是被 transform 的世界层），从格子位置展开到居中，永远不会被裁切。
+ *
+ * 视觉与交互移植自 dsh-palace（MIT, Copyright (c) 2026 dsh-palace contributors）。
  */
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Orb } from './Orb.jsx'
@@ -22,10 +24,10 @@ const MIN_SCALE = 0.32
 const MAX_SCALE = 2.4
 /** 按下后移动超过这个距离才算拖动，否则算点击。 */
 const DRAG_THRESHOLD = 5
-const GRID_EXTENT = 24000
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v))
 const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2)
+const reduceMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
 
 function capture(el, pointerId) {
   try { el.setPointerCapture(pointerId) } catch { /* 忽略 */ }
@@ -63,14 +65,19 @@ function spreadCamera(layout, cells, size) {
   return { x: size.w / 2 - (left + right) / 2 * scale, y: size.h / 2 + 12 - (top + bottom) / 2 * scale, scale }
 }
 
-function roomSize(size) {
+/** 阅览室的最终位置：尽量大，但四周留出边距，保证内容完整可见。 */
+function roomTarget(size) {
+  const w = clamp(size.w - 84, 300, 880)
+  const h = clamp(size.h - 150, 240, 760)
   return {
-    w: Math.max(280, Math.min(840, size.w - 40)),
-    h: Math.max(230, Math.min(730, size.h - 180)),
+    x: Math.round((size.w - w) / 2),
+    y: Math.round(Math.max(66, (size.h - h) / 2 + 10)),
+    w: Math.round(w),
+    h: Math.round(h),
   }
 }
 
-const PALACE_PROMPT = '我在「记忆宫殿」里整理笔记。请先总览我的笔记结构，再指出最值得深挖的一条线索，并给我三个可以马上做的下一步。'
+const NOOK_PROMPT = '我在「知栖｜Wisdom Nook」里整理笔记。请先总览我的笔记结构，再指出最值得深挖的一条线索，并给我三个可以马上做的下一步。'
 
 /** 格子正面：左上角留白；右上角水彩图标 + 进度；左下角标题。 */
 const CellFace = React.memo(function CellFace({ cell, summary, count, groupPercent, onOpen }) {
@@ -133,6 +140,8 @@ function NamingDialog({ group, onSubmit, onClose }) {
 export default function PalaceCanvas({ model, onNavigate }) {
   const [layout, setLayout] = usePalaceLayout(model)
   const rootRef = useRef(null)
+  const worldRef = useRef(null)
+  const patternRef = useRef(null)
   const [size, setSize] = useState({ w: 0, h: 0 })
   const [cam, setCam] = useState()
   const [openGroup, setOpenGroup] = useState()
@@ -140,9 +149,10 @@ export default function PalaceCanvas({ model, onNavigate }) {
   const groupReturn = useRef()
   const [selected, setSelected] = useState()
   const [tab, setTab] = useState('progress')
-  const [settled, setSettled] = useState(false)
+  const [roomRect, setRoomRect] = useState()
+  const [roomReady, setRoomReady] = useState(false)
   const [exiting, setExiting] = useState(false)
-  const roomKey = useRef('')
+  const roomStart = useRef()
   const [naming, setNaming] = useState()
   const [settling, setSettling] = useState()
   const [gesture, setGesture] = useState()
@@ -150,19 +160,23 @@ export default function PalaceCanvas({ model, onNavigate }) {
   const [opError, setOpError] = useState()
   const [orbShown, setOrbShown] = useState(false)
   const iso = layout.iso
-  const [proj, setProj] = useState(() => (iso ? { amount: 1, spread: 1, open: 0 } : { amount: 0, spread: 0, open: 0 }))
-  const beforeRoom = useRef()
-  const lastRoom = useRef()
+  const [proj, setProj] = useState(() => (iso ? { amount: 1, spread: 1 } : { amount: 0, spread: 0 }))
   const live = useRef({ iso, proj, cam, size, m: matrixOf(proj.amount), gp: 0 })
   const anim = useRef(0)
+  const frame = useRef(0)
   const flatCam = useRef()
   const pointers = useRef(new Map())
   const pinch = useRef()
   const camCommit = useRef(0)
 
+  live.current.iso = iso
+  live.current.proj = proj
+  live.current.size = size
+  live.current.m = matrixOf(proj.amount)
+
   useLayoutEffect(() => {
     const el = rootRef.current
-    if (el === null) return
+    if (el === null) return undefined
     const ro = new ResizeObserver(([entry]) => setSize({ w: entry.contentRect.width, h: entry.contentRect.height }))
     ro.observe(el)
     return () => ro.disconnect()
@@ -193,16 +207,33 @@ export default function PalaceCanvas({ model, onNavigate }) {
   }, [model, layout.cells, layout.groups])
 
   const layoutView = useMemo(() => spreadLayout(cells), [cells])
-  const m = matrixOf(proj.amount)
-  live.current = { iso, proj, cam, size, m, gp: live.current.gp }
+  const m = useMemo(() => matrixOf(proj.amount), [proj.amount])
 
-  useEffect(() => {
-    if (cam !== undefined || size.w === 0) return
-    // 等数据与本地布局对齐后再定镜头（owner 身份异步就绪时不会先按空宫殿居中）
-    if (!model.empty && cells.length === 0) return
-    const saved = layout.camera
-    setCam(saved || (iso ? spreadCamera(layoutView, cells, size) : fitCamera(cells, size)))
-  }, [cam, size.w, size.h, layout.camera, iso, cells.length, model.empty]) // eslint-disable-line react-hooks/exhaustive-deps
+  /** 把镜头与投影写进世界层，并同步网格 pattern。不经过 React 状态。 */
+  const paint = useCallback(() => {
+    const world = worldRef.current
+    const c = live.current.cam
+    const sz = live.current.size
+    if (!world || c === undefined || sz.w === 0) return
+    const mm = matrixOf(live.current.proj.amount)
+    const s = c.scale
+    const cx = sz.w / 2, cy = sz.h / 2
+    const a = mm.a * s, b = mm.b * s, cc = mm.c * s, d = mm.d * s
+    const tx = cx + (mm.a * c.x + mm.c * c.y) - (mm.a * cx + mm.c * cy)
+    const ty = cy + (mm.b * c.x + mm.d * c.y) - (mm.b * cx + mm.d * cy)
+    world.style.transform = `matrix(${a}, ${b}, ${cc}, ${d}, ${tx}, ${ty})`
+    world.style.visibility = 'visible'
+    if (patternRef.current) patternRef.current.setAttribute('patternTransform', `matrix(${a}, ${b}, ${cc}, ${d}, ${tx}, ${ty})`)
+  }, [])
+
+  useLayoutEffect(() => { paint() })
+
+  const paintSoon = useCallback(() => {
+    if (frame.current) return
+    frame.current = requestAnimationFrame(() => { frame.current = 0; paint() })
+  }, [paint])
+
+  useEffect(() => () => { if (frame.current) cancelAnimationFrame(frame.current) }, [])
 
   const saveCam = useCallback((next) => {
     if (next === undefined) return
@@ -216,45 +247,92 @@ export default function PalaceCanvas({ model, onNavigate }) {
     }, 320)
   }, [setLayout])
 
+  const commitCam = useCallback(() => {
+    clearTimeout(camCommit.current)
+    const next = live.current.cam
+    if (next === undefined) return
+    setCam(next)
+    saveCam(next)
+  }, [saveCam])
+
+  const scheduleCamCommit = useCallback(() => {
+    clearTimeout(camCommit.current)
+    camCommit.current = setTimeout(() => {
+      const next = live.current.cam
+      if (next === undefined) return
+      setCam(next)
+      saveCam(next)
+    }, 220)
+  }, [saveCam])
+
+  useEffect(() => {
+    if (cam !== undefined || size.w === 0) return
+    // 等数据与本地布局对齐后再定镜头（owner 身份异步就绪时不会先按空宫殿居中）
+    if (!model.empty && cells.length === 0) return
+    const saved = layout.camera
+    const next = saved || (iso ? spreadCamera(layoutView, cells, size) : fitCamera(cells, size))
+    live.current.cam = next
+    setCam(next)
+  }, [cam, size.w, size.h, layout.camera, iso, cells.length, model.empty]) // eslint-disable-line react-hooks/exhaustive-deps
+
   /** 平滑过渡到目标投影（和镜头），650ms；新的过渡会打断旧的。 */
   const animate = (to, toCam, done) => {
     const id = ++anim.current
     const from = live.current.proj, fromCam = live.current.cam
-    const duration = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 650
+    const duration = reduceMotion() ? 0 : 650
     const start = performance.now()
-    const frame = (now) => {
+    const step = (now) => {
       if (id !== anim.current) return
       const t = duration > 0 ? Math.min(1, (now - start) / duration) : 1, e = ease(t)
-      const p = { amount: from.amount + (to.amount - from.amount) * e, spread: from.spread + (to.spread - from.spread) * e, open: from.open + (to.open - from.open) * e }
+      const p = {
+        amount: from.amount + (to.amount - from.amount) * e,
+        spread: from.spread + (to.spread - from.spread) * e,
+      }
       live.current.proj = p
       setProj(p)
       if (toCam !== undefined && fromCam !== undefined) {
-        setCam({ x: fromCam.x + (toCam.x - fromCam.x) * e, y: fromCam.y + (toCam.y - fromCam.y) * e, scale: fromCam.scale + (toCam.scale - fromCam.scale) * e })
+        live.current.cam = {
+          x: fromCam.x + (toCam.x - fromCam.x) * e,
+          y: fromCam.y + (toCam.y - fromCam.y) * e,
+          scale: fromCam.scale + (toCam.scale - fromCam.scale) * e,
+        }
       }
-      if (t < 1) requestAnimationFrame(frame)
-      else done?.()
+      paint()
+      if (t < 1) requestAnimationFrame(step)
+      else {
+        if (toCam !== undefined) commitCam()
+        done?.()
+      }
     }
-    requestAnimationFrame(frame)
+    requestAnimationFrame(step)
   }
 
   const tweenGroup = (to, toCam, done) => {
     const id = ++anim.current
     const from = live.current.gp, fromCam = live.current.cam
-    const duration = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 650
+    const duration = reduceMotion() ? 0 : 650
     const start = performance.now()
-    const frame = (now) => {
+    const step = (now) => {
       if (id !== anim.current) return
       const t = duration > 0 ? Math.min(1, (now - start) / duration) : 1, e = ease(t)
       const g = from + (to - from) * e
       live.current.gp = g
       setGp(g)
       if (toCam !== undefined && fromCam !== undefined) {
-        setCam({ x: fromCam.x + (toCam.x - fromCam.x) * e, y: fromCam.y + (toCam.y - fromCam.y) * e, scale: fromCam.scale + (toCam.scale - fromCam.scale) * e })
+        live.current.cam = {
+          x: fromCam.x + (toCam.x - fromCam.x) * e,
+          y: fromCam.y + (toCam.y - fromCam.y) * e,
+          scale: fromCam.scale + (toCam.scale - fromCam.scale) * e,
+        }
+        paint()
       }
-      if (t < 1) requestAnimationFrame(frame)
-      else done?.()
+      if (t < 1) requestAnimationFrame(step)
+      else {
+        if (toCam !== undefined) commitCam()
+        done?.()
+      }
     }
-    requestAnimationFrame(frame)
+    requestAnimationFrame(step)
   }
 
   const enterGroup = (g) => {
@@ -283,40 +361,49 @@ export default function PalaceCanvas({ model, onNavigate }) {
   const openCell = useCallback((id) => { setSelected(id) }, [])
 
   const closeRoom = () => {
-    if (exiting) return
-    const finish = () => { setExiting(false); setSelected(undefined) }
-    if (selected === undefined || matchMedia('(prefers-reduced-motion: reduce)').matches) { finish(); return }
+    if (selected === undefined || exiting) return
+    if (reduceMotion()) {
+      setExiting(false); setRoomReady(false); setSelected(undefined); setRoomRect(undefined)
+      return
+    }
     setExiting(true)
-    setSettled(false)
-    setTimeout(finish, 220)
+    setRoomReady(false)
+    if (roomStart.current) setRoomRect(roomStart.current)
+    setTimeout(() => { setExiting(false); setSelected(undefined); setRoomRect(undefined) }, 430)
   }
 
-  // 打开 / 关上阅览室：这一格在网格里展开，镜头移过去；关上时回到原来的镜头
+  const worldCell = (c) => {
+    if (spreading) {
+      const e = layoutView.entries.get(c.id)
+      if (e !== undefined) {
+        const from = c.parentId !== null ? e.origin : c, t = proj.spread
+        return { col: from.col + (e.col - from.col) * t, row: from.row + (e.row - from.row) * t }
+      }
+    }
+    if (c.parentId !== null && openGroupCell !== undefined && c.parentId === openGroupCell.id) {
+      return { col: openGroupCell.col + c.col, row: openGroupCell.row + c.row }
+    }
+    return { col: c.col, row: c.row }
+  }
+  const worldCellRef = useRef(worldCell)
+  worldCellRef.current = worldCell
+
+  // 打开阅览室：从格子的屏幕位置展开到居中，纯屏幕坐标系，不受世界层 transform / 裁切影响
   useEffect(() => {
-    const p = live.current.proj
-    const target = {
-      amount: selected === undefined ? (live.current.iso ? 1 : 0) : 0,
-      spread: selected === undefined && live.current.iso ? 1 : 0,
-      open: selected !== undefined ? 1 : 0,
-    }
-    let toCam
-    const sel = selected !== undefined ? cells.find(c => c.id === selected) : undefined
-    if (sel !== undefined && live.current.cam !== undefined) {
-      if (p.open < 0.001) beforeRoom.current = live.current.cam
-      lastRoom.current = sel.id
-      const r = roomSize(size)
-      const w = worldCellRef.current(sel)
-      const left = (size.w - r.w) / 2
-      toCam = { scale: 1, x: left - w.col * B, y: (size.h - r.h) / 2 + 10 - w.row * B }
-    } else if (p.open > 0.001) {
-      toCam = beforeRoom.current
-    }
-    const key = `${selected ?? ''}`
-    if (key !== roomKey.current) { roomKey.current = key; setSettled(false) }
-    const opened = selected !== undefined
-    const same = Math.abs(p.amount - target.amount) < 0.001 && Math.abs(p.open - target.open) < 0.001 && Math.abs(p.spread - target.spread) < 0.001
-    if (!same || toCam !== undefined) animate(target, toCam, () => setSettled(opened))
-    else setSettled(opened)
+    if (selected === undefined) return undefined
+    const sel = cells.find(c => c.id === selected)
+    if (sel === undefined || cam === undefined || size.w === 0) return undefined
+    const w = worldCellRef.current(sel)
+    const p = project(m, cam.x + w.col * B * cam.scale, cam.y + w.row * B * cam.scale, size.w, size.h)
+    const start = { x: Math.round(p.x), y: Math.round(p.y), w: Math.round(B * cam.scale), h: Math.round(B * cam.scale) }
+    roomStart.current = start
+    setRoomReady(false)
+    setRoomRect(start)
+    let raf2 = 0
+    const raf = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => { setRoomRect(roomTarget(size)); setRoomReady(true) })
+    })
+    return () => { cancelAnimationFrame(raf); cancelAnimationFrame(raf2) }
   }, [selected, size.w, size.h]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const toggleIso = () => {
@@ -329,7 +416,7 @@ export default function PalaceCanvas({ model, onNavigate }) {
     const nextCam = next ? spreadCamera(layoutView, cells, size) : (flatCam.current ?? fitCamera(cells, size))
     saveCam(nextCam)
     animate(
-      { amount: next ? 1 : 0, spread: next ? 1 : 0, open: live.current.proj.open },
+      { amount: next ? 1 : 0, spread: next ? 1 : 0 },
       nextCam,
     )
   }
@@ -419,8 +506,7 @@ export default function PalaceCanvas({ model, onNavigate }) {
   const moveOut = (id) => {
     const pos = nextFreeRoot(layout.cells)
     patchCell(id, { parentId: null, ...pos })
-    setSelected(undefined)
-    setSettled(false)
+    closeRoom()
   }
 
   // ---------- 镜头 ----------
@@ -433,8 +519,8 @@ export default function PalaceCanvas({ model, onNavigate }) {
     const r = scale / c.scale
     const next = { scale, x: sx - (sx - c.x) * r, y: sy - (sy - c.y) * r }
     live.current.cam = next
-    setCam(next)
-    saveCam(next)
+    paintSoon()
+    scheduleCamCommit()
     return next
   }
 
@@ -444,23 +530,22 @@ export default function PalaceCanvas({ model, onNavigate }) {
     const onWheel = (e) => {
       if (e.target.closest?.('.mp-room, .mp-dialog')) return
       e.preventDefault()
-      if (live.current.proj.open > 0.001) return
+      const c = live.current.cam
+      if (c === undefined) return
       const rect = el.getBoundingClientRect()
       if (e.ctrlKey || e.metaKey) {
         zoomAt(Math.exp(-e.deltaY * 0.01), e.clientX - rect.left, e.clientY - rect.top)
       } else {
-        const c = live.current.cam
-        if (c === undefined) return
         const d = delta(live.current.m, e.deltaX, e.deltaY)
         const next = { ...c, x: c.x - d.x, y: c.y - d.y }
         live.current.cam = next
-        setCam(next)
-        saveCam(next)
+        paintSoon()
+        scheduleCamCommit()
       }
     }
     el.addEventListener('wheel', onWheel, { passive: false })
     return () => el.removeEventListener('wheel', onWheel)
-  }, [saveCam])
+  }, [paint, paintSoon, scheduleCamCommit]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---------- 拖动 ----------
   const local = (e) => {
@@ -471,14 +556,14 @@ export default function PalaceCanvas({ model, onNavigate }) {
   const onPointerDownCapture = (e) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return
     pointers.current.set(e.pointerId, local(e))
-    if (pointers.current.size === 2 && cam !== undefined && selected === undefined) {
+    if (pointers.current.size === 2 && live.current.cam !== undefined && selected === undefined) {
       const ids = [...pointers.current.keys()]
       const a = pointers.current.get(ids[0]), b = pointers.current.get(ids[1])
       pinch.current = {
         ids,
         d: Math.max(1, Math.hypot(b.x - a.x, b.y - a.y)),
         c: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
-        cam: { ...cam },
+        cam: { ...live.current.cam },
       }
       setGesture({ kind: 'pinch' })
       capture(rootRef.current, e.pointerId)
@@ -486,14 +571,14 @@ export default function PalaceCanvas({ model, onNavigate }) {
   }
 
   const onBackgroundDown = (e) => {
-    if (e.button !== 0 || cam === undefined || pinch.current || pointers.current.size > 1) return
+    if (e.button !== 0 || live.current.cam === undefined || pinch.current || pointers.current.size > 1) return
     if (selected !== undefined) {
       closeRoom()
       return
     }
     const p = local(e)
     capture(e.currentTarget, e.pointerId)
-    setGesture({ kind: 'pan', id: e.pointerId, sx: p.x, sy: p.y, cam, moved: false })
+    setGesture({ kind: 'pan', id: e.pointerId, sx: p.x, sy: p.y, cam: live.current.cam, moved: false })
   }
 
   const onCellDown = (e, cell) => {
@@ -514,19 +599,15 @@ export default function PalaceCanvas({ model, onNavigate }) {
         const c = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
         const start = pinch.current
         const scale = clamp(start.cam.scale * (d / start.d), MIN_SCALE, MAX_SCALE)
-        const anchor = unproject(m, start.c.x, start.c.y, size.w, size.h)
+        const anchor = unproject(live.current.m, start.c.x, start.c.y, live.current.size.w, live.current.size.h)
         const r = scale / start.cam.scale
-        const pan = delta(m, c.x - start.c.x, c.y - start.c.y)
-        setCam({
-          scale,
-          x: anchor.x - (anchor.x - start.cam.x) * r + pan.x,
-          y: anchor.y - (anchor.y - start.cam.y) * r + pan.y,
-        })
+        const pan = delta(live.current.m, c.x - start.c.x, c.y - start.c.y)
         live.current.cam = {
           scale,
           x: anchor.x - (anchor.x - start.cam.x) * r + pan.x,
           y: anchor.y - (anchor.y - start.cam.y) * r + pan.y,
         }
+        paintSoon()
       }
       return
     }
@@ -534,11 +615,10 @@ export default function PalaceCanvas({ model, onNavigate }) {
     const p = local(e)
     const moved = gesture.moved || Math.hypot(p.x - gesture.sx, p.y - gesture.sy) > DRAG_THRESHOLD
     if (gesture.kind === 'pan') {
-      const d = delta(m, p.x - gesture.sx, p.y - gesture.sy)
+      const d = delta(live.current.m, p.x - gesture.sx, p.y - gesture.sy)
       if (moved) {
-        const nextCam = { ...gesture.cam, x: gesture.cam.x + d.x, y: gesture.cam.y + d.y }
-        live.current.cam = nextCam
-        setCam(nextCam)
+        live.current.cam = { ...gesture.cam, x: gesture.cam.x + d.x, y: gesture.cam.y + d.y }
+        paintSoon()
       }
       if (moved !== gesture.moved) setGesture({ ...gesture, moved })
     } else {
@@ -553,7 +633,7 @@ export default function PalaceCanvas({ model, onNavigate }) {
       if (remaining.length < 2) {
         pinch.current = undefined
         setGesture(undefined)
-        saveCam(live.current.cam)
+        commitCam()
       }
     }
   }
@@ -570,7 +650,7 @@ export default function PalaceCanvas({ model, onNavigate }) {
         if (selected !== undefined) closeRoom()
         else if (openGroup !== undefined) closeGroup()
       } else {
-        saveCam(cam)
+        commitCam()
       }
       return
     }
@@ -605,42 +685,7 @@ export default function PalaceCanvas({ model, onNavigate }) {
   const dragging = gesture?.kind === 'cell' && gesture.moved ? gesture : undefined
   const openGroupCell = openGroup !== undefined ? cells.find(c => c.id === openGroup) : undefined
   const spreading = proj.spread > 0.001 && openGroupCell === undefined
-  const outside = selected !== undefined ? 0 : 1 - proj.open
-
-  const worldCell = (c) => {
-    if (spreading) {
-      const e = layoutView.entries.get(c.id)
-      if (e !== undefined) {
-        const from = c.parentId !== null ? e.origin : c, t = proj.spread
-        return { col: from.col + (e.col - from.col) * t, row: from.row + (e.row - from.row) * t }
-      }
-    }
-    if (c.parentId !== null && openGroupCell !== undefined && c.parentId === openGroupCell.id) {
-      return { col: openGroupCell.col + c.col, row: openGroupCell.row + c.row }
-    }
-    return { col: c.col, row: c.row }
-  }
-  const worldCellRef = useRef(worldCell)
-  worldCellRef.current = worldCell
-
-  const roomCell = selected !== undefined ? cells.find(c => c.id === selected)
-    : (lastRoom.current !== undefined && proj.open > 0.001 ? cells.find(c => c.id === lastRoom.current) : undefined)
-  const roomAt = roomCell !== undefined ? worldCell(roomCell) : undefined
-  const rsize = roomSize(size)
-
-  const dropAt = (pt) => {
-    if (cam === undefined) return undefined
-    const u = unproject(m, pt.x, pt.y, size.w, size.h)
-    const tile = { col: Math.floor((u.x - cam.x) / cam.scale / B), row: Math.floor((u.y - cam.y) / cam.scale / B) }
-    if (spreading) return proj.spread > 0.999 ? { target: spreadDrop(layoutView, cells, tile), shown: tile } : undefined
-    const groupCell = openGroupCell
-    if (groupCell !== undefined) {
-      const { cols, rows } = groupSize(cells, groupCell.id, dragging !== undefined)
-      const gc = tile.col - groupCell.col, gr = tile.row - groupCell.row
-      if (gc >= 0 && gr >= 0 && gc < cols && gr < rows) return { target: { parentId: groupCell.id, col: gc, row: gr }, shown: { col: groupCell.col + gc, row: groupCell.row + gr } }
-    }
-    return { target: { parentId: null, ...tile }, shown: tile }
-  }
+  const roomOpen = selected !== undefined
 
   const gsize = openGroupCell !== undefined ? groupSize(cells, openGroupCell.id, dragging !== undefined) : undefined
   const roots = cells.filter(c => c.parentId === null)
@@ -663,6 +708,20 @@ export default function PalaceCanvas({ model, onNavigate }) {
     && c.col >= openGroupCell.col && c.col < openGroupCell.col + gsize.cols
     && c.row >= openGroupCell.row && c.row < openGroupCell.row + gsize.rows
 
+  const dropAt = (pt) => {
+    if (cam === undefined) return undefined
+    const u = unproject(m, pt.x, pt.y, size.w, size.h)
+    const tile = { col: Math.floor((u.x - cam.x) / cam.scale / B), row: Math.floor((u.y - cam.y) / cam.scale / B) }
+    if (spreading) return proj.spread > 0.999 ? { target: spreadDrop(layoutView, cells, tile), shown: tile } : undefined
+    const groupCell = openGroupCell
+    if (groupCell !== undefined) {
+      const { cols, rows } = groupSize(cells, groupCell.id, dragging !== undefined)
+      const gc = tile.col - groupCell.col, gr = tile.row - groupCell.row
+      if (gc >= 0 && gr >= 0 && gc < cols && gr < rows) return { target: { parentId: groupCell.id, col: gc, row: gr }, shown: { col: groupCell.col + gc, row: groupCell.row + gr } }
+    }
+    return { target: { parentId: null, ...tile }, shown: tile }
+  }
+
   const drop = dragging !== undefined ? dropAt({ x: dragging.px, y: dragging.py }) : undefined
 
   const cellNodes = useMemo(() => {
@@ -683,8 +742,8 @@ export default function PalaceCanvas({ model, onNavigate }) {
             width: B,
             height: B,
             transform: dx || dy ? `translate(${dx}px, ${dy}px)` : undefined,
-            opacity: (spreading && c.parentId !== null ? proj.spread : 1) * outside * fade,
-            pointerEvents: proj.open > 0.001 || fade < 1 ? 'none' : undefined,
+            opacity: (spreading && c.parentId !== null ? proj.spread : 1) * fade,
+            pointerEvents: fade < 1 ? 'none' : undefined,
           }}
           onPointerEnter={() => setHover(c.id)} onPointerLeave={() => setHover(h => (h === c.id ? undefined : h))}
           onPointerDown={e => onCellDown(e, c)}>
@@ -693,13 +752,11 @@ export default function PalaceCanvas({ model, onNavigate }) {
       )
     }
     return spreading ? cells.map(c => renderCell(c)) : roots.filter(c => !covered(c)).map(c => renderCell(c))
-  }, [cells, model.summaries, childCount, groupPercent, spreading, proj.spread, proj.open, proj.amount, openGroup, gp, settling, dragging, cam?.scale, outside])
-
-  const worldTransform = cam === undefined ? 'none' : `translate(${size.w / 2}px, ${size.h / 2}px) matrix(${m.a}, ${m.b}, ${m.c}, ${m.d}, 0, 0) translate(${-size.w / 2}px, ${-size.h / 2}px) translate(${cam.x}px, ${cam.y}px) scale(${cam.scale})`
+  }, [cells, model.summaries, childCount, groupPercent, spreading, proj.spread, openGroup, gp, settling, dragging, cam?.scale]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const orbView = (() => {
     if (cam === undefined || size.w === 0) return undefined
-    if (proj.amount > 0.001 || dragging !== undefined || gesture?.kind === 'pan' || selected !== undefined || proj.open > 0.001) return undefined
+    if (proj.amount > 0.001 || dragging !== undefined || gesture?.kind === 'pan' || roomOpen) return undefined
     const exclusions = [{ x: 0, y: 0, w: 300, h: 120 }, { x: size.w - 360, y: size.h - 90, w: 360, h: 90 }]
     const shownCells = openGroupCell !== undefined ? [...roots.filter(c => !covered(c)), ...children] : roots
     if (openGroupCell !== undefined && gsize !== undefined) {
@@ -722,18 +779,24 @@ export default function PalaceCanvas({ model, onNavigate }) {
   }
 
   const ask = (prompt) => onNavigate?.('chat', { prompt })
-
-  const roomScreen = roomAt !== undefined && cam !== undefined
-    ? project(m, cam.x + roomAt.col * B * cam.scale, cam.y + roomAt.row * B * cam.scale, size.w, size.h)
-    : undefined
+  const roomCell = selected !== undefined ? cells.find(c => c.id === selected) : undefined
 
   return (
-    <div ref={rootRef} className={`mp-root ${gesture?.kind === 'pan' && gesture.moved ? 'mp-panning' : ''} ${proj.amount > 0.999 ? 'mp-iso' : ''} ${exiting ? 'mp-room-exiting' : ''} ${selected !== undefined ? 'mp-room-open' : ''}`}
+    <div ref={rootRef} className={`mp-root ${gesture?.kind === 'pan' && gesture.moved ? 'mp-panning' : ''} ${proj.amount > 0.999 ? 'mp-iso' : ''} ${roomOpen ? 'mp-room-open' : ''} ${exiting ? 'mp-room-exiting' : ''}`}
       style={{ ...relief }}
       onPointerDownCapture={onPointerDownCapture}
       onPointerDown={onBackgroundDown} onPointerMove={onMove} onPointerUpCapture={onPointerUpCapture}
       onPointerUp={onUp} onPointerCancel={() => { pointers.current.clear(); pinch.current = undefined; setGesture(undefined) }}>
       <div className="mp-paper" />
+      <svg className="mp-grid" aria-hidden="true" width={Math.max(1, size.w)} height={Math.max(1, size.h)}>
+        <defs>
+          <pattern id="mp-grid-pattern" ref={patternRef} width={B} height={B} patternUnits="userSpaceOnUse">
+            <path d={`M ${B} 0 H 0 V ${B}`} fill="none" stroke="var(--mp-line)" strokeWidth="1" />
+            <circle cx="0" cy="0" r="1.4" fill="var(--mp-dot)" />
+          </pattern>
+        </defs>
+        <rect width="100%" height="100%" fill="url(#mp-grid-pattern)" />
+      </svg>
       <svg className="mp-defs" aria-hidden="true"><defs>
         <filter id="mp-watercolor-ring" x="-35%" y="-35%" width="170%" height="170%">
           <feTurbulence type="fractalNoise" baseFrequency=".12" numOctaves="2" seed="11" result="noise" />
@@ -742,19 +805,17 @@ export default function PalaceCanvas({ model, onNavigate }) {
         </filter>
       </defs></svg>
 
-      <div className="mp-world" style={{ transform: worldTransform, visibility: cam === undefined ? 'hidden' : undefined }}>
-        <div className="mp-grid-paper" style={{ left: -GRID_EXTENT / 2, top: -GRID_EXTENT / 2, width: GRID_EXTENT, height: GRID_EXTENT, backgroundPosition: `${GRID_EXTENT / 2}px ${GRID_EXTENT / 2}px` }} />
-
+      <div className="mp-world" ref={worldRef} style={{ visibility: cam === undefined ? 'hidden' : undefined }}>
         {spreading && [...layoutView.frames.values()].map((entry) => {
           const p = worldCell(entry.cell), t = proj.spread
-          return <div key={entry.cell.id} className="mp-iso-folder" style={{ left: p.col * B, top: p.row * B, width: (1 + (entry.w - 1) * t) * B, height: (1 + (entry.h - 1) * t) * B, opacity: t * outside }} />
+          return <div key={entry.cell.id} className="mp-iso-folder" style={{ left: p.col * B, top: p.row * B, width: (1 + (entry.w - 1) * t) * B, height: (1 + (entry.h - 1) * t) * B, opacity: t }} />
         })}
 
         {cellNodes}
 
         {openGroupCell !== undefined && gsize !== undefined && (
           <>
-            <div className="mp-group-frame" style={{ left: openGroupCell.col * B, top: openGroupCell.row * B, width: B + (gsize.cols * B - B) * gp, height: B + (gsize.rows * B - B) * gp, opacity: outside }} />
+            <div className="mp-group-frame" style={{ left: openGroupCell.col * B, top: openGroupCell.row * B, width: B + (gsize.cols * B - B) * gp, height: B + (gsize.rows * B - B) * gp }} />
             {gp < 0.999 && (() => {
               const c = openGroupCell
               return (
@@ -774,7 +835,7 @@ export default function PalaceCanvas({ model, onNavigate }) {
               }
               return (
                 <div key={`gc-${c.id}`} className={`mp-cell mp-${c.kind} ${isDragged ? 'mp-lifted' : ''}`}
-                  style={{ left: w.col * B + dx, top: w.row * B + dy, width: B, height: B, opacity: Math.min(1, (gp - 0.3) / 0.6) * outside, pointerEvents: gp > 0.999 ? undefined : 'none' }}
+                  style={{ left: w.col * B + dx, top: w.row * B + dy, width: B, height: B, opacity: Math.min(1, (gp - 0.3) / 0.6), pointerEvents: gp > 0.999 ? undefined : 'none' }}
                   onPointerEnter={() => setHover(c.id)} onPointerLeave={() => setHover(h => (h === c.id ? undefined : h))}
                   onPointerDown={e => onCellDown(e, c)}>
                   <CellFace cell={c} summary={model.summaries[c.id]} count={childCount.get(c.id) ?? 0} groupPercent={groupPercent.get(c.id)} onOpen={openCell} />
@@ -785,38 +846,17 @@ export default function PalaceCanvas({ model, onNavigate }) {
         )}
 
         {drop !== undefined && <div className="mp-drop" style={{ left: drop.shown.col * B, top: drop.shown.row * B, width: B, height: B }} />}
-
-        {roomCell !== undefined && roomAt !== undefined && (
-          <div className={`mp-room ${settled && selected === roomCell.id ? 'mp-settled' : ''}`}
-            style={{ left: roomAt.col * B, top: roomAt.row * B, width: B + (rsize.w - B) * proj.open, height: B + (rsize.h - B) * proj.open }}>
-            {proj.open > 0.6 && (
-              <Room
-                key={roomCell.id}
-                cell={roomCell}
-                summary={model.summaries[roomCell.id]}
-                note={roomCell.kind === 'note' ? model.notesByPath.get(roomCell.path) : undefined}
-                course={roomCell.kind === 'course' ? model.coursesById.get(roomCell.id) : undefined}
-                cards={roomCell.kind === 'note' ? (model.cardsByPath.get(roomCell.path) || []) : []}
-                tab={tab}
-                onClose={closeRoom}
-                onAsk={ask}
-                onNavigate={onNavigate}
-                onMoveOut={() => moveOut(roomCell.id)}
-              />
-            )}
-          </div>
-        )}
       </div>
 
-      {spreading && cam !== undefined && proj.amount > 0.001 && selected === undefined && (
+      {spreading && cam !== undefined && proj.amount > 0.001 && !roomOpen && (
         <Arcs arcs={model.arcs} cells={cells} hover={hover} amount={proj.amount} m={m} cam={cam} size={size} B={B} worldCell={worldCell} />
       )}
 
       <header className="mp-masthead">
-        <span className="mp-eyebrow">MEMORY PALACE</span>
-        <span className="mp-wordmark">记忆宫殿</span>
-        {selected !== undefined && <button type="button" className="mp-back" aria-label="回到宫殿" onPointerDown={e => e.stopPropagation()} onClick={closeRoom}><span /></button>}
-        {openGroupCell !== undefined && selected === undefined && proj.open < 0.001 && (
+        <span className="mp-eyebrow">WISDOM NOOK</span>
+        <span className="mp-wordmark">知栖</span>
+        {roomOpen && <button type="button" className="mp-back" aria-label="回到宫殿" onPointerDown={e => e.stopPropagation()} onClick={closeRoom}><span /></button>}
+        {openGroupCell !== undefined && !roomOpen && (
           <GroupBar group={openGroupCell} empty={children.length === 0} onBack={closeGroup}
             onRename={(title) => renameGroup(openGroupCell.id, title)} onDelete={() => deleteGroup(openGroupCell.id)} onError={setOpError} />
         )}
@@ -825,7 +865,7 @@ export default function PalaceCanvas({ model, onNavigate }) {
       {model.empty && (
         <div className="mp-empty" onPointerDown={e => e.stopPropagation()}>
           <span className="mp-empty-mark" aria-hidden="true">◇</span>
-          <p className="mp-empty-title">宫殿还是空的</p>
+          <p className="mp-empty-title">知栖还是空的</p>
           <p>写第一条笔记，它会自动铺成一格；伴学计划里的课程也会出现在这里。</p>
           <div className="mp-empty-actions">
             <button type="button" className="mp-text-btn mp-primary" onClick={() => onNavigate?.('vault')}>去写笔记</button>
@@ -835,25 +875,43 @@ export default function PalaceCanvas({ model, onNavigate }) {
       )}
       {opError && <div className="mp-toast">{opError}</div>}
 
-      <footer className="mp-footer" hidden={proj.open > 0.001} onPointerDown={e => e.stopPropagation()}>
+      <footer className="mp-footer" hidden={roomOpen} onPointerDown={e => e.stopPropagation()}>
         <span className="mp-gesture-hint">单指拖动 · 双指缩放 · 拖格子换位</span>
         <button type="button" className="mp-view-toggle" aria-pressed={iso} aria-keyshortcuts="I" title={iso ? '切换到平面视图（I）' : '切换到轴测视图（I）：看笔记之间的双链电弧'} onClick={toggleIso}>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 10 6-10 6L2 9Z M2 13l10 6 10-6 M2 17l10 6 10-6" /></svg>
           <span>{iso ? '平面' : '轴测'}</span>
         </button>
-        {!orbShown && <button type="button" className="mp-round mp-ai-orb" title="和宫殿对话（打开全局对话）" onClick={() => ask(PALACE_PROMPT)}>AI</button>}
+        {!orbShown && <button type="button" className="mp-round mp-ai-orb" title="和知栖对话（打开全局对话）" onClick={() => ask(NOOK_PROMPT)}>AI</button>}
         <div className="mp-zoom">
           <button type="button" onClick={() => zoomAt(1 / 1.2, size.w / 2, size.h / 2)} disabled={(cam?.scale ?? 1) <= MIN_SCALE + 0.001}>−</button>
-          <button type="button" className="mp-zoom-reset" title="显示全部" onClick={() => { const next = iso ? spreadCamera(layoutView, cells, size) : fitCamera(cells, size); live.current.cam = next; setCam(next); saveCam(next) }}>{Math.round((cam?.scale ?? 1) * 100)}%</button>
+          <button type="button" className="mp-zoom-reset" title="显示全部" onClick={() => { const next = iso ? spreadCamera(layoutView, cells, size) : fitCamera(cells, size); live.current.cam = next; paint(); commitCam() }}>{Math.round((cam?.scale ?? 1) * 100)}%</button>
           <button type="button" onClick={() => zoomAt(1.2, size.w / 2, size.h / 2)} disabled={(cam?.scale ?? 1) >= MAX_SCALE - 0.001}>＋</button>
         </div>
       </footer>
 
-      {roomCell !== undefined && roomScreen !== undefined && selected === roomCell.id && (
-        <RoomTabs tab={tab} onTab={setTab} style={{ opacity: proj.open, left: roomScreen.x + rsize.w * cam.scale / 2, top: 20 }} />
+      {roomOpen && roomRect !== undefined && roomCell !== undefined && (
+        <div className={`mp-room-layer ${roomReady ? 'is-open' : ''} ${exiting ? 'is-closing' : ''}`}>
+          <RoomTabs tab={tab} onTab={setTab} style={{ left: roomRect.x + roomRect.w / 2, top: 14, opacity: roomReady ? 1 : 0 }} />
+          <div className={`mp-room ${roomReady ? 'mp-settled' : ''}`}
+            style={{ left: roomRect.x, top: roomRect.y, width: roomRect.w, height: roomRect.h }}>
+            <Room
+              key={roomCell.id}
+              cell={roomCell}
+              summary={model.summaries[roomCell.id]}
+              note={roomCell.kind === 'note' ? model.notesByPath.get(roomCell.path) : undefined}
+              course={roomCell.kind === 'course' ? model.coursesById.get(roomCell.id) : undefined}
+              cards={roomCell.kind === 'note' ? (model.cardsByPath.get(roomCell.path) || []) : []}
+              tab={tab}
+              onClose={closeRoom}
+              onAsk={ask}
+              onNavigate={onNavigate}
+              onMoveOut={() => moveOut(roomCell.id)}
+            />
+          </div>
+        </div>
       )}
 
-      <Orb view={orbView} label="打开与宫殿的全局对话" open={false} onShown={setOrbShown} onToggle={() => ask(PALACE_PROMPT)} />
+      <Orb view={orbView} label="打开与知栖的全局对话" open={false} onShown={setOrbShown} onToggle={() => ask(NOOK_PROMPT)} />
 
       {naming !== undefined && (() => {
         const group = cells.find(c => c.id === naming)

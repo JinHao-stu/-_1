@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
 import {
-  ChevronDown, ChevronLeft, Download, Eye, FolderTree, HelpCircle, Maximize2, Menu,
-  MessageSquare, Minimize2, Palette, Plus, Redo2, Search, Sparkles, Trash2, Undo2, X,
-  ZoomIn, ZoomOut,
+  BookOpen, ChevronDown, ChevronLeft, Download, Eye, FileCode2, FolderTree, HelpCircle,
+  LayoutTemplate, Maximize2, Menu, MessageSquare, Minimize2, Palette, PenTool, Plus, Redo2,
+  Search, Sparkles, Trash2, Undo2, X, ZoomIn, ZoomOut,
 } from 'lucide-react'
 import { useApp } from '../../lib/app-context.jsx'
 import { getJson } from '../../lib/api.js'
@@ -14,13 +14,19 @@ import { Btn, EmptyState, IconBtn, Kbd, Spinner, Tag } from '../../components/ui
 import Modal from '../../components/ui/Modal.jsx'
 import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
 import '../../styles/mindmap.css'
+import './mindmap-ui.css'
 import { useToast } from '../shared.js'
 import {
   buildMindTree, collapseMindTree, estimateMindNodeBox, importMindmapFromFreemind,
   importMindmapFromMarkdown, importMindmapFromMermaid, layoutMindMap, mindmapCrossLabelPoint,
   mindmapCrossPath, mindmapEdgePath, mindmapToFreemind, mindmapToMarkdown, mindmapToMermaid,
-  mindmapToOpml, mindmapToSvg, uniqueId, wrapMindTitle,
+  mindmapToOpml, mindmapToSvg, numberMindTree, uniqueId, wrapMindTitle,
 } from '../../lib/mindmap.js'
+import OutlinePanel from './OutlinePanel.jsx'
+import FreeCanvas from './FreeCanvas.jsx'
+import MermaidStudio from './MermaidStudio.jsx'
+import { Portal, PortalMenu } from './portal.jsx'
+import { MINDMAP_TEMPLATES, buildBlankDoc, buildTemplateDoc } from './mindmap-templates.js'
 
 const STORAGE_BASE = 'coisle.mindmap.v1'
 const HINTS_KEY = 'coisle.mindmap.hints.v1'
@@ -29,7 +35,16 @@ const MODES = [
   { id: 'tree', label: '逻辑图' },
   { id: 'org', label: '组织架构' },
   { id: 'radial', label: '放射图' },
+  { id: 'left', label: '左向图' },
+  { id: 'timeline', label: '时间线' },
+  { id: 'fishbone', label: '鱼骨图' },
 ]
+const WORKSPACES = [
+  { id: 'map', label: '导图', icon: FolderTree },
+  { id: 'free', label: '自由画布', icon: PenTool },
+  { id: 'mermaid', label: 'Mermaid', icon: FileCode2 },
+]
+const TEMPLATE_BLANK = { id: 'blank', name: '空白导图', tag: '从中心主题开始', desc: '只有一个中心主题，适合从零开始。', accent: null, blank: true }
 const ACCENTS = ['#bc5a7e', '#4a7ba7', '#6d8a5b', '#8b6aa7', '#b07a3f']
 const MAX_CANVAS_NODES = 600
 const MAX_CANVAS_EDGES = 1200
@@ -159,7 +174,7 @@ const HELP_SECTIONS = [
   {
     title: '编辑',
     items: [
-      ['Tab', '为选中节点添加子级'],
+      ['Tab', '为选中节点添加子级（大纲中为降级）'],
       ['Shift + Tab', '升级为父级的同级'],
       ['Enter', '编辑选中节点；编辑中再按 Enter 提交并新建同级'],
       ['双击 / F2', '在节点上直接编辑'],
@@ -167,6 +182,17 @@ const HELP_SECTIONS = [
       ['Delete', '删除选中节点及其分支'],
       ['⌘Z / Ctrl+Z', '撤销'],
       ['⇧⌘Z / Ctrl+Y', '重做'],
+    ],
+  },
+  {
+    title: '大纲（幕布式）',
+    items: [
+      ['Tab / ⇧Tab', '降级 / 升级，画布实时同步'],
+      ['Enter', '提交并新建同级'],
+      ['空行 Backspace', '删除这一行，光标回到上一行'],
+      ['↑ / ↓', '在当前行之间移动并继续编辑'],
+      ['直接输入', '选中行后直接打字即可编辑'],
+      ['拖拽', '上/下边缘排序，中间成为子级'],
     ],
   },
   {
@@ -191,6 +217,28 @@ const HELP_SECTIONS = [
       ['点击缩放百分比', '恢复 100%'],
     ],
   },
+  {
+    title: '自由画布',
+    items: [
+      ['V / R / O / D', '选择 / 矩形 / 圆 / 菱形'],
+      ['A / T / S / H', '箭头 / 文本 / 便签 / 平移'],
+      ['Shift + 点击', '多选图形；空白拖拽框选'],
+      ['双击图形', '编辑文字'],
+      ['Delete', '删除选中的图形或箭头'],
+      ['Space + 拖拽', '平移画布；滚轮缩放'],
+    ],
+  },
+  {
+    title: 'Mermaid 与模板',
+    items: [
+      ['Mermaid 工作台', '左侧源码、右侧实时渲染'],
+      ['从导图填入', '把当前导图导出为 Mermaid 源码'],
+      ['导入为新分支', '把源码解析成树，挂到当前导图'],
+      ['模板库', '学术论文 / 读书笔记 / 课程复习 / 项目 / SWOT 等'],
+      ['学术风', '衬线字体、低饱和分支色、层级编号与引用标注'],
+      ['撤销', '套用模板后可一键退回原导图'],
+    ],
+  },
 ]
 
 export default function MindMapView({ onNavigate }) {
@@ -201,15 +249,19 @@ export default function MindMapView({ onNavigate }) {
     const requested = stored.mode === 'radial' ? 'radial' : stored.mode
     return MODES.some((item) => item.id === requested) ? requested : 'balanced'
   })
+  const [workspace, setWorkspace] = useState(() => (['map', 'free', 'mermaid'].includes(stored.workspace) ? stored.workspace : 'map'))
+  const [paper, setPaper] = useState(Boolean(stored.paper))
   const [rootId, setRootId] = useState(String(stored.rootId || ''))
   const [collapsed, setCollapsed] = useState(() => new Set(Array.isArray(stored.collapsed) ? stored.collapsed : []))
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState(false)
   const [aiBusy, setAiBusy] = useState(false)
+  const [aiError, setAiError] = useState('')
   const [saving, setSaving] = useState(false)
   const [mermaidOpen, setMermaidOpen] = useState(false)
   const [mermaidText, setMermaidText] = useState('mindmap\n  中心主题\n    分支一\n    分支二')
   const [mermaidBusy, setMermaidBusy] = useState(false)
+  const [templateOpen, setTemplateOpen] = useState(false)
   const [doc, setDoc] = useState(() => (canvas?.nodes?.length ? canvas : null))
   const [history, setHistory] = useState([])
   const [future, setFuture] = useState([])
@@ -221,7 +273,7 @@ export default function MindMapView({ onNavigate }) {
   const [draggingNode, setDraggingNode] = useState('')
   const [accent, setAccent] = useState(() => stored.accent || '#bc5a7e')
   const [menu, setMenu] = useState('')
-  const [outlineOpen, setOutlineOpen] = useState(false)
+  const [outlineOpen, setOutlineOpen] = useState(() => (typeof window === 'undefined' ? false : window.innerWidth > 1100))
   const [childTitle, setChildTitle] = useState('')
   const [editTitle, setEditTitle] = useState('')
   const [editBody, setEditBody] = useState('')
@@ -237,8 +289,6 @@ export default function MindMapView({ onNavigate }) {
   const [notePopup, setNotePopup] = useState(false)
   const [noteDraft, setNoteDraft] = useState('')
   const [pendingCenterId, setPendingCenterId] = useState('')
-  const [outlineDrag, setOutlineDrag] = useState('')
-  const [outlineDrop, setOutlineDrop] = useState(null)
   const [fitSignal, setFitSignal] = useState(0)
 
   const docRef = useRef(doc)
@@ -264,6 +314,9 @@ export default function MindMapView({ onNavigate }) {
   const dragTargetRef = useRef(null)
   const lastSelectedRef = useRef(null)
   const searchInputRef = useRef(null)
+  const searchWrapRef = useRef(null)
+  const structureMenuRef = useRef(null)
+  const moreMenuRef = useRef(null)
   const noteAreaRef = useRef(null)
   const outlineRef = useRef(null)
   const autoPanRef = useRef(null)
@@ -334,9 +387,9 @@ export default function MindMapView({ onNavigate }) {
 
   useEffect(() => {
     try {
-      localStorage.setItem(ownerScopedKey(STORAGE_BASE), JSON.stringify({ mode, rootId, accent, collapsed: [...collapsed].slice(0, 240) }))
+      localStorage.setItem(ownerScopedKey(STORAGE_BASE), JSON.stringify({ mode, workspace, paper, rootId, accent, collapsed: [...collapsed].slice(0, 240) }))
     } catch { /* storage may be private */ }
-  }, [mode, rootId, collapsed, accent])
+  }, [mode, workspace, paper, rootId, collapsed, accent])
 
   useEffect(() => {
     if (!inlineEdit) return undefined
@@ -356,7 +409,7 @@ export default function MindMapView({ onNavigate }) {
   useEffect(() => {
     if (!menu) return undefined
     const onDown = (event) => {
-      if (event.target.closest?.('.mindmap-menu-wrap')) return
+      if (event.target.closest?.('.mindmap-menu-wrap') || event.target.closest?.('.mm-pop') || event.target.closest?.('.mindmap-menu-portal')) return
       setMenu('')
     }
     document.addEventListener('pointerdown', onDown)
@@ -417,6 +470,20 @@ export default function MindMapView({ onNavigate }) {
   const selected = focusId ? layout.nodes.find((node) => node.id === focusId) : null
   const readOnly = graph.readOnly
   const hasSource = Boolean(doc?.nodes?.length) || notes.length > 0
+
+  // 学术风：层级编号（1 / 1.1 / 1.1.1）与「引用式标注」编号，按树顺序稳定生成。
+  const nodeNumbers = useMemo(() => numberMindTree(graph.tree), [graph.tree])
+  const citationNumbers = useMemo(() => {
+    const map = new Map()
+    let index = 0
+    const walk = (node) => {
+      if (!node) return
+      if (node.body) { index += 1; map.set(node.id, index) }
+      node.children.forEach(walk)
+    }
+    walk(graph.tree.root)
+    return map
+  }, [graph.tree])
 
   const outlineRows = useMemo(() => {
     const rows = []
@@ -975,6 +1042,8 @@ export default function MindMapView({ onNavigate }) {
   useEffect(() => {
     const onKey = (event) => {
       if (event.isComposing || event.keyCode === 229) return
+      // 自由画布 / Mermaid 有各自的快捷键；避免 Delete、方向键在这里重复触发树操作。
+      if (workspace !== 'map') return
       const target = event.target
       if (target instanceof HTMLElement) {
         if (target.closest('input, textarea, select') || target.isContentEditable) return
@@ -1292,68 +1361,164 @@ export default function MindMapView({ onNavigate }) {
     }
   }
 
+  const aiSeedText = () => {
+    const current = docRef.current
+    const currentRoot = graph.tree.root
+    const lines = []
+    if (selected) {
+      const chain = []
+      let cursor = selected.id
+      let guard = 0
+      while (cursor && guard < 40) {
+        const node = layout.nodes.find((item) => item.id === cursor) || current?.nodes.find((item) => item.id === cursor)
+        if (!node) break
+        chain.unshift(node.title)
+        guard += 1
+        cursor = current?.edges?.find((edge) => edge.to === cursor)?.from || ''
+      }
+      lines.push(`当前选中节点：${selected.title}`)
+      if (chain.length > 1) lines.push(`所在路径：${chain.join(' → ')}`)
+      if (selected.body) lines.push(`节点说明：${String(selected.body).slice(0, 800)}`)
+      if (selected.children?.length) {
+        lines.push(`已有子节点（请生成新的、不重复的分支）：${selected.children.map((child) => child.title).slice(0, 12).join('、')}`)
+      }
+      const note = notes.find((item) => item.path === selected.id || item.title === selected.title || item.name === selected.title)
+      if (note?.content || note?.body) lines.push(`关联笔记摘录：${String(note.content || note.body).slice(0, 1800)}`)
+    } else {
+      if (currentRoot?.title) lines.push(`当前导图中心主题：${currentRoot.title}`)
+      if (currentRoot?.body) lines.push(`中心主题说明：${String(currentRoot.body).slice(0, 600)}`)
+      const recent = notes.slice(0, 3).map((note) => `《${note.title || note.name || note.path}》${String(note.body || note.content || '').slice(0, 500)}`)
+      if (recent.length) lines.push(`最近笔记：\n${recent.join('\n')}`)
+    }
+    return lines.join('\n').trim()
+  }
+
   const generateMindmap = async () => {
     setAiBusy(true)
+    setAiError('')
     try {
-      const seed = [selected?.title, selected?.body].filter(Boolean).join('\n') || notes.slice(0, 3).map((note) => `${note.title}: ${String(note.body || note.content || '').slice(0, 300)}`).join('\n')
-      if (!seed.trim()) throw new Error('还没有可用于生成的主题或笔记')
+      const seed = aiSeedText()
+      if (!seed) throw new Error('还没有可用于生成的主题或笔记：先选中一个节点，或在笔记库写一篇笔记。')
+      const focusTitle = selected?.title || graph.tree.root?.title || '知识结构'
       const data = await getJson({
-        system: '你是知识结构设计师。只输出 JSON。把主题拆成 8-18 个层级节点，必须有方向：from 是父节点 id，to 是子节点 id。不要编造无关事实。格式：{"title":"中心主题","nodes":[{"id":"n1","title":"分支","body":"一句解释"}],"edges":[{"from":"n1","to":"n2","label":"包含"}]}',
-        messages: [{ role: 'user', content: seed.slice(0, 6000) }],
-        temperature: 0.3,
-        maxTokens: 1800,
+        system: [
+          '你是严谨的科研知识结构助手，只输出 JSON，不要 Markdown、不要解释。',
+          '任务：把给定主题拆成层级清晰、可直接执行和检查的知识子树。',
+          '硬性要求：',
+          '1. 生成 12-24 个节点（含 1 个根），根标题就是主题本身，3-5 个一级分支。',
+          '2. 每个一级分支 2-4 个二级节点；关键二级节点可以再有 1-3 个叶子。',
+          '3. 标题必须是具体名词短语或可执行动作；禁止「其他」「等等」「相关内容」「进一步研究」这类空话；不要重复标题。',
+          '4. body 用一句 15-60 字的解释或可执行动作；没有把握就写空字符串，禁止编造数据、文献、作者或结论。',
+          '5. 必须是一棵连通的树：除根外每个节点恰好一条入边，edges 的 from/to 必须存在于 nodes。',
+          '输出格式：{"title":"主题","root":"n1","nodes":[{"id":"n1","title":"...","body":"..."}],"edges":[{"from":"n1","to":"n2"}]}',
+        ].join('\n'),
+        messages: [{
+          role: 'user',
+          content: `请围绕「${focusTitle}」生成结构化子树。\n\n上下文：\n${seed.slice(0, 6000)}`,
+        }],
+        temperature: 0.25,
+        maxTokens: 2200,
       })
       const raw = data?.json
-      if (!raw?.nodes?.length) throw new Error('模型没有返回有效的导图节点')
+      if (!raw || typeof raw !== 'object') throw new Error('AI 返回的内容不是有效 JSON，请重试或换一个模型。')
+      if (!Array.isArray(raw.nodes) || raw.nodes.length < 3) {
+        throw new Error('AI 只返回了空结构或少于 3 个节点，已阻止空结果写入。请重试。')
+      }
+      const limited = raw.nodes.slice(0, 60)
       const idMap = new Map()
-      const nodes = raw.nodes.slice(0, 60).map((node, index) => {
-        const rawId = String(node.id || `n${index + 1}`)
-        const id = uniqueId('ai')
-        idMap.set(rawId, id)
+      limited.forEach((node, index) => {
+        const rawId = String(node?.id || `n${index + 1}`)
+        if (!idMap.has(rawId)) idMap.set(rawId, uniqueId('ai'))
+      })
+      const nodes = limited.map((node, index) => {
+        const rawId = String(node?.id || `n${index + 1}`)
         return {
-          id,
+          id: idMap.get(rawId),
           kind: 'text',
-          title: String(node.title || '节点').slice(0, 160),
-          body: String(node.body || '').slice(0, 3000),
+          title: String(node?.title || '').trim().slice(0, 160) || `节点 ${index + 1}`,
+          body: String(node?.body || '').slice(0, 3000),
           x: 0, y: 0, w: 224, tone: 'neutral', roomId: null, color: '', free: false,
         }
       })
-      const ids = new Set(nodes.map((node) => node.id))
-      const edges = (Array.isArray(raw.edges) ? raw.edges : []).slice(0, 120).map((edge) => {
-        const from = idMap.get(String(edge.from || '')) || String(edge.from || '')
-        const to = idMap.get(String(edge.to || '')) || String(edge.to || '')
-        return {
-          id: uniqueId('ai_edge'),
-          from,
-          to,
-          label: String(edge.label || '包含').slice(0, 80),
-          type: 'related',
-          manual: true,
-          auto: false,
-          bidirectional: false,
+      const nodeIds = new Set(nodes.map((node) => node.id))
+      const sourceEdges = (Array.isArray(raw.edges) ? raw.edges : []).map((edge) => ({
+        from: idMap.get(String(edge?.from || '')),
+        to: idMap.get(String(edge?.to || '')),
+      })).filter((edge) => edge.from && edge.to && edge.from !== edge.to && nodeIds.has(edge.from) && nodeIds.has(edge.to))
+      if (!sourceEdges.length) throw new Error('AI 返回的节点之间没有有效连线，无法组成树。请重试。')
+      const requestedRoot = idMap.get(String(raw.root || ''))
+      const rootCandidate = requestedRoot || nodes[0].id
+      // 连通性校验：从根出发必须能到达所有节点，否则拒绝生成，避免画布出现孤岛。
+      const childrenOf = new Map()
+      for (const edge of sourceEdges) {
+        if (!childrenOf.has(edge.from)) childrenOf.set(edge.from, [])
+        childrenOf.get(edge.from).push(edge.to)
+      }
+      const seen = new Set([rootCandidate])
+      const queue = [rootCandidate]
+      while (queue.length) {
+        const currentId = queue.shift()
+        for (const childId of childrenOf.get(currentId) || []) {
+          if (!seen.has(childId)) { seen.add(childId); queue.push(childId) }
         }
-      }).filter((edge) => ids.has(edge.from) && ids.has(edge.to) && edge.from !== edge.to)
-      const ok = importGraph({ nodes, edges }, { message: `已生成 ${nodes.length} 个节点，可继续拖拽与折叠` })
-      if (ok && raw.nodes.length > 60) showToast('AI 返回超过 60 个节点，只保留了前 60 个', 'warn')
+      }
+      if (seen.size !== nodes.length) {
+        throw new Error(`AI 返回的结构不连通（${nodes.length - seen.size} 个节点没有挂到根上），请重试。`)
+      }
+      const edges = sourceEdges.map((edge) => ({
+        id: uniqueId('ai_edge'),
+        from: edge.from,
+        to: edge.to,
+        label: '',
+        type: 'related',
+        manual: true,
+        auto: false,
+        bidirectional: false,
+      }))
+      const base = docRef.current
+        ? attachFreeNode(docRef.current, selected?.id || '')
+        : { ...emptyCanvasDoc(), rooms: Array.isArray(canvas?.rooms) ? canvas.rooms : [], activeRoomId: canvas?.activeRoomId || null, view: canvas?.view || { x: 0, y: 0, zoom: 1 } }
+      const attachTo = selected?.id && base.nodes.some((node) => node.id === selected.id)
+        ? selected.id
+        : (base.nodes.length ? (graph.tree.root?.id || base.nodes[0].id) : '')
+      const nextNodes = [...base.nodes, ...nodes]
+      const nextEdges = [...base.edges, ...edges]
+      if (attachTo) nextEdges.push(makeEdge(attachTo, rootCandidate))
+      const ok = applyDoc({ ...base, nodes: nextNodes, edges: nextEdges }, {
+        record: true,
+        message: `AI 已生成 ${nodes.length} 个节点${selected ? `，挂在「${selected.title}」下` : ''}`,
+      })
+      if (!ok) throw new Error('导图节点数量超出上限，本次 AI 结果没有写入。请先删除部分节点再试。')
+      if (!base.nodes.length) {
+        setRootId(rootCandidate)
+        setCollapsed(new Set())
+      }
+      setFocusId(rootCandidate)
+      setFitSignal((value) => value + 1)
+      if (raw.nodes.length > 60) showToast('AI 返回超过 60 个节点，只保留了前 60 个', 'warn')
     } catch (error) {
-      showToast(error.message || 'AI 生成思维导图失败')
+      const message = error?.message || 'AI 生成失败：没有得到可用结果'
+      setAiError(message)
+      showToast(message, 'warn', 6000)
     } finally {
       setAiBusy(false)
     }
   }
 
-  const importMermaid = async () => {
+  const importMermaid = async (source = mermaidText) => {
     setMermaidBusy(true)
     try {
-      const imported = importMindmapFromMermaid(mermaidText, { maxNodes: MAX_CANVAS_NODES })
+      const imported = importMindmapFromMermaid(source, { maxNodes: MAX_CANVAS_NODES })
       if (!imported.nodes.length) throw new Error('没有从 Mermaid 文本中识别到节点')
       const ok = importGraph(imported, { message: `已导入 ${imported.nodes.length} 个节点` })
       if (ok) {
         setMermaidOpen(false)
         if (imported.truncated) showToast(`Mermaid 节点超过 ${MAX_CANVAS_NODES} 个，只导入了前 ${MAX_CANVAS_NODES} 个`, 'warn')
       }
+      return ok
     } catch (error) {
-      showToast(error.message || 'Mermaid 导入失败')
+      showToast(error.message || 'Mermaid 导入失败', 'warn', 5000)
+      return false
     } finally {
       setMermaidBusy(false)
     }
@@ -1402,7 +1567,7 @@ export default function MindMapView({ onNavigate }) {
   const exportPng = async () => {
     if (!graph.tree.root) return
     try {
-      const svgText = mindmapToSvg(layout, { theme: currentTheme(), accent })
+      const svgText = mindmapToSvg(layout, { theme: paper ? 'paper' : currentTheme(), accent, numbers: nodeNumbers, citations: citationNumbers })
       const url = URL.createObjectURL(new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' }))
       const image = new Image()
       await new Promise((resolve, reject) => {
@@ -1434,7 +1599,7 @@ export default function MindMapView({ onNavigate }) {
 
   const exportPrintPdf = () => {
     if (!graph.tree.root) return
-    const svg = mindmapToSvg(layout, { theme: currentTheme(), accent })
+    const svg = mindmapToSvg(layout, { theme: paper ? 'paper' : currentTheme(), accent, numbers: nodeNumbers, citations: citationNumbers })
     const win = window.open('', '_blank')
     if (!win) { showToast('浏览器拦截了打印窗口', 'warn'); return }
     win.document.write(`<!doctype html><title>思维导图</title><body style="margin:0">${svg}<script>window.onload=()=>setTimeout(()=>window.print(),200)<\/script></body>`)
@@ -1451,7 +1616,7 @@ export default function MindMapView({ onNavigate }) {
     if (kind === 'mmd') download(`${safeTitle}.mmd`, mindmapToMermaid(tree), 'text/plain;charset=utf-8')
     if (kind === 'mm') download(`${safeTitle}.mm`, mindmapToFreemind(tree), 'application/xml;charset=utf-8')
     if (kind === 'xmind') download(`${safeTitle}.xmind`, mindmapToXmind(graph.tree, { title }), 'application/vnd.xmind.zen+zip')
-    if (kind === 'svg') download(`${safeTitle}.svg`, mindmapToSvg(layout, { theme: currentTheme(), accent }), 'image/svg+xml;charset=utf-8')
+    if (kind === 'svg') download(`${safeTitle}.svg`, mindmapToSvg(layout, { theme: paper ? 'paper' : currentTheme(), accent, numbers: nodeNumbers, citations: citationNumbers }), 'image/svg+xml;charset=utf-8')
     showToast('思维导图已导出', 'success')
   }
 
@@ -1498,6 +1663,38 @@ export default function MindMapView({ onNavigate }) {
       setFitSignal((value) => value + 1)
     }
     return ok
+  }
+
+  const applyTemplate = (templateId) => {
+    const template = templateId === 'blank' ? TEMPLATE_BLANK : MINDMAP_TEMPLATES.find((item) => item.id === templateId)
+    const built = templateId === 'blank' ? buildBlankDoc() : buildTemplateDoc(templateId)
+    if (!template || !built) { showToast('这个模板不存在，请刷新后重试', 'warn'); return }
+    const current = docRef.current || emptyCanvasDoc()
+    const next = {
+      ...current,
+      rooms: Array.isArray(canvas?.rooms) ? canvas.rooms : current.rooms || [],
+      activeRoomId: canvas?.activeRoomId || current.activeRoomId || null,
+      view: canvas?.view || current.view || { x: 0, y: 0, zoom: 1 },
+      nodes: built.nodes,
+      edges: built.edges,
+    }
+    // 套用模板走同一套 applyDoc：有旧导图时 ⌘Z 可以一键退回。
+    const ok = applyDoc(next, { record: Boolean(docRef.current), message: `已套用「${template.name}」模板，⌘Z 可撤销` })
+    if (!ok) return
+    setRootId(built.rootId)
+    setCollapsed(new Set())
+    setFocusId(built.rootId)
+    setFocusMode(false)
+    setTemplateOpen(false)
+    setWorkspace('map')
+    if (built.accent) setAccent(built.accent)
+    setFitSignal((value) => value + 1)
+  }
+
+  const togglePaper = () => {
+    setPaper((value) => !value)
+    setMenu('')
+    showToast(paper ? '已切回默认主题' : '已切换学术风：衬线字体、低饱和分支色、层级编号与引用标注', 'success')
   }
 
   const dismissHints = () => {
@@ -1580,15 +1777,14 @@ export default function MindMapView({ onNavigate }) {
   const openNodeContextMenu = (event, node) => {
     event.preventDefault()
     event.stopPropagation()
-    const rect = viewportRef.current?.getBoundingClientRect()
-    if (!rect) return
     setFocusId(node.id)
     setColorPicker(false)
     setNotePopup(false)
+    // client 坐标交给 portal 菜单使用：菜单挂在 body 上，不受画布 overflow 裁切。
     setContextMenu({
       id: node.id,
-      x: event.clientX - rect.left,
-      y: event.clientY - rect.top,
+      x: event.clientX,
+      y: event.clientY,
     })
   }
 
@@ -1599,27 +1795,11 @@ export default function MindMapView({ onNavigate }) {
     const { zoom: currentZoom, pan: currentPan } = viewRef.current
     setContextMenu({
       id: '',
-      x: event.clientX - rect.left,
-      y: event.clientY - rect.top,
+      x: event.clientX,
+      y: event.clientY,
       worldX: (event.clientX - rect.left - currentPan.x) / currentZoom,
       worldY: (event.clientY - rect.top - currentPan.y) / currentZoom,
     })
-  }
-
-  const onOutlineDragOver = (event, row) => {
-    if (!outlineDrag || outlineDrag === row.id) return
-    event.preventDefault()
-    const rect = event.currentTarget.getBoundingClientRect()
-    const zone = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
-    setOutlineDrop({ id: row.id, zone })
-  }
-
-  const onOutlineDrop = (event) => {
-    if (!outlineDrag || !outlineDrop) return
-    event.preventDefault()
-    applyDrop(outlineDrag, outlineDrop)
-    setOutlineDrag('')
-    setOutlineDrop(null)
   }
 
   if (status === 'loading') return <div className="mindmap-loading"><Spinner size={18} /> 正在准备思维导图…</div>
@@ -1644,9 +1824,8 @@ export default function MindMapView({ onNavigate }) {
     ? (floatAbove > 10 ? Math.min(size.height - 80, floatAbove) : Math.min(size.height - 80, selectedScreenY + (selectedBox.h * zoom) / 2 + 50))
     : 0
   const showFloatBar = selectedVisible && !inlineEdit && !draggingNode && !panning && !contextMenu
-  const contextLeft = contextMenu ? Math.max(8, Math.min(size.width - 214, contextMenu.x)) : 0
-  const contextTop = contextMenu ? Math.max(8, Math.min(size.height - 300, contextMenu.y)) : 0
   const menuModeLabel = MODES.find((item) => item.id === mode)?.label || '结构'
+  const showMap = workspace === 'map'
 
   return (
     <div className="mindmap-view">
@@ -1656,75 +1835,63 @@ export default function MindMapView({ onNavigate }) {
           <h1 className="serif-display">从中心主题展开知识</h1>
         </div>
         <div className="mindmap-controls">
-          <div className="mindmap-search-wrap">
-            <label className="mindmap-search">
-              <Search size={13} />
-              <input
-                ref={searchInputRef}
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.nativeEvent.isComposing) return
-                  if (event.key === 'Enter' && searchMatches[0]) { event.preventDefault(); revealNode(searchMatches[0].id) }
-                  else if (event.key === 'Escape') { event.preventDefault(); setQuery(''); event.target.blur() }
-                }}
-                placeholder="搜索节点…"
-                aria-label="搜索思维导图节点"
-              />
-              {query ? <button type="button" className="mindmap-search-clear" onClick={() => setQuery('')} aria-label="清空搜索"><X size={11} /></button> : null}
-            </label>
-            {query.trim() ? (
-              <div className="mindmap-search-results" role="listbox" aria-label="搜索结果">
-                {searchMatches.length ? searchMatches.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    role="option"
-                    aria-selected={item.id === focusId}
-                    className={item.id === focusId ? 'is-on' : ''}
-                    style={{ paddingLeft: 10 + Math.min(6, item.depth) * 10 }}
-                    onClick={() => revealNode(item.id)}
-                  >
-                    <span className="mindmap-search-title">{item.title}</span>
-                    <span className="mindmap-search-depth">{item.free ? '浮动' : `L${item.depth}`}</span>
-                  </button>
-                )) : <div className="mindmap-search-empty">没有匹配节点</div>}
+          <div className="mindmap-workspaces" role="tablist" aria-label="工作模式">
+            {WORKSPACES.map((item) => {
+              const Icon = item.icon
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={workspace === item.id}
+                  className={workspace === item.id ? 'is-on' : ''}
+                  onClick={() => { setWorkspace(item.id); setMenu(''); setContextMenu(null) }}
+                ><Icon size={12} /><span>{item.label}</span></button>
+              )
+            })}
+          </div>
+
+          {showMap ? (
+            <>
+              <div className="mindmap-search-wrap" ref={searchWrapRef}>
+                <label className="mindmap-search">
+                  <Search size={13} />
+                  <input
+                    ref={searchInputRef}
+                    value={query}
+                    onChange={(event) => setQuery(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.nativeEvent.isComposing) return
+                      if (event.key === 'Enter' && searchMatches[0]) { event.preventDefault(); revealNode(searchMatches[0].id) }
+                      else if (event.key === 'Escape') { event.preventDefault(); setQuery(''); event.target.blur() }
+                    }}
+                    placeholder="搜索节点…"
+                    aria-label="搜索思维导图节点"
+                  />
+                  {query ? <button type="button" className="mindmap-search-clear" onClick={() => setQuery('')} aria-label="清空搜索"><X size={11} /></button> : null}
+                </label>
               </div>
-            ) : null}
-          </div>
 
-          <div className="mindmap-menu-wrap">
-            <Btn
-              size="sm"
-              variant="ghost"
-              onClick={() => setMenu(menu === 'structure' ? '' : 'structure')}
-              icon={<FolderTree size={12} />}
-              aria-expanded={menu === 'structure'}
-            >{menuModeLabel}<ChevronDown size={11} /></Btn>
-            {menu === 'structure' ? (
-              <div className="mindmap-menu mindmap-structure-menu" role="menu" aria-label="布局结构">
-                {MODES.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={mode === item.id}
-                    className={mode === item.id ? 'is-on' : ''}
-                    onClick={() => { setMode(item.id); setMenu('') }}
-                  ><span>{item.label}</span><span className="mindmap-menu-check">{mode === item.id ? '✓' : ''}</span></button>
-                ))}
+              <div className="mindmap-menu-wrap" ref={structureMenuRef}>
+                <Btn
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setMenu(menu === 'structure' ? '' : 'structure')}
+                  icon={<FolderTree size={12} />}
+                  aria-expanded={menu === 'structure'}
+                >{menuModeLabel}<ChevronDown size={11} /></Btn>
               </div>
-            ) : null}
-          </div>
 
-          <div className="mindmap-zoom" role="group" aria-label="缩放">
-            <IconBtn label="缩小" onClick={() => zoomBy(0.86)}><ZoomOut size={14} /></IconBtn>
-            <button type="button" className="mindmap-zoom-value" onClick={resetView} title="点击恢复 100%">{Math.round(zoom * 100)}%</button>
-            <IconBtn label="放大" onClick={() => zoomBy(1.16)}><ZoomIn size={14} /></IconBtn>
-          </div>
-          <IconBtn label="适配视图" onClick={() => fitView({ resetTree: true })}><Maximize2 size={14} /></IconBtn>
+              <div className="mindmap-zoom" role="group" aria-label="缩放">
+                <IconBtn label="缩小" onClick={() => zoomBy(0.86)}><ZoomOut size={14} /></IconBtn>
+                <button type="button" className="mindmap-zoom-value" onClick={resetView} title="点击恢复 100%">{Math.round(zoom * 100)}%</button>
+                <IconBtn label="放大" onClick={() => zoomBy(1.16)}><ZoomIn size={14} /></IconBtn>
+              </div>
+              <IconBtn label="适配视图" onClick={() => fitView({ resetTree: true })}><Maximize2 size={14} /></IconBtn>
+            </>
+          ) : null}
 
-          <div className="mindmap-menu-wrap">
+          <div className="mindmap-menu-wrap" ref={moreMenuRef}>
             <Btn
               size="sm"
               variant="ghost"
@@ -1732,123 +1899,154 @@ export default function MindMapView({ onNavigate }) {
               icon={<Menu size={12} />}
               aria-expanded={menu.startsWith('more')}
             >更多<ChevronDown size={11} /></Btn>
-            {menu === 'more' ? (
-              <div className="mindmap-menu mindmap-menu-wide" role="menu" aria-label="更多操作">
-                <button type="button" className={outlineOpen ? 'is-on' : ''} onClick={() => { setOutlineOpen((value) => !value); setMenu('') }}><FolderTree size={12} /><span>大纲</span></button>
-                <button type="button" className={focusMode ? 'is-on' : ''} onClick={toggleFocusMode}><Eye size={12} /><span>专注模式</span></button>
-                <button type="button" onClick={toggleFullscreen}>{fullscreen ? <Minimize2 size={12} /> : <Maximize2 size={12} />}<span>{fullscreen ? '退出全屏' : '全屏'}</span></button>
-                <div className="mindmap-menu-sep" />
-                <button type="button" onClick={() => { setMenu(''); undo() }} disabled={!history.length}><Undo2 size={12} /><span>撤销</span></button>
-                <button type="button" onClick={() => { setMenu(''); redo() }} disabled={!future.length}><Redo2 size={12} /><span>重做</span></button>
-                <button type="button" onClick={() => { setMenu(''); generateMindmap() }} disabled={aiBusy}><Sparkles size={12} /><span>{aiBusy ? 'AI 生成中…' : 'AI 生成'}</span></button>
-                <div className="mindmap-menu-sep" />
-                <button type="button" onClick={() => setMenu('more-import')}><Download size={12} /><span>导入…</span></button>
-                <button type="button" onClick={() => setMenu('more-export')}><Download size={12} /><span>导出…</span></button>
-                <button type="button" onClick={() => { setMenu(''); expandAll() }}><Plus size={12} /><span>展开全部分支</span></button>
-                <button type="button" onClick={() => { setMenu(''); collapseAll() }}><Minimize2 size={12} /><span>折叠全部分支</span></button>
-                <div className="mindmap-menu-sep" />
-                <button type="button" onClick={() => { setMenu(''); setHelpOpen(true) }}><HelpCircle size={12} /><span>帮助与快捷键</span></button>
-              </div>
-            ) : null}
-            {menu === 'more-import' ? (
-              <div className="mindmap-menu mindmap-menu-wide" role="menu" aria-label="导入">
-                <button type="button" className="mindmap-menu-back" onClick={() => setMenu('more')}><ChevronLeft size={12} /><span>返回</span></button>
-                <button type="button" onClick={() => { setMenu(''); importNote() }} disabled={busy}><FolderTree size={12} /><span>笔记层级</span></button>
-                <button type="button" onClick={() => { setMenu(''); setMermaidOpen(true) }}><Sparkles size={12} /><span>Mermaid / XMind / FreeMind</span></button>
-              </div>
-            ) : null}
-            {menu === 'more-export' ? (
-              <div className="mindmap-menu mindmap-menu-wide" role="menu" aria-label="导出">
-                <button type="button" className="mindmap-menu-back" onClick={() => setMenu('more')}><ChevronLeft size={12} /><span>返回</span></button>
-                {[
-                  ['md', 'Markdown'], ['opml', 'OPML'], ['mmd', 'Mermaid'], ['mm', 'FreeMind'],
-                  ['xmind', 'XMind'], ['svg', 'SVG'], ['png', 'PNG'], ['pdf', 'PDF'],
-                ].map(([kind, label]) => (
-                  <button key={kind} type="button" onClick={() => { setMenu(''); if (kind === 'png') exportPng(); else if (kind === 'pdf') exportPrintPdf(); else exportPayload(kind) }}><Download size={12} /><span>{label}</span></button>
-                ))}
-              </div>
-            ) : null}
           </div>
           {saving ? <span className="mindmap-saving">保存中…</span> : null}
         </div>
       </header>
 
+      <PortalMenu
+        open={showMap && Boolean(query.trim())}
+        anchorRef={searchWrapRef}
+        align="start"
+        width={264}
+        className="mindmap-search-results"
+        role="listbox"
+        ariaLabel="搜索结果"
+      >
+        {searchMatches.length ? searchMatches.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            role="option"
+            aria-selected={item.id === focusId}
+            className={item.id === focusId ? 'is-on' : ''}
+            style={{ paddingLeft: 10 + Math.min(6, item.depth) * 10 }}
+            onClick={() => revealNode(item.id)}
+          >
+            <span className="mindmap-search-title">{item.title}</span>
+            <span className="mindmap-search-depth">{item.free ? '浮动' : `L${item.depth}`}</span>
+          </button>
+        )) : <div className="mindmap-search-empty">没有匹配节点</div>}
+      </PortalMenu>
+
+      <PortalMenu
+        open={menu === 'structure'}
+        anchorRef={structureMenuRef}
+        className="mindmap-menu mindmap-structure-menu"
+        ariaLabel="布局结构"
+      >
+        {MODES.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            role="menuitemradio"
+            aria-checked={mode === item.id}
+            className={mode === item.id ? 'is-on' : ''}
+            onClick={() => { setMode(item.id); setMenu('') }}
+          ><span>{item.label}</span><span className="mindmap-menu-check">{mode === item.id ? '✓' : ''}</span></button>
+        ))}
+      </PortalMenu>
+
+      <PortalMenu
+        open={menu === 'more'}
+        anchorRef={moreMenuRef}
+        className="mindmap-menu mindmap-menu-wide"
+        ariaLabel="更多操作"
+      >
+        {showMap ? <button type="button" className={outlineOpen ? 'is-on' : ''} onClick={() => { setOutlineOpen((value) => !value); setMenu('') }}><FolderTree size={12} /><span>大纲</span></button> : null}
+        {showMap ? <button type="button" className={focusMode ? 'is-on' : ''} onClick={() => { toggleFocusMode(); setMenu('') }}><Eye size={12} /><span>专注模式</span></button> : null}
+        <button type="button" className={paper ? 'is-on' : ''} onClick={togglePaper}><BookOpen size={12} /><span>{paper ? '学术风：已开启' : '学术风主题'}</span></button>
+        <button type="button" onClick={() => { setMenu(''); setTemplateOpen(true) }}><LayoutTemplate size={12} /><span>模板库…</span></button>
+        {showMap ? <button type="button" onClick={() => { setMenu(''); toggleFullscreen() }}>{fullscreen ? <Minimize2 size={12} /> : <Maximize2 size={12} />}<span>{fullscreen ? '退出全屏' : '全屏'}</span></button> : null}
+        <div className="mindmap-menu-sep" />
+        <button type="button" onClick={() => { setMenu(''); undo() }} disabled={!history.length}><Undo2 size={12} /><span>撤销</span></button>
+        <button type="button" onClick={() => { setMenu(''); redo() }} disabled={!future.length}><Redo2 size={12} /><span>重做</span></button>
+        <button type="button" onClick={() => { setMenu(''); generateMindmap() }} disabled={aiBusy}><Sparkles size={12} /><span>{aiBusy ? 'AI 生成中…' : 'AI 生成子树'}</span></button>
+        <div className="mindmap-menu-sep" />
+        <button type="button" onClick={() => setMenu('more-import')}><Download size={12} /><span>导入…</span></button>
+        <button type="button" onClick={() => setMenu('more-export')} disabled={!graph.tree.root}><Download size={12} /><span>导出…</span></button>
+        {showMap ? <button type="button" onClick={() => { setMenu(''); expandAll() }}><Plus size={12} /><span>展开全部分支</span></button> : null}
+        {showMap ? <button type="button" onClick={() => { setMenu(''); collapseAll() }}><Minimize2 size={12} /><span>折叠全部分支</span></button> : null}
+        <div className="mindmap-menu-sep" />
+        <button type="button" onClick={() => { setMenu(''); setHelpOpen(true) }}><HelpCircle size={12} /><span>帮助与快捷键</span></button>
+      </PortalMenu>
+
+      <PortalMenu
+        open={menu === 'more-import'}
+        anchorRef={moreMenuRef}
+        className="mindmap-menu mindmap-menu-wide"
+        ariaLabel="导入"
+      >
+        <button type="button" className="mindmap-menu-back" onClick={() => setMenu('more')}><ChevronLeft size={12} /><span>返回</span></button>
+        <button type="button" onClick={() => { setMenu(''); importNote() }} disabled={busy}><FolderTree size={12} /><span>笔记层级</span></button>
+        <button type="button" onClick={() => { setMenu(''); setWorkspace('mermaid') }}><FileCode2 size={12} /><span>Mermaid 工作台</span></button>
+        <button type="button" onClick={() => { setMenu(''); setMermaidOpen(true) }}><FileCode2 size={12} /><span>XMind / FreeMind 文件</span></button>
+      </PortalMenu>
+
+      <PortalMenu
+        open={menu === 'more-export'}
+        anchorRef={moreMenuRef}
+        className="mindmap-menu mindmap-menu-wide"
+        ariaLabel="导出"
+      >
+        <button type="button" className="mindmap-menu-back" onClick={() => setMenu('more')}><ChevronLeft size={12} /><span>返回</span></button>
+        {[
+          ['md', 'Markdown'], ['opml', 'OPML'], ['mmd', 'Mermaid'], ['mm', 'FreeMind'],
+          ['xmind', 'XMind'], ['svg', 'SVG'], ['png', 'PNG'], ['pdf', 'PDF'],
+        ].map(([kind, label]) => (
+          <button key={kind} type="button" onClick={() => { setMenu(''); if (kind === 'png') exportPng(); else if (kind === 'pdf') exportPrintPdf(); else exportPayload(kind) }}><Download size={12} /><span>{label}</span></button>
+        ))}
+      </PortalMenu>
+
+      {workspace === 'free' ? (
+        <FreeCanvas showToast={showToast} />
+      ) : workspace === 'mermaid' ? (
+        <MermaidStudio
+          tree={graph.tree}
+          readOnly={false}
+          busy={mermaidBusy}
+          onImportSource={async (source) => {
+            const ok = await importMermaid(source)
+            if (ok) {
+              setWorkspace('map')
+              setFitSignal((value) => value + 1)
+            }
+          }}
+          onRequestFile={() => setMermaidOpen(true)}
+          showToast={showToast}
+        />
+      ) : (
       <div className={`mindmap-body${selected ? ' has-inspector' : ''}${outlineOpen ? ' has-outline' : ''}`}>
         {outlineOpen ? (
-          <aside className="mindmap-outline" aria-label="导图大纲" ref={outlineRef}>
-            <div className="mindmap-outline-head"><span className="ui-mono">OUTLINE · 大纲</span><IconBtn label="关闭大纲" onClick={() => setOutlineOpen(false)}><X size={12} /></IconBtn></div>
-            {outlineRows.map((row) => (
-              <div
-                key={row.id}
-                data-outline-id={row.id}
-                className={`mindmap-outline-row${row.id === focusId ? ' is-on' : ''}${outlineDrop?.id === row.id ? ` is-drop-${outlineDrop.zone}` : ''}`}
-                style={{ paddingLeft: 6 + row.depth * 12 }}
-                draggable={!readOnly && inlineEdit?.id !== row.id}
-                onDragStart={(event) => {
-                  event.dataTransfer?.setData('text/plain', row.id)
-                  if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
-                  setOutlineDrag(row.id)
-                }}
-                onDragOver={(event) => onOutlineDragOver(event, row)}
-                onDrop={onOutlineDrop}
-                onDragEnd={() => { setOutlineDrag(''); setOutlineDrop(null) }}
-              >
-                {row.children ? <button type="button" className="mindmap-outline-toggle" onClick={() => toggle(row.id)} aria-label={row.collapsed ? '展开' : '折叠'}>{row.collapsed ? '+' : '−'}</button> : <span className="mindmap-outline-dot" />}
-                {row.id === focusId ? (
-                  <input
-                    className="mindmap-outline-input"
-                    value={editTitle}
-                    onChange={(event) => setEditTitle(event.target.value)}
-                    onBlur={() => saveDraftNow({ silent: true })}
-                    onKeyDown={(event) => {
-                      if (event.nativeEvent.isComposing) return
-                      if (event.key === 'Enter') {
-                        event.preventDefault()
-                        saveDraftNow({ silent: true })
-                        addSiblingTo(row.id)
-                      } else if (event.key === 'Tab') {
-                        event.preventDefault()
-                        saveDraftNow({ silent: true })
-                        if (event.shiftKey) outdentNode(row.id)
-                        else indentNode(row.id)
-                      } else if ((event.key === 'Backspace' || event.key === 'Delete') && !editTitle) {
-                        event.preventDefault()
-                        deleteNode(row.id)
-                      } else if (event.key === 'Escape') {
-                        event.preventDefault()
-                        event.target.blur()
-                      }
-                    }}
-                    aria-label="编辑节点标题"
-                  />
-                ) : (
-                  <button
-                    type="button"
-                    className="mindmap-outline-title"
-                    onClick={() => revealNode(row.id)}
-                    onDoubleClick={() => startInlineEdit(row.id)}
-                    onKeyDown={(event) => {
-                      if (event.nativeEvent.isComposing) return
-                      if (event.key === 'Enter') { event.preventDefault(); addSiblingTo(row.id) }
-                      else if (event.key === 'Tab') { event.preventDefault(); if (event.shiftKey) outdentNode(row.id); else indentNode(row.id) }
-                      else if (event.key === 'Backspace' || event.key === 'Delete') { event.preventDefault(); deleteNode(row.id) }
-                      else if (event.key === 'F2') { event.preventDefault(); startInlineEdit(row.id) }
-                    }}
-                  >{row.title}{row.free ? <span className="mindmap-outline-free">浮动</span> : null}</button>
-                )}
-              </div>
-            ))}
-            {selected ? (
-              <div className="mindmap-outline-actions">
-                <button type="button" onClick={() => addChildTo(selected.id)} disabled={readOnly}>+ 子节点</button>
-                <button type="button" onClick={() => addSiblingTo(selected.id)} disabled={readOnly}>+ 同级</button>
-                <button type="button" onClick={() => deleteNode(selected.id)} disabled={readOnly}>删除分支</button>
-              </div>
-            ) : null}
-          </aside>
+          <OutlinePanel
+            rows={outlineRows}
+            focusId={focusId}
+            readOnly={readOnly}
+            onSelect={revealNode}
+            onToggle={toggle}
+            onRename={(id, title) => {
+              const ok = commitNode(id, { title }, { record: true })
+              if (ok && id === focusId) setEditTitle(title)
+              return ok
+            }}
+            onAddChild={(id) => {
+              setCollapsed((current) => {
+                const next = new Set(current)
+                next.delete(id)
+                return next
+              })
+              return addChildTo(id, '新主题', { startEdit: false })
+            }}
+            onAddSibling={(id) => addSiblingTo(id, '新主题', { startEdit: false })}
+            onDelete={deleteNode}
+            onIndent={indentNode}
+            onOutdent={outdentNode}
+            onMove={applyDrop}
+            onClose={() => setOutlineOpen(false)}
+          />
         ) : null}
         <div
-          className={`mindmap-viewport${panning ? ' is-panning' : ''}`}
+          className={`mindmap-viewport${paper ? ' is-paper' : ''}${panning ? ' is-panning' : ''}`}
           ref={viewportRef}
           onPointerDown={panStart}
           onPointerMove={panMove}
@@ -1865,6 +2063,7 @@ export default function MindMapView({ onNavigate }) {
                 actions={(
                   <>
                     <Btn variant="primary" onClick={generateFromNotes} icon={<Sparkles size={12} />}>从当前笔记生成</Btn>
+                    <Btn variant="ghost" onClick={() => setTemplateOpen(true)} icon={<LayoutTemplate size={12} />}>模板库</Btn>
                     <Btn variant="ghost" onClick={loadSample}>载入示例</Btn>
                   </>
                 )}
@@ -1872,7 +2071,7 @@ export default function MindMapView({ onNavigate }) {
             </div>
           ) : (
             <svg
-              className={`mindmap-svg${selected ? ' has-selection' : ''}`}
+              className={`mindmap-svg${selected ? ' has-selection' : ''}${paper ? ' is-paper' : ''}`}
               ref={svgRef}
               style={{ '--mindmap-accent': accent }}
               width={size.width}
@@ -1912,7 +2111,7 @@ export default function MindMapView({ onNavigate }) {
                     <g
                       key={node.id}
                       data-node-id={node.id}
-                      className={`mindmap-node depth-${Math.min(4, node.depth)} ${branchClass(node.branch)}${node.id === selected?.id ? ' is-selected' : ''}${selectedPath.has(node.id) ? ' is-path' : ''}${node.free ? ' is-free' : ''}${draggingNode === node.id ? ' is-dragging' : ''}${zone === 'child' ? ' is-drop-child' : ''}${zone === 'before' || zone === 'after' ? ' is-drop-sibling' : ''}`}
+                      className={`mindmap-node depth-${Math.min(4, node.depth)} ${branchClass(node.branch)}${node.id === selected?.id ? ' is-selected' : ''}${selectedPath.has(node.id) ? ' is-path' : ''}${node.free ? ' is-free' : ''}${draggingNode === node.id ? ' is-dragging' : ''}${inlineHidden ? ' is-editing' : ''}${zone === 'child' ? ' is-drop-child' : ''}${zone === 'before' || zone === 'after' ? ' is-drop-sibling' : ''}`}
                       style={{ transform: `translate(${node.x}px, ${node.y}px)`, '--node-color': node.color || undefined }}
                       tabIndex={0}
                       role="button"
@@ -1924,6 +2123,9 @@ export default function MindMapView({ onNavigate }) {
                       onContextMenu={(event) => openNodeContextMenu(event, node)}
                       onFocus={() => setFocusId(node.id)}
                     >
+                      {node.id === selected?.id ? (
+                        <rect className="mindmap-card-ring" x={-box.w / 2 - 4} y={-box.h / 2 - 4} width={box.w + 8} height={box.h + 8} rx={box.r + 4} />
+                      ) : null}
                       <motion.rect
                         initial={{ scale: 0.94, opacity: 0 }}
                         animate={{ scale: 1, opacity: 1 }}
@@ -1935,6 +2137,12 @@ export default function MindMapView({ onNavigate }) {
                         rx={box.r}
                         className="mindmap-card"
                       />
+                      {paper && nodeNumbers.get(node.id) ? (
+                        <text className="mindmap-node-number" x={-box.w / 2} y={-box.h / 2 - 6}>{nodeNumbers.get(node.id)}</text>
+                      ) : null}
+                      {paper && citationNumbers.has(node.id) ? (
+                        <text className="mindmap-cite" x={box.w / 2 - 7} y={-box.h / 2 + 12} textAnchor="end">[{citationNumbers.get(node.id)}]</text>
+                      ) : null}
                       {!inlineHidden ? (
                         <text className={`mindmap-title${isRoot ? ' is-root' : ''}`} textAnchor="middle">
                           {lines.map((line, index) => <tspan key={index} x={0} y={lineStart + index * lineHeight}>{line}</tspan>)}
@@ -2034,6 +2242,25 @@ export default function MindMapView({ onNavigate }) {
 
           {dropHint ? <div className="mindmap-drag-hint">{dropHint}</div> : null}
 
+          {aiBusy ? (
+            <div className="mindmap-ai-chip" role="status" onPointerDown={(event) => event.stopPropagation()}>
+              <Spinner size={12} /> AI 正在生成结构化子树…
+            </div>
+          ) : null}
+
+          {aiError ? (
+            <div className="mindmap-ai-error" role="alert" onPointerDown={(event) => event.stopPropagation()}>
+              <div className="mindmap-ai-error-copy">
+                <strong>AI 没有生成可用结果</strong>
+                <span>{aiError}</span>
+              </div>
+              <div className="mindmap-ai-error-actions">
+                <Btn size="sm" variant="primary" onClick={generateMindmap} disabled={aiBusy} icon={<Sparkles size={11} />}>重试</Btn>
+                <Btn size="sm" variant="ghost" onClick={() => setAiError('')}>关闭</Btn>
+              </div>
+            </div>
+          ) : null}
+
           {showFloatBar ? (
             <div
               className="mindmap-floatbar"
@@ -2074,47 +2301,45 @@ export default function MindMapView({ onNavigate }) {
             </div>
           ) : null}
 
-          {contextMenu ? (
-            <div
-              className="mindmap-context"
-              style={{ left: contextLeft, top: contextTop }}
-              role="menu"
-              aria-label={contextMenu.id ? '节点菜单' : '画布菜单'}
-              onPointerDown={(event) => event.stopPropagation()}
-            >
-              {contextMenu.id ? (
-                <>
-                  <div className="mindmap-context-title">{selected?.title || '节点'}</div>
-                  <button type="button" role="menuitem" onClick={() => { setContextMenu(null); startInlineEdit(contextMenu.id) }}>编辑标题</button>
-                  <button type="button" role="menuitem" onClick={() => { setContextMenu(null); addChildTo(contextMenu.id) }} disabled={readOnly}>加子级</button>
-                  <button type="button" role="menuitem" onClick={() => { setContextMenu(null); addSiblingTo(contextMenu.id) }} disabled={readOnly}>加同级</button>
-                  <button type="button" role="menuitem" onClick={openNotePopup} disabled={readOnly}>编辑备注</button>
-                  <button type="button" role="menuitem" onClick={() => { setContextMenu(null); toggle(contextMenu.id) }}>{collapsed.has(contextMenu.id) ? '展开分支' : '折叠分支'}</button>
-                  <div className="mindmap-context-colors" aria-label="节点颜色">
-                    <button type="button" className={!selected?.color ? 'is-on' : ''} onClick={() => applyNodeColor('')}>默认</button>
-                    {ACCENTS.map((color) => (
-                      <button key={color} type="button" className={selected?.color === color ? 'is-on' : ''} style={{ background: color }} onClick={() => applyNodeColor(color)} aria-label={`节点颜色 ${color}`} />
-                    ))}
-                  </div>
-                  <div className="mindmap-menu-sep" />
-                  <button type="button" role="menuitem" onClick={() => { setContextMenu(null); setAsCenter() }}>设为中心</button>
-                  <button type="button" role="menuitem" onClick={() => { setContextMenu(null); onNavigate?.('canvas', { nodeId: contextMenu.id }) }}>在画布中定位</button>
-                  <button type="button" role="menuitem" className="is-danger" onClick={() => { setContextMenu(null); deleteNode(contextMenu.id) }} disabled={readOnly || contextMenu.id === graph.tree.root?.id}>删除节点</button>
-                </>
-              ) : (
-                <>
-                  <div className="mindmap-context-title">画布</div>
-                  <button type="button" role="menuitem" onClick={() => { const point = contextMenu; setContextMenu(null); createFreeNode(point.worldX, point.worldY) }} disabled={readOnly}>在此新建浮动主题</button>
-                  <button type="button" role="menuitem" onClick={() => { setContextMenu(null); fitView({ resetTree: true }) }}>适配视图</button>
-                  <button type="button" role="menuitem" onClick={() => { setContextMenu(null); resetView() }}>恢复 100%</button>
-                  <div className="mindmap-menu-sep" />
-                  <button type="button" role="menuitem" onClick={() => { setContextMenu(null); expandAll() }}>展开全部分支</button>
-                  <button type="button" role="menuitem" onClick={() => { setContextMenu(null); collapseAll() }}>折叠全部分支</button>
-                  <button type="button" role="menuitem" onClick={() => { setContextMenu(null); setHelpOpen(true) }}>帮助与快捷键</button>
-                </>
-              )}
-            </div>
-          ) : null}
+          <PortalMenu
+            open={Boolean(contextMenu)}
+            point={contextMenu ? { x: contextMenu.x, y: contextMenu.y } : null}
+            className="mindmap-context"
+            ariaLabel={contextMenu?.id ? '节点菜单' : '画布菜单'}
+            onPointerDown={(event) => event.stopPropagation()}
+          >
+            {contextMenu?.id ? (
+              <>
+                <div className="mindmap-context-title">{selected?.title || '节点'}</div>
+                <button type="button" role="menuitem" onClick={() => { setContextMenu(null); startInlineEdit(contextMenu.id) }}>编辑标题</button>
+                <button type="button" role="menuitem" onClick={() => { setContextMenu(null); addChildTo(contextMenu.id) }} disabled={readOnly}>加子级</button>
+                <button type="button" role="menuitem" onClick={() => { setContextMenu(null); addSiblingTo(contextMenu.id) }} disabled={readOnly}>加同级</button>
+                <button type="button" role="menuitem" onClick={openNotePopup} disabled={readOnly}>编辑备注</button>
+                <button type="button" role="menuitem" onClick={() => { setContextMenu(null); toggle(contextMenu.id) }}>{collapsed.has(contextMenu.id) ? '展开分支' : '折叠分支'}</button>
+                <div className="mindmap-context-colors" aria-label="节点颜色">
+                  <button type="button" className={!selected?.color ? 'is-on' : ''} onClick={() => applyNodeColor('')}>默认</button>
+                  {ACCENTS.map((color) => (
+                    <button key={color} type="button" className={selected?.color === color ? 'is-on' : ''} style={{ background: color }} onClick={() => applyNodeColor(color)} aria-label={`节点颜色 ${color}`} />
+                  ))}
+                </div>
+                <div className="mindmap-menu-sep" />
+                <button type="button" role="menuitem" onClick={() => { setContextMenu(null); setAsCenter() }}>设为中心</button>
+                <button type="button" role="menuitem" onClick={() => { setContextMenu(null); onNavigate?.('canvas', { nodeId: contextMenu.id }) }}>在画布中定位</button>
+                <button type="button" role="menuitem" className="is-danger" onClick={() => { setContextMenu(null); deleteNode(contextMenu.id) }} disabled={readOnly || contextMenu.id === graph.tree.root?.id}>删除节点</button>
+              </>
+            ) : contextMenu ? (
+              <>
+                <div className="mindmap-context-title">画布</div>
+                <button type="button" role="menuitem" onClick={() => { const point = contextMenu; setContextMenu(null); createFreeNode(point.worldX, point.worldY) }} disabled={readOnly}>在此新建浮动主题</button>
+                <button type="button" role="menuitem" onClick={() => { setContextMenu(null); fitView({ resetTree: true }) }}>适配视图</button>
+                <button type="button" role="menuitem" onClick={() => { setContextMenu(null); resetView() }}>恢复 100%</button>
+                <div className="mindmap-menu-sep" />
+                <button type="button" role="menuitem" onClick={() => { setContextMenu(null); expandAll() }}>展开全部分支</button>
+                <button type="button" role="menuitem" onClick={() => { setContextMenu(null); collapseAll() }}>折叠全部分支</button>
+                <button type="button" role="menuitem" onClick={() => { setContextMenu(null); setHelpOpen(true) }}>帮助与快捷键</button>
+              </>
+            ) : null}
+          </PortalMenu>
         </div>
 
         {selected ? (
@@ -2165,7 +2390,9 @@ export default function MindMapView({ onNavigate }) {
           </aside>
         ) : null}
       </div>
+      )}
 
+      {showMap ? (
       <div className="mindmap-dock" role="toolbar" aria-label="移动端快捷操作" onPointerDown={(event) => event.stopPropagation()}>
         <button type="button" onClick={() => selected && addChildTo(selected.id)} disabled={!selected || readOnly} aria-label="添加子级"><Plus size={16} /><span>子级</span></button>
         <button type="button" onClick={() => selected && addSiblingTo(selected.id)} disabled={!selected || readOnly} aria-label="添加同级"><Plus size={16} /><span>同级</span></button>
@@ -2173,45 +2400,67 @@ export default function MindMapView({ onNavigate }) {
         <button type="button" onClick={() => fitView({ resetTree: true })} aria-label="适配视图"><Maximize2 size={16} /><span>适配</span></button>
         <button type="button" onClick={() => setHelpOpen(true)} aria-label="帮助与快捷键"><HelpCircle size={16} /><span>帮助</span></button>
       </div>
+      ) : null}
 
-      <Modal open={mermaidOpen} onClose={() => setMermaidOpen(false)} title="导入 Mermaid / XMind / FreeMind" subtitle="支持 mindmap 缩进语法、flowchart/graph 的 A --> B 连线；文件只在本机解析。" width={620} footer={(
-        <>
-          <Btn size="sm" variant="ghost" onClick={() => setMermaidOpen(false)}>取消</Btn>
-          <Btn size="sm" variant="primary" onClick={importMermaid} disabled={mermaidBusy} icon={mermaidBusy ? <Spinner size={12} /> : <Sparkles size={12} />}>{mermaidBusy ? '导入中…' : '导入为新分支'}</Btn>
-        </>
-      )}>
-        <div className="ui-row mindmap-file-row">
-          <label className="ui-btn ui-btn-ghost ui-btn-sm" style={{ cursor: 'pointer' }}>
-            {mermaidBusy ? <Spinner size={12} /> : <FolderTree size={12} />} 选择 .xmind
-            <input type="file" accept=".xmind,application/zip" hidden onChange={importXmind} disabled={mermaidBusy} />
-          </label>
-          <label className="ui-btn ui-btn-ghost ui-btn-sm" style={{ cursor: 'pointer' }}>
-            {mermaidBusy ? <Spinner size={12} /> : <FolderTree size={12} />} 选择 .mm
-            <input type="file" accept=".mm,.xml" hidden onChange={importFreemind} disabled={mermaidBusy} />
-          </label>
-          <span className="ui-muted">也可粘贴 Mermaid 源码。</span>
-        </div>
-        <textarea className="ui-textarea" rows={12} value={mermaidText} onChange={(event) => setMermaidText(event.target.value)} aria-label="Mermaid 源码" />
-      </Modal>
+      <Portal>
+        <Modal open={mermaidOpen} onClose={() => setMermaidOpen(false)} title="导入 XMind / FreeMind" subtitle="文件只在本机解析，导入后作为新的分支挂到当前导图。" width={520} footer={(
+          <Btn size="sm" variant="ghost" onClick={() => setMermaidOpen(false)}>关闭</Btn>
+        )}>
+          <div className="ui-row mindmap-file-row">
+            <label className="ui-btn ui-btn-ghost ui-btn-sm" style={{ cursor: 'pointer' }}>
+              {mermaidBusy ? <Spinner size={12} /> : <FolderTree size={12} />} 选择 .xmind
+              <input type="file" accept=".xmind,application/zip" hidden onChange={importXmind} disabled={mermaidBusy} />
+            </label>
+            <label className="ui-btn ui-btn-ghost ui-btn-sm" style={{ cursor: 'pointer' }}>
+              {mermaidBusy ? <Spinner size={12} /> : <FolderTree size={12} />} 选择 .mm
+              <input type="file" accept=".mm,.xml" hidden onChange={importFreemind} disabled={mermaidBusy} />
+            </label>
+            <Btn size="sm" variant="ghost" onClick={() => { setMermaidOpen(false); setWorkspace('mermaid') }} icon={<FileCode2 size={12} />}>Mermaid 工作台</Btn>
+          </div>
+          <p className="ui-muted">Mermaid 的源码编辑与实时渲染在「Mermaid」工作台完成，也可从那里一键把当前导图导出为 Mermaid。</p>
+        </Modal>
+      </Portal>
 
-      <Modal open={helpOpen} onClose={() => setHelpOpen(false)} title="思维导图帮助" subtitle="快捷键、键盘导航与鼠标 / 触控手势" width={720}>
-        <div className="mindmap-help">
-          {HELP_SECTIONS.map((section) => (
-            <section key={section.title}>
-              <h3>{section.title}</h3>
-              <dl>
-                {section.items.map(([keys, desc]) => (
-                  <div key={keys} className="mindmap-help-row">
-                    <dt><Kbd>{keys}</Kbd></dt>
-                    <dd>{desc}</dd>
-                  </div>
-                ))}
-              </dl>
-            </section>
-          ))}
-        </div>
-        <p className="ui-muted" style={{ marginTop: 12 }}>提示：所有内容修改都会自动保存并进入撤销历史；折叠、缩放、平移属于视图状态，不写入内容历史。</p>
-      </Modal>
+      <Portal>
+        <Modal open={templateOpen} onClose={() => setTemplateOpen(false)} title="模板库" subtitle="一键套用；已有导图会被替换，但可以用 ⌘Z 撤销回原样。" width={760}>
+          <div className="mindmap-templates">
+            {[TEMPLATE_BLANK, ...MINDMAP_TEMPLATES].map((template) => (
+              <button
+                key={template.id}
+                type="button"
+                className="mindmap-template"
+                onClick={() => applyTemplate(template.id)}
+              >
+                <span className="mindmap-template-swatch" style={{ background: template.accent || 'var(--line-strong)' }} aria-hidden="true" />
+                <span className="mindmap-template-name">{template.name}</span>
+                <span className="mindmap-template-tag">{template.tag}</span>
+                <span className="mindmap-template-desc">{template.desc}</span>
+              </button>
+            ))}
+          </div>
+        </Modal>
+      </Portal>
+
+      <Portal>
+        <Modal open={helpOpen} onClose={() => setHelpOpen(false)} title="思维导图帮助" subtitle="快捷键、键盘导航与鼠标 / 触控手势" width={720}>
+          <div className="mindmap-help">
+            {HELP_SECTIONS.map((section) => (
+              <section key={section.title}>
+                <h3>{section.title}</h3>
+                <dl>
+                  {section.items.map(([keys, desc]) => (
+                    <div key={keys} className="mindmap-help-row">
+                      <dt><Kbd>{keys}</Kbd></dt>
+                      <dd>{desc}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </section>
+            ))}
+          </div>
+          <p className="ui-muted" style={{ marginTop: 12 }}>提示：所有内容修改都会自动保存并进入撤销历史；折叠、缩放、平移属于视图状态，不写入内容历史。自由画布独立保存在本机，不与导图文档互相覆盖。</p>
+        </Modal>
+      </Portal>
       <SwipeToast toast={toast} />
     </div>
   )

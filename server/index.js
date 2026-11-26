@@ -1010,23 +1010,23 @@ async function handleReader(req, res) {
   const body = await readBody(req)
   const url = String(body.url || '').trim().slice(0, 600)
   if (!/^https?:\/\//i.test(url)) return fail(res, 400, '只支持 HTTP(S) 链接', 'INVALID_URL')
-  const { fetchEvidenceContent } = await import('../functions/outbound-url.mjs')
+  const { fetchImportLink } = await import('../functions/outbound-url.mjs')
   try {
-    const content = await fetchEvidenceContent(url, { allowAllHosts: true, timeoutMs: 12000, maxBytes: 1024 * 1024 })
-    if (!content.ok) return fail(res, 422, `页面读取失败（HTTP ${content.status}）`, 'READ_FAILED')
-    const text = String(content.text || '').slice(0, 12000)
-    if (!text) return fail(res, 422, '这个页面没有可读正文', 'EMPTY_CONTENT')
+    const { source, media } = await fetchImportLink(url, { timeoutMs: 12000, maxBytes: 1024 * 1024 })
+    const text = String(source?.text || '').slice(0, 200000)
+    if (!text && !media) return fail(res, 422, '这个页面没有可读正文', 'EMPTY_CONTENT')
     return json(res, 200, {
       source: {
         url,
-        finalUrl: content.finalUrl,
-        title: content.title || content.openGraph?.title || '',
-        description: content.openGraph?.description || '',
-        siteName: content.openGraph?.siteName || '',
+        finalUrl: source?.finalUrl || url,
+        title: source?.title || media?.title || '',
+        description: source?.description || media?.description || '',
+        siteName: source?.siteName || '',
         text,
         chars: text.length,
         fetchedAt: nowISO(),
       },
+      media: media || null,
     })
   } catch (error) {
     const code = error?.code || 'READ_FAILED'
@@ -1988,7 +1988,7 @@ async function handleCoach(req, res, url, action, match) {
       intervention,
     })
   } catch (err) {
-    return fail(res, err.statusCode || 500, err.message || '服务器内部错误')
+    return fail(res, err.statusCode || 500, err.message || '服务器内部错误', err.code)
   }
 }
 
@@ -2540,6 +2540,198 @@ async function handleLocalFocus(req, res) {
   return json(res, 200, { session: result.session, sessions: result.doc.sessions.slice(-30).reverse() })
 }
 
+// ---------------------------------------------------------------------------
+// 共同成长：种子 / 项目 / 周检 / 承诺等级（与云端 routes.mjs 同构）
+// ---------------------------------------------------------------------------
+
+async function handleGrowth(req, res, url) {
+  const mod = await import('../functions/growth.mjs')
+  const pathname = url.pathname
+  const readSeeds = () => mod.normalizeSeedsDoc(store.readJSON('seeds.json', null))
+  const readProjects = () => mod.normalizeProjectsDoc(store.readJSON('projects.json', null))
+  const writeSeeds = (doc) => store.writeJSON('seeds.json', doc)
+  const writeProjects = (doc) => store.writeJSON('projects.json', doc)
+
+  if (pathname === '/api/seeds') {
+    const doc = readSeeds()
+    if (req.method === 'GET') return json(res, 200, doc)
+    if (req.method !== 'POST') return fail(res, 405, '方法不允许')
+    const body = await readBody(req)
+    const result = mod.addSeed(doc, body)
+    writeSeeds(result.doc)
+    await appendLocalEvents([{
+      type: 'seed.created', at: new Date().toISOString(), actor: 'user',
+      payload: { seedId: result.seed.id, chars: result.seed.text.length, source: result.seed.source },
+    }])
+    return json(res, 200, { seed: result.seed, items: result.doc.items })
+  }
+
+  const promote = pathname.match(/^\/api\/seeds\/([^/]+)\/promote$/)
+  if (promote) {
+    if (req.method !== 'POST') return fail(res, 405, '方法不允许')
+    let seedId
+    try { seedId = decodeURIComponent(promote[1]) } catch { return fail(res, 400, '种子 ID 无效', 'BAD_SEED_ID') }
+    const body = await readBody(req)
+    if (body.as !== 'note' && body.as !== 'project') return fail(res, 400, 'as 只能是 note 或 project', 'BAD_PROMOTE_TARGET')
+    const seedsDoc = readSeeds()
+    const seed = seedsDoc.items.find((item) => item.id === seedId)
+    if (!seed) return fail(res, 404, '种子不存在', 'SEED_NOT_FOUND')
+    if (seed.promotedTo) return fail(res, 409, '这条种子已经转出过了，可以在项目或笔记里继续推进', 'SEED_ALREADY_PROMOTED')
+    if (body.as === 'note') {
+      const cfg = store.loadConfig()
+      const note = vault.createNote(cfg, mod.seedNotePayload(seed, body))
+      const promoted = mod.markSeedPromoted(seedsDoc, seed.id, note.path)
+      writeSeeds(promoted.doc)
+      await appendLocalEvents([{
+        type: 'seed.promoted', at: new Date().toISOString(), actor: 'user',
+        payload: { seedId: seed.id, as: 'note', notePath: note.path },
+      }])
+      return json(res, 200, { seed: promoted.seed, note: { path: note.path }, items: promoted.doc.items })
+    }
+    const projectsDoc = readProjects()
+    const created = mod.addProject(projectsDoc, {
+      title: body.title || seed.text.slice(0, 60),
+      question: body.question || seed.text,
+      depth: 'study',
+      seedId: seed.id,
+    })
+    writeProjects(created.doc)
+    const promoted = mod.markSeedPromoted(seedsDoc, seed.id, created.project.id)
+    writeSeeds(promoted.doc)
+    await appendLocalEvents([
+      {
+        type: 'seed.promoted', at: new Date().toISOString(), actor: 'user',
+        payload: { seedId: seed.id, as: 'project', projectId: created.project.id },
+      },
+      {
+        type: 'project.created', at: new Date().toISOString(), actor: 'user',
+        payload: { projectId: created.project.id, seedId: seed.id },
+      },
+    ])
+    return json(res, 200, { seed: promoted.seed, project: created.project, items: promoted.doc.items })
+  }
+
+  const seedItem = pathname.match(/^\/api\/seeds\/([^/]+)$/)
+  if (seedItem && (req.method === 'PATCH' || req.method === 'DELETE')) {
+    let seedId
+    try { seedId = decodeURIComponent(seedItem[1]) } catch { return fail(res, 400, '种子 ID 无效', 'BAD_SEED_ID') }
+    const doc = readSeeds()
+    if (req.method === 'PATCH') {
+      const result = mod.patchSeed(doc, seedId, await readBody(req))
+      writeSeeds(result.doc)
+      await appendLocalEvents([{
+        type: 'seed.updated', at: new Date().toISOString(), actor: 'user',
+        payload: { seedId: result.seed.id, status: result.seed.status },
+      }])
+      return json(res, 200, { seed: result.seed, items: result.doc.items })
+    }
+    const result = mod.deleteSeed(doc, seedId)
+    writeSeeds(result.doc)
+    await appendLocalEvents([{
+      type: 'seed.deleted', at: new Date().toISOString(), actor: 'user',
+      payload: { seedId },
+    }])
+    return json(res, 200, { deleted: true, items: result.doc.items })
+  }
+
+  if (pathname === '/api/projects') {
+    const doc = readProjects()
+    if (req.method === 'GET') return json(res, 200, doc)
+    if (req.method !== 'POST') return fail(res, 405, '方法不允许')
+    const result = mod.addProject(doc, await readBody(req))
+    writeProjects(result.doc)
+    await appendLocalEvents([{
+      type: 'project.created', at: new Date().toISOString(), actor: 'user',
+      payload: { projectId: result.project.id, seedId: result.project.seedId },
+    }])
+    return json(res, 200, { project: result.project, items: result.doc.items })
+  }
+
+  const projectItem = pathname.match(/^\/api\/projects\/([^/]+)$/)
+  if (projectItem && (req.method === 'PATCH' || req.method === 'DELETE')) {
+    let projectId
+    try { projectId = decodeURIComponent(projectItem[1]) } catch { return fail(res, 400, '项目 ID 无效', 'BAD_PROJECT_ID') }
+    const doc = readProjects()
+    if (req.method === 'PATCH') {
+      const result = mod.patchProject(doc, projectId, await readBody(req))
+      writeProjects(result.doc)
+      await appendLocalEvents([{
+        type: 'project.updated', at: new Date().toISOString(), actor: 'user',
+        payload: { projectId: result.project.id, changed: result.changed },
+      }])
+      return json(res, 200, { project: result.project, items: result.doc.items })
+    }
+    const result = mod.deleteProject(doc, projectId)
+    writeProjects(result.doc)
+    await appendLocalEvents([{
+      type: 'project.deleted', at: new Date().toISOString(), actor: 'user',
+      payload: { projectId },
+    }])
+    return json(res, 200, { deleted: true, items: result.doc.items })
+  }
+
+  return fail(res, 404, '接口不存在')
+}
+
+async function handleWeeklyReview(req, res) {
+  if (req.method !== 'GET') return fail(res, 405, '方法不允许')
+  const mod = await import('../functions/growth.mjs')
+  const focusMod = await import('../functions/focus.mjs')
+  const planMod = await import('../functions/plan.mjs')
+  const cfg = store.loadConfig()
+  const plan = planMod.normalizePlan(store.readJSON('plan.json', planMod.seedPlan()))
+  const cardsDoc = cardsStore.load()
+  const review = mod.buildWeeklyReview({
+    notes: vault.listNotes(cfg).notes,
+    cards: cardsDoc.cards || [],
+    reviews: cardsDoc.reviews || [],
+    plan,
+    focusSessions: focusMod.normalizeFocus(store.readJSON('focus.json', null)).sessions,
+  })
+  return json(res, 200, review)
+}
+
+async function handleCommitment(req, res, url, action) {
+  const mod = await import('../functions/growth.mjs')
+  const read = () => mod.normalizeCommitmentDoc(store.readJSON('commitment.json', null))
+  if (action === 'session') {
+    if (req.method !== 'POST') return fail(res, 405, '方法不允许')
+    const body = await readBody(req)
+    const result = mod.recordCommitmentSession(read(), body)
+    store.writeJSON('commitment.json', result.doc)
+    await appendLocalEvents([{
+      type: 'commitment.session', at: new Date().toISOString(), actor: 'user',
+      payload: { sessionId: result.session.id, minutes: result.session.minutes, completed: result.session.completed },
+    }])
+    return json(res, 200, {
+      session: result.session,
+      sessions: result.doc.sessions.slice(-30).reverse(),
+      today: mod.commitmentToday(result.doc.sessions),
+    })
+  }
+  const cfg = store.loadConfig()
+  let prefs = mod.normalizeCommitmentPrefs(cfg)
+  if (url.pathname === '/api/commitment' && (req.method === 'GET' || req.method === 'PUT')) {
+    if (req.method === 'PUT') {
+      const patch = mod.validateCommitmentPatch(await readBody(req))
+      prefs = mod.normalizeCommitmentPrefs({
+        ...cfg.prefs,
+        ...(patch.level !== undefined ? { commitment: patch.level } : {}),
+        ...(patch.focusMinutes !== undefined ? { focusMinutes: patch.focusMinutes } : {}),
+      })
+      const next = store.saveConfig({ ...cfg, prefs: { ...cfg.prefs, commitment: prefs.level, focusMinutes: prefs.focusMinutes } })
+      prefs = mod.normalizeCommitmentPrefs(next)
+      await appendLocalEvents([{
+        type: 'commitment.updated', at: new Date().toISOString(), actor: 'user',
+        payload: { level: prefs.level, focusMinutes: prefs.focusMinutes },
+      }])
+    }
+    const doc = read()
+    return json(res, 200, { ...prefs, sessions: doc.sessions.slice(-30).reverse(), today: mod.commitmentToday(doc.sessions) })
+  }
+  return fail(res, 405, '方法不允许')
+}
+
 async function handleLocalTextbook(req, res, url) {
   const mod = await import('../functions/textbook.mjs')
   const read = () => mod.normalizeTextbook(store.readJSON('textbook.json', null))
@@ -2969,6 +3161,11 @@ async function route(req, res) {
           '/api/verify/adversarial': { post: { summary: '对抗核验' } },
           '/api/textbook/ingest': { post: { summary: '课本拆章' } },
           '/api/teams/{id}/chat/stream': { post: { summary: '专家团 SSE 群聊' } },
+          '/api/seeds': { get: { summary: '种子列表' }, post: { summary: '记录一条种子' } },
+          '/api/seeds/{id}/promote': { post: { summary: '种子转成笔记或项目' } },
+          '/api/projects': { get: { summary: '项目列表' }, post: { summary: '新建项目' } },
+          '/api/review/weekly': { get: { summary: '本周周检聚合' } },
+          '/api/commitment': { get: { summary: '承诺等级' }, put: { summary: '更新承诺等级' } },
         },
       })
     }
@@ -3113,6 +3310,10 @@ async function route(req, res) {
     if (pathname === '/api/reader') return await handleReader(req, res)
     if (pathname === '/api/verify/adversarial') return await handleAdversarialVerify(req, res)
     if (pathname === '/api/focus/session') return await handleLocalFocus(req, res)
+    if (pathname === '/api/commitment/session') return await handleCommitment(req, res, url, 'session')
+    if (pathname === '/api/commitment') return await handleCommitment(req, res, url, 'settings')
+    if (pathname === '/api/seeds' || pathname.startsWith('/api/seeds/') || pathname === '/api/projects' || pathname.startsWith('/api/projects/')) return await handleGrowth(req, res, url)
+    if (pathname === '/api/review/weekly') return await handleWeeklyReview(req, res)
     if (pathname === '/api/textbook' || pathname === '/api/textbook/ingest' || pathname.startsWith('/api/textbook/')) return await handleLocalTextbook(req, res, url)
     if (pathname === '/api/research/search') return await handleResearchSearch(req, res, url)
     if (pathname === '/api/transcribe') return await handleTranscribe(req, res)
@@ -3123,7 +3324,7 @@ async function route(req, res) {
     return fail(res, 404, '接口不存在')
   } catch (err) {
     console.error('[api]', pathname, err)
-    return fail(res, err.statusCode || 500, err.message || '服务器内部错误')
+    return fail(res, err.statusCode || 500, err.message || '服务器内部错误', err.code)
   }
 }
 

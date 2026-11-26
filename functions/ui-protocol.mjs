@@ -1,31 +1,65 @@
 /**
- * COISLE v6 · 生成式界面协议 coisle.ui/v1
+ * COISLE v7 · 生成式界面协议 coisle.ui/v1
  * ------------------------------------------------------------
  * 模型输出 JSON 块，前端按白名单渲染。安全规则：
- *  - 只允许 8 种块；未知块丢弃并记录；
- *  - 不接收任意 HTML/JS；figure 只允许固定 SVG 形状；
+ *  - 只允许白名单块；未知块丢弃并记录；
+ *  - 不接收任意 HTML/JS；
+ *  - svg/icon 只接受受控 SVG 子集（白名单标签/属性/颜色），禁止 script、
+ *    foreignObject、事件属性、href/style/外链；
+ *  - plot/sim 表达式使用自带解析器求值，绝不 eval；只允许数字、变量、
+ *    运算符和白名单数学函数；
  *  - quiz 的正确项在解析时剥离，交给服务端保管；
- *  - 视频只允许白名单域名，点击后才加载。
+ *  - 视频只允许白名单域名，点击后才加载；图片只允许 https 或内联 SVG data URL。
  * 解析失败不阻断正文：协议块被剥离，剩余 Markdown 照常显示。
  */
 
 export const UI_PROTOCOL = 'coisle.ui/v1'
-export const UI_BLOCK_TYPES = Object.freeze(['prose', 'figure', 'sim', 'game', 'quiz', 'steps', 'compare', 'video'])
+export const UI_BLOCK_TYPES = Object.freeze([
+  'prose', 'figure', 'svg', 'icon', 'diagram', 'plot', 'image',
+  'sim', 'game', 'quiz', 'steps', 'compare', 'video',
+])
 
 export const UI_MODEL_PROTOCOL = [
-  '## 可选：生成式界面 coisle.ui/v1',
-  '当“讲一段文字”不足以表达时（需要动手、对比、分步、看视频），在回复最末尾追加一个代码块，语言标记为 coisle-ui，内容严格 JSON：',
+  '## 生成式界面 coisle.ui/v1（优先使用）',
+  '当“讲一段文字”不足以表达时（需要动手、对比、分步、看图示、玩一局），在回复**最末尾**追加一个代码块，语言标记为 coisle-ui，内容严格 JSON。',
+  '整条回复只允许一种附加协议：用了 coisle-ui 就不要再输出 coisle-cards 或 coisle-lab（前端按 coisle-ui > coisle-cards > coisle-lab 只渲染一种）。',
   '```coisle-ui',
-  '{"protocol":"coisle.ui/v1","blocks":[',
-  '  {"type":"prose","variant":"intuition","md":"一句直觉"},',
-  '  {"type":"sim","engine":"bayes","controls":[{"id":"prior","min":0.001,"max":0.5,"step":0.001,"value":0.01}],"predict":{"prompt":"先猜：先验变大后后验会怎样？","options":["上升","下降"]}},',
-  '  {"type":"quiz","items":[{"question":"题干","options":[{"text":"A","feedback":"为什么错"},{"text":"B","correct":true,"feedback":"为什么对"}],"kTag":"K3","timeLimitSec":120}]}',
-  ']}',
+  '{"protocol":"coisle.ui/v1","meta":{"fallbackText":"一句话说明这张图/交互展示了什么"},"blocks":[{"type":"prose","variant":"intuition","md":"一句直觉"}]}',
   '```',
-  '规则：最多 6 个块；只允许 prose/figure/sim/game/quiz/steps/compare/video；不要输出 HTML 或脚本；',
-  'sim 的 engine 只能是 clt/regression/bayes/projectile；quiz 必须给每个选项写 feedback，正确项用 correct:true 标记（渲染前会被剥离，服务端判分）；',
-  'video 只给 youtube 或 bilibili 的 id；图省事时不要用它，正文能讲清就不要堆块。',
+  '最多 6 个块，按阅读顺序排列；每块都可以带 title / caption / evidence（证据或数据来源）。meta.fallbackText 必填。',
+  '### 块类型与何时使用',
+  '- prose：补充讲解（markdown），variant 取 intuition/formal/example/counterexample/summary。',
+  '- svg：受控 SVG 矢量图，用于几何图解、流程示意、坐标示意、自绘图表、图标组合。elements 只允许 g/defs/linearGradient/stop/rect/circle/ellipse/line/polyline/path/text；属性只允许几何、fill/stroke/font/opacity/transform；禁止 script、foreignObject、事件属性、href、style、外链。颜色用 var(--accent)/var(--ink-1)/var(--bg-2) 或十六进制，保证亮暗主题都好看。',
+  '- icon：单个矢量图标，elements 同上，viewBox 默认 "0 0 24 24"，size 取 sm/md/lg；也可用 path 简写。',
+  '- diagram：思维导图/概念图。tree 为 {"title":"中心","children":[{"title":"分支"}]}，layout 取 tree（纵向）/horizontal（横向）/radial（放射）/left；节点可点击折叠。适合概念结构、分类、因果、解题路径。',
+  '- plot：函数/数据曲线。series 每条给 expr（变量 x 与参数 id），可带 params 滑块让用户调参；支持多条曲线。只画真实可计算的函数或题面数据。',
+  '- image：只接受 https 图片或内联 SVG data URL；加载失败会显示 alt 与说明。',
+  '- sim：交互实验。engine 取 clt/regression/bayes/projectile（内置），或 model（声明式“参数 → 模型 → 曲线”：给 params、model.var、model.range、model.series 的 x/y 表达式）。覆盖物理、统计、经济等可用公式表达的模型，例如抛体 x=v0*cos(a)*t、y=v0*sin(a)*t-0.5*g*t^2；指数增长 y=a*exp(r*t)；线性供需 y=a-b*x。',
+  '- game：可玩小游戏。game 取 memory（配对翻牌）/connect（概念连线）/rush（限时选择闯关）/matching（配对）/ordering（排序）/sorting（分类排序）；给出 items（配对项）或 questions（闯关题），纯前端计分。',
+  '- quiz：主动考核（正确项会被服务端剥离），每个选项必须写 feedback。',
+  '- steps：分步例题；compare：对比表；video：白名单视频（尽量不用）。',
+  '### 硬规则',
+  '- 能画就画：概念关系、结构、几何、函数、数据、流程，优先用 svg/diagram/plot/sim，不要只写文字。',
+  '- 用户明确要求“画图 / 矢量图 / 思维导图 / 结构图 / 图表 / 函数图像 / 小游戏 / 实验 / 交互”时，必须输出对应块（svg / diagram / plot / game / sim）；只在正文里描述而没有块，视为未完成。',
+  '- 用户要求“思维导图”时用 diagram 块，不要在正文里用缩进列表冒充导图。',
+  '- 禁止编造数据：图中的数值、曲线、统计量必须来自题面、已知公式或明示假设；示意图标 caption 为“示意”，不要伪造精确数据。',
+  '- 一次回复最多 6 块；正文能讲清的小点不要堆块；不要输出 HTML 或脚本。',
+  '- svg/diagram/plot/image 必须给 title 或 caption；交互块要写清楚让用户先预测/先操作。',
+  '- 表达式只允许数字、变量、+ - * / ^ %、括号和函数 sin cos tan asin acos atan exp log ln sqrt abs min max pow floor ceil round sign clamp；不要写 JS，不要用 Math.xxx。',
+  '### 示例 1：矢量图 + 图标',
+  '```coisle-ui',
+  '{"protocol":"coisle.ui/v1","meta":{"fallbackText":"用直角三角形说明勾股定理"},"blocks":[{"type":"svg","title":"勾股定理","caption":"两直角边平方和等于斜边平方","viewBox":"0 0 320 200","ariaLabel":"直角三角形三边 a、b、c","elements":[{"el":"path","d":"M40 160 L40 40 L280 160 Z","fill":"var(--bg-2)","stroke":"var(--accent)","strokeWidth":2},{"el":"rect","x":40,"y":144,"width":16,"height":16,"fill":"none","stroke":"var(--accent)"},{"el":"text","x":18,"y":108,"text":"a","fontSize":18,"fill":"var(--ink-1)"},{"el":"text","x":160,"y":186,"text":"b","fontSize":18,"textAnchor":"middle","fill":"var(--ink-1)"},{"el":"text","x":176,"y":88,"text":"c","fontSize":18,"fill":"var(--accent)"}]},{"type":"icon","label":"结论","size":"md","viewBox":"0 0 24 24","elements":[{"el":"circle","cx":12,"cy":12,"r":9,"fill":"none","stroke":"var(--accent)","strokeWidth":2},{"el":"path","d":"M8 12 L11 15 L16 9","fill":"none","stroke":"var(--accent)","strokeWidth":2}]}]}',
+  '```',
+  '### 示例 2：思维导图',
+  '```coisle-ui',
+  '{"protocol":"coisle.ui/v1","meta":{"fallbackText":"光合作用的光反应与暗反应结构"},"blocks":[{"type":"diagram","layout":"radial","title":"光合作用","caption":"点击节点可折叠","tree":{"title":"光合作用","children":[{"title":"光反应","children":[{"title":"水的光解"},{"title":"ATP / NADPH"}]},{"title":"暗反应","children":[{"title":"CO₂ 固定"},{"title":"卡尔文循环"}]}]}}]}',
+  '```',
+  '### 示例 3：函数图像 + 参数滑块',
+  '```coisle-ui',
+  '{"protocol":"coisle.ui/v1","meta":{"fallbackText":"用阻尼振动曲线比较两个振幅"},"blocks":[{"type":"plot","title":"阻尼振动","caption":"拖动阻尼 k，观察包络线变化","x":{"min":0,"max":10,"label":"t"},"params":[{"id":"k","label":"阻尼 k","min":0,"max":1,"step":0.05,"value":0.2}],"series":[{"label":"A=1","expr":"exp(-k*x)*cos(2*x)"},{"label":"A=0.5","expr":"0.5*exp(-k*x)*cos(2*x)"}]}]}',
+  '```',
 ].join('\n')
+
 export const UI_LIMITS = Object.freeze({
   maxBlocks: 6,
   prose: 4000,
@@ -33,6 +67,14 @@ export const UI_LIMITS = Object.freeze({
   compareRows: 8,
   compareCols: 4,
   figureShapes: 40,
+  svgElements: 120,
+  svgDepth: 6,
+  diagramNodes: 60,
+  diagramChildren: 12,
+  plotSeries: 4,
+  plotSamples: 400,
+  gameItems: 10,
+  imageData: 200000,
   text: 400,
   quizItems: 6,
   videoCheckpoints: 10,
@@ -40,18 +82,533 @@ export const UI_LIMITS = Object.freeze({
 
 const VIDEO_HOSTS = ['youtube.com', 'www.youtube.com', 'youtu.be', 'bilibili.com', 'www.bilibili.com', 'b23.tv']
 const FIGURE_SHAPES = new Set(['rect', 'circle', 'line', 'path', 'polyline', 'text'])
+const GAME_TYPES = ['ordering', 'matching', 'sorting', 'memory', 'connect', 'rush']
 
 const text = (value, max = UI_LIMITS.text) => String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max)
+// Markdown 字段保留换行，只清掉除 \n 外的控制字符。
+const blockText = (value, max) => String(value ?? '')
+  .replace(/\r\n?/g, '\n')
+  .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ')
+  .trim()
+  .slice(0, max)
 const num = (value, min, max, fallback = 0) => {
   const n = Number(value)
   if (!Number.isFinite(n)) return fallback
   return Math.max(min, Math.min(max, n))
 }
 
+function withMeta(block, source) {
+  if (!block || !source || typeof source !== 'object') return block
+  const title = text(source.title, 120)
+  const caption = text(source.caption || source.description || source.note, 300)
+  const evidence = text(source.evidence || source.source, 200)
+  if (title) block.title = title
+  if (caption) block.caption = caption
+  if (evidence) block.evidence = evidence
+  return block
+}
+
+// ------------------------------------------------------------------
+// 受控数学表达式：手写 tokenizer + 递归下降，不用 eval / Function
+// ------------------------------------------------------------------
+
+const EXPR_CONSTANTS = Object.freeze({ pi: Math.PI, e: Math.E, tau: Math.PI * 2 })
+const EXPR_FUNCTIONS = Object.freeze({
+  sin: { fn: Math.sin, min: 1, max: 1 },
+  cos: { fn: Math.cos, min: 1, max: 1 },
+  tan: { fn: Math.tan, min: 1, max: 1 },
+  asin: { fn: Math.asin, min: 1, max: 1 },
+  acos: { fn: Math.acos, min: 1, max: 1 },
+  atan: { fn: Math.atan, min: 1, max: 1 },
+  atan2: { fn: Math.atan2, min: 2, max: 2 },
+  exp: { fn: Math.exp, min: 1, max: 1 },
+  log: { fn: Math.log, min: 1, max: 1 },
+  ln: { fn: Math.log, min: 1, max: 1 },
+  log10: { fn: Math.log10, min: 1, max: 1 },
+  log2: { fn: Math.log2, min: 1, max: 1 },
+  sqrt: { fn: Math.sqrt, min: 1, max: 1 },
+  abs: { fn: Math.abs, min: 1, max: 1 },
+  min: { fn: Math.min, min: 1, max: 8 },
+  max: { fn: Math.max, min: 1, max: 8 },
+  pow: { fn: Math.pow, min: 2, max: 2 },
+  floor: { fn: Math.floor, min: 1, max: 1 },
+  ceil: { fn: Math.ceil, min: 1, max: 1 },
+  round: { fn: Math.round, min: 1, max: 1 },
+  sign: { fn: Math.sign, min: 1, max: 1 },
+  hypot: { fn: Math.hypot, min: 1, max: 8 },
+  clamp: { fn: (v, lo, hi) => Math.min(hi, Math.max(lo, v)), min: 3, max: 3 },
+})
+
+const EXPR_MAX_LENGTH = 240
+const EXPR_MAX_TOKENS = 256
+const EXPR_MAX_NODES = 300
+const EXPR_CACHE = new Map()
+const RESERVED_NAMES = new Set(['__proto__', 'prototype', 'constructor'])
+
+function exprTokens(source) {
+  const tokens = []
+  let index = 0
+  while (index < source.length) {
+    const ch = source[index]
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') { index += 1; continue }
+    const rest = source.slice(index)
+    if (/[0-9.]/.test(ch)) {
+      const match = rest.match(/^(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/)
+      if (!match) throw new Error('bad_number')
+      tokens.push({ type: 'num', value: Number(match[0]) })
+      index += match[0].length
+      continue
+    }
+    if (/[A-Za-z_]/.test(ch)) {
+      const match = rest.match(/^[A-Za-z_][A-Za-z0-9_]*/)
+      tokens.push({ type: 'name', value: match[0] })
+      index += match[0].length
+      continue
+    }
+    if (rest.startsWith('**')) { tokens.push({ type: 'op', value: '^' }); index += 2; continue }
+    if ('+-*/^%(),'.includes(ch)) { tokens.push({ type: 'op', value: ch }); index += 1; continue }
+    throw new Error('bad_character')
+  }
+  if (tokens.length > EXPR_MAX_TOKENS) throw new Error('too_many_tokens')
+  return tokens
+}
+
+function exprAst(source) {
+  const tokens = exprTokens(source)
+  let pos = 0
+  let nodes = 0
+  const node = (value) => {
+    nodes += 1
+    if (nodes > EXPR_MAX_NODES) throw new Error('too_complex')
+    return value
+  }
+  const peek = () => tokens[pos]
+  const next = () => tokens[pos++]
+  const expect = (value) => {
+    const token = next()
+    if (!token || token.type !== 'op' || token.value !== value) throw new Error('expected_token')
+  }
+  const parsePrimary = () => {
+    const token = next()
+    if (!token) throw new Error('unexpected_end')
+    if (token.type === 'num') return node({ k: 'num', v: token.value })
+    if (token.type === 'name') {
+      const follow = peek()
+      if (follow && follow.type === 'op' && follow.value === '(') {
+        next()
+        const args = []
+        if (!(peek() && peek().type === 'op' && peek().value === ')')) {
+          for (;;) {
+            args.push(parseAdd())
+            const sep = peek()
+            if (sep && sep.type === 'op' && sep.value === ',') { next(); continue }
+            break
+          }
+        }
+        expect(')')
+        const spec = EXPR_FUNCTIONS[token.value]
+        if (!spec) throw new Error('unknown_function')
+        if (args.length < spec.min || args.length > spec.max) throw new Error('bad_arity')
+        return node({ k: 'call', name: token.value, args })
+      }
+      return node({ k: 'var', name: token.value })
+    }
+    if (token.type === 'op' && token.value === '(') {
+      const inner = parseAdd()
+      expect(')')
+      return inner
+    }
+    throw new Error('unexpected_token')
+  }
+  const parseUnary = () => {
+    const token = peek()
+    if (token && token.type === 'op' && (token.value === '-' || token.value === '+')) {
+      next()
+      return node({ k: 'unary', op: token.value, arg: parseUnary() })
+    }
+    return parsePower()
+  }
+  const parsePower = () => {
+    const base = parsePrimary()
+    const token = peek()
+    if (token && token.type === 'op' && token.value === '^') {
+      next()
+      return node({ k: 'binary', op: '^', left: base, right: parseUnary() })
+    }
+    return base
+  }
+  const parseMul = () => {
+    let left = parseUnary()
+    for (;;) {
+      const token = peek()
+      if (token && token.type === 'op' && (token.value === '*' || token.value === '/' || token.value === '%')) {
+        next()
+        left = node({ k: 'binary', op: token.value, left, right: parseUnary() })
+      } else return left
+    }
+  }
+  const parseAdd = () => {
+    let left = parseMul()
+    for (;;) {
+      const token = peek()
+      if (token && token.type === 'op' && (token.value === '+' || token.value === '-')) {
+        next()
+        left = node({ k: 'binary', op: token.value, left, right: parseMul() })
+      } else return left
+    }
+  }
+  const ast = parseAdd()
+  if (pos !== tokens.length) throw new Error('trailing_tokens')
+  return ast
+}
+
+function evalAst(ast, scope) {
+  if (ast.k === 'num') return ast.v
+  if (ast.k === 'var') {
+    if (Object.prototype.hasOwnProperty.call(scope, ast.name)) {
+      const value = scope[ast.name]
+      return typeof value === 'number' && Number.isFinite(value) ? value : NaN
+    }
+    if (Object.prototype.hasOwnProperty.call(EXPR_CONSTANTS, ast.name)) return EXPR_CONSTANTS[ast.name]
+    return NaN
+  }
+  if (ast.k === 'unary') {
+    const value = evalAst(ast.arg, scope)
+    return ast.op === '-' ? -value : value
+  }
+  if (ast.k === 'binary') {
+    const a = evalAst(ast.left, scope)
+    const b = evalAst(ast.right, scope)
+    switch (ast.op) {
+      case '+': return a + b
+      case '-': return a - b
+      case '*': return a * b
+      case '/': return a / b
+      case '%': return a % b
+      case '^': return a ** b
+      default: return NaN
+    }
+  }
+  if (ast.k === 'call') {
+    const spec = EXPR_FUNCTIONS[ast.name]
+    if (!spec) return NaN
+    return spec.fn(...ast.args.map((arg) => evalAst(arg, scope)))
+  }
+  return NaN
+}
+
+/** 编译表达式（不执行）——失败抛错。 */
+export function compileExpression(source) {
+  const src = String(source ?? '').trim()
+  if (!src || src.length > EXPR_MAX_LENGTH) throw new Error('bad_expression')
+  const cached = EXPR_CACHE.get(src)
+  if (cached) return cached
+  const ast = exprAst(src)
+  const fn = (scope = {}) => evalAst(ast, scope)
+  if (EXPR_CACHE.size > 400) EXPR_CACHE.clear()
+  EXPR_CACHE.set(src, fn)
+  return fn
+}
+
+export function validateExpression(source) {
+  try { compileExpression(source); return true } catch { return false }
+}
+
+/** 求值；任何结构/定义域问题都返回 NaN，由渲染器跳过该采样点。 */
+export function evaluateExpression(source, scope = {}) {
+  try {
+    const value = compileExpression(source)(scope)
+    return Number.isFinite(value) ? value : NaN
+  } catch {
+    return NaN
+  }
+}
+
+// ------------------------------------------------------------------
+// 受控 SVG 子集
+// ------------------------------------------------------------------
+
+const SVG_TAGS = new Set(['g', 'defs', 'linearGradient', 'stop', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'path', 'text'])
+const SVG_NUMERIC_ATTRS = new Set(['x', 'y', 'x1', 'y1', 'x2', 'y2', 'cx', 'cy', 'r', 'rx', 'ry', 'width', 'height', 'dx', 'dy'])
+const SVG_ATTR_ALIASES = {
+  'stroke-width': 'strokeWidth',
+  'stroke-dasharray': 'strokeDasharray',
+  'stroke-linecap': 'strokeLinecap',
+  'stroke-linejoin': 'strokeLinejoin',
+  'fill-opacity': 'fillOpacity',
+  'stroke-opacity': 'strokeOpacity',
+  'font-size': 'fontSize',
+  'font-weight': 'fontWeight',
+  'text-anchor': 'textAnchor',
+  'dominant-baseline': 'dominantBaseline',
+  'letter-spacing': 'letterSpacing',
+  'stop-color': 'stopColor',
+  'stop-opacity': 'stopOpacity',
+  'gradient-units': 'gradientUnits',
+}
+const SVG_BLOCKED_ATTRS = new Set(['href', 'xlink:href', 'src', 'style', 'class', 'xmlns', 'xmlns:xlink', 'filter', 'mask', 'clip-path', 'clipPath', 'data'])
+const SAFE_CSS_VARS = new Set([
+  '--accent', '--accent-2', '--accent-soft', '--accent-2-soft',
+  '--ink-0', '--ink-1', '--ink-2', '--ink-3',
+  '--bg-0', '--bg-1', '--bg-2', '--line', '--line-strong',
+  '--sem-mastered', '--sem-learning', '--sem-unverified', '--sem-warn', '--sem-info',
+])
+
+function svgAttrName(key) {
+  const raw = String(key ?? '')
+  return SVG_ATTR_ALIASES[raw] || SVG_ATTR_ALIASES[raw.toLowerCase()] || raw
+}
+
+function collectSvgIds(elements, ids = new Set(), depth = 0) {
+  if (depth > UI_LIMITS.svgDepth + 1) return ids
+  for (const element of Array.isArray(elements) ? elements : []) {
+    if (!element || typeof element !== 'object') continue
+    const candidates = element.attrs && typeof element.attrs === 'object' ? { ...element, ...element.attrs } : element
+    if (typeof candidates.id === 'string' && /^[A-Za-z][\w-]{0,40}$/.test(candidates.id)) ids.add(candidates.id)
+    if (Array.isArray(element.children)) collectSvgIds(element.children, ids, depth + 1)
+  }
+  return ids
+}
+
+function normalizePaint(value, ids) {
+  const raw = String(value ?? '').trim()
+  if (!raw) return ''
+  if (/^none$/i.test(raw)) return 'none'
+  if (/^transparent$/i.test(raw)) return 'transparent'
+  if (/^currentcolor$/i.test(raw)) return 'currentColor'
+  if (/^#[0-9a-f]{3,8}$/i.test(raw)) return raw
+  if (/^rgba?\(\s*[\d.%\s,/]+\)$/i.test(raw)) return raw
+  if (/^hsla?\(\s*[\d.%\s,/deg]+\)$/i.test(raw)) return raw
+  const cssVar = /^var\(\s*(--[a-z0-9-]+)\s*\)$/i.exec(raw)
+  if (cssVar) {
+    const name = cssVar[1].toLowerCase()
+    return SAFE_CSS_VARS.has(name) ? `var(${name})` : ''
+  }
+  const ref = /^url\(\s*#([A-Za-z][\w-]{0,40})\s*\)$/.exec(raw)
+  if (ref && ids.has(ref[1])) return `url(#${ref[1]})`
+  return ''
+}
+
+function normalizePoints(value) {
+  const raw = String(value ?? '').slice(0, 4000)
+  if (!/^[\s\d.,+-]+$/.test(raw)) return ''
+  const numbers = raw.match(/-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/g)
+  if (!numbers || numbers.length < 4 || numbers.length % 2 !== 0 || numbers.length > 200) return ''
+  return numbers.map((n) => num(n, -100000, 100000)).join(' ')
+}
+
+function normalizePathData(value) {
+  const raw = String(value ?? '').slice(0, 4000)
+  if (!/^[MmLlHhVvCcSsQqTtAaZz0-9eE+\-.,\s]*$/.test(raw)) return ''
+  if (!/[MmLlHhVvCcSsQqTtAaZz]/.test(raw)) return ''
+  if ((raw.match(/[MmLlHhVvCcSsQqTtAaZz]/g) || []).length > 240) return ''
+  return raw.replace(/\s+/g, ' ').trim()
+}
+
+function normalizeTransform(value) {
+  const raw = String(value ?? '').trim()
+  if (!raw || raw.length > 300) return ''
+  const pattern = /([A-Za-z]+)\(([^()]*)\)/g
+  const out = []
+  let index = 0
+  let match
+  while ((match = pattern.exec(raw))) {
+    if (raw.slice(index, match.index).trim() !== '') return ''
+    if (!['translate', 'rotate', 'scale', 'matrix', 'skewX', 'skewY'].includes(match[1])) return ''
+    const args = match[2].trim()
+    if (!/^[-\d.,\s]+$/.test(args)) return ''
+    const numbers = args.split(',').map((part) => Number(part.trim()))
+    if (!numbers.length || numbers.some((n) => !Number.isFinite(n) || Math.abs(n) > 10000)) return ''
+    out.push(`${match[1]}(${numbers.join(' ')})`)
+    index = pattern.lastIndex
+  }
+  if (!out.length || raw.slice(index).trim() !== '') return ''
+  return out.join(' ')
+}
+
+function normalizeSvgElement(raw, depth, state) {
+  if (!raw || typeof raw !== 'object' || depth > UI_LIMITS.svgDepth || state.count >= UI_LIMITS.svgElements) return null
+  const tag = String(raw.el ?? raw.tag ?? raw.type ?? '').trim()
+  if (!SVG_TAGS.has(tag)) return null
+
+  const merged = Object.create(null)
+  if (raw.attrs && typeof raw.attrs === 'object') {
+    for (const [key, value] of Object.entries(raw.attrs)) merged[key] = value
+  }
+  for (const [key, value] of Object.entries(raw)) {
+    if (['el', 'tag', 'type', 'attrs', 'children', 'text'].includes(key)) continue
+    if (!(key in merged)) merged[key] = value
+  }
+
+  const element = { el: tag, attrs: Object.create(null) }
+  for (const [key, value] of Object.entries(merged)) {
+    const name = svgAttrName(key)
+    if (/^on/i.test(name) || SVG_BLOCKED_ATTRS.has(name)) continue
+    if (SVG_NUMERIC_ATTRS.has(name)) {
+      const n = Number(value)
+      if (Number.isFinite(n)) element.attrs[name] = Math.max(-100000, Math.min(100000, n))
+      continue
+    }
+    if (name === 'points') {
+      const normalized = normalizePoints(value)
+      if (normalized) element.attrs.points = normalized
+      continue
+    }
+    if (name === 'd') {
+      const normalized = normalizePathData(value)
+      if (normalized) element.attrs.d = normalized
+      continue
+    }
+    if (name === 'transform') {
+      const normalized = normalizeTransform(value)
+      if (normalized) element.attrs.transform = normalized
+      continue
+    }
+    if (name === 'id') {
+      if (/^[A-Za-z][\w-]{0,40}$/.test(String(value))) element.attrs.id = String(value)
+      continue
+    }
+    if (name === 'fill' || name === 'stroke' || name === 'stopColor') {
+      const normalized = normalizePaint(value, state.ids)
+      if (normalized) element.attrs[name] = normalized
+      continue
+    }
+    if (name === 'fillOpacity' || name === 'strokeOpacity' || name === 'opacity' || name === 'stopOpacity') {
+      const n = Number(value)
+      element.attrs[name] = Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0
+      continue
+    }
+    if (name === 'strokeWidth') {
+      const n = Number(value)
+      element.attrs.strokeWidth = Number.isFinite(n) ? Math.max(0, Math.min(40, n)) : 1
+      continue
+    }
+    if (name === 'strokeDasharray') {
+      if (/^[\d.,\s]{0,80}$/.test(String(value))) element.attrs.strokeDasharray = String(value)
+      continue
+    }
+    if (name === 'strokeLinecap') {
+      if (['butt', 'round', 'square'].includes(String(value))) element.attrs.strokeLinecap = String(value)
+      continue
+    }
+    if (name === 'strokeLinejoin') {
+      if (['miter', 'round', 'bevel'].includes(String(value))) element.attrs.strokeLinejoin = String(value)
+      continue
+    }
+    if (name === 'fontSize') {
+      const n = Number(value)
+      element.attrs.fontSize = Number.isFinite(n) ? Math.max(4, Math.min(96, n)) : 12
+      continue
+    }
+    if (name === 'fontWeight') {
+      const n = Number(value)
+      if (Number.isFinite(n)) element.attrs.fontWeight = Math.max(100, Math.min(900, Math.round(n)))
+      else if (['normal', 'bold'].includes(String(value))) element.attrs.fontWeight = String(value)
+      continue
+    }
+    if (name === 'textAnchor') {
+      if (['start', 'middle', 'end'].includes(String(value))) element.attrs.textAnchor = String(value)
+      continue
+    }
+    if (name === 'dominantBaseline') {
+      if (['auto', 'middle', 'hanging', 'central', 'text-after-edge', 'text-before-edge'].includes(String(value))) element.attrs.dominantBaseline = String(value)
+      continue
+    }
+    if (name === 'letterSpacing') {
+      const n = Number(value)
+      if (Number.isFinite(n)) element.attrs.letterSpacing = Math.max(-10, Math.min(20, n))
+      continue
+    }
+    if (name === 'offset') {
+      if (/^\d{1,3}%$/.test(String(value))) element.attrs.offset = String(value)
+      else {
+        const n = Number(value)
+        if (Number.isFinite(n)) element.attrs.offset = Math.max(0, Math.min(1, n))
+      }
+      continue
+    }
+    if (name === 'gradientUnits') {
+      if (['userSpaceOnUse', 'objectBoundingBox'].includes(String(value))) element.attrs.gradientUnits = String(value)
+    }
+  }
+
+  if (tag === 'text' && typeof raw.text === 'string') element.text = text(raw.text, 200)
+  if (['g', 'defs', 'linearGradient'].includes(tag) && Array.isArray(raw.children)) {
+    element.children = []
+    for (const child of raw.children.slice(0, UI_LIMITS.svgElements)) {
+      const normalized = normalizeSvgElement(child, depth + 1, state)
+      if (normalized) element.children.push(normalized)
+      if (state.count >= UI_LIMITS.svgElements) break
+    }
+  }
+  state.count += 1
+  return element
+}
+
+function normalizeSvgElements(rawElements) {
+  const ids = collectSvgIds(rawElements)
+  const state = { count: 0, ids }
+  const elements = []
+  for (const raw of (Array.isArray(rawElements) ? rawElements : []).slice(0, UI_LIMITS.svgElements)) {
+    const normalized = normalizeSvgElement(raw, 0, state)
+    if (normalized) elements.push(normalized)
+    if (state.count >= UI_LIMITS.svgElements) break
+  }
+  return elements
+}
+
+function normalizeViewBox(value, fallbackWidth = 320, fallbackHeight = 200) {
+  const parseNumbers = (raw) => String(raw).trim().split(/[\s,]+/).map(Number)
+  let numbers = null
+  if (typeof value === 'string') numbers = parseNumbers(value)
+  else if (value && typeof value === 'object') {
+    numbers = [value.minX ?? value.x ?? 0, value.minY ?? value.y ?? 0, value.width ?? value.w, value.height ?? value.h]
+  }
+  if (!numbers || numbers.length !== 4 || numbers.some((n) => !Number.isFinite(n))) {
+    return `0 0 ${fallbackWidth} ${fallbackHeight}`
+  }
+  const [x, y] = [Math.max(-10000, Math.min(10000, numbers[0])), Math.max(-10000, Math.min(10000, numbers[1]))]
+  const width = Math.max(16, Math.min(2000, numbers[2] || fallbackWidth))
+  const height = Math.max(16, Math.min(2000, numbers[3] || fallbackHeight))
+  return `${x} ${y} ${width} ${height}`
+}
+
+function normalizeSvg(block) {
+  const source = Array.isArray(block.elements) ? block.elements : Array.isArray(block.svg?.elements) ? block.svg.elements : []
+  const elements = normalizeSvgElements(source)
+  if (!elements.length) return null
+  return withMeta({
+    type: 'svg',
+    viewBox: normalizeViewBox(block.viewBox || block.svg?.viewBox),
+    ariaLabel: text(block.ariaLabel || block.alt || block.title, 160) || '矢量图示',
+    elements,
+  }, block)
+}
+
+function normalizeIcon(block) {
+  let source = Array.isArray(block.elements) ? block.elements : Array.isArray(block.svg?.elements) ? block.svg.elements : []
+  if (!source.length && typeof block.path === 'string') {
+    source = [{ el: 'path', d: block.path, fill: 'none', stroke: 'currentColor', strokeWidth: 2 }]
+  }
+  const elements = normalizeSvgElements(source)
+  if (!elements.length) return null
+  return withMeta({
+    type: 'icon',
+    viewBox: normalizeViewBox(block.viewBox || block.svg?.viewBox, 24, 24),
+    size: ['sm', 'md', 'lg'].includes(block.size) ? block.size : 'md',
+    label: text(block.label || block.name, 80),
+    elements,
+  }, block)
+}
+
+// ------------------------------------------------------------------
+// 旧 figure / 思维导图 / 图表 / 图片
+// ------------------------------------------------------------------
+
 function normalizeProse(block) {
   const variant = ['intuition', 'formal', 'example', 'counterexample', 'summary'].includes(block.variant) ? block.variant : 'intuition'
-  const md = text(block.md, UI_LIMITS.prose)
-  return md ? { type: 'prose', variant, md } : null
+  const md = blockText(block.md, UI_LIMITS.prose)
+  return md ? withMeta({ type: 'prose', variant, md }, block) : null
 }
 
 function normalizeFigure(block) {
@@ -61,8 +618,8 @@ function normalizeFigure(block) {
     for (const key of ['x', 'y', 'x1', 'y1', 'x2', 'y2', 'cx', 'cy', 'r', 'width', 'height', 'rx']) {
       if (shape[key] !== undefined) item[key] = num(shape[key], -10000, 10000)
     }
-    if (shape.type === 'path' && typeof shape.d === 'string') item.d = text(shape.d, 2000)
-    if (shape.type === 'polyline' && typeof shape.points === 'string') item.points = text(shape.points, 2000)
+    if (shape.type === 'path' && typeof shape.d === 'string') item.d = normalizePathData(shape.d)
+    if (shape.type === 'polyline' && typeof shape.points === 'string') item.points = normalizePoints(shape.points)
     if (shape.type === 'text') {
       item.text = text(shape.text, 200)
       item.x = num(shape.x, -10000, 10000)
@@ -75,49 +632,303 @@ function normalizeFigure(block) {
   }, [])
   if (!shapes.length) return null
   const kind = block.kind === 'chart' ? 'chart' : 'svg'
-  return { type: 'figure', kind, width: num(block.width, 100, 1200, 560), height: num(block.height, 80, 800, 320), shapes }
+  return withMeta({ type: 'figure', kind, width: num(block.width, 100, 1200, 560), height: num(block.height, 80, 800, 320), shapes }, block)
 }
 
-function normalizeSim(block) {
-  const engines = ['clt', 'regression', 'bayes', 'projectile']
-  const engine = engines.includes(block.engine) ? block.engine : null
-  if (!engine) return null
-  const controls = (Array.isArray(block.controls) ? block.controls : []).slice(0, 10).reduce((out, control) => {
+function normalizeDiagramNode(raw, depth, state) {
+  if (!raw || typeof raw !== 'object' || depth > 5 || state.count >= UI_LIMITS.diagramNodes) return null
+  const title = text(raw.title ?? raw.text ?? raw.name ?? raw.label, 120)
+  if (!title) return null
+  const node = { id: `d${state.count}`, title, children: [] }
+  state.count += 1
+  const rawChildren = Array.isArray(raw.children) ? raw.children : Array.isArray(raw.nodes) ? raw.nodes : []
+  for (const child of rawChildren.slice(0, UI_LIMITS.diagramChildren)) {
+    const normalized = normalizeDiagramNode(child, depth + 1, state)
+    if (normalized) node.children.push(normalized)
+    if (state.count >= UI_LIMITS.diagramNodes) break
+  }
+  return node
+}
+
+function normalizeDiagram(block) {
+  const tree = normalizeDiagramNode(block.tree || block.root || block.nodes, 0, { count: 0 })
+  if (!tree) return null
+  const layoutMap = {
+    horizontal: 'balanced', balanced: 'balanced', radial: 'radial', left: 'left',
+    tree: 'tree', org: 'org', timeline: 'timeline', fishbone: 'fishbone',
+  }
+  return withMeta({
+    type: 'diagram',
+    layout: layoutMap[block.layout] || 'tree',
+    interactive: block.interactive !== false,
+    tree,
+  }, block)
+}
+
+function normalizeControls(list, limit = 8) {
+  return (Array.isArray(list) ? list : []).slice(0, limit).reduce((out, control) => {
     const id = text(control?.id, 40)
-    if (!id) return out
+    if (!/^[A-Za-z_][A-Za-z0-9_]{0,39}$/.test(id) || RESERVED_NAMES.has(id)) return out
+    if (Object.prototype.hasOwnProperty.call(EXPR_FUNCTIONS, id) || Object.prototype.hasOwnProperty.call(EXPR_CONSTANTS, id)) return out
+    let min = num(control.min, -1e6, 1e6, 0)
+    let max = num(control.max, -1e6, 1e6, 1)
+    if (max <= min) max = min + 1
+    const step = num(control.step, 1e-6, 1e6, (max - min) / 100)
     out.push({
       id,
-      label: text(control.label, 60),
-      min: num(control.min, -1e6, 1e6, 0),
-      max: num(control.max, -1e6, 1e6, 1),
-      step: num(control.step, 1e-6, 1e6, 0.1),
-      value: num(control.value, -1e6, 1e6, 0),
+      label: text(control.label, 60) || id,
+      min,
+      max,
+      step,
+      value: Math.max(min, Math.min(max, num(control.value, -1e6, 1e6, min))),
     })
     return out
   }, [])
+}
+
+function normalizeAxis(raw, fallbackMin, fallbackMax) {
+  const source = raw && typeof raw === 'object' ? raw : {}
+  let min = num(source.min, -1e6, 1e6, fallbackMin)
+  let max = num(source.max, -1e6, 1e6, fallbackMax)
+  if (max <= min) max = min + 1
+  return { min, max, label: text(source.label, 40) }
+}
+
+function normalizeColorToken(value) {
+  const raw = String(value ?? '').trim()
+  if (['accent', 'rose', 'blue', 'green', 'amber', 'violet', 'teal', 'ink'].includes(raw)) return raw
+  if (/^#[0-9a-f]{6}$/i.test(raw)) return raw
+  return ''
+}
+
+function normalizePlotSeries(raw, index) {
+  const source = typeof raw === 'string' ? { expr: raw } : raw
+  const expr = text(source?.expr ?? source?.expression ?? source?.y, 240)
+  if (!expr || !validateExpression(expr)) return null
+  return {
+    label: text(source?.label ?? source?.name, 60) || `曲线 ${index + 1}`,
+    expr,
+    color: normalizeColorToken(source?.color),
+  }
+}
+
+function normalizeModelSeries(raw, index) {
+  if (!raw || typeof raw !== 'object') return null
+  const y = text(raw.y ?? raw.expr ?? raw.expression, 240)
+  const x = raw.x !== undefined ? text(raw.x, 240) : ''
+  if (!y || !validateExpression(y)) return null
+  if (x && !validateExpression(x)) return null
+  return {
+    label: text(raw.label ?? raw.name, 60) || `曲线 ${index + 1}`,
+    y,
+    x: x || '',
+    color: normalizeColorToken(raw.color),
+  }
+}
+
+function normalizePlot(block) {
+  const xAxis = normalizeAxis(block.x || block.domain || { min: block.xMin, max: block.xMax }, -10, 10)
+  const hasYBounds = block.y && typeof block.y === 'object'
+    && block.y.min !== undefined && block.y.max !== undefined
+  const yAxis = hasYBounds ? normalizeAxis(block.y, -1, 1) : null
+  const samples = num(block.samples ?? block.x?.samples, 40, UI_LIMITS.plotSamples, 160)
+  let rawSeries = Array.isArray(block.series) ? block.series : []
+  if (!rawSeries.length && (block.expr || block.expression)) rawSeries = [{ expr: block.expr || block.expression }]
+  const series = rawSeries.slice(0, UI_LIMITS.plotSeries).map(normalizePlotSeries).filter(Boolean)
+  if (!series.length) return null
+  return withMeta({
+    type: 'plot',
+    xMin: xAxis.min,
+    xMax: xAxis.max,
+    xLabel: xAxis.label,
+    yMin: yAxis?.min ?? null,
+    yMax: yAxis?.max ?? null,
+    yLabel: yAxis?.label || text(block.yLabel, 40),
+    samples,
+    grid: block.grid !== false,
+    params: normalizeControls(block.params, 6),
+    series,
+  }, block)
+}
+
+function sanitizeInlineSvgDataUrl(source) {
+  const comma = source.indexOf(',')
+  if (comma < 0) return ''
+  const metadata = source.slice(0, comma).toLowerCase()
+  if (!metadata.startsWith('data:image/svg+xml')) return ''
+  const payload = source.slice(comma + 1)
+  let svg = ''
+  try {
+    if (metadata.includes(';base64')) {
+      svg = typeof atob === 'function' ? atob(payload) : ''
+    } else {
+      svg = decodeURIComponent(payload)
+    }
+  } catch {
+    return ''
+  }
+  if (!svg || svg.length > UI_LIMITS.imageData) return ''
+  if (/<\s*(script|foreignObject|iframe|object|embed|style|use|image|animate|set|handler)\b/i.test(svg)) return ''
+  if (/\son[a-z]+\s*=/i.test(svg)) return ''
+  if (/(?:href|src|xlink:href)\s*=/i.test(svg)) return ''
+  if (/javascript:|data:text\/html|xml-stylesheet/i.test(svg)) return ''
+  // 允许 url(#id) 形式的渐变引用；其余 url(...) 一律拒绝。
+  if (/url\s*\(/i.test(svg.replace(/url\(\s*#[A-Za-z][\w-]*\s*\)/g, ''))) return ''
+  return source.slice(0, UI_LIMITS.imageData)
+}
+
+function normalizeImageSrc(value) {
+  const raw = String(value ?? '').trim()
+  if (!raw || raw.length > UI_LIMITS.imageData) return ''
+  if (/^data:image\/svg\+xml/i.test(raw)) return sanitizeInlineSvgDataUrl(raw)
+  try {
+    const url = new URL(raw)
+    if (url.protocol !== 'https:') return ''
+    if (!url.hostname || url.username || url.password) return ''
+    return raw.slice(0, 2000)
+  } catch {
+    return ''
+  }
+}
+
+function normalizeImage(block) {
+  const src = normalizeImageSrc(block.src || block.url)
+  if (!src) return null
+  const width = block.width !== undefined ? num(block.width, 64, 1200, 640) : null
+  const height = block.height !== undefined ? num(block.height, 64, 1200, 360) : null
+  return withMeta({
+    type: 'image',
+    src,
+    alt: text(block.alt, 200) || '图片',
+    width,
+    height,
+  }, block)
+}
+
+// ------------------------------------------------------------------
+// sim / game
+// ------------------------------------------------------------------
+
+function normalizeSim(block) {
+  const engines = ['clt', 'regression', 'bayes', 'projectile', 'model']
+  const engine = engines.includes(block.engine) ? block.engine : null
+  if (!engine) return null
+  const controls = normalizeControls(block.controls, 10)
   const predict = block.predict && typeof block.predict === 'object'
     ? { prompt: text(block.predict.prompt, 200), options: (block.predict.options || []).slice(0, 4).map((option) => text(option, 100)).filter(Boolean) }
     : null
-  return { type: 'sim', engine, controls, predict, task: text(block.task, 200) }
+  if (engine === 'model') {
+    const model = normalizeModelSpec(block.model || {
+      series: block.series,
+      var: block.var,
+      range: block.range,
+      samples: block.samples,
+      xLabel: block.xLabel,
+      yLabel: block.yLabel,
+      y: block.y,
+    })
+    if (!model) return null
+    return withMeta({ type: 'sim', engine: 'model', model, controls, predict, task: text(block.task, 200) }, block)
+  }
+  return withMeta({ type: 'sim', engine, controls, predict, task: text(block.task, 200) }, block)
+}
+
+function normalizeModelSpec(raw) {
+  const source = raw && typeof raw === 'object' ? raw : {}
+  const rawVar = String(source.var || source.variable || '').trim()
+  const varName = /^[A-Za-z_][A-Za-z0-9_]{0,20}$/.test(rawVar)
+    && !RESERVED_NAMES.has(rawVar)
+    && !Object.prototype.hasOwnProperty.call(EXPR_FUNCTIONS, rawVar)
+    && !Object.prototype.hasOwnProperty.call(EXPR_CONSTANTS, rawVar)
+    ? rawVar
+    : 't'
+  const rangeAxis = normalizeAxis(source.range || source.domain || source.t, 0, 10)
+  const samples = num(source.samples ?? source.range?.samples, 20, UI_LIMITS.plotSamples, 120)
+  let rawSeries = Array.isArray(source.series) ? source.series : []
+  if (!rawSeries.length && (source.y || source.expr || source.expression)) rawSeries = [source]
+  const series = rawSeries.slice(0, UI_LIMITS.plotSeries).map(normalizeModelSeries).filter(Boolean)
+  if (!series.length) return null
+  const hasYRange = source.yRange && typeof source.yRange === 'object'
+    && source.yRange.min !== undefined && source.yRange.max !== undefined
+  const yAxis = hasYRange ? normalizeAxis(source.yRange, -1, 1) : null
+  return {
+    var: varName,
+    range: { min: rangeAxis.min, max: rangeAxis.max, samples },
+    series,
+    xLabel: text(source.xLabel || source.axes?.x, 40),
+    yLabel: text(source.yLabel || source.axes?.y, 40),
+    yMin: yAxis?.min ?? null,
+    yMax: yAxis?.max ?? null,
+  }
+}
+
+function normalizeRushQuestion(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const question = text(raw.question || raw.prompt || raw.text, 300)
+  if (!question) return null
+  const options = []
+  for (const option of (Array.isArray(raw.options) ? raw.options : []).slice(0, 4)) {
+    const label = text(option?.text ?? option, 240)
+    if (!label) continue
+    options.push({ text: label, correct: option?.correct === true })
+  }
+  if (options.length < 2) return null
+  let correctIndex = options.findIndex((option) => option.correct)
+  if (correctIndex < 0) {
+    const answer = Number(raw.answer)
+    if (Number.isInteger(answer) && answer >= 0 && answer < options.length) correctIndex = answer
+  }
+  if (correctIndex < 0) return null
+  return {
+    question,
+    options: options.map((option, index) => ({ text: option.text, correct: index === correctIndex })),
+    feedback: text(raw.feedback || raw.explain, 200),
+  }
 }
 
 function normalizeGame(block) {
-  const games = ['ordering', 'matching', 'sorting']
-  if (!games.includes(block.game)) return null
-  const items = (Array.isArray(block.items) ? block.items : []).slice(0, 10).reduce((out, item) => {
+  if (!GAME_TYPES.includes(block.game)) return null
+  if (block.game === 'rush') {
+    const questions = (Array.isArray(block.questions) ? block.questions : Array.isArray(block.items) ? block.items : [])
+      .slice(0, 6)
+      .map(normalizeRushQuestion)
+      .filter(Boolean)
+    if (!questions.length) return null
+    return withMeta({
+      type: 'game',
+      game: 'rush',
+      prompt: text(block.prompt, 300),
+      timeLimitSec: num(block.timeLimitSec, 5, 120, 20),
+      lives: num(block.lives, 1, 5, 3),
+      questions,
+    }, block)
+  }
+  const pairRequired = ['matching', 'connect', 'memory'].includes(block.game)
+  const maxItems = block.game === 'connect' ? 6 : UI_LIMITS.gameItems
+  const items = (Array.isArray(block.items) ? block.items : []).slice(0, maxItems).reduce((out, item) => {
     if (typeof item === 'string') {
       const label = text(item, 120)
-      if (label) out.push({ a: label, b: '' })
+      if (label && !pairRequired) out.push({ a: label, b: '' })
     } else if (item && typeof item === 'object') {
-      const a = text(item.a || item.left || item.text, 120)
-      const b = text(item.b || item.right || '', 120)
-      if (a) out.push({ a, b })
+      const a = text(item.a || item.left || item.text || item.term, 120)
+      const b = text(item.b || item.right || item.definition || item.match, 120)
+      if (a && (!pairRequired || b)) out.push({ a, b })
     }
     return out
   }, [])
   if (!items.length) return null
-  return { type: 'game', game: block.game, rounds: Math.max(1, Math.min(10, Number(block.rounds) || 3)), prompt: text(block.prompt, 300), items }
+  return withMeta({
+    type: 'game',
+    game: block.game,
+    rounds: Math.max(1, Math.min(10, Number(block.rounds) || items.length || 3)),
+    prompt: text(block.prompt, 300),
+    items,
+  }, block)
 }
+
+// ------------------------------------------------------------------
+// quiz / steps / compare / video
+// ------------------------------------------------------------------
 
 function normalizeQuiz(block, answers) {
   const items = (Array.isArray(block.items) ? block.items : []).slice(0, UI_LIMITS.quizItems).reduce((out, item, index) => {
@@ -139,15 +950,15 @@ function normalizeQuiz(block, answers) {
     return out
   }, [])
   if (!items.length) return null
-  return { type: 'quiz', items, answers: items.map((_, index) => answers[index] ?? null) }
+  return withMeta({ type: 'quiz', items, answers: items.map((_, index) => answers[index] ?? null) }, block)
 }
 
 function normalizeSteps(block) {
   const items = (Array.isArray(block.items) ? block.items : []).slice(0, UI_LIMITS.steps).map((item) => ({
     title: text(item?.title, 120),
-    md: text(item?.md, 1200),
+    md: blockText(item?.md, 1200),
   })).filter((item) => item.title || item.md)
-  return items.length ? { type: 'steps', items } : null
+  return items.length ? withMeta({ type: 'steps', items }, block) : null
 }
 
 function normalizeCompare(block) {
@@ -155,7 +966,7 @@ function normalizeCompare(block) {
   const rows = (Array.isArray(block.rows) ? block.rows : []).slice(0, UI_LIMITS.compareRows).map((row) => (
     (Array.isArray(row) ? row : []).slice(0, columns.length || UI_LIMITS.compareCols).map((cell) => text(cell, 300))
   )).filter((row) => row.length)
-  return columns.length && rows.length ? { type: 'compare', columns, rows } : null
+  return columns.length && rows.length ? withMeta({ type: 'compare', columns, rows }, block) : null
 }
 
 function normalizeVideo(block) {
@@ -170,7 +981,49 @@ function normalizeVideo(block) {
     t: num(point?.t, 0, 86400, 0),
     ask: text(point?.ask, 200),
   })).filter((point) => point.ask)
-  return { type: 'video', provider, id, url: block.url ? text(block.url, 500) : '', checkpoints }
+  return withMeta({ type: 'video', provider, id, url: block.url ? text(block.url, 500) : '', checkpoints }, block)
+}
+
+// ------------------------------------------------------------------
+// 文档归一化
+// ------------------------------------------------------------------
+
+function buildFallbackText(blocks, meta) {
+  const explicit = blockText(meta?.fallbackText, 2000)
+  if (explicit) return explicit
+  const pieces = []
+  for (const block of blocks) {
+    if (!block) continue
+    if (block.type === 'prose') { pieces.push(block.md); continue }
+    if (block.type === 'steps') {
+      pieces.push(...block.items.map((item) => [item.title, item.md].filter(Boolean).join('：')))
+      continue
+    }
+    if (block.type === 'compare') {
+      pieces.push(block.rows.map((row) => row.join(' | ')).join('\n'))
+      continue
+    }
+    if (block.type === 'quiz') {
+      pieces.push(...block.items.map((item) => item.question))
+      continue
+    }
+    if (block.type === 'game' && block.game === 'rush') {
+      pieces.push(...block.questions.map((item) => item.question))
+      continue
+    }
+    if (block.type === 'diagram' && block.tree) {
+      const walk = (node, depth = 0) => {
+        pieces.push(`${'  '.repeat(Math.min(4, depth))}- ${node.title}`)
+        for (const child of node.children || []) walk(child, depth + 1)
+      }
+      walk(block.tree)
+      continue
+    }
+    const label = block.title || block.caption || block.label
+    if (label) pieces.push(label)
+  }
+  const joined = blockText(pieces.filter(Boolean).join('\n\n'), 2000)
+  return joined || '生成式界面暂不可用，请参考正文。'
 }
 
 /**
@@ -189,6 +1042,11 @@ export function normalizeUiDocument(input) {
     switch (block?.type) {
       case 'prose': normalized = normalizeProse(block); break
       case 'figure': normalized = normalizeFigure(block); break
+      case 'svg': normalized = normalizeSvg(block); break
+      case 'icon': normalized = normalizeIcon(block); break
+      case 'diagram': normalized = normalizeDiagram(block); break
+      case 'plot': normalized = normalizePlot(block); break
+      case 'image': normalized = normalizeImage(block); break
       case 'sim': normalized = normalizeSim(block); break
       case 'game': normalized = normalizeGame(block); break
       case 'quiz': normalized = normalizeQuiz(block, answers); break
@@ -208,7 +1066,7 @@ export function normalizeUiDocument(input) {
       blocks,
       meta: {
         bloom: ['remember', 'understand', 'apply', 'analyze', 'evaluate', 'create'].includes(raw.meta?.bloom) ? raw.meta.bloom : '',
-        fallbackText: text(raw.meta?.fallbackText, 2000),
+        fallbackText: buildFallbackText(blocks, raw.meta),
       },
     },
     dropped,

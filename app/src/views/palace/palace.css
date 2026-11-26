@@ -1,5 +1,5 @@
 /* ==========================================================================
-   记忆宫殿 · 画布样式
+   知栖 · 画布样式
    视觉骨架移植自 dsh-palace（MIT, Copyright (c) 2026 dsh-palace contributors）
    的 palace.css；颜色、圆角、阴影与字体全部改用 COISLE 设计 token，
    明暗两套随 [data-theme] 自动切换。
@@ -37,20 +37,15 @@
 }
 .mp-paper::after {
   content: ''; position: absolute; inset: 0; pointer-events: none;
-  background-image: var(--grain); opacity: .28; mix-blend-mode: soft-light;
+  background-image: var(--grain); opacity: .22;
 }
 
 /* 世界层：平移 / 缩放 / 轴测都只改这一个 transform，格子内部不重排 */
 .mp-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
-.mp-grid-paper {
-  position: absolute; pointer-events: none;
-  background-image:
-    radial-gradient(circle, var(--mp-dot) 1.3px, transparent 1.7px),
-    linear-gradient(var(--mp-line) 1px, transparent 1px),
-    linear-gradient(90deg, var(--mp-line) 1px, transparent 1px);
-  background-size: 268px 268px;
-  opacity: .9;
-}
+.mp-root.mp-room-open .mp-world { opacity: .16; pointer-events: none; transition: opacity .3s ease; }
+
+/* 网格：一块视口大小的 SVG pattern，patternTransform 跟随镜头；不再用巨大的图层 */
+.mp-grid { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: hidden; }
 
 /* 格子 */
 .mp-cell {
@@ -74,7 +69,7 @@
 .mp-drop { position: absolute; transform-origin: 0 0; border: 1px solid var(--accent); background: var(--accent-soft); border-radius: var(--r-squircle); pointer-events: none; z-index: 5; }
 
 /* 顶部、底部 */
-.mp-masthead { position: absolute; z-index: 10; left: 32px; top: 24px; display: flex; flex-direction: column; gap: 4px; pointer-events: none; }
+.mp-masthead { position: absolute; z-index: 30; left: 32px; top: 24px; display: flex; flex-direction: column; gap: 4px; pointer-events: none; }
 .mp-wordmark { font-family: var(--mp-serif); font-size: 28px; letter-spacing: -.02em; }
 .mp-groupbar { display: flex; align-items: center; gap: 14px; pointer-events: auto; font-size: 12px; margin-top: 6px; }
 .mp-groupbar input { width: 12em; background: transparent; border: 0; border-bottom: 1px solid var(--line-strong); padding: 3px 0; font-size: 14px; outline: none; }
@@ -103,20 +98,29 @@
 .mp-hint { font-size: 11px; line-height: 1.8; color: var(--mp-quiet); }
 .mp-eyebrow { font-size: 9px; letter-spacing: .2em; color: var(--mp-quiet); }
 
-/* 阅览室 */
-.mp-room { position: absolute; transform-origin: 0 0; z-index: 8; cursor: default; }
-.mp-room > * { opacity: 0; transition: opacity .25s; }
-.mp-room.mp-settled > * { opacity: 1; }
-.mp-room-exiting .mp-tabs { opacity: 0 !important; pointer-events: none; transition: opacity .18s; }
+/* 阅览室：渲染在屏幕坐标系里，从格子位置展开到居中，不会被世界层裁切 */
+.mp-room-layer { position: absolute; inset: 0; z-index: 20; pointer-events: none; }
+.mp-room-layer .mp-room {
+  position: absolute; transform-origin: 0 0; z-index: 1; cursor: default;
+  pointer-events: auto;
+  transition:
+    left .42s var(--ease-out), top .42s var(--ease-out),
+    width .42s var(--ease-out), height .42s var(--ease-out);
+  will-change: left, top, width, height;
+}
+.mp-room-layer .mp-room > * { opacity: 0; transition: opacity .26s ease; }
+.mp-room-layer .mp-room.mp-settled > * { opacity: 1; }
+.mp-room-layer .mp-tabs { position: absolute; transform: translateX(-50%); transition: opacity .25s ease; }
 .mp-room-panel {
   position: absolute; inset: 0; padding: 30px 40px 18px; display: flex; flex-direction: column;
   user-select: text; -webkit-user-select: text; overflow: hidden;
-  background: color-mix(in srgb, var(--bg-1) 93%, transparent);
+  background: color-mix(in srgb, var(--bg-1) 97%, transparent);
   border: 1px solid var(--line);
   border-radius: var(--r-card);
   box-shadow: var(--card-shadow);
-  backdrop-filter: blur(16px);
 }
+.mp-room.mp-settled .mp-room-panel { animation: mp-room-in .42s var(--ease-out) both; }
+@keyframes mp-room-in { from { box-shadow: 0 0 0 -1px transparent; } to { box-shadow: var(--card-shadow); } }
 .mp-room-heading { position: relative; display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; min-height: 104px; }
 .mp-room-heading-text { min-width: 0; flex: 1; padding-right: 90px; display: flex; flex-direction: column; }
 .mp-room-heading .mp-eyebrow { font: 9px/1.5 var(--mp-sans); letter-spacing: 2.2px; }
@@ -147,7 +151,7 @@
 .mp-textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 
 /* 顶上三个舷窗 */
-.mp-tabs { position: absolute; z-index: 12; display: flex; gap: 17px; transform: translateX(-50%); transition: opacity .2s; }
+.mp-tabs { position: absolute; z-index: 2; display: flex; gap: 17px; transform: translateX(-50%); transition: opacity .2s; }
 .mp-tabs button { width: 58px; display: flex; flex-direction: column; align-items: center; gap: 8px; font-size: 10px; letter-spacing: 1px; white-space: nowrap; }
 .mp-porthole { position: relative; width: 45px; height: 45px; border: 1px solid var(--line-strong); border-radius: 50%; background: var(--bg-glass); box-shadow: 0 0 7px var(--accent-soft); transition: background .2s, box-shadow .2s; }
 .mp-porthole::after { content: ''; position: absolute; inset: 6px; border: 1px solid var(--line-strong); border-radius: 50%; background: var(--bg-glass); transition: background .2s, box-shadow .2s; }
@@ -165,7 +169,7 @@
 .mp-moon-ground { position: absolute; left: 0; top: 0; width: 77px; height: 77px; pointer-events: none; }
 .mp-moon-halo { position: absolute; inset: 2px 1px 2px; border-radius: 50%; background: radial-gradient(circle, transparent 42%, var(--accent-2-soft) 59%, var(--accent-soft) 68%, transparent 74%); filter: blur(2px); opacity: .9; }
 .mp-moon-ring { position: absolute; left: 0; top: 0; width: 77px; height: 77px; overflow: visible; pointer-events: none; opacity: .8; }
-.mp-moon-ring circle { fill: none; stroke-width: 6; filter: url(#mp-watercolor-ring); }
+.mp-moon-ring circle { fill: none; stroke-width: 5; }
 .mp-ring-wash { stroke: var(--accent-2); opacity: .18; }
 .mp-ring-progress { stroke: var(--accent); stroke-linecap: round; transform: rotate(-90deg); transform-origin: 50% 50%; transition: stroke-dasharray .5s; }
 .mp-moon-pct { position: absolute; top: 79px; left: 0; width: 100%; text-align: center; font: 15px/1 var(--mp-serif); letter-spacing: .6px; color: var(--mp-ink); }

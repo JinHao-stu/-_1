@@ -11,7 +11,6 @@ import LabCard from '../../components/labs/LabCard.jsx'
 import { parseLabSpec } from '../../components/labs/InteractiveLab.jsx'
 import { getBuiltinLab } from '../../components/labs/registry.js'
 import ThinkTrace from '../../components/chat/ThinkTrace.jsx'
-import ThinkingOrb from '../../components/ThinkingOrb.jsx'
 import PlanCard, { parsePlanBlock } from '../../components/chat/PlanCard.jsx'
 import LiteratureCard from '../../components/chat/LiteratureCard.jsx'
 import SedimentCard from '../../components/chat/SedimentCard.jsx'
@@ -41,8 +40,6 @@ import GradedProbeCard from '../../components/GradedProbeCard.jsx'
 import { Btn, IconBtn, Spinner, Tag } from '../../components/ui/ui.jsx'
 import Modal from '../../components/ui/Modal.jsx'
 import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
-import ThoughtLine from '../../components/bits/micro/ThoughtLine.jsx'
-import ElectricBorder from '../../components/bits/anim/ElectricBorder.jsx'
 import AnimatedList from '../../components/bits/comp/AnimatedList.jsx'
 import RefineFrame from '../../components/bits/micro/RefineFrame.jsx'
 import { useToast } from '../shared.js'
@@ -96,13 +93,128 @@ function toSaved(messages) {
     }))
 }
 
+function plainLine(line) {
+  return String(line || '').replace(/[*_`~]/g, '').replace(/\[\[([^\]|]+)(?:\|[^\]]+)?\]\]/g, '$1').trim()
+}
+
+/** 从回答的标题层级里还原一棵结构树；没有标题时退回顶层要点。 */
+function structureTree(md) {
+  const lines = String(md || '').split('\n')
+  const root = { title: '', children: [] }
+  let current = null
+  let sub = null
+  for (const line of lines) {
+    const h = line.match(/^\s*(#{1,3})\s+(.+)$/)
+    if (h) {
+      const title = plainLine(h[2]).slice(0, 40)
+      if (!title) continue
+      const level = h[1].length
+      if (!root.title) { root.title = title; continue }
+      if (level <= 2 || sub === null) {
+        current = { title, children: [] }
+        root.children.push(current)
+        sub = null
+      } else {
+        sub = { title, children: [] }
+        if (current) current.children.push(sub)
+        else root.children.push(sub)
+      }
+      if (root.children.length >= 12) break
+      continue
+    }
+    const b = line.match(/^\s*[-*+]\s+(.+)$/)
+    if (b && sub !== null && sub.children.length < 8) {
+      const title = plainLine(b[1]).slice(0, 40)
+      if (title) sub.children.push({ title })
+      continue
+    }
+    if (b && current === null && root.children.length < 12) {
+      const title = plainLine(b[1]).slice(0, 40)
+      if (title) root.children.push({ title })
+    }
+  }
+  if (!root.children.length) return null
+  return { title: root.title || root.children[0].title || '结构图', children: root.children.slice(0, 12) }
+}
+
+/** 从「**术语**：解释」里抽取可配对的条目。 */
+function conceptPairs(md) {
+  const pairs = []
+  const seen = new Set()
+  for (const line of String(md || '').split('\n')) {
+    const m = line.match(/^\s*(?:[-*+]|\d+\.)?\s*\*\*([^*]{2,28})\*\*\s*[：:—-]\s*(.{2,90})/)
+    if (!m) continue
+    const a = plainLine(m[1]).slice(0, 24)
+    const b = plainLine(m[2]).slice(0, 60)
+    if (!a || !b || seen.has(a)) continue
+    seen.add(a)
+    pairs.push({ a, b })
+    if (pairs.length >= 6) break
+  }
+  return pairs
+}
+
+/**
+ * 生成式 UI 兜底：用户明确要导图/游戏，但模型只写了文字时，
+ * 用回答本身的结构补一个可交互的块，保证「在对话里能看到、能点」。
+ * 只做确定性转换，不编造内容。
+ */
+function attachVisualFallback(parsed, prompt) {
+  const text = String(prompt || '')
+  const wantsDiagram = /思维导图|导图|结构图|概念图|知识树/.test(text)
+  const wantsGame = /小游戏|玩一局|游戏|互动|练一练/.test(text)
+  if (!wantsDiagram && !wantsGame) return parsed
+  const docs = Array.isArray(parsed.ui) ? parsed.ui : []
+  const hasType = (type) => docs.some((doc) => (doc.blocks || []).some((block) => block.type === type))
+  const first = docs[0]
+  const pushBlock = (block) => {
+    if (first && Array.isArray(first.blocks) && first.blocks.length < 6) { first.blocks.push(block); return }
+    docs.push({ protocol: 'coisle.ui/v1', meta: { fallbackText: '根据这段回答自动生成的交互块' }, blocks: [block] })
+  }
+  if (wantsDiagram && !hasType('diagram')) {
+    const tree = structureTree(parsed.text)
+    if (tree) {
+      pushBlock({
+        type: 'diagram',
+        layout: 'horizontal',
+        title: tree.title,
+        caption: '根据这段回答自动整理的结构图；点击节点可折叠',
+        tree,
+      })
+    }
+  }
+  if (wantsGame && !hasType('game')) {
+    const pairs = conceptPairs(parsed.text)
+    if (pairs.length >= 3) {
+      pushBlock({
+        type: 'game',
+        game: 'matching',
+        prompt: '把概念和它的解释配成一对',
+        items: pairs,
+      })
+    }
+  }
+  parsed.ui = docs
+  return parsed
+}
+
 function parseAssistantOutput(input) {
   const ui = parseUiDocument(input)
   const labbed = parseLabSpec(ui.text)
   const planned = parsePlanBlock(labbed.text)
   const tooled = parseToolBlocks(planned.text)
   const cards = parseCardsBlock(tooled.text)
-  return { text: cards.text, cards: cards.cards, labs: labbed.labs, plan: planned.plan, requests: tooled.requests, ui: ui.docs }
+  // 协议优先级：coisle.ui/v1 > coisle-cards > coisle-lab；同一回复只渲染一种。
+  const hasUi = ui.docs.length > 0
+  const hasCards = cards.cards.length > 0
+  return {
+    text: cards.text,
+    cards: hasUi ? [] : cards.cards,
+    labs: hasUi || hasCards ? [] : labbed.labs,
+    plan: planned.plan,
+    requests: tooled.requests,
+    ui: ui.docs,
+  }
 }
 
 function literatureQueryOf(text) {
@@ -689,7 +801,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
         showToast('上游连接中断，已保留已生成的部分内容', 'warn')
         traceSteps.push({ id: 'stream', status: 'warn', label: '连接中断', detail: '未收到完成事件，已保留部分内容' })
       }
-      const parsed = parseAssistantOutput(acc)
+      const parsed = attachVisualFallback(parseAssistantOutput(acc), question)
       if (learningConcept) {
         parsed.cards = parsed.cards.map((card) => card?.type === 'quiz' ? {
           ...card,
@@ -988,7 +1100,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
           const run = await runTeam({ ...target, task })
           if (!threadsRef.current.isCurrent(token)) return
           if (!run) throw new Error('专家团没有返回执行结果')
-          if (run.status === 'error') throw new Error(run.agentOutputs?.find((output) => output.error)?.error || '专家团执行失败')
+          if (run.status === 'error') throw new Error(run.agentOutputs?.find((output) => output?.error)?.error || '专家团执行失败')
           const runMsg = {
             id: uid(), role: 'assistant', content: run.synthesis || '专家团已完成协作。', teamRun: run,
             meta: { model: '专家团', profile: run.teamName || '专家协作', teamRun: true },
@@ -1605,12 +1717,10 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
             ) : null}
 
             {!msg.teamRun && (msg.streaming && !msg.content ? (
-              <ElectricBorder speed={4} style={{ borderRadius: 16 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '10px 14px' }}>
-                  <ThinkingOrb size={38} />
-                  <ThoughtLine phases={['读取上下文', '思考中', '生成回答']} stepMs={1500} />
-                </div>
-              </ElectricBorder>
+              <div className="msg-thinking" role="status" aria-live="polite">
+                <span className="msg-thinking-mark" aria-hidden="true"><i /><i /><i /></span>
+                <span className="msg-thinking-text">正在思考</span>
+              </div>
             ) : null)}
             {!msg.teamRun && (
               <div className={msg.streaming ? 'msg-cursor' : undefined}>

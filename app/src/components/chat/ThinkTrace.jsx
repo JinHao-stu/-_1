@@ -1,16 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
-import { BrainCircuit, Check, ChevronDown, CircleDot, Loader2 } from 'lucide-react'
+import { Brain, Check, ChevronDown, CircleDot, Loader2 } from 'lucide-react'
 
 function fmtDuration(ms) {
   const value = Number(ms)
   if (!Number.isFinite(value) || value <= 0) return ''
-  if (value < 1000) return `${Math.round(value)} ms`
-  return `${(value / 1000).toFixed(1)} s`
+  if (value < 1000) return `${Math.round(value)} 毫秒`
+  if (value < 60000) return `${(value / 1000).toFixed(1)} 秒`
+  return `${Math.floor(value / 60000)} 分 ${Math.round((value % 60000) / 1000)} 秒`
 }
 
-// 思考过程：只展示真实信息 —— 上游返回的 reasoning 片段 + 本地真实管线步骤。
-// 默认：流式中展开，结束后自动折叠；用户手动展开/折叠后保持当前选择。
+/**
+ * 思考过程 · ai-elements Reasoning 风格：
+ * 一行灰字 + 左对齐细线内容，不抢正文的视觉重量；流式时标题走微光扫过。
+ * 只展示真实信息：上游返回的 reasoning 片段 + 本地真实管线步骤。
+ */
 export default function ThinkTrace({
   steps = [],
   reasoning = '',
@@ -35,6 +39,7 @@ export default function ThinkTrace({
 
   const duration = fmtDuration(durationMs)
   const running = streaming || steps.some((s) => s.status === 'running')
+  const label = running ? '正在思考' : duration ? `思考了 ${duration}` : '思考过程'
 
   return (
     <section className={`think-trace${open ? ' is-open' : ''}${streaming ? ' is-streaming' : ''} ${className}`.trim()}>
@@ -45,21 +50,14 @@ export default function ThinkTrace({
         aria-expanded={open}
         aria-controls={bodyId}
       >
-        <span className="think-icon" aria-hidden="true">
-          {running ? <Loader2 size={13} className="think-spin" /> : <BrainCircuit size={13} />}
+        <span className={`think-icon${running ? ' is-running' : ''}`} aria-hidden="true">
+          {running ? <Loader2 size={12} className="think-spin" /> : <Brain size={12} />}
         </span>
-        <span className="think-title">思考过程</span>
-        {streaming ? (
-          <span className="think-live" aria-label="正在思考">
-            <i /><i /><i />
-          </span>
-        ) : (
-          <span className="think-state">{reasoning ? '含模型推理' : '管线记录'}</span>
-        )}
+        <span className={`think-label${running ? ' is-shimmer' : ''}`}>{label}</span>
+        {Array.isArray(steps) && steps.length > 0 ? <span className="think-count">{steps.length} 步</span> : null}
         <span className="think-spacer" />
         {model ? <span className="think-model">{model}</span> : null}
-        {duration ? <span className="think-duration">{duration}</span> : null}
-        <ChevronDown size={14} className="think-chevron" aria-hidden="true" />
+        <ChevronDown size={13} className="think-chevron" aria-hidden="true" />
       </button>
 
       <AnimatePresence initial={false}>
@@ -71,10 +69,9 @@ export default function ThinkTrace({
             initial={reduce ? false : { height: 0, opacity: 0 }}
             animate={{ height: 'auto', opacity: 1 }}
             exit={reduce ? { opacity: 0 } : { height: 0, opacity: 0 }}
-            transition={reduce ? { duration: 0 } : { duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+            transition={reduce ? { duration: 0 } : { duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
           >
             <div className="think-body-inner">
-              {streaming && <span className="think-shimmer" aria-hidden="true" />}
               {Array.isArray(steps) && steps.length > 0 && (
                 <ol className="think-steps">
                   {steps.map((step, index) => (
@@ -82,10 +79,10 @@ export default function ThinkTrace({
                       <span className="think-step-rail" aria-hidden="true">
                         <span className="think-step-dot">
                           {step.status === 'running'
-                            ? <Loader2 size={10} className="think-spin" />
+                            ? <Loader2 size={9} className="think-spin" />
                             : step.status === 'done'
-                              ? <Check size={10} />
-                              : <CircleDot size={9} />}
+                              ? <Check size={9} />
+                              : <CircleDot size={8} />}
                         </span>
                       </span>
                       <span className="think-step-copy">

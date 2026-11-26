@@ -410,3 +410,76 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* --- 2026-11 重设计：中性纸面 + 克制的玫瑰，贴近 ai-elements 的控制台质感 --- */
+.assistant-panel.is-siri {
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--bg-1) 92%, #fff) 0%, var(--bg-1) 42%, color-mix(in srgb, var(--bg-0) 86%, var(--bg-1)) 100%);
+  border: 1px solid var(--line);
+  box-shadow:
+    0 48px 110px -44px rgba(28, 20, 24, 0.55),
+    0 10px 30px -20px rgba(28, 20, 24, 0.3),
+    inset 0 1px 0 rgba(255, 255, 255, 0.7);
+  backdrop-filter: blur(22px);
+}
+.assistant-panel.is-siri .assistant-glow i { opacity: 0.16; filter: blur(64px); }
+.assistant-panel.is-siri .assistant-head { border-bottom: 1px solid var(--line); }
+.assistant-panel.is-siri .assistant-title { font-family: var(--font-serif); font-weight: 400; font-size: 19px; letter-spacing: -0.01em; }
+.assistant-panel.is-siri .assistant-wave { display: none; }
+.assistant-panel.is-siri .assistant-body { gap: 14px; }
+.assistant-panel.is-siri .assistant-glance-cell {
+  background: transparent;
+  border: 0;
+  border-right: 1px solid var(--line);
+  border-radius: 0;
+  padding: 2px 12px 2px 0;
+}
+.assistant-panel.is-siri .assistant-glance-cell:last-child { border-right: 0; }
+.assistant-panel.is-siri .assistant-glance-cell:hover { transform: none; background: transparent; }
+.assistant-panel.is-siri .assistant-glance-cell:hover b { color: var(--accent); }
+.assistant-panel.is-siri .assistant-glance { gap: 0; }
+.assistant-panel.is-siri .assistant-msg {
+  max-width: 100%;
+  border-radius: 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  font-size: 12.5px;
+}
+.assistant-panel.is-siri .assistant-msg.is-user {
+  align-self: flex-end;
+  max-width: 92%;
+  padding: 8px 12px;
+  border-radius: 14px;
+  background: var(--accent-soft);
+  color: var(--ink-0);
+  box-shadow: none;
+}
+.assistant-panel.is-siri .assistant-msg.is-assistant {
+  align-self: stretch;
+  padding-left: 12px;
+  border-left: 2px solid color-mix(in srgb, var(--accent) 26%, var(--line));
+  background: transparent;
+}
+.assistant-panel.is-siri .assistant-chips .quick-chip {
+  border: 1px solid var(--line);
+  background: transparent;
+  border-radius: 999px;
+  padding: 6px 11px;
+  font-size: 11px;
+}
+.assistant-panel.is-siri .assistant-chips .quick-chip:hover { border-color: var(--accent); color: var(--accent); background: transparent; }
+.assistant-panel.is-siri .assistant-input-row { border-top: 1px solid var(--line); }
+.assistant-panel.is-siri .assistant-input-row .ui-input { background: var(--bg-0); }
+.assistant-retry { margin-top: 8px; }
+.assistant-retry button {
+  font-size: 11px;
+  padding: 3px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  color: var(--ink-1);
+  background: transparent;
+  cursor: pointer;
+}
+.assistant-retry button:hover { border-color: var(--accent); color: var(--accent); }

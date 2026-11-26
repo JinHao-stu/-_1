@@ -31,7 +31,8 @@ export function splitMath(input) {
   let index = 0
   let textStart = 0
   const pushText = (end) => {
-    if (end > textStart) parts.push({ type: 'text', text: source.slice(textStart, end) })
+    // \$ 是转义的美元符号：正文里还原成 $，不参与公式配对
+    if (end > textStart) parts.push({ type: 'text', text: source.slice(textStart, end).replace(/\\\$/g, '$') })
   }
 
   while (index < source.length) {
