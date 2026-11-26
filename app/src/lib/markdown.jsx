@@ -1,5 +1,7 @@
 import React, { useMemo, useState } from 'react'
 import MathView from './math.jsx'
+import MermaidBlock from '../components/MermaidBlock.jsx'
+import { splitMath } from './math-syntax.js'
 
 // 轻量 Markdown 渲染器（React 元素，不使用 innerHTML）：
 // 标题 / 段落 / 列表 / 表格 / 引用 / 代码 / 图片 / 双链 / 标签 / 行内公式。
@@ -47,7 +49,7 @@ function safeUrl(raw) {
 
 const INLINE_SOURCE = /!\[\[([^\]]+)\]\]|\[\[([^\]]+)\]\]|!\[([^\]]*)\]\(([^)\s]+)\)|\[([^\]]+)\]\(([^)\s]+)\)|`([^`]+)`|\*\*([^*]+)\*\*|__([^_]+)__|~~([^~]+)~~|==([^=]+)==|\*([^*\n]+)\*|_([^_\n]+)_|\$([^\s$](?:[^$\n]*[^\s$])?)\$|(^|[\s(（])#([\p{L}\p{N}_/-]{1,40})/gu.source
 
-function renderInline(text, ctx, depth = 0) {
+function renderInlineBasic(text, ctx, depth = 0) {
   const str = String(text ?? '')
   if (!str) return null
   if (depth > 4) return str
@@ -121,7 +123,8 @@ function renderInline(text, ctx, depth = 0) {
     } else if (italic != null || italic2 != null) {
       nodes.push(<em key={key}>{renderInline(italic ?? italic2, ctx, depth + 1)}</em>)
     } else if (math != null) {
-      nodes.push(<MathView key={key} tex={math} />)
+      // 公式统一由 splitMath 先切分；这里只还原被旧正则误吞的货币等文本。
+      nodes.push(str.slice(match.index, match.index + match[0].length))
     } else if (tag != null) {
       nodes.push(tagPrefix || '')
       nodes.push(
@@ -134,6 +137,20 @@ function renderInline(text, ctx, depth = 0) {
   }
   if (last < str.length) nodes.push(str.slice(last))
   return nodes
+}
+
+// 先切出公式与行内代码，再对剩余文本做强调/链接/标签解析。
+// 这样公式里的 _ * | 不会被斜体、表格或标签规则拆坏。
+function renderInline(text, ctx, depth = 0) {
+  const str = String(text ?? '')
+  if (!str) return null
+  const parts = splitMath(str)
+  if (parts.length === 1 && parts[0].type === 'text') return renderInlineBasic(parts[0].text, ctx, depth)
+  return parts.map((part, index) => {
+    if (part.type === 'math') return <MathView key={`math-${depth}-${index}`} tex={part.tex} block={part.block} />
+    if (part.type === 'code') return <code key={`code-${depth}-${index}`} className="md-code">{part.text}</code>
+    return <React.Fragment key={`text-${depth}-${index}`}>{renderInlineBasic(part.text, ctx, depth)}</React.Fragment>
+  })
 }
 
 function CodeBlock({ code, lang }) {
@@ -157,7 +174,27 @@ function CodeBlock({ code, lang }) {
 }
 
 function splitRow(line) {
-  return line.replace(/^\s*\|/, '').replace(/\|\s*$/, '').split('|').map((c) => c.trim())
+  const source = String(line || '').trim().replace(/^\|/, '').replace(/\|$/, '')
+  const cells = []
+  let current = ''
+  let inInlineMath = false
+  let inBlockMath = false
+  let inCode = false
+  for (let index = 0; index < source.length; index += 1) {
+    const char = source[index]
+    if (char === '\\' && source[index + 1] === '$') { current += '$'; index += 1; continue }
+    if (char === '`') { inCode = !inCode; current += char; continue }
+    if (!inCode && source.startsWith('$$', index)) { inBlockMath = !inBlockMath; current += '$$'; index += 1; continue }
+    if (!inCode && char === '$' && !inBlockMath) { inInlineMath = !inInlineMath; current += char; continue }
+    if (char === '|' && !inInlineMath && !inBlockMath && !inCode) {
+      cells.push(current.trim())
+      current = ''
+      continue
+    }
+    current += char
+  }
+  cells.push(current.trim())
+  return cells
 }
 
 function isTableSeparator(line) {
@@ -170,7 +207,43 @@ function isBlockStart(line) {
     || /^\s*>\s?/.test(line)
     || /^\s*([-*+]|\d+\.)\s+/.test(line)
     || /^\s*([-*_])\1{2,}\s*$/.test(line)
+    || /^\s*\$\$/.test(line)
+    || /^\s*\\\[/.test(line)
     || (line.includes('|') && false)
+}
+
+/**
+ * 读取块级公式：支持
+ *   $$ ... $$（开符独占一行或同行）
+ *   \[ ... \]
+ * 找不到闭符时返回 null，按普通文本处理，绝不吞掉后文。
+ */
+function readBlockMath(lines, start) {
+  const line = lines[start]
+  const trimmed = line.trim()
+  const open = trimmed.startsWith('$$') ? '$$' : trimmed.startsWith('\\[') ? '\\[' : ''
+  if (!open) return null
+  const close = open === '$$' ? '$$' : '\\]'
+  const openLength = 2
+  const inlineRest = trimmed.slice(openLength)
+
+  if (inlineRest && inlineRest.includes(close)) {
+    const at = inlineRest.indexOf(close)
+    const tex = inlineRest.slice(0, at).trim()
+    const rest = inlineRest.slice(at + close.length).trim()
+    return tex ? { tex, next: start + 1, rest } : null
+  }
+  if (inlineRest.trim()) return null
+
+  for (let index = start + 1; index < lines.length && index - start < 300; index += 1) {
+    const current = lines[index].trim()
+    if (current === close || current.startsWith(close)) {
+      const tex = lines.slice(start + 1, index).join('\n').trim()
+      const rest = current.slice(close.length).trim()
+      return tex ? { tex, next: index + 1, rest } : null
+    }
+  }
+  return null
 }
 
 function parseBlocks(md, ctx) {
@@ -195,7 +268,10 @@ function parseBlocks(md, ctx) {
       i += 1
       while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) { body.push(lines[i]); i += 1 }
       i += 1
-      out.push(<CodeBlock key={`code-${i}`} code={body.join('\n')} lang={lang} />)
+      const code = body.join('\n')
+      out.push(lang === 'mermaid' || lang === 'mmd'
+        ? <MermaidBlock key={`mmd-${i}`} code={code} />
+        : <CodeBlock key={`code-${i}`} code={code} lang={lang} />)
       continue
     }
 
@@ -214,16 +290,12 @@ function parseBlocks(md, ctx) {
       continue
     }
 
-    // $$...$$ 独立公式块（可跨行）
-    if (line.trim().startsWith('$$')) {
-      const buf = [line.trim()]
-      i += 1
-      while (i < lines.length && !buf[buf.length - 1].trim().endsWith('$$')) {
-        buf.push(lines[i])
-        i += 1
-      }
-      const body = buf.join('\n').replace(/^\$\$\s*/, '').replace(/\s*\$\$$/, '')
-      out.push(<div key={`math-${i}`} className="md-math-block"><MathView tex={body.trim()} block /></div>)
+    // $$...$$ / \[...\] 独立公式块（可跨行；找不到闭符就当普通文本）
+    const blockMath = readBlockMath(lines, i)
+    if (blockMath) {
+      out.push(<div key={`math-${i}`} className="md-math-block"><MathView tex={blockMath.tex} block /></div>)
+      i = blockMath.next
+      if (blockMath.rest) out.push(<p key={`math-rest-${i}`} className="md-p">{renderInline(blockMath.rest, ctx)}</p>)
       continue
     }
 
@@ -325,7 +397,7 @@ function parseBlocks(md, ctx) {
 
 export default function Markdown({ text, onWikilink, onTag, className = '', style }) {
   const ctx = useMemo(() => ({ onWikilink, onTag }), [onWikilink, onTag])
-  const blocks = useMemo(() => parseBlocks(normalizeMathDelimiters(text), ctx), [text, ctx])
+  const blocks = useMemo(() => parseBlocks(text, ctx), [text, ctx])
   return <div className={`md ${className}`} style={style}>{blocks}</div>
 }
 

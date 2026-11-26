@@ -1,6 +1,7 @@
 import React from 'react'
 import { motion, useReducedMotion } from 'framer-motion'
 import { ArrowRight, ListTree, PencilLine, Play, ShieldAlert } from 'lucide-react'
+import { MathText } from '../../lib/math.jsx'
 
 const clean = (value, max = 400) => String(value == null ? '' : value).replace(/\s+/g, ' ').trim().slice(0, max)
 const lines = (value, max = 8) => (Array.isArray(value) ? value : [])
@@ -76,7 +77,7 @@ export default function PlanCard({
       {plan.goal ? (
         <div className="plan-goal">
           <span className="plan-goal-label">目标</span>
-          <h3 className="plan-goal-text serif-display">{plan.goal}</h3>
+          <h3 className="plan-goal-text serif-display"><MathText text={plan.goal} /></h3>
         </div>
       ) : null}
 
@@ -84,7 +85,7 @@ export default function PlanCard({
         <div className="plan-block">
           <div className="plan-block-label">前提假设</div>
           <ul className="plan-assumptions">
-            {assumptions.map((item, index) => <li key={index}>{item}</li>)}
+            {assumptions.map((item, index) => <li key={index}><MathText text={item} /></li>)}
           </ul>
         </div>
       )}
@@ -95,11 +96,11 @@ export default function PlanCard({
             <li key={index} className="plan-step">
               <span className="plan-step-index" aria-hidden="true">{String(index + 1).padStart(2, '0')}</span>
               <span className="plan-step-main">
-                <span className="plan-step-title">{step.title}</span>
-                {step.detail ? <span className="plan-step-detail">{step.detail}</span> : null}
+                <span className="plan-step-title"><MathText text={step.title} /></span>
+                {step.detail ? <span className="plan-step-detail"><MathText text={step.detail} /></span> : null}
                 {step.success ? (
                   <span className="plan-step-success">
-                    <ArrowRight size={10} /> 完成标准：{step.success}
+                    <ArrowRight size={10} /> 完成标准：<MathText text={step.success} />
                   </span>
                 ) : null}
               </span>
@@ -111,14 +112,14 @@ export default function PlanCard({
       {risks.length > 0 && (
         <div className="plan-block plan-risks">
           <div className="plan-block-label"><ShieldAlert size={12} /> 风险与不确定</div>
-          <ul>{risks.map((item, index) => <li key={index}>{item}</li>)}</ul>
+          <ul>{risks.map((item, index) => <li key={index}><MathText text={item} /></li>)}</ul>
         </div>
       )}
 
       {plan.firstAction ? (
         <div className="plan-first">
           <span className="plan-first-label">先做这一步</span>
-          <span>{plan.firstAction}</span>
+          <span><MathText text={plan.firstAction} /></span>
         </div>
       ) : null}
 

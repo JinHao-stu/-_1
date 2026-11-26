@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Brain, Camera, Layers, Pencil, ReceiptText, ShieldCheck, Sparkles,
+  Brain, Camera, Copy, Layers, Pencil, ReceiptText, ShieldCheck, Sparkles,
   Star, Trash2, Trophy, TrendingUp,
 } from 'lucide-react'
 import SpotlightCard from '../../components/bits/comp/SpotlightCard.jsx'
@@ -18,8 +18,9 @@ import Stepper from '../../components/Stepper.jsx'
 import UsageDashboard from '../../components/UsageDashboard.jsx'
 import StatusMark from '../../components/StatusMark.jsx'
 import {
-  ACCENT_OPTIONS, STATUS_PRESETS, fileToAvatarDataUrl, loadMemberCode, loadProfileSettings, saveProfileField,
+  ACCENT_OPTIONS, STATUS_PRESETS, fileToAvatarDataUrl, loadIdentityCard, loadProfileSettings, saveProfileField,
 } from '../../components/personalization.js'
+import { onOwnerScopeChange } from '../../lib/owner-scope.js'
 import { getAdminIdentity } from '../../lib/api.js'
 import { useToast } from '../shared.js'
 import { useApp } from '../../lib/app-context.jsx'
@@ -28,7 +29,7 @@ import '../../styles/polish.css'
 export default function ProfileView({ onNavigate }) {
   const { vault, cards, runs, memory, conversations, config, cloud } = useApp()
   const [profile, setProfile] = useState(loadProfileSettings)
-  const [memberCode] = useState(loadMemberCode)
+  const [identity, setIdentity] = useState({ uid: '', code: '' })
   const [adminIdentity, setAdminIdentity] = useState(null)
   const [editOpen, setEditOpen] = useState(false)
   const [form, setForm] = useState({ name: '', bio: '', status: '', statusIcon: 'focus' })
@@ -51,6 +52,20 @@ export default function ProfileView({ onNavigate }) {
     } catch { /* ignore */ }
     return () => clearTimeout(timer)
   }, [])
+
+  useEffect(() => {
+    let alive = true
+    const refresh = () => {
+      loadIdentityCard()
+        .then((card) => { if (alive) setIdentity(card) })
+        .catch(() => { /* 身份卡读取失败时保持上次值 */ })
+    }
+    refresh()
+    // Shell 在 /api/me 返回后才写入 owner scope；如果本页先挂载，
+    // 等到 owner 就绪事件后再读一次，避免把 uid 写进 guest 命名空间。
+    const off = onOwnerScopeChange(refresh)
+    return () => { alive = false; off() }
+  }, [cloud])
 
   useEffect(() => {
     let alive = true
@@ -121,6 +136,20 @@ export default function ProfileView({ onNavigate }) {
     showToast(`身份卡配色 · ${label}`, 'success')
   }
 
+  const copyUid = async () => {
+    const text = identity.uid
+    if (!text) {
+      showToast('uid 还在生成中，请稍后再试', 'info')
+      return
+    }
+    try {
+      await navigator.clipboard.writeText(text)
+      showToast('uid 已复制', 'success')
+    } catch {
+      showToast('浏览器拒绝写入剪贴板，请手动选择复制', 'warn')
+    }
+  }
+
   const stats = useMemo(() => ({
     notes: vault.stats.notes,
     cards: cards.stats.total,
@@ -143,6 +172,9 @@ export default function ProfileView({ onNavigate }) {
 
   const recentRuns = runs.slice(0, 6)
   const recentReviews = cards.reviews.slice(-6).reverse()
+  const uidDisplay = identity.uid
+    ? `${identity.uid.slice(0, 8)}…${identity.uid.slice(-4)}`
+    : '生成中…'
 
   return (
     <div className="profile-view">
@@ -217,14 +249,34 @@ export default function ProfileView({ onNavigate }) {
               bio={profile.bio}
               status={profile.status}
               accent={profile.cardAccent}
-              memberCode={memberCode}
+              memberCode={identity.code}
+              uid={identity.uid}
             />
             <div style={{ flex: 1, minWidth: 260 }}>
               <div className="ui-mono">IDENTITY · 身份卡</div>
               <h2 className="serif-display" style={{ fontSize: 24, color: 'var(--ink-0)', marginTop: 4 }}>把身份挂在身上</h2>
               <p className="ui-muted" style={{ marginTop: 8, lineHeight: 1.75 }}>
-                挂绳、金属夹与工牌全部由 CSS 绘制。卡片读取本机头像、称呼、简介与状态；不上传服务器，也没有账号体系。
+                挂绳、金属夹与工牌全部由 CSS 绘制。卡片读取本机头像、称呼、简介与状态；
+                二维码编码你的唯一编号，手机相机可直接扫描。点击工牌上的二维码可放大。
               </p>
+
+              <div style={{
+                marginTop: 14, padding: '10px 14px', borderRadius: 12,
+                border: '1px dashed var(--line-strong)', background: 'var(--bg-1)',
+              }}>
+                <div className="ui-row" style={{ justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                  <span className="ui-mono" style={{ fontSize: 11 }}>MEMBER · {identity.code || '生成中…'}</span>
+                  <span className="ui-mono" style={{ fontSize: 11, color: 'var(--ink-3)' }} title={identity.uid || ''}>
+                    uid · {uidDisplay}
+                  </span>
+                </div>
+                <div className="ui-row" style={{ marginTop: 8, gap: 8, flexWrap: 'wrap' }}>
+                  <Btn size="sm" variant="ghost" onClick={copyUid} icon={<Copy size={12} />}>复制 uid</Btn>
+                  <span className="ui-field-hint" style={{ flex: 1, minWidth: 180 }}>
+                    这是你的唯一编号：换设备可重新生成，同一账号（云端）跨设备一致。
+                  </span>
+                </div>
+              </div>
 
               <div className="ui-field" style={{ marginTop: 16 }}>
                 <span className="ui-field-label">自定义卡片 · 配色</span>

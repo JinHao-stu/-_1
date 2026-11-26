@@ -1283,7 +1283,9 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         source: {
           url,
           finalUrl: content.finalUrl,
-          title: content.title || '',
+          title: content.title || content.openGraph?.title || '',
+          description: content.openGraph?.description || '',
+          siteName: content.openGraph?.siteName || '',
           text,
           chars: text.length,
           fetchedAt: nowISO(),

@@ -11,6 +11,7 @@ export const PROFILE_KEYS = {
   cardAccent: 'coisle.profile.cardAccent',
   themeAccent: 'coisle.theme.accent',
   memberCode: 'coisle.profile.memberCode',
+  uid: 'coisle.profile.uid',
   onboarded: 'coisle.onboarded',
   admin: 'coisle.admin',
 }
@@ -70,7 +71,8 @@ export const DEFAULT_PROFILE = {
   cardAccent: 'rose',
 }
 
-import { readScoped, writeScoped } from '../lib/owner-scope.js'
+import { readScoped, writeScoped, setOwnerScope } from '../lib/owner-scope.js'
+import { api } from '../lib/api.js'
 
 const isAccent = (key) => ACCENT_OPTIONS.some((o) => o.key === key)
 
@@ -94,6 +96,121 @@ export function loadMemberCode() {
   const code = `MEM-${random(4)}-${random(4)}`
   try { writeScoped(PROFILE_KEYS.memberCode, code) } catch { /* 本地存储被拒时仍返回本次编号 */ }
   return code
+}
+
+// ---------------------------------------------------------------------------
+// 身份卡唯一编号（uid + MEM-XXXX-XXXX）
+// - 云端：uid = SHA-256('coisle:' + user.id) 前 16 位 hex，稳定且不暴露账号 id；
+//   code 再由 uid 派生，因此同一账号跨设备一致。
+// - 本地 / 无 WebCrypto：uid = crypto.randomUUID()，按 owner 作用域持久化。
+// - 旧随机 memberCode：本地身份下沿用旧 code 并补一个 uid；云端身份始终用派生 code，
+//   否则跨设备会不一致。
+// ---------------------------------------------------------------------------
+const UID_PATTERN = /^[0-9a-zA-Z-]{8,64}$/
+const MEMBER_CODE_PATTERN = /^MEM-[0-9A-Z]{4}-[0-9A-Z]{4}$/
+const BASE36 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+
+function bytesToHex(bytes) {
+  return [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+function randomUid() {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID()
+    }
+  } catch { /* fall through */ }
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      return bytesToHex(crypto.getRandomValues(new Uint8Array(16)))
+    }
+  } catch { /* fall through */ }
+  return `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+// 无 WebCrypto 时用于派生 code 的确定性兜底（FNV-1a 64 位）。
+function fnv1a64Hex(input) {
+  let hash = 0xcbf29ce484222325n
+  const prime = 0x100000001b3n
+  for (const char of String(input)) {
+    hash ^= BigInt(char.codePointAt(0))
+    hash = (hash * prime) & 0xffffffffffffffffn
+  }
+  return hash.toString(16)
+}
+
+export async function sha256Hex(input) {
+  const subtle = typeof crypto !== 'undefined' ? crypto.subtle : null
+  if (!subtle || typeof subtle.digest !== 'function' || typeof TextEncoder === 'undefined') return ''
+  try {
+    const data = new TextEncoder().encode(String(input))
+    const digest = await subtle.digest('SHA-256', data)
+    return bytesToHex(new Uint8Array(digest))
+  } catch {
+    return ''
+  }
+}
+
+function base36FromHex(hex, length = 8) {
+  if (!hex) return ''
+  let value = BigInt(`0x${hex}`)
+  if (value === 0n) return '0'.repeat(length)
+  let out = ''
+  while (value > 0n) {
+    out = BASE36[Number(value % 36n)] + out
+    value /= 36n
+  }
+  return out.length >= length ? out.slice(0, length) : out.padStart(length, '0')
+}
+
+/** code 由 uid 哈希派生：SHA-256 → base36 前 8 位（无 WebCrypto 时用 FNV-1a）。 */
+export async function deriveMemberCode(uid) {
+  const digest = (await sha256Hex(`coisle:code:${uid}`)) || fnv1a64Hex(`coisle:code:${uid}`)
+  const digits = base36FromHex(digest, 8)
+  return `MEM-${digits.slice(0, 4)}-${digits.slice(4, 8)}`
+}
+
+async function uidFromAccountId(accountId) {
+  const digest = await sha256Hex(`coisle:${accountId}`)
+  return digest ? digest.slice(0, 16) : ''
+}
+
+/**
+ * 读取身份卡唯一编号。owner 就绪（Shell 的 /api/me）后再次调用即可完成对齐。
+ * @returns {Promise<{ uid: string, code: string }>}
+ */
+export async function loadIdentityCard() {
+  let ownerId = ''
+  let cloudUserId = ''
+  try {
+    const me = await api('/api/me')
+    ownerId = String(me?.user?.id || '')
+    // 本地降级服务也返回 local-user；只有云端响应才算账号身份。
+    if (me?.cloud === true && ownerId) cloudUserId = ownerId
+  } catch { /* 离线 / 未登录：按本地身份处理 */ }
+  // 先对齐 owner 作用域，避免把 uid 写进 guest 命名空间。
+  if (ownerId) setOwnerScope(ownerId)
+
+  const storedUid = read(PROFILE_KEYS.uid, '')
+  const storedCode = read(PROFILE_KEYS.memberCode, '')
+
+  let uid = cloudUserId ? await uidFromAccountId(cloudUserId) : ''
+  if (!uid && UID_PATTERN.test(storedUid)) uid = storedUid
+  if (!uid) uid = randomUid()
+
+  let code = ''
+  if (cloudUserId) {
+    code = await deriveMemberCode(uid)
+  } else if (MEMBER_CODE_PATTERN.test(storedCode)) {
+    // 兼容旧随机编号：已有旧 code 时沿用，并补上刚生成的 uid。
+    code = storedCode
+  } else {
+    code = await deriveMemberCode(uid)
+  }
+
+  try { writeScoped(PROFILE_KEYS.uid, uid) } catch { /* 本地存储被拒时仍返回本次编号 */ }
+  try { writeScoped(PROFILE_KEYS.memberCode, code) } catch { /* 本地存储被拒时仍返回本次编号 */ }
+  return { uid, code }
 }
 
 export function loadProfileSettings() {

@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react'
 import Markdown from '../../lib/markdown.jsx'
+import { MathText } from '../../lib/math.jsx'
 import LabCard from '../labs/LabCard.jsx'
 import { getBuiltinLab } from '../labs/registry.js'
 import { Btn, Tag } from './ui.jsx'
@@ -61,9 +62,9 @@ function SimBlock({ block, onEvent }) {
   if (!spec) return <Unknown text={`不支持的实验：${block.engine}`} />
   return (
     <Block title={`交互实验 · ${block.engine}`}>
-      {block.predict?.prompt ? <p className="ui-muted" style={{ marginBottom: 8 }}>先预测：{block.predict.prompt}</p> : null}
+      {block.predict?.prompt ? <p className="ui-muted" style={{ marginBottom: 8 }}>先预测：<MathText text={block.predict.prompt} /></p> : null}
       <LabCard spec={spec} onEvent={(name, payload) => onEvent?.('lab', { name, payload, engine: block.engine })} />
-      {block.task ? <p className="ui-muted" style={{ marginTop: 8 }}>任务：{block.task}</p> : null}
+      {block.task ? <p className="ui-muted" style={{ marginTop: 8 }}>任务：<MathText text={block.task} /></p> : null}
     </Block>
   )
 }
@@ -87,7 +88,7 @@ function GameBlock({ block, onEvent }) {
   }
   return (
     <Block title={`小游戏 · ${block.game === 'matching' ? '配对' : '排序'}`}>
-      {block.prompt ? <p style={{ marginBottom: 8 }}>{block.prompt}</p> : null}
+      {block.prompt ? <p style={{ marginBottom: 8 }}><MathText text={block.prompt} /></p> : null}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
         {items.map((item, index) => {
           const order = picked.indexOf(index)
@@ -105,7 +106,7 @@ function GameBlock({ block, onEvent }) {
               }}
             >
               {ordering && order >= 0 ? <Tag>{order + 1}</Tag> : null}
-              {item.a}{item.b ? ` → ${item.b}` : ''}
+              <MathText text={item.a} />{item.b ? <> → <MathText text={item.b} /></> : null}
             </button>
           )
         })}
@@ -123,7 +124,7 @@ function QuizBlock({ block, onQuiz }) {
     <Block title="主动考核">
       {block.items.map((item, index) => (
         <div key={index} style={{ marginBottom: 14 }}>
-          <div style={{ marginBottom: 6 }}>{item.question}</div>
+          <div style={{ marginBottom: 6 }}><MathText text={item.question} /></div>
           <div style={{ display: 'grid', gap: 6 }}>
             {item.options.map((option, optionIndex) => {
               const selected = answers[index] === optionIndex
@@ -139,7 +140,7 @@ function QuizBlock({ block, onQuiz }) {
                     background: selected ? 'var(--accent-soft)' : 'var(--bg-0)',
                   }}
                 >
-                  {option.text}
+                  <MathText text={option.text} />
                 </button>
               )
             })}
@@ -170,7 +171,7 @@ function StepsBlock({ block }) {
     <Block title="分步例题">
       {block.items.slice(0, shown).map((item, index) => (
         <div key={index} style={{ marginBottom: 10 }}>
-          <div style={{ fontWeight: 600 }}>{index + 1}. {item.title}</div>
+          <div style={{ fontWeight: 600 }}>{index + 1}. <MathText text={item.title} /></div>
           {item.md ? <Markdown text={item.md} /> : null}
         </div>
       ))}
@@ -185,11 +186,11 @@ function CompareBlock({ block }) {
       <div style={{ overflowX: 'auto' }}>
         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
           <thead>
-            <tr>{block.columns.map((column, index) => <th key={index} style={{ textAlign: 'left', padding: 8, borderBottom: '1px solid var(--line)' }}>{column}</th>)}</tr>
+            <tr>{block.columns.map((column, index) => <th key={index} style={{ textAlign: 'left', padding: 8, borderBottom: '1px solid var(--line)' }}><MathText text={column} /></th>)}</tr>
           </thead>
           <tbody>
             {block.rows.map((row, rowIndex) => (
-              <tr key={rowIndex}>{row.map((cell, cellIndex) => <td key={cellIndex} style={{ padding: 8, borderBottom: '1px solid var(--line)' }}>{cell}</td>)}</tr>
+              <tr key={rowIndex}>{row.map((cell, cellIndex) => <td key={cellIndex} style={{ padding: 8, borderBottom: '1px solid var(--line)' }}><MathText text={cell} /></td>)}</tr>
             ))}
           </tbody>
         </table>
@@ -219,7 +220,7 @@ function VideoBlock({ block }) {
       )}
       {block.checkpoints.length ? (
         <ul className="ui-muted" style={{ marginTop: 8, paddingLeft: 18 }}>
-          {block.checkpoints.map((point, index) => <li key={index}>{Math.floor(point.t / 60)}:{String(Math.floor(point.t % 60)).padStart(2, '0')} · {point.ask}</li>)}
+          {block.checkpoints.map((point, index) => <li key={index}>{Math.floor(point.t / 60)}:{String(Math.floor(point.t % 60)).padStart(2, '0')} · <MathText text={point.ask} /></li>)}
         </ul>
       ) : null}
     </Block>
@@ -247,7 +248,7 @@ export default function UiDocument({ doc, onQuiz, onEvent }) {
           default: return <Unknown key={index} text={`不支持的展示块：${block.type}`} />
         }
       })}
-      {doc.meta?.fallbackText ? <p className="ui-muted" style={{ marginTop: 8 }}>{doc.meta.fallbackText}</p> : null}
+      {doc.meta?.fallbackText ? <div style={{ marginTop: 8 }}><Markdown text={doc.meta.fallbackText} /></div> : null}
     </div>
   )
 }

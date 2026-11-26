@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
 import {
   Download, FolderTree, Maximize2, Plus, Search, Sparkles, X, ZoomIn, ZoomOut,
@@ -6,6 +6,7 @@ import {
 import { useApp } from '../../lib/app-context.jsx'
 import { getJson } from '../../lib/api.js'
 import { ownerScopedKey } from '../../lib/owner-scope.js'
+import { createSaveQueue } from '../../lib/save-queue.js'
 import { parseXmindFile } from '../../lib/xmind.js'
 import { Btn, EmptyState, IconBtn, Spinner, Tag } from '../../components/ui/ui.jsx'
 import Modal from '../../components/ui/Modal.jsx'
@@ -13,16 +14,30 @@ import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
 import PillNav from '../../components/bits/comp/PillNav.jsx'
 import '../../styles/mindmap.css'
 import { useToast } from '../shared.js'
-import { buildMindTree, collapseMindTree, importMindmapFromMarkdown, importMindmapFromMermaid, layoutMindMap, mindmapToMarkdown, mindmapToMermaid, mindmapToOpml, mindmapToSvg } from '../../lib/mindmap.js'
+import {
+  buildMindTree, collapseMindTree, estimateMindNodeBox, importMindmapFromFreemind,
+  importMindmapFromMarkdown, importMindmapFromMermaid, layoutMindMap, mindmapCrossLabelPoint,
+  mindmapCrossPath, mindmapEdgePath, mindmapToFreemind, mindmapToMarkdown, mindmapToMermaid,
+  mindmapToOpml, mindmapToSvg, uniqueId, wrapMindTitle,
+} from '../../lib/mindmap.js'
 
 const STORAGE_BASE = 'coisle.mindmap.v1'
 const MODES = [
   { id: 'balanced', label: '思维导图' },
   { id: 'tree', label: '逻辑图' },
   { id: 'org', label: '组织架构' },
+  { id: 'radial', label: '放射图' },
 ]
-const BRANCH_COLORS = ['#bc5a7e', '#4a7ba7', '#6d8a5b', '#8b6aa7', '#b07a3f', '#3b8c8a']
-const branchColor = (branch) => BRANCH_COLORS[Math.max(0, Number(branch) || 0) % BRANCH_COLORS.length]
+const ACCENTS = ['#bc5a7e', '#4a7ba7', '#6d8a5b', '#8b6aa7', '#b07a3f']
+const MAX_CANVAS_NODES = 600
+const MAX_CANVAS_EDGES = 1200
+const BRANCH_COUNT = 6
+const branchClass = (branch) => `branch-${((Number(branch) || 0) % BRANCH_COUNT + BRANCH_COUNT) % BRANCH_COUNT}`
+const nodeBox = (node) => node?.box || estimateMindNodeBox(node)
+
+function emptyCanvasDoc() {
+  return { nodes: [], edges: [], rooms: [], activeRoomId: null, view: { x: 0, y: 0, zoom: 1 } }
+}
 
 // 画布为空时，用真实笔记的文件夹层级生成可展开的树，而不是把所有笔记平铺成孤立节点。
 function buildVaultDoc(notes = []) {
@@ -69,47 +84,101 @@ function download(name, content, type) {
   URL.revokeObjectURL(url)
 }
 
+function currentTheme() {
+  return typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
+}
+
 export default function MindMapView({ onNavigate }) {
   const { canvas, notes, saveCanvas, status } = useApp()
   const [toast, showToast] = useToast()
   const stored = useMemo(readStored, [])
-  const [mode, setMode] = useState(stored.mode === 'radial' ? 'balanced' : (MODES.some((item) => item.id === stored.mode) ? stored.mode : 'balanced'))
+  const [mode, setMode] = useState(() => {
+    const requested = stored.mode === 'radial' ? 'radial' : stored.mode
+    return MODES.some((item) => item.id === requested) ? requested : 'balanced'
+  })
   const [rootId, setRootId] = useState(String(stored.rootId || ''))
   const [collapsed, setCollapsed] = useState(() => new Set(Array.isArray(stored.collapsed) ? stored.collapsed : []))
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState(false)
   const [aiBusy, setAiBusy] = useState(false)
+  const [saving, setSaving] = useState(false)
   const [mermaidOpen, setMermaidOpen] = useState(false)
   const [mermaidText, setMermaidText] = useState('mindmap\n  中心主题\n    分支一\n    分支二')
   const [mermaidBusy, setMermaidBusy] = useState(false)
+  const [doc, setDoc] = useState(() => (canvas?.nodes?.length ? canvas : null))
+  const [history, setHistory] = useState([])
+  const [future, setFuture] = useState([])
   const [zoom, setZoom] = useState(1)
   const [pan, setPan] = useState({ x: 0, y: 0 })
   const [panning, setPanning] = useState(false)
   const [focusId, setFocusId] = useState('')
-  const [history, setHistory] = useState([])
-  const [dragTarget, setDragTarget] = useState('')
+  const [dragTarget, setDragTarget] = useState(null)
+  const [draggingNode, setDraggingNode] = useState('')
   const [accent, setAccent] = useState(() => stored.accent || '#bc5a7e')
   const [menu, setMenu] = useState('')
   const [outlineOpen, setOutlineOpen] = useState(false)
   const [childTitle, setChildTitle] = useState('')
-  const [draggingNode, setDraggingNode] = useState('')
   const [editTitle, setEditTitle] = useState('')
   const [editBody, setEditBody] = useState('')
-  const titleInputRef = useRef(null)
-  const nodeDragRef = useRef(null)
-  const svgRef = useRef(null)
-  const viewportRef = useRef(null)
-  const viewRef = useRef({ zoom: 1, pan: { x: 0, y: 0 } })
-  const dragRef = useRef(null)
+  const [inlineEdit, setInlineEdit] = useState(null)
   const [size, setSize] = useState({ width: 1200, height: 760 })
 
+  const docRef = useRef(doc)
+  const lastDocJsonRef = useRef(doc ? JSON.stringify(doc) : '')
+  const mountedRef = useRef(true)
+  const saveQueueRef = useRef(null)
+  if (!saveQueueRef.current) {
+    saveQueueRef.current = createSaveQueue(saveCanvas, {
+      onBusyChange: (value) => { if (mountedRef.current) setSaving(value) },
+      onError: (error) => showToast(error.message || '导图保存失败，请重试', 'warn'),
+    })
+  }
+  const saveQueue = saveQueueRef.current
+
+  const viewportRef = useRef(null)
+  const svgRef = useRef(null)
+  const titleInputRef = useRef(null)
+  const inlineInputRef = useRef(null)
+  const inlineCommitRef = useRef(false)
+  const viewRef = useRef({ zoom: 1, pan: { x: 0, y: 0 } })
+  const panDragRef = useRef(null)
+  const nodeDragRef = useRef(null)
+  const dragTargetRef = useRef(null)
+  const lastSelectedRef = useRef(null)
+
   useEffect(() => { viewRef.current = { zoom, pan } }, [zoom, pan])
+  useEffect(() => { dragTargetRef.current = dragTarget }, [dragTarget])
+
+  // 服务端/其它视图更新画布时同步；本地有未落盘队列时让本地状态优先。
+  useEffect(() => {
+    if (!canvas || !Array.isArray(canvas.nodes)) return
+    const json = JSON.stringify(canvas)
+    if (json === lastDocJsonRef.current) return
+    if (saveQueue.hasPending()) return
+    lastDocJsonRef.current = json
+    if (!canvas.nodes.length) {
+      docRef.current = null
+      setDoc(null)
+      return
+    }
+    docRef.current = canvas
+    setDoc(canvas)
+  }, [canvas, saveQueue])
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      document.body.classList.remove('is-mind-dragging')
+      saveQueue.flush().catch(() => {})
+    }
+  }, [saveQueue])
 
   useEffect(() => {
     const el = viewportRef.current
     if (!el) return undefined
     const onWheel = (event) => {
-      if (event.target.closest?.('.mindmap-node') || event.target.closest?.('.mindmap-toggle')) return
+      if (event.target.closest?.('.mindmap-node') || event.target.closest?.('.mindmap-toggle') || event.target.closest?.('.mindmap-inline')) return
       event.preventDefault()
       const rect = el.getBoundingClientRect()
       const cx = event.clientX - rect.left
@@ -123,22 +192,6 @@ export default function MindMapView({ onNavigate }) {
     el.addEventListener('wheel', onWheel, { passive: false })
     return () => el.removeEventListener('wheel', onWheel)
   }, [])
-
-  const panStart = (event) => {
-    if (event.button !== 0 || event.target.closest?.('.mindmap-node')) return
-    setFocusId('')
-    dragRef.current = { x: event.clientX, y: event.clientY, panX: pan.x, panY: pan.y }
-    setPanning(true)
-    event.currentTarget.setPointerCapture?.(event.pointerId)
-  }
-  const panMove = (event) => {
-    const drag = dragRef.current
-    if (!drag) return
-    setPan({ x: drag.panX + event.clientX - drag.x, y: drag.panY + event.clientY - drag.y })
-  }
-  const panEnd = () => { dragRef.current = null; setPanning(false) }
-  const zoomBy = (factor) => setZoom((current) => Math.min(2.4, Math.max(0.35, current * factor)))
-  const resetView = () => { setZoom(1); setPan({ x: 0, y: 0 }) }
 
   useEffect(() => {
     const el = viewportRef.current
@@ -156,11 +209,20 @@ export default function MindMapView({ onNavigate }) {
     } catch { /* storage may be private */ }
   }, [mode, rootId, collapsed, accent])
 
+  useEffect(() => {
+    if (!inlineEdit) return undefined
+    const frame = requestAnimationFrame(() => {
+      inlineInputRef.current?.focus()
+      inlineInputRef.current?.select()
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [inlineEdit?.id])
+
   const graph = useMemo(() => {
-    const doc = canvas?.nodes?.length ? canvas : buildVaultDoc(notes)
-    const tree = buildMindTree(doc.nodes, doc.edges, rootId)
-    return { doc, tree }
-  }, [canvas, notes, rootId])
+    const source = doc || buildVaultDoc(notes)
+    const tree = buildMindTree(source.nodes, source.edges, rootId)
+    return { doc: source, tree, readOnly: !doc }
+  }, [doc, notes, rootId])
 
   const filteredTree = useMemo(() => {
     const needle = query.trim().toLowerCase()
@@ -171,9 +233,12 @@ export default function MindMapView({ onNavigate }) {
     return graph.tree?.root && matches(graph.tree.root) ? { ...graph.tree, root: prune(graph.tree.root) } : { ...graph.tree, root: null }
   }, [graph.tree, query])
 
-  const layout = useMemo(() => layoutMindMap(collapseMindTree(filteredTree, collapsed), { mode, ...size }), [filteredTree, collapsed, mode, size])
-  const visible = layout.nodes.filter((node) => node.visible)
+  const collapsedTree = useMemo(() => collapseMindTree(filteredTree, collapsed), [filteredTree, collapsed])
+  const layout = useMemo(() => layoutMindMap(collapsedTree, { mode, ...size }), [collapsedTree, mode, size])
+  const visible = useMemo(() => layout.nodes.filter((node) => node.visible), [layout.nodes])
   const selected = focusId ? layout.nodes.find((node) => node.id === focusId) : null
+  const readOnly = graph.readOnly
+
   const outlineRows = useMemo(() => {
     const rows = []
     const walk = (node, depth) => {
@@ -185,7 +250,8 @@ export default function MindMapView({ onNavigate }) {
     return rows.slice(0, 400)
   }, [graph.tree, collapsed])
 
-  const fitView = useCallback(({ resetTree = false } = {}) => {
+  const fitView = (options = {}) => {
+    const { resetTree = false } = options
     if (resetTree) {
       setRootId(graph.tree.root?.id || '')
       setCollapsed(new Set())
@@ -193,45 +259,127 @@ export default function MindMapView({ onNavigate }) {
     }
     const nodes = layout.nodes.filter((node) => node.visible)
     if (!nodes.length) return
-    const pad = 46
-    const boxW = (depth) => depth === 0 ? 118 : depth === 1 ? 102 : 92
-    const boxH = (depth) => depth === 0 ? 40 : 30
-    const minX = Math.min(...nodes.map((node) => node.x - boxW(node.depth)))
-    const maxX = Math.max(...nodes.map((node) => node.x + boxW(node.depth)))
-    const minY = Math.min(...nodes.map((node) => node.y - boxH(node.depth)))
-    const maxY = Math.max(...nodes.map((node) => node.y + boxH(node.depth)))
+    const pad = 56
+    let minX = Infinity
+    let minY = Infinity
+    let maxX = -Infinity
+    let maxY = -Infinity
+    for (const node of nodes) {
+      const box = nodeBox(node)
+      minX = Math.min(minX, node.x - box.w / 2)
+      maxX = Math.max(maxX, node.x + box.w / 2)
+      minY = Math.min(minY, node.y - box.h / 2)
+      maxY = Math.max(maxY, node.y + box.h / 2)
+    }
     const bw = Math.max(1, maxX - minX)
     const bh = Math.max(1, maxY - minY)
     const nextZoom = Math.max(0.35, Math.min(1.35, Math.min((size.width - pad * 2) / bw, (size.height - pad * 2) / bh)))
     setZoom(nextZoom)
     setPan({ x: size.width / 2 - ((minX + maxX) / 2) * nextZoom, y: size.height / 2 - ((minY + maxY) / 2) * nextZoom })
-  }, [layout, graph.tree.root, size.width, size.height])
-
-  useEffect(() => {
-    setEditTitle(selected?.title || '')
-    setEditBody(selected?.body || '')
-  }, [selected?.id])
+  }
 
   const autoFitRef = useRef('')
   useEffect(() => {
     if (!layout.nodes.length) return
-    const key = `${mode}:${size.width}:${size.height}:${graph.doc.nodes.length}:${collapsed.size}`
+    const key = `${mode}:${size.width}:${size.height}:${graph.doc.nodes.length}:${collapsed.size}:${rootId}`
     if (autoFitRef.current === key) return
     autoFitRef.current = key
     fitView()
-  }, [layout, mode, size.width, size.height, graph.doc.nodes.length, collapsed.size, fitView])
+  })
 
-  const remember = (doc) => setHistory((current) => [...current, doc].slice(-20))
-  const undo = async () => {
-    if (!history.length) return
-    const previous = history[history.length - 1]
-    setHistory((current) => current.slice(0, -1))
-    try {
-      await saveCanvas(previous)
-      showToast('已撤销上一步导图操作', 'info')
-    } catch (error) {
-      showToast(error.message || '撤销失败')
+  const remember = (snapshot) => {
+    if (!snapshot) return
+    setHistory((current) => [...current, snapshot].slice(-30))
+    setFuture([])
+  }
+
+  const applyDoc = (next, { record = false, message = '' } = {}) => {
+    if (!next) return false
+    const nodeCount = Array.isArray(next.nodes) ? next.nodes.length : 0
+    const edgeCount = Array.isArray(next.edges) ? next.edges.length : 0
+    if (nodeCount > MAX_CANVAS_NODES) {
+      showToast(`节点上限 ${MAX_CANVAS_NODES}：本次操作会得到 ${nodeCount} 个节点，已取消保存。请先删除部分节点。`, 'warn')
+      return false
     }
+    if (edgeCount > MAX_CANVAS_EDGES) {
+      showToast(`连线上限 ${MAX_CANVAS_EDGES}：本次操作会得到 ${edgeCount} 条连线，已取消保存。请先清理连线。`, 'warn')
+      return false
+    }
+    if (record && docRef.current) remember(docRef.current)
+    docRef.current = next
+    lastDocJsonRef.current = JSON.stringify(next)
+    setDoc(next)
+    saveQueue.push(next)
+    saveQueue.flush().then(() => {
+      if (message && !saveQueue.hasPending()) showToast(message, 'success')
+    })
+    return true
+  }
+
+  const ensureEditable = () => {
+    if (docRef.current) return true
+    showToast('当前显示的是笔记库预览（只读）。点击「转为可编辑导图」后再修改。', 'info')
+    return false
+  }
+
+  const makeEditable = () => {
+    if (docRef.current) return false
+    const base = graph.doc
+    const next = {
+      ...emptyCanvasDoc(),
+      rooms: Array.isArray(canvas?.rooms) ? canvas.rooms : [],
+      activeRoomId: canvas?.activeRoomId || null,
+      view: canvas?.view || { x: 0, y: 0, zoom: 1 },
+      nodes: base.nodes,
+      edges: base.edges,
+    }
+    return applyDoc(next, { record: false, message: '已转为可编辑导图' })
+  }
+
+  const commitNode = (id, patch, { record = true } = {}) => {
+    const current = docRef.current
+    if (!current) return false
+    const node = current.nodes.find((item) => item.id === id)
+    if (!node) return false
+    const title = patch.title !== undefined ? (String(patch.title).trim().slice(0, 160) || node.title) : node.title
+    const body = patch.body !== undefined ? String(patch.body).slice(0, 3000) : node.body
+    if (title === node.title && body === node.body) return false
+    const next = { ...current, nodes: current.nodes.map((item) => item.id === id ? { ...item, title, body } : item) }
+    return applyDoc(next, { record })
+  }
+
+  const undo = () => {
+    if (!history.length) return
+    const current = docRef.current
+    if (!current) return
+    const previous = history[history.length - 1]
+    saveQueue.takePending()
+    setHistory((items) => items.slice(0, -1))
+    setFuture((items) => [current, ...items].slice(0, 30))
+    docRef.current = previous
+    lastDocJsonRef.current = JSON.stringify(previous)
+    setDoc(previous)
+    saveQueue.push(previous)
+    saveQueue.flush().then(() => {
+      if (!saveQueue.hasPending()) showToast('已撤销上一步导图操作', 'info')
+    })
+  }
+
+  const redo = () => {
+    if (!future.length) return
+    const current = docRef.current
+    if (!current) return
+    const next = future[0]
+    saveQueue.takePending()
+    setFuture((items) => items.slice(1))
+    setHistory((items) => [...items, current].slice(-30))
+    docRef.current = next
+    lastDocJsonRef.current = JSON.stringify(next)
+    setDoc(next)
+    saveQueue.push(next)
+    saveQueue.flush().then(() => {
+      if (!saveQueue.hasPending()) showToast('已重做导图操作', 'info')
+    })
   }
 
   const isDescendant = (candidate, ancestor, edges) => {
@@ -240,124 +388,11 @@ export default function MindMapView({ onNavigate }) {
     while (cursor && !seen.has(cursor)) {
       if (cursor === ancestor) return true
       seen.add(cursor)
-      cursor = edges.find((edge) => edge.to === cursor)?.from || ''
+      const parentEdge = edges.find((edge) => edge.to === cursor)
+      cursor = parentEdge?.from || ''
     }
     return false
   }
-
-  const localPoint = (event) => {
-    const svg = svgRef.current
-    if (!svg?.createSVGPoint) return null
-    const point = svg.createSVGPoint()
-    point.x = event.clientX
-    point.y = event.clientY
-    const matrix = svg.getScreenCTM()
-    if (!matrix) return null
-    const svgPoint = point.matrixTransform(matrix.inverse())
-    return { x: (svgPoint.x - pan.x) / zoom, y: (svgPoint.y - pan.y) / zoom }
-  }
-
-  const onNodeDown = (event, node) => {
-    if (event.button !== 0 || node.depth === 0) return
-    event.stopPropagation()
-    nodeDragRef.current = { id: node.id, moved: false }
-    setDraggingNode(node.id)
-    document.body.classList.add('is-mind-dragging')
-    const move = (moveEvent) => {
-      const point = localPoint(moveEvent)
-      if (!point) return
-      nodeDragRef.current.moved = true
-      let best = ''
-      let bestDistance = Infinity
-      for (const candidate of visible) {
-        if (candidate.id === node.id) continue
-        const distance = Math.hypot(candidate.x - point.x, candidate.y - point.y)
-        if (distance < 110 && distance < bestDistance) { best = candidate.id; bestDistance = distance }
-      }
-      setDragTarget(best)
-    }
-    const up = async () => {
-      window.removeEventListener('pointermove', move)
-      const target = dragTargetRef.current
-      const moved = nodeDragRef.current?.moved
-      nodeDragRef.current = null
-      setDragTarget('')
-      setDraggingNode('')
-      document.body.classList.remove('is-mind-dragging')
-      if (!target) {
-        if (moved) showToast('没有落到节点上：拖到另一个节点上松开才能改层级', 'info')
-        return
-      }
-      const current = canvas || { nodes: [], edges: [] }
-      if (isDescendant(target, node.id, current.edges)) { showToast('不能把节点拖到自己的子节点里', 'warn'); return }
-      const edges = current.edges.filter((edge) => edge.to !== node.id)
-      edges.push({ id: `edge_${Date.now().toString(36)}`, from: target, to: node.id, type: 'related', bidirectional: false, manual: true, auto: false })
-      remember(current)
-      try {
-        await saveCanvas({ ...current, edges })
-        showToast('已调整层级', 'success')
-      } catch (error) {
-        showToast(error.message || '调整层级失败')
-      }
-    }
-    window.addEventListener('pointermove', move)
-    window.addEventListener('pointerup', up, { once: true })
-  }
-  const dragTargetRef = useRef('')
-  useEffect(() => { dragTargetRef.current = dragTarget }, [dragTarget])
-  useEffect(() => () => { document.body.classList.remove('is-mind-dragging') }, [])
-
-  const toggle = useCallback((id) => {
-    setCollapsed((current) => {
-      const next = new Set(current)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
-    })
-  }, [])
-
-  const expandAll = () => setCollapsed(new Set())
-  const collapseAll = () => setCollapsed(new Set(layout.nodes.filter((node) => node.children.length && node.depth > 0).map((node) => node.id)))
-  const fit = () => fitView({ resetTree: true })
-
-  const importNote = async () => {
-    const note = notes.find((item) => item.path === selected?.id || item.title === selected?.title || item.name === selected?.title)
-    if (!note) { showToast('当前节点没有可导入的 Markdown 笔记', 'info'); return }
-    setBusy(true)
-    try {
-      const imported = importMindmapFromMarkdown(note.content || note.body || '', { maxNodes: 120 })
-      const current = canvas || { nodes: [], edges: [] }
-      const existingIds = new Set(current.nodes.map((node) => node.id))
-      const nodes = [...current.nodes, ...imported.nodes.filter((node) => !existingIds.has(node.id))]
-      const edges = [...current.edges, ...imported.edges]
-      remember(current)
-      await saveCanvas({ ...current, nodes: nodes.slice(0, 600), edges: edges.slice(0, 1200) })
-      setRootId(imported.nodes[0]?.id || current.nodes[0]?.id || '')
-      showToast(`已从「${note.title || note.name}」导入 ${imported.nodes.length} 个层级节点`, 'success')
-    } catch (error) {
-      showToast(error.message || '导入笔记层级失败')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const addChild = async () => {
-    const title = childTitle.trim()
-    if (!selected || !title) return
-    const id = `text_${Date.now().toString(36)}`
-    const node = { id, kind: 'text', title: title.slice(0, 160), body: '', x: selected.x + 40, y: selected.y + 40, w: 200, tone: 'neutral', roomId: null }
-    const edge = { id: `edge:${id}`, from: selected.id, to: id, type: 'contains', bidirectional: false, manual: true, auto: false }
-    remember(graph.doc)
-    try {
-      await saveCanvas({ nodes: [...graph.doc.nodes, node].slice(0, 600), edges: [...graph.doc.edges, edge].slice(0, 1200) })
-      setChildTitle('')
-      setFocusId(id)
-      showToast('已添加子节点', 'success')
-    } catch (error) {
-      showToast(error.message || '添加子节点失败')
-    }
-  }
-
   const parentOf = (id, edges) => edges.find((edge) => edge.to === id)?.from || ''
   const descendantsOf = (id, edges) => {
     const out = new Set([id])
@@ -373,62 +408,104 @@ export default function MindMapView({ onNavigate }) {
     }
     return out
   }
+  const makeEdge = (from, to) => ({ id: uniqueId('edge'), from, to, type: 'contains', bidirectional: false, manual: true, auto: false })
+  const makeNode = (title) => ({
+    id: uniqueId('text'),
+    kind: 'text',
+    title: String(title).trim().slice(0, 160) || '新主题',
+    body: '',
+    x: 0,
+    y: 0,
+    w: 200,
+    tone: 'neutral',
+    roomId: null,
+  })
+  const insertEdgeAfter = (edges, targetId, edge) => {
+    const index = edges.findIndex((item) => item.to === targetId)
+    if (index < 0) return [...edges, edge]
+    return [...edges.slice(0, index + 1), edge, ...edges.slice(index + 1)]
+  }
 
-  const addNode = async (parentId, title = '新主题') => {
-    if (!parentId) return
-    const id = `text_${Date.now().toString(36)}`
-    const node = { id, kind: 'text', title: String(title).slice(0, 160) || '新主题', body: '', x: 0, y: 0, w: 200, tone: 'neutral', roomId: null }
-    const edge = { id: `edge:${id}`, from: parentId, to: id, type: 'contains', bidirectional: false, manual: true, auto: false }
-    remember(graph.doc)
-    try {
-      await saveCanvas({ nodes: [...graph.doc.nodes, node].slice(0, 600), edges: [...graph.doc.edges, edge].slice(0, 1200) })
-      setFocusId(id)
-      showToast('已添加节点 · Tab 子节点 / Enter 同级', 'success')
-    } catch (error) {
-      showToast(error.message || '添加节点失败')
+  const addChildTo = (parentId, title = '新主题', { startEdit = true } = {}) => {
+    if (!ensureEditable()) return ''
+    const current = docRef.current
+    if (!current.nodes.some((node) => node.id === parentId)) {
+      showToast('父节点已不存在，请重新选择', 'warn')
+      return ''
     }
+    const node = makeNode(title)
+    const next = { ...current, nodes: [...current.nodes, node], edges: [...current.edges, makeEdge(parentId, node.id)] }
+    if (!applyDoc(next, { record: true })) return ''
+    setFocusId(node.id)
+    if (startEdit) setInlineEdit({ id: node.id, value: node.title })
+    return node.id
   }
 
-  const addSibling = async () => {
-    if (!selected) return
-    const parent = parentOf(selected.id, graph.doc.edges)
-    if (!parent) { addNode(selected.id, '新主题'); return }
-    await addNode(parent, '新主题')
+  const addSiblingTo = (targetId, title = '新主题', { startEdit = true } = {}) => {
+    if (!ensureEditable()) return ''
+    const current = docRef.current
+    const parent = parentOf(targetId, current.edges)
+    if (!parent) return addChildTo(targetId, title, { startEdit })
+    const node = makeNode(title)
+    const edges = insertEdgeAfter(current.edges, targetId, makeEdge(parent, node.id))
+    const next = { ...current, nodes: [...current.nodes, node], edges }
+    if (!applyDoc(next, { record: true })) return ''
+    setFocusId(node.id)
+    if (startEdit) setInlineEdit({ id: node.id, value: node.title })
+    return node.id
   }
 
-  const deleteSelected = async () => {
-    if (!selected || selected.depth === 0) { showToast('中心主题不能删除', 'warn'); return }
-    const ids = descendantsOf(selected.id, graph.doc.edges)
-    const current = canvas || { nodes: [], edges: [] }
-    remember(current)
-    try {
-      await saveCanvas({
-        ...current,
-        nodes: current.nodes.filter((node) => !ids.has(node.id)),
-        edges: current.edges.filter((edge) => !ids.has(edge.id) && !ids.has(edge.from) && !ids.has(edge.to)),
-      })
+  const deleteNode = (id) => {
+    if (!ensureEditable() || !id) return
+    const current = docRef.current
+    if (id === graph.tree.root?.id) {
+      showToast('中心主题不能删除', 'warn')
+      return
+    }
+    const ids = descendantsOf(id, current.edges)
+    const next = {
+      ...current,
+      nodes: current.nodes.filter((node) => !ids.has(node.id)),
+      edges: current.edges.filter((edge) => !ids.has(edge.id) && !ids.has(edge.from) && !ids.has(edge.to)),
+    }
+    if (applyDoc(next, { record: true, message: `已删除 ${ids.size} 个节点` })) {
+      if (inlineEdit && ids.has(inlineEdit.id)) setInlineEdit(null)
       setFocusId('')
-      showToast(`已删除 ${ids.size} 个节点`, 'info')
-    } catch (error) {
-      showToast(error.message || '删除节点失败')
     }
   }
 
-  const saveSelectedNode = async () => {
-    if (!selected) return
-    const title = editTitle.trim().slice(0, 160)
-    if (!title) { showToast('节点标题不能为空', 'warn'); return }
-    const current = canvas || { nodes: [], edges: [] }
-    remember(current)
-    try {
-      await saveCanvas({
-        ...current,
-        nodes: current.nodes.map((node) => node.id === selected.id ? { ...node, title, body: editBody.slice(0, 3000) } : node),
-      })
-      showToast('节点已更新', 'success')
-    } catch (error) {
-      showToast(error.message || '更新节点失败')
-    }
+  const indentNode = (id) => {
+    if (!ensureEditable() || !id) return
+    const current = docRef.current
+    const parent = parentOf(id, current.edges)
+    if (!parent) { showToast('中心主题不能缩进', 'info'); return }
+    const siblings = current.edges.filter((edge) => edge.from === parent)
+    const index = siblings.findIndex((edge) => edge.to === id)
+    if (index <= 0) { showToast('已经是第一个同级节点，无法缩进', 'info'); return }
+    const newParent = siblings[index - 1].to
+    if (isDescendant(newParent, id, current.edges)) { showToast('不能移动到自己的子树里', 'warn'); return }
+    const edges = current.edges.filter((edge) => !(edge.from === parent && edge.to === id))
+    let insertAt = -1
+    edges.forEach((edge, edgeIndex) => { if (edge.from === newParent) insertAt = edgeIndex })
+    const edge = makeEdge(newParent, id)
+    if (insertAt >= 0) edges.splice(insertAt + 1, 0, edge)
+    else edges.push(edge)
+    applyDoc({ ...current, edges }, { record: true, message: '已缩进节点' })
+  }
+
+  const outdentNode = (id) => {
+    if (!ensureEditable() || !id) return
+    const current = docRef.current
+    const parent = parentOf(id, current.edges)
+    if (!parent) { showToast('中心主题不能升级', 'info'); return }
+    const grand = parentOf(parent, current.edges)
+    if (!grand) { showToast('父节点已是中心主题，无法再升级', 'info'); return }
+    const edges = current.edges.filter((edge) => edge.to !== id)
+    const edge = makeEdge(grand, id)
+    const parentIndex = edges.findIndex((item) => item.to === parent)
+    if (parentIndex >= 0) edges.splice(parentIndex + 1, 0, edge)
+    else edges.push(edge)
+    applyDoc({ ...current, edges }, { record: true, message: '已升级节点' })
   }
 
   const selectInDirection = (direction) => {
@@ -450,19 +527,98 @@ export default function MindMapView({ onNavigate }) {
     if (best) setFocusId(best.id)
   }
 
+  const startInlineEdit = (id) => {
+    if (!id || !ensureEditable()) return
+    const node = layout.nodes.find((item) => item.id === id)
+    if (!node) return
+    // 若右侧详情里还有未保存的标题，先落盘再进入内联编辑，避免两套草稿互相覆盖。
+    if (focusId === id) saveDraftNow({ silent: true })
+    const latest = docRef.current?.nodes.find((item) => item.id === id) || node
+    inlineCommitRef.current = false
+    setFocusId(id)
+    setInlineEdit({ id, value: latest.title })
+  }
+
+  const commitInlineEdit = (action = 'none') => {
+    if (!inlineEdit || inlineCommitRef.current) return
+    inlineCommitRef.current = true
+    setTimeout(() => { inlineCommitRef.current = false }, 0)
+    const { id, value } = inlineEdit
+    setInlineEdit(null)
+    const current = docRef.current
+    const node = current?.nodes.find((item) => item.id === id)
+    const title = String(value || '').trim().slice(0, 160)
+    if (node && title && title !== node.title && commitNode(id, { title }, { record: true })) {
+      if (focusId === id) {
+        setEditTitle(title)
+        if (lastSelectedRef.current?.id === id) lastSelectedRef.current = { ...lastSelectedRef.current, title }
+      }
+    }
+    if (action === 'sibling') addSiblingTo(id, '新主题')
+    if (action === 'child') addChildTo(id, '新主题')
+  }
+
+  const saveDraftNow = ({ silent = false } = {}) => {
+    if (!focusId) return false
+    if (!docRef.current) {
+      if (!silent) ensureEditable()
+      return false
+    }
+    const current = docRef.current
+    const node = current.nodes.find((item) => item.id === focusId)
+    if (!node) return false
+    const title = editTitle.trim().slice(0, 160)
+    if (!title) {
+      if (!silent) showToast('节点标题不能为空', 'warn')
+      return false
+    }
+    const changed = commitNode(focusId, { title, body: editBody.slice(0, 3000) }, { record: true })
+    if (changed) setEditTitle(title)
+    if (changed && !silent) showToast('节点已更新', 'success')
+    return changed
+  }
+
+  // 切换选中节点时，先把上一个节点的未保存编辑落盘，避免悄悄丢失。
+  useEffect(() => {
+    const previous = lastSelectedRef.current
+    const nextId = selected?.id || ''
+    if (previous && previous.id !== nextId && docRef.current) {
+      const title = editTitle.trim()
+      if ((title && title !== previous.title) || editBody !== previous.body) {
+        commitNode(previous.id, { title: title || previous.title, body: editBody }, { record: true })
+      }
+    }
+    lastSelectedRef.current = selected ? { id: selected.id, title: selected.title, body: selected.body } : null
+    setEditTitle(selected?.title || '')
+    setEditBody(selected?.body || '')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected?.id])
+
   useEffect(() => {
     const onKey = (event) => {
       if (!focusId) return
       const target = event.target
       if (target instanceof HTMLElement && (target.closest('input, textarea, select') || target.isContentEditable)) return
       const mod = event.metaKey || event.ctrlKey
-      if (mod && event.key.toLowerCase() === 'z') { event.preventDefault(); undo(); return }
-      if (mod && event.key.toLowerCase() === 's') { event.preventDefault(); saveSelectedNode(); return }
-      if (event.key === 'Tab') { event.preventDefault(); addNode(focusId, '新主题'); return }
-      if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); addSibling(); return }
-      if (event.key === 'Delete' || event.key === 'Backspace') { event.preventDefault(); deleteSelected(); return }
+      if (mod && event.key.toLowerCase() === 'z') {
+        event.preventDefault()
+        if (event.shiftKey) redo()
+        else undo()
+        return
+      }
+      if (mod && event.key.toLowerCase() === 'y') { event.preventDefault(); redo(); return }
+      if (mod && event.key.toLowerCase() === 's') { event.preventDefault(); saveDraftNow(); return }
+      if (event.key === 'Tab') {
+        event.preventDefault()
+        if (event.shiftKey) outdentNode(focusId)
+        else addChildTo(focusId)
+        return
+      }
+      if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); addSiblingTo(focusId); return }
+      if (event.key === 'Delete' || event.key === 'Backspace') { event.preventDefault(); deleteNode(focusId); return }
       if (event.key === ' ') { event.preventDefault(); toggle(focusId); return }
-      if (event.key === 'F2') { event.preventDefault(); titleInputRef.current?.focus(); titleInputRef.current?.select(); return }
+      if (event.key === 'F2') { event.preventDefault(); startInlineEdit(focusId); return }
+      if (event.key === 'Escape') { event.preventDefault(); setInlineEdit(null); setFocusId(''); return }
       if (event.key === 'ArrowLeft') { event.preventDefault(); selectInDirection('left') }
       if (event.key === 'ArrowRight') { event.preventDefault(); selectInDirection('right') }
       if (event.key === 'ArrowUp') { event.preventDefault(); selectInDirection('up') }
@@ -470,7 +626,199 @@ export default function MindMapView({ onNavigate }) {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [focusId, layout.nodes, visible, graph.doc, canvas, history, selected, editTitle, editBody])
+  })
+
+  const toggle = (id) => {
+    setCollapsed((current) => {
+      const next = new Set(current)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+  const expandAll = () => setCollapsed(new Set())
+  const collapseAll = () => setCollapsed(new Set(layout.nodes.filter((node) => node.children.length && node.depth > 0).map((node) => node.id)))
+
+  const panStart = (event) => {
+    if (event.button !== 0) return
+    if (event.target.closest?.('.mindmap-node') || event.target.closest?.('.mindmap-inline')) return
+    setFocusId('')
+    panDragRef.current = { x: event.clientX, y: event.clientY, panX: pan.x, panY: pan.y }
+    setPanning(true)
+    event.currentTarget.setPointerCapture?.(event.pointerId)
+  }
+  const panMove = (event) => {
+    const drag = panDragRef.current
+    if (!drag) return
+    setPan({ x: drag.panX + event.clientX - drag.x, y: drag.panY + event.clientY - drag.y })
+  }
+  const panEnd = () => { panDragRef.current = null; setPanning(false) }
+
+  const zoomAt = (factor, anchorX, anchorY) => {
+    const { zoom: currentZoom, pan: currentPan } = viewRef.current
+    const next = Math.min(2.4, Math.max(0.35, currentZoom * factor))
+    if (next === currentZoom) return
+    const ratio = next / currentZoom
+    setZoom(next)
+    setPan({ x: anchorX - (anchorX - currentPan.x) * ratio, y: anchorY - (anchorY - currentPan.y) * ratio })
+  }
+  const zoomBy = (factor) => zoomAt(factor, size.width / 2, size.height / 2)
+  const resetView = () => { setZoom(1); setPan({ x: 0, y: 0 }) }
+
+  const findDropTarget = (event) => {
+    const rect = viewportRef.current?.getBoundingClientRect()
+    if (!rect) return null
+    const px = event.clientX - rect.left
+    const py = event.clientY - rect.top
+    const { zoom: currentZoom, pan: currentPan } = viewRef.current
+    const draggedId = nodeDragRef.current?.id
+    let best = null
+    for (const node of visible) {
+      if (node.id === draggedId) continue
+      const box = nodeBox(node)
+      const cx = currentPan.x + node.x * currentZoom
+      const cy = currentPan.y + node.y * currentZoom
+      const halfW = (box.w * currentZoom) / 2 + 10
+      const halfH = (box.h * currentZoom) / 2 + 10
+      if (Math.abs(px - cx) > halfW || Math.abs(py - cy) > halfH) continue
+      const offset = (py - cy) / halfH
+      let zone = 'child'
+      if (node.depth > 0 && offset < -0.38) zone = 'before'
+      else if (node.depth > 0 && offset > 0.38) zone = 'after'
+      const distance = Math.hypot(px - cx, py - cy)
+      if (!best || distance < best.distance) best = { id: node.id, zone, distance }
+    }
+    return best ? { id: best.id, zone: best.zone } : null
+  }
+
+  const applyDrop = (draggedId, target) => {
+    if (!ensureEditable()) return
+    const current = docRef.current
+    const targetNode = current.nodes.find((node) => node.id === target.id)
+    if (!targetNode || !current.nodes.some((node) => node.id === draggedId)) return
+    if (isDescendant(target.id, draggedId, current.edges)) {
+      showToast('不能把节点拖到自己的子节点里', 'warn')
+      return
+    }
+    let zone = target.zone
+    let parentId
+    if (zone === 'child' || target.id === graph.tree.root?.id) {
+      zone = 'child'
+      parentId = target.id
+    } else {
+      parentId = parentOf(target.id, current.edges)
+      if (!parentId) { zone = 'child'; parentId = target.id }
+    }
+    if (!parentId || parentId === draggedId || isDescendant(parentId, draggedId, current.edges)) {
+      showToast('这个落点会造成循环层级，已取消', 'warn')
+      return
+    }
+    const edges = current.edges.filter((edge) => edge.to !== draggedId)
+    const edge = makeEdge(parentId, draggedId)
+    if (zone === 'before' || zone === 'after') {
+      const index = edges.findIndex((item) => item.to === target.id)
+      if (index < 0) edges.push(edge)
+      else edges.splice(zone === 'before' ? index : index + 1, 0, edge)
+    } else {
+      edges.push(edge)
+    }
+    applyDoc({ ...current, edges }, { record: true, message: zone === 'child' ? '已改为子节点' : '已调整同级顺序' })
+  }
+
+  const onNodeDown = (event, node) => {
+    if (event.button !== 0 || node.depth === 0 || inlineEdit) return
+    event.stopPropagation()
+    nodeDragRef.current = { id: node.id, startX: event.clientX, startY: event.clientY, moved: false }
+    const move = (moveEvent) => {
+      const drag = nodeDragRef.current
+      if (!drag || drag.id !== node.id) return
+      if (!drag.moved && Math.hypot(moveEvent.clientX - drag.startX, moveEvent.clientY - drag.startY) < 5) return
+      if (!drag.moved) {
+        drag.moved = true
+        setDraggingNode(node.id)
+        document.body.classList.add('is-mind-dragging')
+      }
+      const target = findDropTarget(moveEvent)
+      dragTargetRef.current = target
+      setDragTarget(target)
+    }
+    const up = () => {
+      window.removeEventListener('pointermove', move)
+      const drag = nodeDragRef.current
+      const target = dragTargetRef.current
+      nodeDragRef.current = null
+      setDraggingNode('')
+      setDragTarget(null)
+      dragTargetRef.current = null
+      document.body.classList.remove('is-mind-dragging')
+      if (!drag?.moved) return
+      if (!target) {
+        showToast('没有落到节点上：拖到节点中央成为子节点，拖到上下边缘调整同级顺序', 'info')
+        return
+      }
+      applyDrop(node.id, target)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up, { once: true })
+  }
+
+  const importGraph = (imported, { message = '' } = {}) => {
+    if (!imported?.nodes?.length) return false
+    const base = docRef.current || (canvas && Array.isArray(canvas.nodes) ? { ...canvas } : emptyCanvasDoc())
+    const nodes = [...base.nodes, ...imported.nodes]
+    const edges = [...base.edges, ...imported.edges]
+    let nextRootId = imported.nodes[0]?.id || ''
+    // 已有导图时把导入内容接到当前中心主题下，连续导入同一文件会得到两个可见分支而不是互相覆盖。
+    if (base.nodes.length) {
+      const existingRoot = base.nodes.find((node) => node.id === rootId)
+        || base.nodes.find((node) => node.id === graph.tree.root?.id)
+        || base.nodes[0]
+      if (existingRoot && existingRoot.id !== imported.nodes[0].id) {
+        edges.push(makeEdge(existingRoot.id, imported.nodes[0].id))
+      }
+      if (existingRoot) nextRootId = existingRoot.id
+    }
+    if (nodes.length > MAX_CANVAS_NODES) {
+      showToast(`画布最多 ${MAX_CANVAS_NODES} 个节点；本次导入 ${imported.nodes.length} 个会超出上限，已取消。请先清理导图。`, 'warn')
+      return false
+    }
+    if (edges.length > MAX_CANVAS_EDGES) {
+      showToast(`画布最多 ${MAX_CANVAS_EDGES} 条连线；本次导入会超出上限，已取消。请先清理导图。`, 'warn')
+      return false
+    }
+    const ok = applyDoc({ ...base, nodes, edges }, { record: true, message: message || `已导入 ${imported.nodes.length} 个节点` })
+    if (ok) {
+      setRootId(nextRootId)
+      setCollapsed(new Set())
+    }
+    return ok
+  }
+
+  const importNote = async () => {
+    const note = notes.find((item) => item.path === selected?.id || item.title === selected?.title || item.name === selected?.title)
+    if (!note) { showToast('当前节点没有可导入的 Markdown 笔记', 'info'); return }
+    setBusy(true)
+    try {
+      const imported = importMindmapFromMarkdown(note.content || note.body || '', { maxNodes: MAX_CANVAS_NODES })
+      if (!imported.nodes.length) throw new Error('笔记里没有找到 Markdown 标题')
+      const ok = importGraph(imported, { message: `已从「${note.title || note.name}」导入 ${imported.nodes.length} 个层级节点` })
+      if (ok && imported.truncated) showToast(`笔记标题超过 ${MAX_CANVAS_NODES} 个，只导入了前 ${MAX_CANVAS_NODES} 个节点`, 'warn')
+    } catch (error) {
+      showToast(error.message || '导入笔记层级失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const addChild = () => {
+    const title = childTitle.trim()
+    if (!selected || !title) return
+    const id = addChildTo(selected.id, title, { startEdit: false })
+    if (id) {
+      setChildTitle('')
+      showToast('已添加子节点', 'success')
+    }
+  }
 
   const generateMindmap = async () => {
     setAiBusy(true)
@@ -485,18 +833,36 @@ export default function MindMapView({ onNavigate }) {
       })
       const raw = data?.json
       if (!raw?.nodes?.length) throw new Error('模型没有返回有效的导图节点')
-      const current = canvas || { nodes: [], edges: [] }
-      const nodes = raw.nodes.slice(0, 60).map((node, index) => ({
-        id: String(node.id || `ai_${index + 1}`), kind: 'text', title: String(node.title || '节点').slice(0, 160), body: String(node.body || '').slice(0, 3000), x: 0, y: 0, w: 224, tone: 'neutral', roomId: null,
-      }))
+      const idMap = new Map()
+      const nodes = raw.nodes.slice(0, 60).map((node, index) => {
+        const rawId = String(node.id || `n${index + 1}`)
+        const id = uniqueId('ai')
+        idMap.set(rawId, id)
+        return {
+          id,
+          kind: 'text',
+          title: String(node.title || '节点').slice(0, 160),
+          body: String(node.body || '').slice(0, 3000),
+          x: 0, y: 0, w: 224, tone: 'neutral', roomId: null,
+        }
+      })
       const ids = new Set(nodes.map((node) => node.id))
-      const edges = (Array.isArray(raw.edges) ? raw.edges : []).slice(0, 120).map((edge, index) => ({
-        id: `ai_edge_${index + 1}`, from: String(edge.from || ''), to: String(edge.to || ''), label: String(edge.label || '包含').slice(0, 80), type: 'related', manual: true, auto: false, bidirectional: false,
-      })).filter((edge) => ids.has(edge.from) && ids.has(edge.to) && edge.from !== edge.to)
-      remember(current)
-      await saveCanvas({ ...current, nodes: [...current.nodes, ...nodes].slice(-600), edges: [...current.edges, ...edges].slice(-1200) })
-      setRootId(nodes[0]?.id || '')
-      showToast(`已生成 ${nodes.length} 个节点，可继续拖拽与折叠`, 'success')
+      const edges = (Array.isArray(raw.edges) ? raw.edges : []).slice(0, 120).map((edge) => {
+        const from = idMap.get(String(edge.from || '')) || String(edge.from || '')
+        const to = idMap.get(String(edge.to || '')) || String(edge.to || '')
+        return {
+          id: uniqueId('ai_edge'),
+          from,
+          to,
+          label: String(edge.label || '包含').slice(0, 80),
+          type: 'related',
+          manual: true,
+          auto: false,
+          bidirectional: false,
+        }
+      }).filter((edge) => ids.has(edge.from) && ids.has(edge.to) && edge.from !== edge.to)
+      const ok = importGraph({ nodes, edges }, { message: `已生成 ${nodes.length} 个节点，可继续拖拽与折叠` })
+      if (ok && raw.nodes.length > 60) showToast('AI 返回超过 60 个节点，只保留了前 60 个', 'warn')
     } catch (error) {
       showToast(error.message || 'AI 生成思维导图失败')
     } finally {
@@ -507,20 +873,55 @@ export default function MindMapView({ onNavigate }) {
   const importMermaid = async () => {
     setMermaidBusy(true)
     try {
-      const imported = importMindmapFromMermaid(mermaidText, { maxNodes: 240 })
+      const imported = importMindmapFromMermaid(mermaidText, { maxNodes: MAX_CANVAS_NODES })
       if (!imported.nodes.length) throw new Error('没有从 Mermaid 文本中识别到节点')
-      const current = canvas || { nodes: [], edges: [] }
-      const existingIds = new Set(current.nodes.map((node) => node.id))
-      const nodes = [...current.nodes, ...imported.nodes.filter((node) => !existingIds.has(node.id))]
-      const edges = [...current.edges, ...imported.edges]
-      remember(current)
-      await saveCanvas({ ...current, nodes: nodes.slice(0, 600), edges: edges.slice(0, 1200) })
-      setRootId(imported.nodes[0]?.id || '')
-      setCollapsed(new Set())
-      setMermaidOpen(false)
-      showToast(`已导入 ${imported.nodes.length} 个节点`, 'success')
+      const ok = importGraph(imported, { message: `已导入 ${imported.nodes.length} 个节点` })
+      if (ok) {
+        setMermaidOpen(false)
+        if (imported.truncated) showToast(`Mermaid 节点超过 ${MAX_CANVAS_NODES} 个，只导入了前 ${MAX_CANVAS_NODES} 个`, 'warn')
+      }
     } catch (error) {
       showToast(error.message || 'Mermaid 导入失败')
+    } finally {
+      setMermaidBusy(false)
+    }
+  }
+
+  const importXmind = async (event) => {
+    const file = event.target.files?.[0]
+    if (event.target) event.target.value = ''
+    if (!file) return
+    setMermaidBusy(true)
+    try {
+      const imported = await parseXmindFile(file)
+      if (!imported.nodes.length) throw new Error('没有从 XMind 中识别到主题')
+      const ok = importGraph(imported, { message: `已导入 XMind「${imported.sheetTitle || file.name}」${imported.nodes.length} 个主题` })
+      if (ok) {
+        setMermaidOpen(false)
+        if (imported.truncated) showToast(`XMind 主题超过 ${MAX_CANVAS_NODES} 个，只导入了前 ${MAX_CANVAS_NODES} 个`, 'warn')
+      }
+    } catch (error) {
+      showToast(error.message || 'XMind 导入失败')
+    } finally {
+      setMermaidBusy(false)
+    }
+  }
+
+  const importFreemind = async (event) => {
+    const file = event.target.files?.[0]
+    if (event.target) event.target.value = ''
+    if (!file) return
+    setMermaidBusy(true)
+    try {
+      const imported = importMindmapFromFreemind(await file.text(), { maxNodes: MAX_CANVAS_NODES })
+      if (!imported.nodes.length) throw new Error('没有从 FreeMind 文件中识别到节点')
+      const ok = importGraph(imported, { message: `已导入 FreeMind「${file.name}」${imported.nodes.length} 个节点` })
+      if (ok) {
+        setMermaidOpen(false)
+        if (imported.truncated) showToast(`FreeMind 节点超过 ${MAX_CANVAS_NODES} 个，只导入了前 ${MAX_CANVAS_NODES} 个`, 'warn')
+      }
+    } catch (error) {
+      showToast(error.message || 'FreeMind 导入失败')
     } finally {
       setMermaidBusy(false)
     }
@@ -529,8 +930,8 @@ export default function MindMapView({ onNavigate }) {
   const exportPng = async () => {
     if (!graph.tree.root) return
     try {
-      const svg = mindmapToSvg(layout)
-      const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }))
+      const svgText = mindmapToSvg(layout, { theme: currentTheme(), accent })
+      const url = URL.createObjectURL(new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' }))
       const image = new Image()
       await new Promise((resolve, reject) => {
         image.onload = resolve
@@ -538,11 +939,11 @@ export default function MindMapView({ onNavigate }) {
         image.src = url
       })
       const canvas = document.createElement('canvas')
-      canvas.width = Math.min(6000, layout.width * 2)
-      canvas.height = Math.min(6000, layout.height * 2)
+      const scale = 2
+      canvas.width = Math.min(6000, Math.max(1, image.naturalWidth || layout.width) * scale)
+      canvas.height = Math.min(6000, Math.max(1, image.naturalHeight || layout.height) * scale)
       const context = canvas.getContext('2d')
-      context.scale(2, 2)
-      context.drawImage(image, 0, 0)
+      context.drawImage(image, 0, 0, canvas.width, canvas.height)
       URL.revokeObjectURL(url)
       canvas.toBlob((blob) => {
         if (!blob) { showToast('PNG 导出失败'); return }
@@ -561,71 +962,38 @@ export default function MindMapView({ onNavigate }) {
 
   const exportPrintPdf = () => {
     if (!graph.tree.root) return
-    const svg = mindmapToSvg(layout)
+    const svg = mindmapToSvg(layout, { theme: currentTheme(), accent })
     const win = window.open('', '_blank')
     if (!win) { showToast('浏览器拦截了打印窗口', 'warn'); return }
     win.document.write(`<!doctype html><title>思维导图</title><body style="margin:0">${svg}<script>window.onload=()=>setTimeout(()=>window.print(),200)<\/script></body>`)
     win.document.close()
   }
 
-  const importXmind = async (event) => {
-    const file = event.target.files?.[0]
-    if (event.target) event.target.value = ''
-    if (!file) return
-    setMermaidBusy(true)
-    try {
-      const imported = await parseXmindFile(file)
-      if (!imported.nodes.length) throw new Error('没有从 XMind 中识别到主题')
-      const current = canvas || { nodes: [], edges: [] }
-      const existing = new Set(current.nodes.map((node) => node.id))
-      remember(current)
-      await saveCanvas({
-        ...current,
-        nodes: [...current.nodes, ...imported.nodes.filter((node) => !existing.has(node.id))].slice(0, 600),
-        edges: [...current.edges, ...imported.edges].slice(0, 1200),
-      })
-      setRootId(imported.nodes[0]?.id || '')
-      setCollapsed(new Set())
-      setMermaidOpen(false)
-      showToast(`已导入 XMind「${imported.sheetTitle || file.name}」${imported.nodes.length} 个主题`, 'success')
-    } catch (error) {
-      showToast(error.message || 'XMind 导入失败')
-    } finally {
-      setMermaidBusy(false)
-    }
-  }
-
   const exportPayload = (kind) => {
     if (!graph.tree.root) return
+    const tree = collapseMindTree(graph.tree, collapsed)
     const title = graph.tree.root.title || 'COISLE 思维导图'
     const safeTitle = title.replace(/[^\p{L}\p{N}_-]+/gu, '_').slice(0, 60) || 'mindmap'
-    if (kind === 'md') download(`${safeTitle}.md`, mindmapToMarkdown(graph.tree), 'text/markdown;charset=utf-8')
-    if (kind === 'opml') download(`${safeTitle}.opml`, mindmapToOpml(graph.tree), 'application/opml+xml;charset=utf-8')
-    if (kind === 'svg') download(`${safeTitle}.svg`, mindmapToSvg(layout), 'image/svg+xml;charset=utf-8')
-    if (kind === 'mmd') download(`${safeTitle}.mmd`, mindmapToMermaid(graph.tree), 'text/plain;charset=utf-8')
+    if (kind === 'md') download(`${safeTitle}.md`, mindmapToMarkdown(tree), 'text/markdown;charset=utf-8')
+    if (kind === 'opml') download(`${safeTitle}.opml`, mindmapToOpml(tree), 'application/opml+xml;charset=utf-8')
+    if (kind === 'mmd') download(`${safeTitle}.mmd`, mindmapToMermaid(tree), 'text/plain;charset=utf-8')
+    if (kind === 'mm') download(`${safeTitle}.mm`, mindmapToFreemind(tree), 'application/xml;charset=utf-8')
+    if (kind === 'svg') download(`${safeTitle}.svg`, mindmapToSvg(layout, { theme: currentTheme(), accent }), 'image/svg+xml;charset=utf-8')
     showToast('思维导图已导出', 'success')
   }
 
-  const edgePath = (edge) => {
-    const { x1, y1, x2, y2 } = edge
-    if (mode === 'radial') {
-      const midX = (x1 + x2) / 2
-      const midY = (y1 + y2) / 2
-      const dx = x2 - x1
-      const dy = y2 - y1
-      const length = Math.hypot(dx, dy) || 1
-      const bend = Math.min(54, length * 0.22)
-      return `M ${x1} ${y1} Q ${midX - (dy / length) * bend} ${midY + (dx / length) * bend} ${x2} ${y2}`
-    }
-    if (mode === 'tree') {
-      const midY = (y1 + y2) / 2
-      return `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`
-    }
-    const midX = (x1 + x2) / 2
-    return `M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`
-  }
-
   if (status === 'loading') return <div className="mindmap-loading"><Spinner size={18} /> 正在准备思维导图…</div>
+
+  const inlineNode = inlineEdit ? layout.nodes.find((node) => node.id === inlineEdit.id) : null
+  const dropHint = draggingNode
+    ? dragTarget
+      ? (dragTarget.zone === 'before'
+        ? '松开：插入到目标节点之前'
+        : dragTarget.zone === 'after'
+          ? '松开：插入到目标节点之后'
+          : '松开：成为目标节点的子节点')
+      : '拖到节点中央成为子节点，拖到上下边缘调整同级顺序'
+    : ''
 
   return (
     <div className="mindmap-view">
@@ -639,7 +1007,7 @@ export default function MindMapView({ onNavigate }) {
           <PillNav
             options={MODES.map((item) => ({ id: item.id, label: item.label }))}
             value={mode}
-            onChange={(value) => setMode(MODES.some((item) => item.id === value) ? value : 'radial')}
+            onChange={(value) => setMode(MODES.some((item) => item.id === value) ? value : 'balanced')}
             size="sm"
             surface="glass"
             layout="joined"
@@ -650,16 +1018,17 @@ export default function MindMapView({ onNavigate }) {
             <button type="button" className="mindmap-zoom-value" onClick={resetView} title="恢复 100%">{Math.round(zoom * 100)}%</button>
             <IconBtn label="放大" onClick={() => zoomBy(1.16)}><ZoomIn size={14} /></IconBtn>
           </div>
-          <IconBtn label="适配视图" onClick={fit}><Maximize2 size={14} /></IconBtn>
+          <IconBtn label="适配视图" onClick={() => fitView({ resetTree: true })}><Maximize2 size={14} /></IconBtn>
           <Btn size="sm" variant="ghost" onClick={() => setOutlineOpen((value) => !value)} icon={<FolderTree size={12} />}>{outlineOpen ? '收起大纲' : '大纲'}</Btn>
           <Btn size="sm" variant="ghost" onClick={undo} disabled={!history.length}>撤销</Btn>
+          <Btn size="sm" variant="ghost" onClick={redo} disabled={!future.length}>重做</Btn>
           <Btn size="sm" variant="primary" onClick={generateMindmap} disabled={aiBusy} icon={aiBusy ? <Spinner size={12} /> : <Sparkles size={12} />}>{aiBusy ? '生成中…' : 'AI 生成'}</Btn>
           <div className="mindmap-menu-wrap">
             <Btn size="sm" variant="ghost" onClick={() => setMenu(menu === 'import' ? '' : 'import')} icon={<FolderTree size={12} />}>导入</Btn>
             {menu === 'import' ? (
               <div className="mindmap-menu">
                 <button type="button" onClick={() => { setMenu(''); importNote() }} disabled={busy}>笔记层级</button>
-                <button type="button" onClick={() => { setMenu(''); setMermaidOpen(true) }}>Mermaid / XMind</button>
+                <button type="button" onClick={() => { setMenu(''); setMermaidOpen(true) }}>Mermaid / XMind / FreeMind</button>
                 <button type="button" onClick={() => { setMenu(''); expandAll() }}>展开全部分支</button>
                 <button type="button" onClick={() => { setMenu(''); collapseAll() }}>折叠全部分支</button>
               </div>
@@ -672,12 +1041,14 @@ export default function MindMapView({ onNavigate }) {
                 <button type="button" onClick={() => { setMenu(''); exportPayload('md') }}>Markdown</button>
                 <button type="button" onClick={() => { setMenu(''); exportPayload('opml') }}>OPML</button>
                 <button type="button" onClick={() => { setMenu(''); exportPayload('mmd') }}>Mermaid</button>
+                <button type="button" onClick={() => { setMenu(''); exportPayload('mm') }}>FreeMind</button>
                 <button type="button" onClick={() => { setMenu(''); exportPayload('svg') }}>SVG</button>
                 <button type="button" onClick={() => { setMenu(''); exportPng() }}>PNG</button>
                 <button type="button" onClick={() => { setMenu(''); exportPrintPdf() }}>PDF</button>
               </div>
             ) : null}
           </div>
+          {saving ? <span className="mindmap-saving">保存中…</span> : null}
         </div>
       </header>
 
@@ -693,20 +1064,50 @@ export default function MindMapView({ onNavigate }) {
                     className="mindmap-outline-input"
                     value={editTitle}
                     onChange={(event) => setEditTitle(event.target.value)}
-                    onBlur={saveSelectedNode}
-                    onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); saveSelectedNode() } }}
+                    onBlur={() => saveDraftNow({ silent: true })}
+                    onKeyDown={(event) => {
+                      if (event.nativeEvent.isComposing) return
+                      if (event.key === 'Enter') {
+                        event.preventDefault()
+                        saveDraftNow({ silent: true })
+                        addSiblingTo(row.id)
+                      } else if (event.key === 'Tab') {
+                        event.preventDefault()
+                        saveDraftNow({ silent: true })
+                        if (event.shiftKey) outdentNode(row.id)
+                        else indentNode(row.id)
+                      } else if ((event.key === 'Backspace' || event.key === 'Delete') && !editTitle) {
+                        event.preventDefault()
+                        deleteNode(row.id)
+                      } else if (event.key === 'Escape') {
+                        event.preventDefault()
+                        event.target.blur()
+                      }
+                    }}
                     aria-label="编辑节点标题"
                   />
                 ) : (
-                  <button type="button" className="mindmap-outline-title" onClick={() => setFocusId(row.id)}>{row.title}</button>
+                  <button
+                    type="button"
+                    className="mindmap-outline-title"
+                    onClick={() => setFocusId(row.id)}
+                    onDoubleClick={() => startInlineEdit(row.id)}
+                    onKeyDown={(event) => {
+                      if (event.nativeEvent.isComposing) return
+                      if (event.key === 'Enter') { event.preventDefault(); addSiblingTo(row.id) }
+                      else if (event.key === 'Tab') { event.preventDefault(); if (event.shiftKey) outdentNode(row.id); else indentNode(row.id) }
+                      else if (event.key === 'Backspace' || event.key === 'Delete') { event.preventDefault(); deleteNode(row.id) }
+                      else if (event.key === 'F2') { event.preventDefault(); startInlineEdit(row.id) }
+                    }}
+                  >{row.title}</button>
                 )}
               </div>
             ))}
             {selected ? (
               <div className="mindmap-outline-actions">
-                <button type="button" onClick={() => addNode(selected.id, '新主题')}>+ 子节点</button>
-                <button type="button" onClick={addSibling}>+ 同级</button>
-                <button type="button" onClick={deleteSelected}>删除分支</button>
+                <button type="button" onClick={() => addChildTo(selected.id)} disabled={readOnly}>+ 子节点</button>
+                <button type="button" onClick={() => addSiblingTo(selected.id)} disabled={readOnly}>+ 同级</button>
+                <button type="button" onClick={() => deleteNode(selected.id)} disabled={readOnly}>删除分支</button>
               </div>
             ) : null}
           </aside>
@@ -716,35 +1117,110 @@ export default function MindMapView({ onNavigate }) {
             <EmptyState icon={<Plus size={22} />} title="还没有可展开的知识节点" desc="先在画布或笔记库创建内容，再回到这里生成中心主题。" actions={<Btn variant="primary" onClick={() => onNavigate?.('canvas')}>打开画布</Btn>} />
           ) : (
             <svg className="mindmap-svg" ref={svgRef} style={{ '--mindmap-accent': accent }} width={size.width} height={size.height} role="img" aria-label={`${graph.tree.root.title}思维导图`}>
-              <defs>
-                <radialGradient id="mindmap-center"><stop offset="0%" stopColor="var(--accent-soft)" /><stop offset="100%" stopColor="var(--bg-glass)" /></radialGradient>
-              </defs>
               <g transform={`translate(${pan.x} ${pan.y}) scale(${zoom})`}>
-              {layout.edges.map((edge) => <path key={`${edge.from}-${edge.to}`} className={`mindmap-edge depth-${Math.min(5, edge.depth)}`} style={{ stroke: branchColor(edge.branch) }} d={edgePath(edge)} />)}
-              {(layout.crossLinks || []).map((edge) => <path key={edge.id} className="mindmap-cross" d={`M ${edge.x1} ${edge.y1} Q ${(edge.x1 + edge.x2) / 2} ${(edge.y1 + edge.y2) / 2 - 50} ${edge.x2} ${edge.y2}`} />)}
-              {visible.map((node) => {
-                const charWidth = node.depth === 0 ? 15 : node.depth === 1 ? 13 : 12
-                const box = node.depth === 0
-                  ? { w: Math.min(260, Math.max(150, node.title.length * charWidth + 56)), h: 60, r: 30 }
-                  : node.depth === 1
-                    ? { w: Math.min(220, Math.max(110, node.title.length * charWidth + 34)), h: 40, r: 20 }
-                    : { w: Math.min(190, Math.max(88, node.title.length * charWidth + 26)), h: 32, r: 16 }
-                const color = branchColor(node.branch)
-                const maxChars = Math.max(4, Math.floor((box.w - 20) / charWidth))
-                const title = node.title.length > maxChars ? `${node.title.slice(0, maxChars - 1)}…` : node.title
-                return (
-                  <g key={node.id} className={`mindmap-node depth-${Math.min(4, node.depth)}${node.id === selected?.id ? ' is-selected' : ''}${dragTarget === node.id ? ' is-drop-target' : ''}${nodeDragRef.current?.id === node.id ? ' is-dragging' : ''}`} style={{ '--branch': color }} tabIndex={0} onPointerDown={(event) => onNodeDown(event, node)} onClick={() => setFocusId(node.id)} role="button" aria-label={`${node.title}，${node.children.length} 个子节点`} onFocus={() => setFocusId(node.id)} onKeyDown={(event) => { if ((event.key === 'Enter' || event.key === ' ') && node.children.length) { event.preventDefault(); toggle(node.id) } }}>
-                    <motion.rect initial={{ scale: .94, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={{ duration: .2 }} x={node.x - box.w / 2} y={node.y - box.h / 2} width={box.w} height={box.h} rx={box.r} className="mindmap-card" fill={node.depth === 0 ? 'url(#mindmap-center)' : undefined} />
-                    <text x={node.x} y={node.y + 4} textAnchor="middle" className={`mindmap-title${node.depth === 0 ? ' is-root' : ''}`}>{title}</text>
-                    {node.depth <= 1 ? <text x={node.x} y={node.y + (node.depth === 0 ? 24 : 17)} textAnchor="middle" className="mindmap-count">{node.body ? `${node.body.length} 字` : node.children.length ? `${node.children.length} 支` : ''}</text> : null}
-                    {node.children.length > 0 && <g className="mindmap-toggle" transform={`translate(${node.x + box.w / 2 - 7}, ${node.y})`} onPointerDown={(event) => event.stopPropagation()} onClick={() => toggle(node.id)}><circle r="8" /><text y="3" textAnchor="middle">{node.collapsed ? '+' : '−'}</text></g>}
-                  </g>
-                )
-              })}
+                {layout.edges.map((edge) => (
+                  <path
+                    key={`${edge.from}-${edge.to}`}
+                    className={`mindmap-edge depth-${Math.min(5, edge.depth)} ${branchClass(edge.branch)}${selected && (edge.from === selected.id || edge.to === selected.id) ? ' is-active' : ''}`}
+                    d={mindmapEdgePath(edge, mode)}
+                  />
+                ))}
+                {(layout.crossLinks || []).map((edge) => {
+                  const labelPoint = mindmapCrossLabelPoint(edge)
+                  return (
+                    <g key={edge.id}>
+                      <path className="mindmap-cross" d={mindmapCrossPath(edge)} />
+                      {edge.label ? <text className="mindmap-edge-label" x={labelPoint.x} y={labelPoint.y - 8} textAnchor="middle">{edge.label}</text> : null}
+                    </g>
+                  )
+                })}
+                {visible.map((node) => {
+                  const box = nodeBox(node)
+                  const isRoot = node.depth === 0
+                  const isBranch = node.depth === 1
+                  const lines = wrapMindTitle(node.title, box, isRoot || isBranch ? 2 : 1)
+                  const lineHeight = isRoot ? 20 : isBranch ? 17 : 14
+                  const hasCount = node.children.length > 0 || Boolean(node.body)
+                  const shiftUp = hasCount ? 6 : 0
+                  const lineStart = -((lines.length - 1) * lineHeight) / 2 + 4 - shiftUp
+                  const inlineHidden = inlineEdit?.id === node.id
+                  const zone = dragTarget?.id === node.id ? dragTarget.zone : ''
+                  return (
+                    <g
+                      key={node.id}
+                      className={`mindmap-node depth-${Math.min(4, node.depth)} ${branchClass(node.branch)}${node.id === selected?.id ? ' is-selected' : ''}${draggingNode === node.id ? ' is-dragging' : ''}${zone === 'child' ? ' is-drop-child' : ''}`}
+                      style={{ transform: `translate(${node.x}px, ${node.y}px)` }}
+                      tabIndex={0}
+                      role="button"
+                      aria-label={`${node.title}，${node.children.length} 个子节点`}
+                      onPointerDown={(event) => onNodeDown(event, node)}
+                      onClick={() => setFocusId(node.id)}
+                      onDoubleClick={(event) => { event.stopPropagation(); startInlineEdit(node.id) }}
+                      onFocus={() => setFocusId(node.id)}
+                    >
+                      <motion.rect
+                        initial={{ scale: 0.94, opacity: 0 }}
+                        animate={{ scale: 1, opacity: 1 }}
+                        transition={{ duration: 0.2 }}
+                        x={-box.w / 2}
+                        y={-box.h / 2}
+                        width={box.w}
+                        height={box.h}
+                        rx={box.r}
+                        className="mindmap-card"
+                      />
+                      {!inlineHidden ? (
+                        <text className={`mindmap-title${isRoot ? ' is-root' : ''}`} textAnchor="middle">
+                          {lines.map((line, index) => <tspan key={index} x={0} y={lineStart + index * lineHeight}>{line}</tspan>)}
+                        </text>
+                      ) : null}
+                      {hasCount && !inlineHidden ? (
+                        <text className="mindmap-count" x={0} y={box.h / 2 - 7} textAnchor="middle">
+                          {node.body ? `${node.body.length} 字` : `${node.children.length} 支`}
+                        </text>
+                      ) : null}
+                      {node.children.length > 0 && (
+                        <g className="mindmap-toggle" transform={`translate(${box.w / 2 - 8} 0)`} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); toggle(node.id) }}>
+                          <circle r="8" />
+                          <text y="3" textAnchor="middle">{node.collapsed ? '+' : '−'}</text>
+                        </g>
+                      )}
+                      {zone === 'before' || zone === 'after' ? (
+                        <rect className="mindmap-drop-line" x={-box.w / 2 - 8} y={zone === 'before' ? -box.h / 2 - 9 : box.h / 2 + 6} width={box.w + 16} height={3} rx={1.5} />
+                      ) : null}
+                    </g>
+                  )
+                })}
               </g>
             </svg>
           )}
-          {draggingNode ? <div className="mindmap-drag-hint">拖到目标节点上松开，改为它的子节点</div> : null}
+          {inlineEdit && inlineNode ? (
+            <div
+              className="mindmap-inline"
+              style={{
+                left: pan.x + inlineNode.x * zoom,
+                top: pan.y + inlineNode.y * zoom,
+                width: Math.max(88, nodeBox(inlineNode).w * zoom),
+                height: Math.max(30, nodeBox(inlineNode).h * zoom),
+              }}
+            >
+              <input
+                ref={inlineInputRef}
+                value={inlineEdit.value}
+                onChange={(event) => setInlineEdit({ ...inlineEdit, value: event.target.value })}
+                onBlur={() => commitInlineEdit('none')}
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing) return
+                  if (event.key === 'Enter') { event.preventDefault(); commitInlineEdit('sibling') }
+                  else if (event.key === 'Tab') { event.preventDefault(); commitInlineEdit('child') }
+                  else if (event.key === 'Escape') { event.preventDefault(); setInlineEdit(null) }
+                  event.stopPropagation()
+                }}
+                aria-label="编辑节点标题"
+              />
+            </div>
+          ) : null}
+          {dropHint ? <div className="mindmap-drag-hint">{dropHint}</div> : null}
         </div>
 
         {selected ? (
@@ -752,14 +1228,21 @@ export default function MindMapView({ onNavigate }) {
             <div className="ui-between"><Tag tone="accent">{selected.depth === 0 ? '中心主题' : `第 ${selected.depth} 层`}</Tag><IconBtn label="关闭详情" onClick={() => setFocusId('')}><X size={13} /></IconBtn></div>
             <h2 className="serif-display">{selected.title}</h2>
             {selected.body ? <p>{selected.body.slice(0, 1200)}</p> : <div className="ui-muted">这个节点还没有正文。添加子节点或回到画布补充。</div>}
+            {readOnly ? (
+              <div className="mindmap-readonly">
+                <strong>笔记库预览 · 只读</strong>
+                <span>这些节点来自笔记库，编辑和删除不会保存。转为可编辑导图后即可继续修改。</span>
+                <Btn size="sm" variant="primary" onClick={makeEditable}>转为可编辑导图</Btn>
+              </div>
+            ) : null}
             <div className="mindmap-edit">
-              <label className="ui-field"><span className="ui-field-label">节点标题</span><input ref={titleInputRef} className="ui-input" value={editTitle} maxLength={160} onChange={(event) => setEditTitle(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) saveSelectedNode() }} /></label>
-              <label className="ui-field"><span className="ui-field-label">正文 / 备注</span><textarea className="ui-textarea" rows={3} value={editBody} maxLength={3000} onChange={(event) => setEditBody(event.target.value)} /></label>
+              <label className="ui-field"><span className="ui-field-label">节点标题</span><input ref={titleInputRef} className="ui-input" value={editTitle} maxLength={160} disabled={readOnly} onChange={(event) => setEditTitle(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) saveDraftNow() }} /></label>
+              <label className="ui-field"><span className="ui-field-label">正文 / 备注</span><textarea className="ui-textarea" rows={3} value={editBody} maxLength={3000} disabled={readOnly} onChange={(event) => setEditBody(event.target.value)} /></label>
               <div className="ui-row">
-                <Btn size="sm" variant="primary" onClick={saveSelectedNode}>保存修改</Btn>
-                <Btn size="sm" variant="ghost" onClick={() => addNode(selected.id, '新主题')} icon={<Plus size={11} />}>子节点</Btn>
-                <Btn size="sm" variant="ghost" onClick={addSibling}>同级节点</Btn>
-                <Btn size="sm" variant="ghost" onClick={deleteSelected}>删除分支</Btn>
+                <Btn size="sm" variant="primary" onClick={() => saveDraftNow()} disabled={readOnly}>保存修改</Btn>
+                <Btn size="sm" variant="ghost" onClick={() => addChildTo(selected.id)} disabled={readOnly} icon={<Plus size={11} />}>子节点</Btn>
+                <Btn size="sm" variant="ghost" onClick={() => addSiblingTo(selected.id)} disabled={readOnly}>同级节点</Btn>
+                <Btn size="sm" variant="ghost" onClick={() => deleteNode(selected.id)} disabled={readOnly}>删除分支</Btn>
               </div>
             </div>
             <div className="mindmap-child-add">
@@ -770,11 +1253,12 @@ export default function MindMapView({ onNavigate }) {
                 onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) addChild() }}
                 placeholder="输入一个子主题…"
                 aria-label="新子节点标题"
+                disabled={readOnly}
               />
-              <Btn size="sm" variant="primary" onClick={addChild} disabled={!childTitle.trim()} icon={<Plus size={12} />}>添加</Btn>
+              <Btn size="sm" variant="primary" onClick={addChild} disabled={readOnly || !childTitle.trim()} icon={<Plus size={12} />}>添加</Btn>
             </div>
             <div className="mindmap-accent" role="group" aria-label="分支颜色">
-              {['#bc5a7e', '#4a7ba7', '#6d8a5b', '#8b6aa7', '#b07a3f'].map((color) => (
+              {ACCENTS.map((color) => (
                 <button key={color} type="button" className={accent === color ? 'is-on' : ''} style={{ background: color }} onClick={() => setAccent(color)} aria-label={`分支颜色 ${color}`} />
               ))}
             </div>
@@ -782,22 +1266,26 @@ export default function MindMapView({ onNavigate }) {
               <Btn size="sm" variant="ghost" onClick={() => onNavigate?.('canvas', { nodeId: selected.id })}>在画布中定位</Btn>
               <Btn size="sm" variant="ghost" onClick={() => { setRootId(selected.id); setCollapsed(new Set()) }}>设为中心</Btn>
             </div>
-            <div className="ui-muted" style={{ marginTop: 10 }}>快捷键：Tab 子节点 · Enter 同级 · Delete 删除分支 · 空格折叠 · F2 编辑 · 方向键移动 · ⌘/Ctrl+Z 撤销。</div>
+            <div className="ui-muted" style={{ marginTop: 10 }}>双击/F2 内联编辑 · Enter 同级 · Tab 子节点 · Shift+Tab 升级 · 空格折叠 · Delete 删除 · ⌘Z 撤销 / ⌘⇧Z 重做。</div>
           </aside>
         ) : null}
       </div>
-      <Modal open={mermaidOpen} onClose={() => setMermaidOpen(false)} title="导入 Mermaid" subtitle="支持 mindmap 缩进语法与 flowchart/graph 的 A --> B 连线；文本只在本机解析。" width={620} footer={(
+      <Modal open={mermaidOpen} onClose={() => setMermaidOpen(false)} title="导入 Mermaid / XMind / FreeMind" subtitle="支持 mindmap 缩进语法、flowchart/graph 的 A --> B 连线；文件只在本机解析。" width={620} footer={(
         <>
           <Btn size="sm" variant="ghost" onClick={() => setMermaidOpen(false)}>取消</Btn>
           <Btn size="sm" variant="primary" onClick={importMermaid} disabled={mermaidBusy} icon={mermaidBusy ? <Spinner size={12} /> : <Sparkles size={12} />}>{mermaidBusy ? '导入中…' : '导入为新分支'}</Btn>
         </>
       )}>
-        <div className="ui-row" style={{ marginBottom: 8 }}>
+        <div className="ui-row mindmap-file-row">
           <label className="ui-btn ui-btn-ghost ui-btn-sm" style={{ cursor: 'pointer' }}>
             {mermaidBusy ? <Spinner size={12} /> : <FolderTree size={12} />} 选择 .xmind
             <input type="file" accept=".xmind,application/zip" hidden onChange={importXmind} disabled={mermaidBusy} />
           </label>
-          <span className="ui-muted">也可粘贴 Mermaid 源码。XMind 文件只在本机解析。</span>
+          <label className="ui-btn ui-btn-ghost ui-btn-sm" style={{ cursor: 'pointer' }}>
+            {mermaidBusy ? <Spinner size={12} /> : <FolderTree size={12} />} 选择 .mm
+            <input type="file" accept=".mm,.xml" hidden onChange={importFreemind} disabled={mermaidBusy} />
+          </label>
+          <span className="ui-muted">也可粘贴 Mermaid 源码。</span>
         </div>
         <textarea className="ui-textarea" rows={12} value={mermaidText} onChange={(event) => setMermaidText(event.target.value)} aria-label="Mermaid 源码" />
       </Modal>

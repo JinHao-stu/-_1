@@ -81,7 +81,7 @@ export default function TwinPanel() {
           actions={<Btn size="sm" onClick={recompute} disabled={busy}>从现有记录生成</Btn>}
         />
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.4fr) minmax(0, 1fr)', gap: 18, marginTop: 14 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 18, marginTop: 14 }}>
           <div>
             <div className="ui-mono" style={{ fontSize: 11, opacity: 0.6, marginBottom: 8 }}>MASTERY · 最薄弱在前</div>
             {concepts.map((concept) => (

@@ -278,18 +278,103 @@
   background: var(--lanyard-a);
   box-shadow: 0 0 0 3px var(--lanyard-shadow-soft);
 }
-.lanyard-barcode {
-  height: 30px;
-  margin-top: 8px;
-  border-radius: 4px;
-  overflow: hidden;
-  color: var(--ink-0);
-  opacity: .82;
+/* 二维码：96px 白底圆角板；z-index 高于 ::after 高光，避免被半透明渐变盖住。 */
+.lanyard-qr {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 96px;
+  margin: 9px auto 0;
 }
-.lanyard-barcode .code39 { display: block; width: 100%; height: 100%; }
+.lanyard-qr-btn {
+  all: unset;
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  width: 96px;
+  height: 96px;
+  padding: 0;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow:
+    0 2px 10px -4px rgba(20, 14, 26, 0.35),
+    0 0 0 1px rgba(20, 14, 26, 0.08);
+  cursor: zoom-in;
+}
+.lanyard-qr-btn:focus-visible {
+  outline: 2px solid var(--lanyard-a);
+  outline-offset: 2px;
+}
+.lanyard-qr-btn .qr-code { pointer-events: none; }
+.lanyard-qr-caption {
+  font-family: var(--font-mono);
+  font-size: 7.5px;
+  letter-spacing: 0.12em;
+  color: var(--ink-3);
+}
+[data-theme='dark'] .lanyard-qr-btn {
+  /* 深色主题仍保持纯白底板：反色/半透明会显著降低相机识别率 */
+  background: #fff;
+  box-shadow:
+    0 4px 14px -4px rgba(0, 0, 0, 0.65),
+    0 0 0 1px rgba(255, 255, 255, 0.14);
+}
+
+/* 可选的小号 Code39：默认隐藏，不参与扫描。 */
+.lanyard-code39 {
+  display: none;
+  margin-top: 6px;
+  opacity: 0.55;
+  color: var(--ink-1);
+}
+.lanyard-code39.is-shown { display: block; }
+.lanyard-code39 .code39 { display: block; width: 100%; height: 100%; }
 .code39-text {
   display: block; text-align: center; font-family: var(--font-mono);
   font-size: 7px; letter-spacing: .16em; color: var(--ink-3); margin-top: 1px;
+}
+
+/* 放大扫码 Modal：静态大图，不与挂绳动画共享 transform 容器。 */
+.lanyard-qr-modal {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0 2px;
+}
+.lanyard-qr-board {
+  display: grid;
+  place-items: center;
+  padding: 10px;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow:
+    0 14px 34px -22px rgba(20, 14, 26, 0.55),
+    0 0 0 1px var(--line);
+}
+.lanyard-qr-modal-code {
+  font-size: 12px;
+  letter-spacing: 0.14em;
+  color: var(--ink-1);
+}
+.lanyard-qr-modal-uid {
+  max-width: 300px;
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  color: var(--ink-3);
+  text-align: center;
+  word-break: break-all;
+}
+.lanyard-qr-modal-hint {
+  max-width: 300px;
+  margin: 4px 0 0;
+  text-align: center;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--ink-2);
 }
 
 /* 卡片配色 */

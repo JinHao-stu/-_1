@@ -1,4 +1,8 @@
 .flow-view {
+  height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   padding: 30px 34px 80px;
   max-width: 1180px;
   margin: 0 auto;
@@ -19,7 +23,8 @@
   flex-direction: column;
   gap: 6px;
   position: sticky;
-  top: 18px;
+  top: 0;
+  align-self: start;
 }
 
 .flow-list-item {

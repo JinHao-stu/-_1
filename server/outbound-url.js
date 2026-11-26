@@ -95,6 +95,49 @@ function decodeHtmlEntities(value) {
     .replace(/&#(\d+);/gu, (_, code) => String.fromCharCode(Number(code)))
 }
 
+function extractHtmlTitle(body, contentType = '') {
+  const type = String(contentType || '').toLowerCase()
+  if (!type.includes('html')) return ''
+  const match = String(body || '').match(/<title[^>]*>([\s\S]*?)<\/title\s*>/i)
+  if (!match) return ''
+  return decodeHtmlEntities(match[1].replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim().slice(0, 200)
+}
+
+// 与 functions/outbound-url.mjs 保持同一行为。
+function extractOpenGraph(body, contentType = '') {
+  const type = String(contentType || '').toLowerCase()
+  const empty = { title: '', description: '', siteName: '' }
+  if (!type.includes('html') && !type.includes('xhtml')) return empty
+  const html = String(body || '')
+    .replace(/<script[\s\S]*?<\/script\s*>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style\s*>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+  const meta = new Map()
+  for (const match of html.matchAll(/<meta\b[^>]*>/gi)) {
+    const tag = match[0]
+    const attr = (key) => {
+      const found = tag.match(new RegExp(`(?:^|[\\s<])${key}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`, 'i'))
+      return found ? (found[1] ?? found[2] ?? found[3] ?? '') : ''
+    }
+    const key = (attr('property') || attr('name')).trim().toLowerCase()
+    if (!key || meta.has(key)) continue
+    const content = decodeHtmlEntities(attr('content')).replace(/\s+/g, ' ').trim()
+    if (content) meta.set(key, content)
+  }
+  const pick = (...keys) => {
+    for (const key of keys) {
+      const value = meta.get(key)
+      if (value) return value
+    }
+    return ''
+  }
+  return {
+    title: (pick('og:title', 'twitter:title') || extractHtmlTitle(html, contentType)).slice(0, 200),
+    description: pick('og:description', 'description', 'twitter:description').slice(0, 600),
+    siteName: pick('og:site_name', 'application-name', 'twitter:site').slice(0, 120),
+  }
+}
+
 function publicDocumentToText(body, contentType = '') {
   const type = String(contentType || '').toLowerCase()
   if (type.includes('text/html') || type.includes('application/xhtml')) {
@@ -159,7 +202,7 @@ async function fetchEvidenceContent(input, options = {}) {
     const contentType = String(response.headers.get('content-type') || '')
     if (!response.ok) {
       try { await response.body?.cancel() } catch { /* already closed */ }
-      return { ok: false, status: response.status, finalUrl: String(url), contentType, text: '' }
+      return { ok: false, status: response.status, finalUrl: String(url), contentType, text: '', openGraph: { title: '', description: '', siteName: '' } }
     }
     const textType = /^text\/|application\/(json|xhtml\+xml)/i.test(contentType)
     if (!textType) {
@@ -172,6 +215,8 @@ async function fetchEvidenceContent(input, options = {}) {
       status: response.status,
       finalUrl: String(url),
       contentType,
+      title: extractHtmlTitle(raw, contentType),
+      openGraph: extractOpenGraph(raw, contentType),
       text: publicDocumentToText(raw, contentType),
     }
   }
@@ -204,6 +249,8 @@ module.exports = {
   assertSafeEvidenceUrl,
   fetchEvidenceUrl,
   fetchEvidenceContent,
+  extractHtmlTitle,
+  extractOpenGraph,
   MAX_EVIDENCE_CONTENT_BYTES,
   MAX_EVIDENCE_TEXT_CHARS,
 }

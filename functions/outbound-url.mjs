@@ -100,6 +100,42 @@ export function extractHtmlTitle(body, contentType = '') {
   return decodeHtmlEntities(match[1].replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim().slice(0, 200)
 }
 
+// Open Graph / Twitter Card 的标题、摘要与站点名。B 站、YouTube 等页面即使正文不可抓，
+// 也常在 meta 中给出可靠的标题与站点名。
+export function extractOpenGraph(body, contentType = '') {
+  const type = String(contentType || '').toLowerCase()
+  const empty = { title: '', description: '', siteName: '' }
+  if (!type.includes('html') && !type.includes('xhtml')) return empty
+  const html = String(body || '')
+    .replace(/<script[\s\S]*?<\/script\s*>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style\s*>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+  const meta = new Map()
+  for (const match of html.matchAll(/<meta\b[^>]*>/gi)) {
+    const tag = match[0]
+    const attr = (key) => {
+      const found = tag.match(new RegExp(`(?:^|[\\s<])${key}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`, 'i'))
+      return found ? (found[1] ?? found[2] ?? found[3] ?? '') : ''
+    }
+    const key = (attr('property') || attr('name')).trim().toLowerCase()
+    if (!key || meta.has(key)) continue
+    const content = decodeHtmlEntities(attr('content')).replace(/\s+/g, ' ').trim()
+    if (content) meta.set(key, content)
+  }
+  const pick = (...keys) => {
+    for (const key of keys) {
+      const value = meta.get(key)
+      if (value) return value
+    }
+    return ''
+  }
+  return {
+    title: (pick('og:title', 'twitter:title') || extractHtmlTitle(html, contentType)).slice(0, 200),
+    description: pick('og:description', 'description', 'twitter:description').slice(0, 600),
+    siteName: pick('og:site_name', 'application-name', 'twitter:site').slice(0, 120),
+  }
+}
+
 export function publicDocumentToText(body, contentType = '') {
   const type = String(contentType || '').toLowerCase()
   if (type.includes('text/html') || type.includes('application/xhtml')) {
@@ -164,7 +200,7 @@ export async function fetchEvidenceContent(input, options = {}) {
     const contentType = String(response.headers.get('content-type') || '')
     if (!response.ok) {
       try { await response.body?.cancel() } catch { /* already closed */ }
-      return { ok: false, status: response.status, finalUrl: String(url), contentType, text: '' }
+      return { ok: false, status: response.status, finalUrl: String(url), contentType, text: '', openGraph: { title: '', description: '', siteName: '' } }
     }
     const textType = /^text\/|application\/(json|xhtml\+xml)/i.test(contentType)
     if (!textType) {
@@ -178,6 +214,7 @@ export async function fetchEvidenceContent(input, options = {}) {
       finalUrl: String(url),
       contentType,
       title: extractHtmlTitle(raw, contentType),
+      openGraph: extractOpenGraph(raw, contentType),
       text: publicDocumentToText(raw, contentType),
     }
   }

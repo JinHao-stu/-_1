@@ -1,3 +1,5 @@
+import { uniqueId } from './mindmap.js'
+
 const MAX_XMIND_BYTES = 20 * 1024 * 1024
 const MAX_NODES = 600
 
@@ -52,28 +54,84 @@ function childTopics(topic) {
   return (children.attached || []).concat(children.detached || [], children.summary || [])
 }
 
+function cleanTitle(value) {
+  return String(value || '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"').replace(/&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)))
+    .replace(/&amp;/g, '&')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .trim()
+    .slice(0, 160)
+}
+
 export function xmindJsonToGraph(parsed) {
   const sheets = Array.isArray(parsed) ? parsed : (parsed?.sheets || [])
   const nodes = []
   const edges = []
   const queue = []
+  let truncated = false
   const first = sheets.find((sheet) => sheet?.rootTopic)
   if (!first) throw new Error('XMind 中没有找到主题')
   const push = (topic, parentId = '') => {
-    const title = String(topic?.title || '').trim().slice(0, 160)
-    if (!title || nodes.length >= MAX_NODES) return
-    const id = `xm_${nodes.length + 1}`
+    const title = cleanTitle(topic?.title)
+    if (!title) return null
+    if (nodes.length >= MAX_NODES) { truncated = true; return null }
+    const id = uniqueId('xm')
     nodes.push({ id, title, body: '', kind: 'text' })
-    if (parentId) edges.push({ id: `xm_edge_${edges.length + 1}`, from: parentId, to: id, type: 'prerequisite', bidirectional: false })
+    if (parentId) edges.push({ id: uniqueId('xm_edge'), from: parentId, to: id, type: 'prerequisite', bidirectional: false })
     queue.push({ topic, id })
+    return id
   }
   push(first.rootTopic)
   while (queue.length) {
     const { topic, id } = queue.shift()
-    for (const child of childTopics(topic)) push(child, id)
-    if (nodes.length >= MAX_NODES) break
+    for (const child of childTopics(topic)) {
+      if (nodes.length >= MAX_NODES) { truncated = true; break }
+      push(child, id)
+    }
+    if (truncated) break
   }
-  return { nodes, edges, sheetTitle: String(first.title || first.rootTopic?.title || '').slice(0, 160) }
+  return { nodes, edges, truncated, sheetTitle: String(first.title || first.rootTopic?.title || '').slice(0, 160) }
+}
+
+// XML 回退路径：按 <topic> 开闭标签用栈解析，保留父子层级，而不是把所有标题平铺到根下。
+function xmindXmlToGraph(xml) {
+  const nodes = []
+  const edges = []
+  const byId = new Map()
+  const stack = []
+  let truncated = false
+  const tokenRe = /<(\/?)topic\b[^>]*>|<title>([\s\S]*?)<\/title>/giu
+  let match
+  while ((match = tokenRe.exec(String(xml || '')))) {
+    if (match[0].startsWith('</topic')) {
+      stack.pop()
+      continue
+    }
+    if (match[0].startsWith('<topic')) {
+      if (nodes.length >= MAX_NODES) { truncated = true; break }
+      const id = uniqueId('xm')
+      const node = { id, title: '', body: '', kind: 'text' }
+      const parentId = stack.at(-1) || ''
+      nodes.push(node)
+      byId.set(id, node)
+      if (parentId) edges.push({ id: uniqueId('xm_edge'), from: parentId, to: id, type: 'prerequisite', bidirectional: false })
+      stack.push(id)
+      continue
+    }
+    if (match[2] !== undefined) {
+      const id = stack.at(-1)
+      const node = id ? byId.get(id) : null
+      if (node && !node.title) node.title = cleanTitle(match[2])
+    }
+  }
+  for (const node of nodes) {
+    if (!node.title) node.title = '未命名主题'
+  }
+  if (!nodes.length) throw new Error('XMind 中没有找到主题')
+  return { nodes, edges, truncated, sheetTitle: nodes[0].title }
 }
 
 export async function parseXmindFile(file) {
@@ -84,16 +142,5 @@ export async function parseXmindFile(file) {
   if (jsonText) return xmindJsonToGraph(JSON.parse(jsonText))
   const xml = await readEntry(zip, 'content.xml')
   if (!xml) throw new Error('这个 XMind 文件既没有 content.json 也没有 content.xml')
-  const topics = [...xml.matchAll(/<topic[^>]*>([\s\S]*?)<\/topic>/g)]
-  if (!topics.length) throw new Error('XMind 中没有找到主题')
-  const nodes = []
-  const edges = []
-  const titles = [...xml.matchAll(/<title>([\s\S]*?)<\/title>/g)].map((match) => match[1].replace(/<[^>]+>/g, '').trim()).filter(Boolean).slice(0, MAX_NODES)
-  titles.forEach((title, index) => {
-    const id = `xm_${index + 1}`
-    nodes.push({ id, title: title.slice(0, 160), body: '', kind: 'text' })
-    if (index > 0) edges.push({ id: `xm_edge_${index}`, from: 'xm_1', to: id, type: 'prerequisite', bidirectional: false })
-  })
-  if (!nodes.length) throw new Error('XMind 中没有可用标题')
-  return { nodes, edges, sheetTitle: nodes[0].title }
+  return xmindXmlToGraph(xml)
 }

@@ -11,6 +11,8 @@ function renderIcon(icon) {
   return icon
 }
 
+const PINNED_IDS = new Set(['settings', 'admin', 'profile'])
+
 /** SideRail — 悬浮标签导航：独立圆钮 + 常显标签 + 可拖拽宽度 / 收起 */
 export default function SideRail({
   items = [],
@@ -25,6 +27,21 @@ export default function SideRail({
   auto = true,
   onToggleAuto,
 }) {
+  const mainItems = items.filter((it) => !PINNED_IDS.has(it.id))
+  const pinnedItems = items.filter((it) => PINNED_IDS.has(it.id))
+  const renderItem = (it) => (
+    <button
+      key={it.id}
+      type="button"
+      className={`side-rail-item${it.active ? ' is-active' : ''}`}
+      onClick={() => onItem?.(it.id)}
+      aria-label={it.label}
+      title={it.label}
+    >
+      <span className="side-rail-icon">{renderIcon(it.icon)}</span>
+      <span className="side-rail-label">{it.label}</span>
+    </button>
+  )
   return (
     <div
       className={`side-rail${collapsed ? ' is-collapsed' : ''}${width < 132 ? ' is-compact' : ''}${dragging ? ' is-dragging' : ''}`}
@@ -42,20 +59,13 @@ export default function SideRail({
         </button>
         <div className="side-rail-rule" />
         <div className="side-rail-items">
-          {items.map((it) => (
-            <button
-              key={it.id}
-              type="button"
-              className={`side-rail-item${it.active ? ' is-active' : ''}`}
-              onClick={() => onItem?.(it.id)}
-              aria-label={it.label}
-              title={it.label}
-            >
-              <span className="side-rail-icon">{renderIcon(it.icon)}</span>
-              <span className="side-rail-label">{it.label}</span>
-            </button>
-          ))}
+          {mainItems.map(renderItem)}
         </div>
+        {pinnedItems.length > 0 && (
+          <div className="side-rail-items side-rail-pins">
+            {pinnedItems.map(renderItem)}
+          </div>
+        )}
       </motion.nav>
 
       <div className="side-rail-actions">

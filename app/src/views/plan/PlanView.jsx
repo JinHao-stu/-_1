@@ -16,6 +16,7 @@ import StudyMethodPicker, { StudyMethodFlow, StudyPrescription } from '../../com
 import { studyMethodPrompt } from '../../lib/learning-methods.js'
 import { deleteTextbook, getJson, getTextbookChapter, getTextbooks, ingestTextbook } from '../../lib/api.js'
 import { parseDocumentFile } from '../../lib/parse-file.js'
+import { collectImportSources, extractCandidates, mergeCandidates } from '../../lib/plan-import.js'
 import '../../components/bits/bits.css'
 import '../../styles/plan-teams.css'
 
@@ -66,35 +67,6 @@ function Markdownish({ text }) {
   )
 }
 
-function parsePaste(text) {
-  const items = []
-  for (const raw of String(text || '').split('\n')) {
-    const line = raw.trim()
-    if (!line) continue
-    const course = line.match(/^(?:周([一二三四五六日天]))\s*(\d{1,2}:\d{2})\s*[-~—到]\s*(\d{1,2}:\d{2})\s+(.+?)(?:\s*[@＠]\s*(.+))?$/)
-    if (course) {
-      const wd = '一二三四五六日天'.indexOf(course[1]) + 1
-      items.push({ kind: 'course', name: course[4].replace(/\s+@.*$/, '').trim(), weekday: wd > 0 ? wd : 1, start: course[2], end: course[3], location: (course[5] || '').trim() })
-      continue
-    }
-    const assignment = line.match(/^(?:作业|任务)[:：]\s*(.+?)(?:\s*(?:截止|DDL|ddl)[:：]?\s*(\d{4}[-/]\d{1,2}[-/]\d{1,2}))?(?:\s*(?:课程)[:：]\s*(.+))?$/)
-    if (assignment) {
-      const due = (assignment[2] || '').replace(/\//g, '-')
-      items.push({ kind: 'assignment', title: assignment[1].trim(), course: (assignment[3] || '').trim(), due: due ? due.split('-').map((p, i) => (i ? p.padStart(2, '0') : p)).join('-') : '' })
-      continue
-    }
-    const todo = line.match(/^(?:待办|TODO|todo)[:：]\s*(.+)$/)
-    if (todo) {
-      items.push({ kind: 'todo', text: todo[1].trim() })
-      continue
-    }
-    if (/^(?:周[一二三四五六日天])/.test(line)) {
-      items.push({ kind: 'course', name: line.replace(/^周[一二三四五六日天]\s*/, ''), weekday: 1, start: '08:00', end: '09:40' })
-    }
-  }
-  return items
-}
-
 export default function PlanView({ payload, onConsumePayload, onNavigate }) {
   const { plan, savePlan, saveMastery, importPlan, canChat, offline, signals, refreshSignals, cards, createNote } = useApp()
   const [tab, setTab] = useState('today')
@@ -105,6 +77,7 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
   const [assignDraft, setAssignDraft] = useState({ title: '', course: '', due: '', note: '' })
   const [importOpen, setImportOpen] = useState(false)
   const [importText, setImportText] = useState('')
+  const [importUrls, setImportUrls] = useState('')
   const [importBusy, setImportBusy] = useState(false)
   const [fileBusy, setFileBusy] = useState(false)
   const [importPreview, setImportPreview] = useState(null)
@@ -398,28 +371,31 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
     showToast('已打卡', 'success')
   }
 
+  const skippedSummary = (skipped) => skipped.slice(0, 2).map((item) => `${item.name}：${item.reason}`).join('；') + (skipped.length > 2 ? ` 等 ${skipped.length} 项` : '')
+
   const runImport = async (useAI) => {
     const text = importText.trim()
-    if (!text) { showToast('先粘贴课程表/作业清单', 'warn'); return }
+    const links = importUrls.trim()
+    if (!text && !links) { showToast('先粘贴课程表/作业清单、选择文件，或添加链接', 'warn'); return }
     setImportBusy(true)
     try {
-      let items = parsePaste(text)
-      if (useAI) {
-        if (!canChat) { showToast('AI 解析需要先配置模型，已改用本地解析', 'warn') }
-        else {
-          const data = await getJson({
-            system: '你把用户的课表/作业文本解析成结构化条目。只输出 JSON，不要解释。格式：{"items":[{"kind":"course","name":"","weekday":1,"start":"08:00","end":"09:40","teacher":"","location":"","weeks":""},{"kind":"assignment","title":"","course":"","due":"YYYY-MM-DD","note":""},{"kind":"todo","text":""}]}。weekday 用 1-7 表示周一到周日；无法确定的字段留空字符串；不要编造。',
-            messages: [{ role: 'user', content: text.slice(0, 6000) }],
-            temperature: 0.1,
-            maxTokens: 1600,
-          })
-          const parsed = Array.isArray(data?.json?.items) ? data.json.items : null
-          if (parsed?.length) items = parsed
+      const { sources, skipped } = await collectImportSources({ text, urls: links })
+      if (skipped.length) showToast(`有 ${skipped.length} 个来源未导入：${skippedSummary(skipped)}`.slice(0, 220), 'warn')
+      if (!sources.length) { showToast('没有可解析的来源，检查格式或链接后可重试', 'warn'); return }
+      const ai = useAI && canChat
+      if (useAI && !canChat) showToast('AI 解析需要先配置模型，已改用本地解析', 'warn')
+      const candidates = []
+      for (const source of sources) {
+        try {
+          candidates.push(...await extractCandidates(source, { useAI: ai, aiJson: getJson }))
+        } catch {
+          candidates.push(...await extractCandidates(source, { useAI: false }))
         }
       }
-      if (!items.length) { showToast('没有识别到可导入的条目，检查格式后可重试', 'warn'); return }
-      setImportPreview(items.map((item, index) => ({ ...item, key: `imp_${index}` })))
-      showToast('已识别条目，请检查并修改后再确认导入', 'success')
+      const merged = mergeCandidates(candidates)
+      if (!merged.length) { showToast('没有识别到可导入的条目，检查格式后可重试', 'warn'); return }
+      setImportPreview(merged.map((item, index) => ({ ...item, key: `imp_${index}` })))
+      showToast(`已识别 ${merged.length} 条，请检查并修改后再确认导入`, 'success')
     } catch (err) {
       showToast(err.message || '导入失败', 'warn')
     } finally {
@@ -431,10 +407,11 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
     if (!importPreview?.length) return
     setImportBusy(true)
     try {
-      const result = await importPlan(importPreview)
+      const result = await importPlan(importPreview.map(({ key, partial, ...item }) => item))
       const count = result?.imported ? (result.imported.courses + result.imported.assignments + result.imported.todos) : importPreview.length
       setImportOpen(false)
       setImportText('')
+      setImportUrls('')
       setImportPreview(null)
       showToast(`已导入 ${count} 条（课程 ${result?.imported?.courses ?? '—'} · 作业 ${result?.imported?.assignments ?? '—'} · 待办 ${result?.imported?.todos ?? '—'}）`, 'success')
     } catch (err) {
@@ -448,20 +425,17 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
   const removePreview = (key) => setImportPreview((current) => (current || []).filter((item) => item.key !== key))
 
   const importFile = async (event) => {
-    const files = [...(event.target.files || [])].slice(0, 3)
+    const files = [...(event.target.files || [])]
     if (event.target) event.target.value = ''
     if (!files.length) return
     setFileBusy(true)
     try {
-      const parts = []
-      for (const file of files) {
-        const parsed = await parseDocumentFile(file, { ocr: true })
-        const text = String(parsed?.text || '').trim()
-        if (text) parts.push(`# ${file.name}\n${text}`)
-      }
-      if (!parts.length) throw new Error('没有从文件中识别出文字')
-      setImportText((current) => [current.trim(), ...parts].filter(Boolean).join('\n\n').slice(0, 12000))
-      showToast(`已识别 ${files.length} 个文件，请检查文本后再导入`, 'success')
+      const { sources, skipped } = await collectImportSources({ files })
+      const parts = sources.map((source) => `# ${source.name}\n${source.text}`)
+      if (!parts.length) throw new Error(skipped[0]?.reason || '没有从文件中识别出文字')
+      setImportText((current) => [current.trim(), ...parts].filter(Boolean).join('\n\n').slice(0, 20000))
+      if (skipped.length) showToast(`${sources.length} 个文件已识别；未导入：${skippedSummary(skipped)}`.slice(0, 220), 'warn')
+      else showToast(`已识别 ${sources.length} 个文件，请检查文本后再导入`, 'success')
     } catch (err) {
       showToast(err.message || '文件识别失败', 'warn')
     } finally {
@@ -658,11 +632,12 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
       </div>
       <h2 className="serif-display plan-card-title">把清单贴进来</h2>
       <p className="ui-muted" style={{ marginBottom: 12 }}>
-        每行一条。支持的格式示例：<span className="ui-mono">周一 08:00-09:40 高等数学 @A101</span>、
+        每行一条，也可以选择文件或粘贴链接。支持的格式示例：<span className="ui-mono">周一 08:00-09:40 高等数学 @A101</span>、
         <span className="ui-mono">作业：第三章习题 截止 2026-11-25 课程：高数</span>、
         <span className="ui-mono">待办：预约图书馆</span>。
       </p>
-      <textarea className="ui-textarea" rows={9} value={importText} onChange={(e) => setImportText(e.target.value)} placeholder={'周一 08:00-09:40 高等数学 @A101\n周三 14:00-15:40 学术英语 @B203\n作业：实验报告 截止 2026-11-28 课程：物理\n待办：整理错题本'} />
+      <textarea className="ui-textarea" rows={8} value={importText} onChange={(e) => setImportText(e.target.value)} placeholder={'周一 08:00-09:40 高等数学 @A101\n周三 14:00-15:40 学术英语 @B203\n作业：实验报告 截止 2026-11-28 课程：物理\n待办：整理错题本'} />
+      <textarea className="ui-textarea" rows={2} style={{ marginTop: 8 }} value={importUrls} onChange={(e) => setImportUrls(e.target.value)} placeholder="链接（可选，一行一个，最多 5 条）：https://www.bilibili.com/video/BV..." />
       <div className="ui-row" style={{ marginTop: 12, flexWrap: 'wrap' }}>
         <Btn size="sm" variant="primary" onClick={() => runImport(false)} disabled={importBusy} icon={<Upload size={12} />}>本地解析并导入</Btn>
         <Btn size="sm" variant="ghost" onClick={() => runImport(true)} disabled={importBusy || !canChat} icon={importBusy ? <Spinner size={12} /> : <Sparkles size={12} />}>AI 解析（更宽松）</Btn>
@@ -980,7 +955,7 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
         </div>
       </Modal>
 
-      <Modal open={importOpen} onClose={() => { setImportOpen(false); setImportPreview(null) }} title="快速导入清单" subtitle="本地解析不会调用模型；AI 解析更适合杂乱的教务文本。" width={680} footer={(
+      <Modal open={importOpen} onClose={() => { setImportOpen(false); setImportPreview(null) }} title="快速导入清单" subtitle="文件只在本机解析；链接只抓取公网页面标题与正文；AI 解析更适合杂乱文本。" width={680} footer={(
         importPreview ? (
           <>
             <Btn size="sm" variant="ghost" onClick={() => setImportPreview(null)}>返回修改文本</Btn>
@@ -996,36 +971,57 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
       )}>
         {importPreview ? (
           <div className="plan-import-preview">
-            <p className="ui-muted">这些是识别结果，可以直接修改课程、截止日与待办，再确认写入。</p>
-            {importPreview.map((item) => (
-              <div key={item.key} className="plan-import-row">
-                <Tag tone="outline">{item.kind === 'course' ? '课程' : item.kind === 'assignment' ? '作业' : '待办'}</Tag>
-                <input className="ui-input" value={item.kind === 'course' ? (item.name || '') : item.kind === 'assignment' ? (item.title || '') : (item.text || '')} onChange={(event) => updatePreview(item.key, item.kind === 'course' ? { name: event.target.value } : item.kind === 'assignment' ? { title: event.target.value } : { text: event.target.value })} aria-label="条目标题" />
-                {item.kind === 'course' ? (
-                  <>
-                    <input className="ui-input" value={item.start || ''} onChange={(event) => updatePreview(item.key, { start: event.target.value })} placeholder="08:00" aria-label="开始时间" />
-                    <input className="ui-input" value={item.end || ''} onChange={(event) => updatePreview(item.key, { end: event.target.value })} placeholder="09:40" aria-label="结束时间" />
-                  </>
-                ) : null}
-                {item.kind === 'assignment' ? (
-                  <input className="ui-input" value={item.due || ''} onChange={(event) => updatePreview(item.key, { due: event.target.value })} placeholder="2026-11-30" aria-label="截止日期" />
-                ) : null}
-                <IconBtn label="移除这一条" onClick={() => removePreview(item.key)}><X size={12} /></IconBtn>
-              </div>
-            ))}
+            <p className="ui-muted">这些是识别结果，可以直接修改标题、课程、截止日、备注与来源链接，再确认写入。确认前不会写入任何数据。</p>
+            {importPreview.map((item) => {
+              const title = item.kind === 'course' ? (item.name || '') : item.kind === 'assignment' ? (item.title || '') : (item.text || '')
+              const setTitle = (value) => updatePreview(item.key, item.kind === 'course' ? { name: value } : item.kind === 'assignment' ? { title: value } : { text: value })
+              return (
+                <div key={item.key} className="plan-import-row">
+                  <div className="plan-import-row-head">
+                    <Tag tone="outline">{item.kind === 'course' ? '课程' : item.kind === 'assignment' ? '作业' : '待办'}</Tag>
+                    <input className="ui-input" value={title} onChange={(event) => setTitle(event.target.value)} aria-label="条目标题" />
+                    {item.partial ? <Tag tone="warn">仅标题与链接</Tag> : null}
+                    <IconBtn label="移除这一条" onClick={() => removePreview(item.key)}><X size={12} /></IconBtn>
+                  </div>
+                  <div className="plan-import-row-fields">
+                    {item.kind === 'course' ? (
+                      <>
+                        <input className="ui-input" value={item.start || ''} onChange={(event) => updatePreview(item.key, { start: event.target.value })} placeholder="开始 08:00" aria-label="开始时间" />
+                        <input className="ui-input" value={item.end || ''} onChange={(event) => updatePreview(item.key, { end: event.target.value })} placeholder="结束 09:40" aria-label="结束时间" />
+                      </>
+                    ) : (
+                      <>
+                        {item.kind === 'assignment' ? (
+                          <input className="ui-input" value={item.course || ''} onChange={(event) => updatePreview(item.key, { course: event.target.value })} placeholder="课程" aria-label="课程" />
+                        ) : null}
+                        <input className="ui-input" value={item.due || ''} onChange={(event) => updatePreview(item.key, { due: event.target.value })} placeholder="截止 2026-11-30" aria-label="截止日期" />
+                        {item.kind === 'assignment' ? (
+                          <input className="ui-input" value={item.note || ''} onChange={(event) => updatePreview(item.key, { note: event.target.value })} placeholder="备注" aria-label="备注" maxLength={600} />
+                        ) : null}
+                        <input className="ui-input" value={item.sourceUrl || ''} onChange={(event) => updatePreview(item.key, { sourceUrl: event.target.value })} placeholder="来源链接（可选）" aria-label="来源链接" maxLength={600} />
+                      </>
+                    )}
+                  </div>
+                </div>
+              )
+            })}
             {!importPreview.length ? <div className="ui-muted">所有条目都已移除，返回修改文本或取消。</div> : null}
           </div>
         ) : (
         <div className="ui-stack">
-          <p className="ui-muted">支持直接粘贴，也支持课程表照片、截图、PDF、Word 与 PPT。文件会先在浏览器内 OCR/解析，再让你确认文本。</p>
-          <div className="ui-row">
+          <p className="ui-muted">支持直接粘贴、选择文件，或粘贴链接。PDF / Word / PPT / 图片 / TXT / MD / CSV 会在浏览器本地解析；链接由服务端安全抓取标题与正文。</p>
+          <div className="ui-row" style={{ flexWrap: 'wrap' }}>
             <label className="ui-btn ui-btn-ghost ui-btn-sm" style={{ cursor: 'pointer' }}>
-              {fileBusy ? <Spinner size={12} /> : <Upload size={12} />} {fileBusy ? '识别中…' : '拍照 / 选择文件'}
-              <input type="file" accept="image/png,image/jpeg,image/webp,application/pdf,.docx,.pptx" multiple hidden onChange={importFile} disabled={fileBusy} />
+              {fileBusy ? <Spinner size={12} /> : <Upload size={12} />} {fileBusy ? '识别中…' : '选择文件（最多 8 个）'}
+              <input type="file" accept=".pdf,.docx,.pptx,.png,.jpg,.jpeg,.webp,.txt,.md,.markdown,.csv,.tsv,.json,.html,.htm,application/pdf,image/png,image/jpeg,image/webp" multiple hidden onChange={importFile} disabled={fileBusy} />
             </label>
-            <span className="ui-muted">图片 OCR 最多 60 页；只在本机解析。</span>
+            <span className="ui-muted">图片 OCR 最多 60 页；文件只在本机解析。</span>
           </div>
-          <textarea className="ui-textarea" rows={10} value={importText} onChange={(e) => setImportText(e.target.value)} placeholder={'周一 08:00-09:40 高等数学 @A101\n作业：实验报告 截止 2026-11-28 课程：物理'} autoFocus />
+          <textarea className="ui-textarea" rows={8} value={importText} onChange={(e) => setImportText(e.target.value)} placeholder={'周一 08:00-09:40 高等数学 @A101\n作业：实验报告 截止 2026-11-28 课程：物理\n待办：整理错题本'} autoFocus />
+          <div className="ui-field">
+            <span className="ui-field-label">链接（可选，一行一个，单次最多 5 条）</span>
+            <textarea className="ui-textarea" rows={3} value={importUrls} onChange={(e) => setImportUrls(e.target.value)} placeholder={'https://www.bilibili.com/video/BV...\nhttps://www.youtube.com/watch?v=...\nhttps://example.com/course/syllabus'} />
+          </div>
         </div>
         )}
       </Modal>

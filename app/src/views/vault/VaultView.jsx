@@ -197,12 +197,14 @@ const NoteEditor = forwardRef(function NoteEditor({
             </span>
           )}
           <span className="ui-spacer" />
-          <Btn size="sm" variant="ghost" onClick={onGenerateCards} icon={<Layers size={12} />}>生成闪卡</Btn>
-          <IconBtn label="沉浸阅读" onClick={() => { setMode('preview'); setZen(true) }}><Maximize2 size={14} /></IconBtn>
-          <IconBtn label="重命名" onClick={onRename}><StickyNote size={14} /></IconBtn>
-          {onViewSource && <Btn size="sm" variant="ghost" onClick={onViewSource} icon={<FileText size={13} />}>查看原文</Btn>}
-          <IconBtn label="在 Finder 中显示" onClick={onReveal}><FolderOpen size={14} /></IconBtn>
-          <IconBtn label="删除笔记" onClick={onDelete}><Trash2 size={14} /></IconBtn>
+          <div className="note-actions">
+            <Btn size="sm" variant="ghost" onClick={onGenerateCards} icon={<Layers size={12} />}>生成闪卡</Btn>
+            <IconBtn label="沉浸阅读" onClick={() => { setMode('preview'); setZen(true) }}><Maximize2 size={14} /></IconBtn>
+            <IconBtn label="重命名" onClick={onRename}><StickyNote size={14} /></IconBtn>
+            {onViewSource && <Btn size="sm" variant="ghost" onClick={onViewSource} icon={<FileText size={13} />}>查看原文</Btn>}
+            <IconBtn label="在 Finder 中显示" onClick={onReveal}><FolderOpen size={14} /></IconBtn>
+            <IconBtn label="删除笔记" onClick={onDelete}><Trash2 size={14} /></IconBtn>
+          </div>
         </div>
       </div>
 

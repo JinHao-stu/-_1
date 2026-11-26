@@ -248,8 +248,8 @@ await check('plan save', '/api/plan', {
 await check('plan import', '/api/plan/import', {
   user,
   method: 'POST',
-  body: { items: [{ kind: 'todo', text: '复习线代' }, { kind: 'assignment', title: '读书笔记', course: '高数', due: '2026-12-03' }] },
-}, 200, (d) => d.imported?.todos === 1 && d.todos.some((t) => t.text === '复习线代'))
+  body: { items: [{ kind: 'todo', text: '复习线代', sourceUrl: 'https://example.com/linear-algebra' }, { kind: 'assignment', title: '读书笔记', course: '高数', due: '2026-12-03' }] },
+}, 200, (d) => d.imported?.todos === 1 && d.todos.some((t) => t.text === '复习线代' && t.sourceUrl === 'https://example.com/linear-algebra'))
 await check('signals contract', '/api/signals', { user }, 200, (d) => d && Array.isArray(d.signals) && Array.isArray(d.path?.steps) && d.path?.summary && typeof d.path.summary.due === 'number')
 const failedTeamSignals = computeSignals({ notes: [], cards: [], plan: { courses: [], assignments: [], todos: [], checkins: [] }, conversations: [], runs: [], chats: [{ teamId: 'failed-team', messages: [{ role: 'system', content: '成员调用失败', at: new Date().toISOString() }] }], memory: [] }, new Date())
 results.push({ name: 'signals detect failed team replies from full chat records', status: 200, expected: 200, ok: failedTeamSignals.signals.some((signal) => signal.id === 'team-stalled' && signal.action.payload.teamId === 'failed-team') })
