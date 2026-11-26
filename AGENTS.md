@@ -33,3 +33,22 @@ Qoder 侧在每次改动或检测到仓库有新提交后，会自动做一次�
 - 专家团调度沿用 openbot 式契约：点名 > @everyone > 主 agent JSON 路由，任何一级失败都要回落到主 agent，
   不允许出现「发了消息但没人回答」。
 - 密钥、Token、个人笔记内容不得写入源码、测试数据或提交信息。
+
+## 提交身份（必须）
+
+GitHub 的贡献者统计按提交作者邮箱归属。本机地址（`*@*.local`、`*@localhost`）无法归属到账号，
+会导致提交不计入贡献者。
+
+每个新克隆先运行一次：
+
+```bash
+sh dev/setup-git.sh <你的 GitHub 邮箱或 noreply 地址>
+```
+
+脚本会设置 `user.email` 与 `core.hooksPath=.githooks`；此后含本机邮箱的提交会被
+`.githooks/pre-commit` 拒绝。
+
+- 多人协作时每人用自己的邮箱，不要共用。
+- 不要用 `git commit --no-verify` 绕过。
+- noreply 地址格式：`<id>+<login>@users.noreply.github.com`
+  （例：`266291996+Rachel-Xiang-01@users.noreply.github.com`）。

@@ -1,0 +1,11 @@
+#!/bin/sh
+# 提交身份守卫：阻止本机地址进入提交历史（GitHub 无法归属到账号）。
+email=$(git config user.email)
+case "$email" in
+  ""|*@*.local|*@localhost|*@*.lan|*@*.home|*@MacBook*)
+    echo "提交被拒绝：user.email=$email 是本机地址，GitHub 无法把它归属到你的账号。" >&2
+    echo "请先运行： sh dev/setup-git.sh <你的 GitHub 邮箱或 noreply 地址>" >&2
+    exit 1
+    ;;
+esac
+exit 0
