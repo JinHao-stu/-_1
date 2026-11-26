@@ -78,7 +78,8 @@ test('local coach API builds today, records act/dismiss and enforces the daily b
       // 种子卡片全部到期 + 种子笔记/周检，至少能凑满两条。
       assert.ok(first.primary)
       assert.equal(1 + first.alternatives.length, 2)
-      assert.equal(first.budget.used, 2)
+      // 展示不消耗预算，只有用户真正回应才计入。
+      assert.equal(first.budget.used, 0)
     } else {
       assert.equal(first.primary, null)
       assert.equal(first.budget.used, 0)
@@ -103,7 +104,7 @@ test('local coach API builds today, records act/dismiss and enforces the daily b
     const types = new Set(events.events.map((event) => event.type))
     assert.ok(types.has('signal.acted'))
     assert.ok(types.has('intervention.dismissed'))
-    if (!first.quiet) assert.ok(types.has('signal.raised'))
+    if (!first.quiet) assert.ok(!types.has('signal.raised'))
 
     const second = await request('/api/coach/today')
     assert.equal(second.budget.limit, 2)

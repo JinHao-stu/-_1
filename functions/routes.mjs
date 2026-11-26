@@ -427,13 +427,13 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     return { quota: result.quota }
   }
 
-  function trackUsage(ownerId, { promptTokens = 0, completionTokens = 0, chars = 0 } = {}) {
+  function trackUsage(ownerId, { promptTokens = 0, completionTokens = 0, chars = 0 } = {}, source = 'site') {
     return recordUsage(db, ownerId, {
       requests: 1,
       promptTokens,
       completionTokens,
       chars,
-    }).catch(() => {})
+    }, { source }).catch(() => {})
   }
 
   async function handleChat(request, ownerId) {
@@ -506,13 +506,11 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           if (error?.name === 'AbortError') send({ type: 'aborted' })
           else send({ type: 'error', message: String(error?.message || error).slice(0, 500) })
         } finally {
-          if (profile.site) {
-            await trackUsage(ownerId, {
-              promptTokens,
-              completionTokens: Math.ceil(chars / 3),
-              chars,
-            })
-          }
+          await trackUsage(ownerId, {
+            promptTokens,
+            completionTokens: Math.ceil(chars / 3),
+            chars,
+          }, profile.site ? 'site' : 'own')
           try { controller.close() } catch { /* closed */ }
         }
       },
@@ -580,7 +578,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
       }
       const transcript = String(data?.text || '').trim()
       if (!transcript) return fail(502, '语音服务没有返回文字', 'STT_EMPTY')
-      if (profile.site) await trackUsage(ownerId, { chars: transcript.length })
+      await trackUsage(ownerId, { chars: transcript.length }, profile.site ? 'site' : 'own')
       return json({ text: transcript.slice(0, 4000), model })
     } catch (error) {
       if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
@@ -683,13 +681,11 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         maxTokens: synthesis ? 2600 : 2400,
       }, withRequestTimeout(request, 120000))
       if (!String(text || '').trim()) return fail(502, '模型返回了空内容', 'AI_EMPTY')
-      if (profile.site) {
-        await trackUsage(ownerId, {
-          promptTokens: estimatePromptTokens({ messages, system }),
-          completionTokens: estimateTokens(text),
-          chars: String(text).length,
-        })
-      }
+      await trackUsage(ownerId, {
+        promptTokens: estimatePromptTokens({ messages, system }),
+        completionTokens: estimateTokens(text),
+        chars: String(text).length,
+      }, profile.site ? 'site' : 'own')
       return json({
         text,
         query,
@@ -792,13 +788,11 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         }, withRequestTimeout(request, 120000))
       }, { signal: request.signal, budget })
       const parsed = parseJSONLoose(text)
-      if (profile.site) {
-        await trackUsage(ownerId, {
-          promptTokens: estimatePromptTokens({ messages, system: body.system }),
-          completionTokens: estimateTokens(text),
-          chars: String(text || '').length,
-        })
-      }
+      await trackUsage(ownerId, {
+        promptTokens: estimatePromptTokens({ messages, system: body.system }),
+        completionTokens: estimateTokens(text),
+        chars: String(text || '').length,
+      }, profile.site ? 'site' : 'own')
       return json({
         text,
         json: parsed,
@@ -853,13 +847,11 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         mcpCatalog,
         callMcp: mcpCatalog?.tools?.length ? await mcpExecutionBroker(ownerId, mcpCatalog, withTimeout(60000)) : undefined,
       })
-      if (profile.site) {
-        await trackUsage(ownerId, {
-          promptTokens: estimateTokens(turn.promptChars),
-          completionTokens: Math.ceil(turn.text.length / 3),
-          chars: turn.text.length,
-        })
-      }
+      await trackUsage(ownerId, {
+        promptTokens: estimateTokens(turn.promptChars),
+        completionTokens: Math.ceil(turn.text.length / 3),
+        chars: turn.text.length,
+      }, profile.site ? 'site' : 'own')
       const decision = body.allowTools === false ? null : parseGlobalTeamAction(turn.text, teamCatalog)
       if (decision.error) return fail(decision.error.status, decision.error.message, decision.error.code)
       if (decision.action) {
@@ -2158,38 +2150,11 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
       }
 
       if (path === '/api/coach/today' && method === 'GET') {
+        // 只读：展示不消耗每日预算，预算只统计用户真正回应过的动作。
         const now = new Date()
         const coachDoc = normalizeCoach(await readDoc(db, ownerId, DOC_KEYS.coach).catch(() => null))
         const state = await loadCoachState(ownerId, coachDoc)
-        const result = buildToday(state, now)
-        const displayed = [result.primary, ...result.alternatives].filter(Boolean)
-        const alreadyShown = shownActionIdsToday(coachDoc, now)
-        const fresh = displayed.filter((action) => !alreadyShown.has(action.id))
-        if (fresh.length) {
-          let doc = coachDoc
-          const events = []
-          for (const action of fresh) {
-            const recorded = recordIntervention(doc, {
-              actionId: action.id,
-              kind: action.kind,
-              title: action.title,
-              why: action.why,
-              target: action.target,
-              status: 'shown',
-              score: action.score,
-              expectedGain: action.expectedGain,
-              urgency: action.urgency,
-              payload: action.payload,
-            }, now)
-            doc = recorded.doc
-            if (recorded.event) events.push(recorded.event)
-          }
-          // 教练账本写失败不阻断今天的建议；展示事件同理，按 best-effort 处理。
-          await writeDoc(db, ownerId, DOC_KEYS.coach, doc).catch(() => {})
-          if (events.length) appendOwnerEvents(ownerId, events).catch(() => {})
-          result.budget = { ...result.budget, used: result.budget.used + fresh.length }
-        }
-        return json(result)
+        return json(buildToday(state, now))
       }
 
       const coachMatch = path.match(/^\/api\/coach\/([^/]+)\/(act|dismiss)$/)
@@ -2649,13 +2614,11 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
             temperature: 0.5,
             maxTokens: 1600,
           }, withRequestTimeout(request, 120000))
-          if (profile.site) {
-            await trackUsage(ownerId, {
-              promptTokens: estimatePromptTokens({ messages: [{ role: 'user', content: chapter.body }] }),
-              completionTokens: estimateTokens(lesson),
-              chars: String(lesson || '').length,
-            })
-          }
+          await trackUsage(ownerId, {
+            promptTokens: estimatePromptTokens({ messages: [{ role: 'user', content: chapter.body }] }),
+            completionTokens: estimateTokens(lesson),
+            chars: String(lesson || '').length,
+          }, profile.site ? 'site' : 'own')
           return json({ lesson: String(lesson || '').slice(0, 12000), chapter: { id: chapter.id, title: chapter.title, bookId: chapter.bookId } })
         } catch (error) {
           return fail(502, String(error?.message || '讲解生成失败').slice(0, 300), 'AI_FAILED')

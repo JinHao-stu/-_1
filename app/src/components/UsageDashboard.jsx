@@ -52,18 +52,36 @@ export default function UsageDashboard() {
   const byPeriod = useMemo(() => {
     const map = new Map()
     for (const row of rows) {
-      const period = String(row?.period || '')
+      const raw = String(row?.period || '')
+      const source = raw.endsWith('@own') ? 'own' : 'site'
+      const period = raw.replace('@own', '')
       if (!/^\d{4}-\d{2}-\d{2}$/.test(period)) continue
-      const prev = map.get(period) || { requests: 0, tokens: 0 }
-      prev.requests += Number(row.requests) || 0
-      prev.tokens += tokensOf(row)
+      const prev = map.get(period) || { requests: 0, tokens: 0, siteRequests: 0, siteTokens: 0, ownRequests: 0, ownTokens: 0 }
+      const tokens = tokensOf(row)
+      const count = Number(row.requests) || 0
+      prev.requests += count
+      prev.tokens += tokens
+      if (source === 'own') { prev.ownRequests += count; prev.ownTokens += tokens }
+      else { prev.siteRequests += count; prev.siteTokens += tokens }
       map.set(period, prev)
     }
     return map
   }, [rows])
 
-  const total = useMemo(() => rows.reduce((sum, row) => sum + tokensOf(row), 0), [rows])
-  const requests = useMemo(() => rows.reduce((sum, row) => sum + (Number(row.requests) || 0), 0), [rows])
+  const totals = useMemo(() => {
+    const acc = { requests: 0, tokens: 0, site: { requests: 0, tokens: 0 }, own: { requests: 0, tokens: 0 } }
+    for (const value of byPeriod.values()) {
+      acc.requests += value.requests
+      acc.tokens += value.tokens
+      acc.site.requests += value.siteRequests
+      acc.site.tokens += value.siteTokens
+      acc.own.requests += value.ownRequests
+      acc.own.tokens += value.ownTokens
+    }
+    return acc
+  }, [byPeriod])
+  const total = totals.tokens
+  const requests = totals.requests
 
   const todayKeys = useMemo(() => {
     const now = new Date()
@@ -73,13 +91,14 @@ export default function UsageDashboard() {
   const today = useMemo(() => {
     let requestCount = 0
     let tokenCount = 0
-    for (const row of rows) {
-      if (!todayKeys.has(String(row.period))) continue
-      requestCount += Number(row.requests) || 0
-      tokenCount += tokensOf(row)
+    for (const key of todayKeys) {
+      const value = byPeriod.get(key)
+      if (!value) continue
+      requestCount += value.requests
+      tokenCount += value.tokens
     }
     return { requests: requestCount, tokens: tokenCount }
-  }, [rows, todayKeys])
+  }, [byPeriod, todayKeys])
 
   const chart = useMemo(() => {
     const start = new Date()
@@ -90,8 +109,9 @@ export default function UsageDashboard() {
       day.setDate(start.getDate() - offset)
       days.push(day)
     }
-    const values = days.map((day) => byPeriod.get(localKey(day))?.tokens || 0)
-    return { days, values }
+    const values = days.map((day) => byPeriod.get(localKey(day))?.siteTokens || 0)
+    const ownValues = days.map((day) => byPeriod.get(localKey(day))?.ownTokens || 0)
+    return { days, values, ownValues }
   }, [range, byPeriod])
 
   const recentDays = useMemo(
@@ -107,10 +127,10 @@ export default function UsageDashboard() {
   const showValues = ready && hasData
 
   const tiles = [
-    { key: 'today-requests', label: '今日请求', value: today.requests, unit: '次', hint: '今天公共 API 的调用次数' },
-    { key: 'today-tokens', label: '今日 Token', value: today.tokens, unit: 'token', hint: '今天输入与输出的 token 总和' },
-    { key: 'total-requests', label: '累计请求', value: requests, unit: '次', hint: '全部历史公共 API 调用' },
-    { key: 'total-tokens', label: '累计 Token', value: total, unit: 'token', hint: '全部历史输入与输出 token' },
+    { key: 'today-requests', label: '今日请求', value: today.requests, unit: '次', hint: `公共 ${formatCompact(totals.site.requests)} · 自备 ${formatCompact(totals.own.requests)}` },
+    { key: 'today-tokens', label: '今日 Token', value: today.tokens, unit: 'token', hint: `公共 ${formatCompact(totals.site.tokens)} · 自备 ${formatCompact(totals.own.tokens)}` },
+    { key: 'total-requests', label: '累计请求', value: requests, unit: '次', hint: '站点公共与自备 API 合计' },
+    { key: 'total-tokens', label: '累计 Token', value: total, unit: 'token', hint: '站点公共与自备 API 合计' },
   ]
 
   return (
@@ -159,15 +179,34 @@ export default function UsageDashboard() {
         {status === 'loading' ? (
           <div className="usage-placeholder">正在读取用量…</div>
         ) : (
-          <Sparkline
-            values={chart.values}
-            dates={chart.days}
-            height={92}
-            unit="token"
-            xLabels={[`${range} 天前`, `${Math.round(range / 2)} 天前`, '今天']}
-            emptyLabel="还没有公共 API 消耗记录"
-            ariaLabel={`最近 ${range} 天 Token 消耗趋势`}
-          />
+          <>
+          <div className="usage-series">
+            <div className="usage-series-head"><span className="usage-series-dot is-site" /> 站点公共 API <b>{formatCompact(totals.site.tokens)}</b></div>
+            <Sparkline
+              values={chart.values}
+              dates={chart.days}
+              height={78}
+              unit="token"
+              color="var(--accent)"
+              xLabels={[`${range} 天前`, `${Math.round(range / 2)} 天前`, '今天']}
+              emptyLabel="还没有公共 API 消耗记录"
+              ariaLabel={`最近 ${range} 天公共 API Token 消耗趋势`}
+            />
+          </div>
+          <div className="usage-series">
+            <div className="usage-series-head"><span className="usage-series-dot is-own" /> 自备 API <b>{formatCompact(totals.own.tokens)}</b></div>
+            <Sparkline
+              values={chart.ownValues}
+              dates={chart.days}
+              height={78}
+              unit="token"
+              color="#4d7fb5"
+              xLabels={[`${range} 天前`, `${Math.round(range / 2)} 天前`, '今天']}
+              emptyLabel="还没有自备 API 消耗记录"
+              ariaLabel={`最近 ${range} 天自备 API Token 消耗趋势`}
+            />
+          </div>
+          </>
         )}
       </div>
 
@@ -179,14 +218,14 @@ export default function UsageDashboard() {
           </div>
           <table className="usage-table">
             <thead>
-              <tr><th scope="col">日期</th><th scope="col">请求</th><th scope="col">Token</th></tr>
+              <tr><th scope="col">日期</th><th scope="col">公共</th><th scope="col">自备</th></tr>
             </thead>
             <tbody>
               {recentDays.map(([period, value]) => (
                 <tr key={period}>
                   <td title={period}>{period.slice(5).replace('-', '/')}</td>
-                  <td>{formatFull(value.requests)}</td>
-                  <td>{formatFull(value.tokens)}</td>
+                  <td>{formatFull(value.siteTokens)}</td>
+                  <td>{formatFull(value.ownTokens)}</td>
                 </tr>
               ))}
             </tbody>
@@ -194,7 +233,7 @@ export default function UsageDashboard() {
         </div>
       ) : null}
 
-      <footer>只统计站点公共 API；用自己的 Key 不上报、不进入此看板。</footer>
+      <footer>公共 API 受站点配额；自备 API 仅统计用量，不限额、不上报。</footer>
     </section>
   )
 }

@@ -162,7 +162,7 @@ async function bump(db, ownerId, period, delta) {
   throw new Error('usage_write_conflict')
 }
 
-export async function recordUsage(db, ownerId, usage = {}) {
+export async function recordUsage(db, ownerId, usage = {}, { source = 'site' } = {}) {
   const delta = {
     requests: Math.max(1, Math.round(number(usage.requests) || 1)),
     promptTokens: Math.round(number(usage.promptTokens)),
@@ -170,9 +170,10 @@ export async function recordUsage(db, ownerId, usage = {}) {
     chars: Math.round(number(usage.chars)),
   }
   const { day, month } = dateParts()
+  const suffix = source === 'own' ? '@own' : ''
   await Promise.all([
-    bump(db, ownerId, day, delta),
-    bump(db, ownerId, month, delta),
+    bump(db, ownerId, `${day}${suffix}`, delta),
+    bump(db, ownerId, `${month}${suffix}`, delta),
   ])
 }
 

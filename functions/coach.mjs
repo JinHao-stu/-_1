@@ -280,7 +280,21 @@ export function isQuietHour(now = new Date()) {
   return hour >= QUIET_START_HOUR || hour < QUIET_END_HOUR
 }
 
-/** 当天已经主动展示过的不同动作 id；用于每日 2 条预算。 */
+/** 当天用户真正回应过（接受/忽略/推迟）的动作；用于每日 2 条预算。 */
+export function engagedActionIdsToday(input, now = new Date()) {
+  const doc = normalizeCoach(input)
+  const today = localDateKey(now)
+  const ids = new Set()
+  for (const intervention of doc.interventions) {
+    if (intervention.status === 'shown') continue
+    const at = Date.parse(intervention.updatedAt || intervention.at || '')
+    if (!Number.isFinite(at)) continue
+    if (localDateKey(new Date(at)) === today) ids.add(intervention.actionId)
+  }
+  return ids
+}
+
+/** 当天已经主动展示过的不同动作 id（保留给推送/审计使用，不再计入预算）。 */
 export function shownActionIdsToday(input, now = new Date()) {
   const doc = normalizeCoach(input)
   const today = localDateKey(now)
@@ -567,7 +581,7 @@ export function buildToday(state = {}, now = new Date()) {
   const safe = object(state)
   const doc = normalizeCoach(safe.coach)
   const quiet = isQuietHour(now)
-  const used = shownActionIdsToday(doc, now).size
+  const used = engagedActionIdsToday(doc, now).size
   const remaining = Math.max(0, DAILY_LIMIT - used)
   const scope = { ...safe, coach: doc }
   const ranked = candidates(scope, now)

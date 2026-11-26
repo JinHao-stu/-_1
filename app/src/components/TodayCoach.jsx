@@ -26,7 +26,8 @@ export default function TodayCoach({ onNavigate }) {
     try {
       const result = await coachAct(primary.id)
       const payload = result?.action?.payload ?? primary.payload ?? null
-      if (primary.target) onNavigate?.(primary.target, payload)
+      const target = String(payload?.view || primary.target || '').split(':')[0]
+      if (target) onNavigate?.(target, payload)
     } catch { /* 保持卡片，用户可重试 */ } finally { setBusy(false) }
   }
 
