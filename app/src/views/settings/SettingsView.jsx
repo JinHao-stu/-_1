@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { motion, useReducedMotion } from 'framer-motion'
 import {
   Bell, BookOpen, Brain, Camera, Check, Code2, Download, ExternalLink, FolderOpen, KeyRound,
-  Package, Palette, Plus, QrCode, RefreshCw, ShieldCheck, SlidersHorizontal, Sparkles, Trash2, Upload, X,
+  Package, Palette, Plus, QrCode, RefreshCw, SlidersHorizontal, Sparkles, Trash2, Upload, X,
 } from 'lucide-react'
 import { useApp } from '../../lib/app-context.jsx'
 import {
@@ -20,7 +20,6 @@ import PluginsSection from './PluginsSection.jsx'
 import MCPSection from './MCPSection.jsx'
 import EvolutionCard from '../../components/EvolutionCard.jsx'
 import Stepper from '../../components/Stepper.jsx'
-import AdminPanel from '../../components/AdminPanel.jsx'
 import StatusMark from '../../components/StatusMark.jsx'
 import Counter from '../../components/Counter.jsx'
 import GooeyNav from '../../components/GooeyNav.jsx'
@@ -139,20 +138,13 @@ function SettingsHead({ overline, title, desc, right }) {
   )
 }
 
-export default function SettingsView({ payload, onConsumePayload, adminReady = false, canAdmin = false }) {
+export default function SettingsView({ payload, onConsumePayload, canAdmin = false }) {
   const {
     config, offline, memory, skills = [], status, saveConfig, refreshVault, refreshCards, refreshMemory,
     addMemory, updateMemory, deleteMemory, vault, cloud, social, saveDonate,
   } = useApp()
   const [activeSection, setActiveSection] = useState('appearance')
-  // 管理面板只对站长开放；未确认身份前一律不挂载 AdminPanel。
-  const [showAdmin, setShowAdmin] = useState(() => typeof window !== 'undefined' && window.location.hash === '#admin' && canAdmin)
-  const [adminDenied, setAdminDenied] = useState(false)
-  const [adminFocus, setAdminFocus] = useState(0)
-  const navSections = useMemo(
-    () => (showAdmin ? [...SECTIONS, { id: 'admin', icon: ShieldCheck, label: '站长管理' }] : SECTIONS),
-    [showAdmin],
-  )
+  const navSections = SECTIONS
   const [editing, setEditing] = useState(null)
   const [deleteProfile, setDeleteProfile] = useState(null)
   const [models, setModels] = useState([])
@@ -191,42 +183,6 @@ export default function SettingsView({ payload, onConsumePayload, adminReady = f
   const qrInputRef = useRef(null)
   const reduceMotion = useReducedMotion()
 
-  // #admin 入口守卫：只有站长能打开管理面板；未认证时显示「无权访问」并退回设置页顶部。
-  useEffect(() => {
-    const reject = () => {
-      setShowAdmin(false)
-      setAdminDenied(true)
-      try { history.replaceState(null, '', `${window.location.pathname}${window.location.search}`) } catch { try { window.location.hash = '' } catch { /* ignore */ } }
-      window.setTimeout(() => scrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' }), 60)
-      showToast('无权访问：仅站长可进入管理面板', 'warn')
-    }
-    const sync = () => {
-      if (typeof window === 'undefined') return
-      const wants = window.location.hash === '#admin'
-      if (wants && !canAdmin) {
-        if (adminReady) reject()
-        else setShowAdmin(false)
-        return
-      }
-      setShowAdmin(wants && canAdmin)
-      if (wants && canAdmin) setAdminDenied(false)
-    }
-    const shortcut = (event) => {
-      if (!(event.metaKey || event.ctrlKey) || !event.shiftKey || event.key.toLowerCase() !== 'a') return
-      event.preventDefault()
-      if (!canAdmin) { reject(); return }
-      try { window.location.hash = 'admin' } catch { /* ignore */ }
-      setShowAdmin(true)
-    }
-    sync()
-    window.addEventListener('hashchange', sync)
-    window.addEventListener('keydown', shortcut)
-    return () => {
-      window.removeEventListener('hashchange', sync)
-      window.removeEventListener('keydown', shortcut)
-    }
-  }, [adminReady, canAdmin, showToast])
-
   // 强调色主题：写入 localStorage + documentElement[data-theme-accent]
   useEffect(() => {
     applyAccentTheme(accent)
@@ -264,14 +220,6 @@ export default function SettingsView({ payload, onConsumePayload, adminReady = f
     setDonateQr(d.qr || '')
     setDonateEnabled(Boolean(d.enabled))
   }, [social?.donate])
-
-  useEffect(() => {
-    if (!payload?.adminSection) return
-    setShowAdmin(true)
-    setAdminFocus((n) => n + 1)
-    onConsumePayload?.()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [payload])
 
   useEffect(() => {
     if (!payload?.addProfile) return
@@ -325,16 +273,6 @@ export default function SettingsView({ payload, onConsumePayload, adminReady = f
     const top = el.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - 8
     container.scrollTo({ top, behavior })
   }
-
-  // 从侧栏进入站长管理时直接落到卡片，避免在超长设置页里手动翻找。
-  useEffect(() => {
-    if (!showAdmin) return undefined
-    scrollTo('admin', 'auto')
-    // 同一跳转若指定了其它分区（如 MCP），不要用延迟回滚覆盖它。
-    const timer = payload?.section ? 0 : window.setTimeout(() => scrollTo('admin', 'auto'), 180)
-    return () => { if (timer) window.clearTimeout(timer) }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showAdmin, adminFocus])
 
   useEffect(() => {
     if (!payload?.section) return
@@ -704,23 +642,6 @@ export default function SettingsView({ payload, onConsumePayload, adminReady = f
 
       <div className="settings-scroll" ref={scrollRef}>
         <div className="settings-inner">
-          {adminDenied ? (
-            <div
-              className="glass"
-              role="alert"
-              style={{
-                display: 'flex', alignItems: 'center', gap: 12, padding: '12px 16px',
-                marginBottom: 16, background: 'var(--sem-warn-soft)', borderColor: 'var(--sem-warn-soft)',
-              }}
-            >
-              <ShieldCheck size={16} color="var(--sem-warn)" />
-              <div style={{ flex: 1 }}>
-                <div className="settings-switch-title" style={{ color: 'var(--sem-warn)' }}>无权访问</div>
-                <div className="ui-muted">当前账号不是站长，管理面板不对普通用户开放。已退回设置。</div>
-              </div>
-              <IconBtn label="关闭提示" onClick={() => setAdminDenied(false)}><X size={13} /></IconBtn>
-            </div>
-          ) : null}
           <div className="settings-compact-nav">
             <SettingsSectionPicker sections={navSections} value={activeSection} onChange={scrollTo} />
           </div>
@@ -1209,17 +1130,8 @@ export default function SettingsView({ payload, onConsumePayload, adminReady = f
             </SettingsCard>
 
             {/* 系统管理 / 高级：#admin 私有入口 */}
-            {showAdmin && canAdmin ? (
-            <SettingsCard id="s-admin" register={registerRef('admin')} span={12} index={6}>
-              <SettingsHead
-                overline="ADVANCED"
-                title="系统管理 / 高级"
-                desc={cloud
-                  ? '受密码保护的云端运维面板：站点健康、Qoder 账号数据、原始配置导入导出与技能批量导入。这里也是配置「站点公共 API」的地方。'
-                  : '受密码保护的本地运维面板：健康检查、配置路径、原始配置导入导出与技能批量导入。普通使用不需要打开这里。'}
-                right={<Tag tone="outline">Admin</Tag>}
-              />
-              <AdminPanel showToast={showToast}>
+            {canAdmin ? (
+            <SettingsCard id="s-support" span={12} index={6}>
               <div className="settings-dev-sub">
                 <div className="settings-dev-head">
                   <div>
@@ -1283,7 +1195,6 @@ export default function SettingsView({ payload, onConsumePayload, adminReady = f
                 hidden
                 onChange={pickQr}
               />
-              </AdminPanel>
             </SettingsCard>
             ) : null}
 
