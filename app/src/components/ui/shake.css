@@ -1,0 +1,36 @@
+/* ----- 表单错误抖动字段（ShakeField） ----- */
+.shake-field { position: relative; }
+
+.shake-field.has-error :is(.ui-input, .ui-textarea, .ui-select) {
+  border-color: var(--sem-warn);
+  box-shadow: 0 0 0 3px var(--sem-warn-soft);
+}
+
+.shake-field.has-error :is(.ui-input, .ui-textarea, .ui-select):hover {
+  border-color: var(--sem-warn);
+}
+
+.shake-field.has-error :is(.ui-input, .ui-textarea, .ui-select):focus {
+  border-color: var(--sem-warn);
+  box-shadow: 0 0 0 3px var(--sem-warn-soft);
+}
+
+.shake-field .ui-field-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--sem-warn);
+}
+
+.shake-field .ui-field-error svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+/* 抖动本体由 Web Animations API 写入内联 transform；减少动态时直接不启动。
+   这里只兜底：即使外部脚本触发 CSS 动画，也尊重系统偏好。 */
+@media (prefers-reduced-motion: reduce) {
+  .shake-field { animation: none !important; }
+}

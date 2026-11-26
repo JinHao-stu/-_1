@@ -42,6 +42,9 @@ export const EVENT_TYPES = Object.freeze([
   'ui.unknown',
   'stance.taken',
   'move.selected',
+  'signal.raised',
+  'signal.acted',
+  'intervention.dismissed',
 ])
 
 const ACTORS = new Set(['user', 'agent', 'system'])

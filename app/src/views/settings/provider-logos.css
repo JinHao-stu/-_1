@@ -1,0 +1,44 @@
+/* ----- 厂商 logo 底座 ----- */
+.provider-glyph {
+  --glyph-size: 34px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--glyph-size);
+  height: var(--glyph-size);
+  border-radius: calc(var(--glyph-size) * 0.3);
+  border: 1px solid var(--line);
+  background: var(--bg-glass-strong);
+  color: var(--ink-1);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  overflow: hidden;
+}
+
+[data-theme='dark'] .provider-glyph {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.provider-glyph img {
+  display: block;
+  width: 58%;
+  height: 58%;
+  object-fit: contain;
+}
+
+/* 黑色图形在深色主题反白 */
+[data-theme='dark'] .provider-glyph.is-mono img {
+  filter: invert(1) brightness(1.05);
+}
+
+/* OpenRouter 的品牌色偏浅：明色主题压暗、深色主题提亮，保证两种底色下都可辨认 */
+.provider-glyph[data-brand='openrouter'] img {
+  filter: brightness(0.72);
+}
+
+[data-theme='dark'] .provider-glyph[data-brand='openrouter'] img {
+  filter: brightness(1.1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .provider-glyph { transition: none; }
+}

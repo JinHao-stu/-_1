@@ -1,0 +1,38 @@
+/* 知识图谱背景粒子网络（ParticleField）
+   蓝调点阵：明色暖纸上是低饱和钢蓝，暗色下提亮，保证两种主题可读又不抢图谱。 */
+.particle-field {
+  --pf-dot-rgb: 61, 106, 158;
+  --pf-line-rgb: 74, 125, 184;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+  z-index: 0;
+}
+
+[data-theme='dark'] .particle-field {
+  --pf-dot-rgb: 138, 180, 227;
+  --pf-line-rgb: 118, 164, 219;
+}
+
+/* 层级：粒子背景(0) < 图谱 SVG(1) < 图例/统计(3)
+   SVG 原本未定位，这里在图谱容器内补上定位使其压在 canvas 之上。 */
+.graph-canvas > svg {
+  position: relative;
+  z-index: 1;
+}
+
+.graph-canvas .graph-hud,
+.graph-canvas .graph-legend {
+  z-index: 3;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* 动效由 JS 的 matchMedia 关闭（只画一帧静态点与静态线），CSS 不额外加动画。 */
+  .particle-field {
+    transition: none !important;
+    animation: none !important;
+  }
+}

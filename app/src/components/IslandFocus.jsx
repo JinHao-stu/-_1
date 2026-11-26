@@ -9,6 +9,7 @@ import { createAssessment, getAssessmentDue, getPendingAssessment, recordFocusSe
 import Counter from './bits/comp/Counter.jsx'
 import PillNav from './bits/comp/PillNav.jsx'
 import GradedProbeCard from './GradedProbeCard.jsx'
+import AudioVisualizer from './AudioVisualizer.jsx'
 
 const AUTO_KEY = 'coisle.focus-autoquiz.v1'
 const PRESETS = [15, 25, 45]
@@ -208,6 +209,7 @@ export default function IslandFocus() {
               <span>跨页面持续 · 到点主动考你</span>
               <button type="button" role="switch" aria-checked={autoQuiz} className={`island-auto${autoQuiz ? ' is-on' : ''}`} onClick={toggleAuto}>自动考核 {autoQuiz ? '开' : '关'}</button>
             </footer>
+            <AudioVisualizer />
           </motion.section>
         )}
       </AnimatePresence>

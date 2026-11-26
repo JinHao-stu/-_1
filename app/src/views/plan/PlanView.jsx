@@ -16,7 +16,7 @@ import StudyMethodPicker, { StudyMethodFlow, StudyPrescription } from '../../com
 import { studyMethodPrompt } from '../../lib/learning-methods.js'
 import { deleteTextbook, getJson, getTextbookChapter, getTextbooks, ingestTextbook } from '../../lib/api.js'
 import { parseDocumentFile } from '../../lib/parse-file.js'
-import { collectImportSources, extractCandidates, mergeCandidates } from '../../lib/plan-import.js'
+import { collectImportSources, extractCandidates, mergeCandidates, MAX_IMPORT_FILES } from '../../lib/plan-import.js'
 import '../../components/bits/bits.css'
 import '../../styles/plan-teams.css'
 
@@ -78,8 +78,10 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
   const [importOpen, setImportOpen] = useState(false)
   const [importText, setImportText] = useState('')
   const [importUrls, setImportUrls] = useState('')
+  const [importFiles, setImportFiles] = useState([])
+  const [importDrag, setImportDrag] = useState(false)
+  const [importSkipped, setImportSkipped] = useState([])
   const [importBusy, setImportBusy] = useState(false)
-  const [fileBusy, setFileBusy] = useState(false)
   const [importPreview, setImportPreview] = useState(null)
   const [videoUrl, setVideoUrl] = useState('')
   const [videoName, setVideoName] = useState('')
@@ -373,15 +375,37 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
 
   const skippedSummary = (skipped) => skipped.slice(0, 2).map((item) => `${item.name}：${item.reason}`).join('；') + (skipped.length > 2 ? ` 等 ${skipped.length} 项` : '')
 
+  const addImportFiles = (incoming) => {
+    const next = [...importFiles]
+    let overflow = false
+    for (const file of Array.isArray(incoming) ? incoming : []) {
+      if (!file) continue
+      const key = `${file.name}\u0000${file.size}\u0000${file.lastModified || 0}`
+      if (next.some((item) => `${item.name}\u0000${item.size}\u0000${item.lastModified || 0}` === key)) continue
+      if (next.length >= MAX_IMPORT_FILES) { overflow = true; continue }
+      next.push(file)
+    }
+    setImportFiles(next)
+    if (overflow) showToast(`单次最多 ${MAX_IMPORT_FILES} 个文件，超出部分已忽略`, 'warn')
+  }
+
+  const removeImportFile = (index) => setImportFiles((current) => current.filter((_, i) => i !== index))
+
   const runImport = async (useAI) => {
     const text = importText.trim()
     const links = importUrls.trim()
-    if (!text && !links) { showToast('先粘贴课程表/作业清单、选择文件，或添加链接', 'warn'); return }
+    if (!text && !links && !importFiles.length) { showToast('先粘贴课程表/作业清单、选择或拖入文件，或添加链接', 'warn'); return }
     setImportBusy(true)
+    setImportSkipped([])
     try {
-      const { sources, skipped } = await collectImportSources({ text, urls: links })
+      const existingUrls = [
+        ...assignments.map((item) => item.sourceUrl),
+        ...todos.map((item) => item.sourceUrl),
+      ].filter(Boolean)
+      const { sources, skipped } = await collectImportSources({ files: importFiles, text, urls: links, existingUrls })
+      setImportSkipped(skipped)
       if (skipped.length) showToast(`有 ${skipped.length} 个来源未导入：${skippedSummary(skipped)}`.slice(0, 220), 'warn')
-      if (!sources.length) { showToast('没有可解析的来源，检查格式或链接后可重试', 'warn'); return }
+      if (!sources.length) { showToast('没有可解析的来源，检查下面的原因后可重试', 'warn'); return }
       const ai = useAI && canChat
       if (useAI && !canChat) showToast('AI 解析需要先配置模型，已改用本地解析', 'warn')
       const candidates = []
@@ -393,7 +417,7 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
         }
       }
       const merged = mergeCandidates(candidates)
-      if (!merged.length) { showToast('没有识别到可导入的条目，检查格式后可重试', 'warn'); return }
+      if (!merged.length) { showToast('没有识别到可导入的条目，检查格式或链接后可重试', 'warn'); return }
       setImportPreview(merged.map((item, index) => ({ ...item, key: `imp_${index}` })))
       showToast(`已识别 ${merged.length} 条，请检查并修改后再确认导入`, 'success')
     } catch (err) {
@@ -407,11 +431,13 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
     if (!importPreview?.length) return
     setImportBusy(true)
     try {
-      const result = await importPlan(importPreview.map(({ key, partial, ...item }) => item))
+      const result = await importPlan(importPreview.map(({ key, partial, sourceType, sourceName, hint, error, ...item }) => item))
       const count = result?.imported ? (result.imported.courses + result.imported.assignments + result.imported.todos) : importPreview.length
       setImportOpen(false)
       setImportText('')
       setImportUrls('')
+      setImportFiles([])
+      setImportSkipped([])
       setImportPreview(null)
       showToast(`已导入 ${count} 条（课程 ${result?.imported?.courses ?? '—'} · 作业 ${result?.imported?.assignments ?? '—'} · 待办 ${result?.imported?.todos ?? '—'}）`, 'success')
     } catch (err) {
@@ -424,23 +450,26 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
   const updatePreview = (key, patch) => setImportPreview((current) => (current || []).map((item) => item.key === key ? { ...item, ...patch } : item))
   const removePreview = (key) => setImportPreview((current) => (current || []).filter((item) => item.key !== key))
 
-  const importFile = async (event) => {
+  const renderImportSkipped = () => importSkipped.length ? (
+    <div style={{ display: 'grid', gap: 4, padding: '8px 10px', border: '1px solid var(--line)', borderRadius: 12, background: 'var(--bg-1)', fontSize: 12.5 }}>
+      <div className="ui-mono">未导入 {importSkipped.length} 项及原因</div>
+      {importSkipped.map((item, index) => (
+        <div key={`${item.name}_${index}`} style={{ color: 'var(--ink-2)' }}>{item.name}：{item.reason}</div>
+      ))}
+    </div>
+  ) : null
+
+  const importFile = (event) => {
     const files = [...(event.target.files || [])]
     if (event.target) event.target.value = ''
-    if (!files.length) return
-    setFileBusy(true)
-    try {
-      const { sources, skipped } = await collectImportSources({ files })
-      const parts = sources.map((source) => `# ${source.name}\n${source.text}`)
-      if (!parts.length) throw new Error(skipped[0]?.reason || '没有从文件中识别出文字')
-      setImportText((current) => [current.trim(), ...parts].filter(Boolean).join('\n\n').slice(0, 20000))
-      if (skipped.length) showToast(`${sources.length} 个文件已识别；未导入：${skippedSummary(skipped)}`.slice(0, 220), 'warn')
-      else showToast(`已识别 ${sources.length} 个文件，请检查文本后再导入`, 'success')
-    } catch (err) {
-      showToast(err.message || '文件识别失败', 'warn')
-    } finally {
-      setFileBusy(false)
-    }
+    if (files.length) addImportFiles(files)
+  }
+
+  const dropImportFiles = (event) => {
+    event.preventDefault()
+    setImportDrag(false)
+    const files = [...(event.dataTransfer?.files || [])]
+    if (files.length) addImportFiles(files)
   }
 
   const weekCourses = (day) => courses.filter((c) => c.weekday === day).sort((a, b) => a.start.localeCompare(b.start))
@@ -972,6 +1001,7 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
         {importPreview ? (
           <div className="plan-import-preview">
             <p className="ui-muted">这些是识别结果，可以直接修改标题、课程、截止日、备注与来源链接，再确认写入。确认前不会写入任何数据。</p>
+            {renderImportSkipped()}
             {importPreview.map((item) => {
               const title = item.kind === 'course' ? (item.name || '') : item.kind === 'assignment' ? (item.title || '') : (item.text || '')
               const setTitle = (value) => updatePreview(item.key, item.kind === 'course' ? { name: value } : item.kind === 'assignment' ? { title: value } : { text: value })
@@ -980,7 +1010,10 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
                   <div className="plan-import-row-head">
                     <Tag tone="outline">{item.kind === 'course' ? '课程' : item.kind === 'assignment' ? '作业' : '待办'}</Tag>
                     <input className="ui-input" value={title} onChange={(event) => setTitle(event.target.value)} aria-label="条目标题" />
-                    {item.partial ? <Tag tone="warn">仅标题与链接</Tag> : null}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                      <Tag tone="outline" title={item.sourceName || item.sourceUrl || ''}>{item.sourceType === 'file' ? '文件' : item.sourceType === 'url' ? '链接' : '文本'}</Tag>
+                      {item.partial ? <Tag tone="warn" title={item.error || item.hint || '无法读取正文，已按文件名或标题生成，请补充细节'}>部分识别</Tag> : null}
+                    </div>
                     <IconBtn label="移除这一条" onClick={() => removePreview(item.key)}><X size={12} /></IconBtn>
                   </div>
                   <div className="plan-import-row-fields">
@@ -1002,6 +1035,9 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
                       </>
                     )}
                   </div>
+                  {item.partial && (item.error || item.hint) ? (
+                    <div className="ui-muted" style={{ paddingLeft: 62, fontSize: 12 }}>{item.error || item.hint}</div>
+                  ) : null}
                 </div>
               )
             })}
@@ -1009,17 +1045,45 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
           </div>
         ) : (
         <div className="ui-stack">
-          <p className="ui-muted">支持直接粘贴、选择文件，或粘贴链接。PDF / Word / PPT / 图片 / TXT / MD / CSV 会在浏览器本地解析；链接由服务端安全抓取标题与正文。</p>
-          <div className="ui-row" style={{ flexWrap: 'wrap' }}>
-            <label className="ui-btn ui-btn-ghost ui-btn-sm" style={{ cursor: 'pointer' }}>
-              {fileBusy ? <Spinner size={12} /> : <Upload size={12} />} {fileBusy ? '识别中…' : '选择文件（最多 8 个）'}
-              <input type="file" accept=".pdf,.docx,.pptx,.png,.jpg,.jpeg,.webp,.txt,.md,.markdown,.csv,.tsv,.json,.html,.htm,application/pdf,image/png,image/jpeg,image/webp" multiple hidden onChange={importFile} disabled={fileBusy} />
-            </label>
-            <span className="ui-muted">图片 OCR 最多 60 页；文件只在本机解析。</span>
+          <p className="ui-muted">支持直接粘贴、选择或拖入文件，或粘贴链接。PDF / Word / PPT / 图片 / TXT / MD / CSV 优先在浏览器本地解析；其他格式会先按 UTF-8 文本尝试读取，仍读不出内容时保留为 partial 待办，配置模型后可交给 AI 依据文件名与类型推断。链接只抓取公网标题与正文，只有标题时降级为 partial。</p>
+          <div
+            className="ui-stack"
+            style={{ gap: 8, padding: 10, border: `1px dashed ${importDrag ? 'var(--accent)' : 'var(--line)'}`, borderRadius: 12, background: 'var(--bg-1)' }}
+            onDragOver={(event) => { event.preventDefault(); if (!importDrag) setImportDrag(true) }}
+            onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setImportDrag(false) }}
+            onDrop={dropImportFiles}
+          >
+            <div className="ui-row" style={{ flexWrap: 'wrap' }}>
+              <label className="ui-btn ui-btn-ghost ui-btn-sm" style={{ cursor: 'pointer' }}>
+                <Upload size={12} /> 选择或拖入文件（最多 {MAX_IMPORT_FILES} 个）
+                <input type="file" multiple hidden onChange={importFile} disabled={importBusy} />
+              </label>
+              <span className="ui-muted">图片 OCR 最多 60 页；文件只在本机解析，无法识别的格式不会直接丢弃。</span>
+            </div>
+            {importFiles.length ? (
+              <div className="ui-row" style={{ flexWrap: 'wrap', gap: 6 }}>
+                {importFiles.map((file, index) => (
+                  <span key={`${file.name}_${file.size}_${index}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '3px 8px', border: '1px solid var(--line)', borderRadius: 999, background: 'var(--bg-2)', fontSize: 12 }}>
+                    <Upload size={10} /> {file.name}
+                    <button
+                      type="button"
+                      onClick={() => removeImportFile(index)}
+                      aria-label={`移除 ${file.name}`}
+                      style={{ display: 'flex', padding: 0, border: 0, background: 'none', color: 'inherit', cursor: 'pointer' }}
+                    >
+                      <X size={11} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <span className="ui-muted" style={{ fontSize: 12 }}>把文件拖到这里也可以；选好后点「识别条目」或「AI 解析」；未知扩展名会尝试按文本读取。</span>
+            )}
           </div>
+          {renderImportSkipped()}
           <textarea className="ui-textarea" rows={8} value={importText} onChange={(e) => setImportText(e.target.value)} placeholder={'周一 08:00-09:40 高等数学 @A101\n作业：实验报告 截止 2026-11-28 课程：物理\n待办：整理错题本'} autoFocus />
           <div className="ui-field">
-            <span className="ui-field-label">链接（可选，一行一个，单次最多 5 条）</span>
+            <span className="ui-field-label">链接（可选，一行一个，单次最多 5 条；重复链接会自动跳过）</span>
             <textarea className="ui-textarea" rows={3} value={importUrls} onChange={(e) => setImportUrls(e.target.value)} placeholder={'https://www.bilibili.com/video/BV...\nhttps://www.youtube.com/watch?v=...\nhttps://example.com/course/syllabus'} />
           </div>
         </div>

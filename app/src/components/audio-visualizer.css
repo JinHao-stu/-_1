@@ -1,0 +1,102 @@
+/* AudioVisualizer —— 专注卡片底部“环境声”频谱条（夕阳橙粉渐变） */
+
+.audio-visualizer {
+  --av-orange: #ff8a38;
+  --av-coral: #ff6a54;
+  --av-pink: #ff5f92;
+  --av-blush: #ffa1d8;
+  --av-gold: #ffe4bc;
+  margin-top: 10px;
+  padding: 9px 10px 8px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background:
+    linear-gradient(180deg, rgba(255, 138, 56, 0.055), rgba(255, 95, 146, 0.035)),
+    var(--bg-1);
+  overflow: hidden;
+}
+
+.audio-visualizer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.audio-visualizer-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font: 8.5px var(--font-mono);
+  letter-spacing: 0.14em;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.audio-visualizer-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: linear-gradient(180deg, var(--av-orange), var(--av-pink));
+  box-shadow: 0 0 0 2px rgba(255, 111, 120, 0.12);
+}
+
+.audio-visualizer.is-playing .audio-visualizer-dot {
+  animation: audioVizBreathe 3.2s ease-in-out infinite;
+}
+
+@keyframes audioVizBreathe {
+  0%, 100% { transform: scale(1); box-shadow: 0 0 0 2px rgba(255, 111, 120, 0.12); }
+  50% { transform: scale(1.35); box-shadow: 0 0 0 5px rgba(255, 111, 120, 0.05); }
+}
+
+.audio-visualizer-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 99px;
+  background: var(--bg-glass);
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+  transition: border-color 0.18s, color 0.18s, background 0.18s;
+}
+
+.audio-visualizer-toggle:hover {
+  border-color: var(--av-coral);
+  color: var(--av-coral);
+}
+
+.audio-visualizer.is-playing .audio-visualizer-toggle {
+  border-color: var(--av-coral);
+  background: rgba(255, 122, 92, 0.09);
+  color: #d9546b;
+}
+
+.audio-visualizer-canvas {
+  display: block;
+  width: 100%;
+  height: 56px;
+  margin-top: 6px;
+}
+
+.audio-visualizer-error {
+  display: block;
+  margin-top: 6px;
+  font-size: 10px;
+  color: var(--sem-warn);
+}
+
+@media (max-width: 640px) {
+  .audio-visualizer-canvas { height: 46px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .audio-visualizer.is-playing .audio-visualizer-dot { animation: none; }
+  .audio-visualizer-toggle { transition: none; }
+}

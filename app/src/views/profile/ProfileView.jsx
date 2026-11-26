@@ -75,6 +75,8 @@ export default function ProfileView({ onNavigate }) {
     return () => { alive = false }
   }, [])
 
+  const adminGranted = adminIdentity?.isAdmin === true || adminIdentity?.authenticated === true
+
   const openOnboarding = () => {
     try { sessionStorage.setItem('coisle.onboardShown', '1') } catch { /* ignore */ }
     setOnboardOpen(true)
@@ -317,7 +319,7 @@ export default function ProfileView({ onNavigate }) {
                 {profile.avatar && (
                   <Btn size="sm" variant="ghost" onClick={removeAvatar} icon={<Trash2 size={12} />}>移除头像</Btn>
                 )}
-                {adminIdentity?.isAdmin ? (
+                {adminGranted ? (
                   <Btn
                     size="sm"
                     variant="ghost"

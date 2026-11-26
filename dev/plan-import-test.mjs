@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   collectImportSources,
+  degradeFileCandidate,
   degradeLinkCandidate,
   extractCandidates,
   mergeCandidates,
@@ -12,6 +13,7 @@ import {
   MAX_IMPORT_FILES,
   MAX_IMPORT_LINKS,
 } from '../app/src/lib/plan-import.js'
+import { parseDocumentFile } from '../app/src/lib/parse-file.js'
 import { importPlanItems, normalizePlan } from '../functions/plan.mjs'
 
 const encoder = new TextEncoder()
@@ -78,14 +80,137 @@ test('collectImportSources parses local files, pasted text and links; failures s
   assert.equal(skipped.some((item) => item.reason.includes('HTTP(S)')), true)
 })
 
-test('unsupported files are skipped with a reason while supported files still import', async () => {
+test('unsupported formats keep an actionable hint but no longer fail outright', async () => {
+  assert.match(unsupportedFileReason('成绩.xlsx'), /CSV|PDF/)
+  assert.match(unsupportedFileReason('旧讲义.doc'), /DOCX|PDF/)
+  assert.match(unsupportedFileReason('archive.zip'), /解压/)
+  assert.match(unsupportedFileReason('no-extension'), /无法判断/)
+  assert.equal(unsupportedFileReason('课表.csv'), '')
+  assert.equal(unsupportedFileReason('截图.png', 'image/png'), '')
+
   const { sources, skipped } = await collectImportSources({
-    files: [fakeFile('成绩.xlsx', 'x', 'application/vnd.ms-excel'), fakeFile('课表.txt', '待办：交作业')],
+    files: [fakeFile('成绩.xlsx', 'PK\u0003\u0004binary', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'), fakeFile('课表.txt', '待办：交作业')],
   })
+  assert.equal(skipped.length, 0)
+  assert.equal(sources.length, 2)
+  const xlsx = sources.find((source) => source.name === '成绩.xlsx')
+  assert.equal(xlsx.partial, true)
+  assert.match(xlsx.hint, /CSV|PDF|解压|保留文件引用/)
+  assert.equal(sources.find((source) => source.name === '课表.txt').partial, false)
+})
+
+test('unknown extensions fall back to bounded UTF-8 text instead of failing', async () => {
+  const file = fakeFile('讲座字幕.srt', '1\n00:00:01,000 --> 00:00:03,000\n待办：复习第一讲\n', '')
+  const parsed = await parseDocumentFile(file)
+  assert.ok(parsed)
+  assert.equal(parsed.kind, 'text')
+  assert.equal(parsed.textFallback, true)
+  assert.match(parsed.text, /复习第一讲/)
+
+  const { sources, skipped } = await collectImportSources({ files: [file] })
+  assert.equal(skipped.length, 0)
   assert.equal(sources.length, 1)
-  assert.equal(sources[0].name, '课表.txt')
-  assert.equal(skipped.length, 1)
-  assert.match(skipped[0].reason, /CSV|PDF/)
+  assert.equal(sources[0].type, 'file')
+  assert.equal(sources[0].partial, false)
+  assert.equal(sources[0].kind, 'text')
+  const items = await extractCandidates(sources[0], { useAI: false })
+  assert.equal(items.length, 1)
+  assert.equal(items[0].kind, 'todo')
+  assert.equal(items[0].text, '复习第一讲')
+  assert.equal(items[0].sourceType, 'file')
+})
+
+test('binary files degrade to a partial file candidate and keep the filename', async () => {
+  const file = fakeFile('课堂录音.mp4', '\u0000\u0001binary', 'video/mp4')
+  assert.equal(await parseDocumentFile(file), null)
+
+  const { sources, skipped } = await collectImportSources({ files: [file] })
+  assert.equal(skipped.length, 0)
+  assert.equal(sources.length, 1)
+  const source = sources[0]
+  assert.equal(source.type, 'file')
+  assert.equal(source.text, '')
+  assert.equal(source.partial, true)
+  assert.match(source.hint, /文本|AI|保留文件引用/)
+
+  const items = await extractCandidates(source, { useAI: false })
+  assert.equal(items.length, 1)
+  assert.equal(items[0].kind, 'todo')
+  assert.equal(items[0].partial, true)
+  assert.equal(items[0].sourceType, 'file')
+  assert.equal(items[0].sourceName, '课堂录音.mp4')
+  assert.match(items[0].text, /课堂录音\.mp4/)
+
+  const direct = degradeFileCandidate(source)
+  assert.equal(direct.partial, true)
+  assert.match(direct.text, /课堂录音\.mp4/)
+})
+
+test('AI fallback receives file name and MIME, and failure still yields a partial todo', async () => {
+  const source = {
+    type: 'file',
+    sourceType: 'file',
+    name: '课程安排.xlsx',
+    mime: 'application/vnd.ms-excel',
+    hint: '.xlsx 无法在浏览器直接解析；已保留文件引用',
+    text: '',
+    partial: true,
+  }
+  let prompt = ''
+  const failed = await extractCandidates(source, {
+    useAI: true,
+    aiJson: async (payload) => {
+      prompt = `${payload.system}\n${payload.messages[0].content}`
+      throw new Error('model down')
+    },
+  })
+  assert.equal(failed.length, 1)
+  assert.equal(failed[0].partial, true)
+  assert.equal(failed[0].sourceType, 'file')
+  assert.match(failed[0].text, /课程安排\.xlsx/)
+  assert.match(prompt, /来源文件：课程安排\.xlsx（application\/vnd\.ms-excel）/)
+  assert.match(prompt, /无法读取文件正文/)
+  assert.match(prompt, /不要编造|留空|保留文件名/)
+
+  const succeeded = await extractCandidates(source, {
+    useAI: true,
+    aiJson: async () => ({
+      json: {
+        items: [
+          { kind: 'todo', text: '查看课程安排.xlsx' },
+          { kind: 'assignment', title: '按课表准备材料', due: '2026-12-08' },
+          { kind: 'course', name: '猜测的课程', weekday: 3 },
+        ],
+      },
+    }),
+  })
+  // 没有正文时只保留待办，不允许把文件名推断成作业或课程。
+  assert.equal(succeeded.length, 1)
+  assert.equal(succeeded[0].kind, 'todo')
+  assert.equal(succeeded[0].sourceName, '课程安排.xlsx')
+  assert.equal(succeeded[0].partial, true)
+  assert.equal('due' in succeeded[0], false)
+})
+
+test('repeated links are deduped within a batch and against already imported URLs', async () => {
+  let reads = 0
+  const readLink = async (url) => {
+    reads += 1
+    return { source: { url, finalUrl: url, title: '课程页', text: '待办：看完视频' } }
+  }
+  const batch = await collectImportSources({
+    urls: ['https://example.com/a', 'https://example.com/a', 'https://example.com/a/'],
+  }, { readLink })
+  assert.equal(batch.sources.filter((source) => source.type === 'url').length, 1)
+  assert.equal(reads, 1)
+
+  const repeated = await collectImportSources(
+    { urls: ['https://example.com/a/'] },
+    { readLink, existingUrls: ['https://example.com/a'] },
+  )
+  assert.equal(repeated.sources.length, 0)
+  assert.equal(reads, 1)
+  assert.equal(repeated.skipped.some((item) => /已导入|重复/.test(item.reason)), true)
 })
 
 test('file and link counts are capped at 8 and 5', async () => {

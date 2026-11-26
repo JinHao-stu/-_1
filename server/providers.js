@@ -281,13 +281,15 @@ async function streamProvider(profile, opts, onDelta, signal, onReasoning) {
     const reasoning = reasoningOf(json, profile)
     if (reasoning && reasoningCb) reasoningCb(reasoning)
     if (deltaCb) deltaCb(out)
-    return out
+    const nonStreamReason = json.choices?.[0]?.finish_reason || json.stop_reason || json.candidates?.[0]?.finishReason || ''
+    return { text: out, finishReason: String(nonStreamReason || '') }
   }
 
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
   let full = ''
+  let finishReason = ''
   let done = false
   while (!done) {
     const { value, done: end } = await reader.read()
@@ -305,6 +307,8 @@ async function streamProvider(profile, opts, onDelta, signal, onReasoning) {
       try { json = JSON.parse(payload) } catch { continue }
       const upstreamError = upstreamErrorOf(json, profile)
       if (upstreamError) throw new Error(upstreamError)
+      const reasonPiece = json.choices?.[0]?.finish_reason || json.delta?.stop_reason || json.message?.stop_reason || json.candidates?.[0]?.finishReason
+      if (reasonPiece) finishReason = String(reasonPiece)
       const reasoningPiece = reasoningOf(json, profile)
       if (reasoningPiece && reasoningCb) reasoningCb(reasoningPiece)
       const piece = extractText(json, profile)
@@ -312,7 +316,7 @@ async function streamProvider(profile, opts, onDelta, signal, onReasoning) {
     }
   }
   if (!full.trim()) throw new Error('模型没有返回内容（可能被安全策略拦截，或上游返回为空）')
-  return full
+  return { text: full, finishReason }
 }
 
 function guessDefaultBase(type) {
