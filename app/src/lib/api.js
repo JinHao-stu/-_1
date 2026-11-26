@@ -155,6 +155,11 @@ export const deleteConversationApi = (id) => api(`/api/conversations/${encodeURI
 
 export const getRuns = () => api('/api/runs')
 export const logRunApi = (run) => api('/api/runs', { method: 'POST', body: run })
+export const getEvents = (since = 0) => api(`/api/events?since=${encodeURIComponent(since)}`)
+export const appendEventsApi = (events) => api('/api/events', { method: 'POST', body: { events } })
+export const getTwin = () => api('/api/twin')
+export const patchTwinApi = (patch) => api('/api/twin', { method: 'PATCH', body: patch })
+export const recomputeTwin = () => api('/api/twin/recompute', { method: 'POST', body: {} })
 export const patchRunApi = (id, patch) => api(`/api/runs/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch })
 export const clearRunsApi = () => api('/api/runs', { method: 'DELETE' })
 

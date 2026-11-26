@@ -5,7 +5,7 @@ import { ApiError, CLOUD, apiUrl } from '../../lib/api.js'
 //   event: reasoning \n data: {"text":"…"}
 //   data: {"type":"delta","text":"…","reasoning":"…"}
 // 注意：reasoning 只来自上游真实返回（见 server/providers.js），前端不做任何补写。
-export async function streamChatWithReasoning(payload, { onMeta, onDelta, onReasoning, signal } = {}) {
+export async function streamChatWithReasoning(payload, { onMeta, onDelta, onReasoning, onRetry, onReset, signal } = {}) {
   let res
   try {
     res = await fetch(apiUrl('/api/chat'), {
@@ -90,6 +90,10 @@ export async function streamChatWithReasoning(payload, { onMeta, onDelta, onReas
         if (event.reasoning) onReasoning?.(String(event.reasoning))
         if (event.text) onDelta?.(String(event.text))
       } else if (type === 'done') done = event
+      else if (type === 'retry') {
+        onRetry?.(event)
+        if (event.reset) onReset?.()
+      }
       else if (type === 'error') throw new ApiError(event.message || '模型调用失败', { code: 'UPSTREAM' })
       else if (type === 'aborted') return { meta, done: null, aborted: true }
     }

@@ -5,6 +5,7 @@ import { fallbackCards, fallbackNotes } from '../data/fallback.js'
 import { activeProfileOf, hasAnyUsableProfile, normalizeCardEntries, normalizeDiagnosis } from './ai.js'
 import { findCardReviewConcept, normalizeMastery, recordMasteryAttempt } from './mastery.js'
 import { createConversationSaveQueue } from './chat-concurrency.js'
+import { flushEvents, logEvent as enqueueEvent } from './event-log.js'
 import {
   isRecord, normalizeCanvas, normalizeCard, normalizeCardsPayload, normalizeCollectionPayload, normalizeConfig,
   normalizeExperience, normalizeMemory, normalizeMcp, normalizeNote, normalizePlugin, normalizePlan,
@@ -329,6 +330,7 @@ export function AppProvider({ children }) {
         setExperiences(normalizeCollectionPayload(expData, 'cards').map(normalizeExperience))
         setPlugins(normalizeCollectionPayload(pluginsData, 'plugins').map(normalizePlugin))
         setStatus('ready')
+        flushEvents().catch(() => {})
         Promise.allSettled([api.getPlan(), api.getTeams(), api.getSocial(), api.getCanvas(), api.getWorkflows(), api.getMcp(), api.getSignals()]).then(([p, t, s, c, w, m, sig]) => {
           if (!alive) return
           if (p.status === 'fulfilled' && p.value && masteryRequestsRef.current.sequence === initialMasteryRequest) setPlan(normalizePlan(p.value))
@@ -1214,6 +1216,8 @@ export function AppProvider({ children }) {
     statusError,
     needsLogin,
     login,
+    logEvent: enqueueEvent,
+    flushEvents,
     cloud: CLOUD && !shouldUseRecoveryWorkspace(status, needsLogin),
     offline: status === 'offline',
     config,

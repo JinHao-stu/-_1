@@ -8,6 +8,7 @@ import { seedCanvas } from './canvas.mjs'
 import { seedWorkflows } from './workflows.mjs'
 import { seedMcp } from './mcp.mjs'
 import { normalizeStudyMethods, normalizeCustomMethods, normalizeMethodStats } from './learning-methods.mjs'
+import { emptyTwin } from './twin.mjs'
 
 export const DOC_KEYS = {
   config: 'config',
@@ -28,10 +29,12 @@ export const DOC_KEYS = {
   assessment: 'assessment',
   textbook: 'textbook',
   focus: 'focus',
+  events: 'events',
+  twin: 'twin',
 }
 
 
-export const VERSION = '5.67.0'
+export const VERSION = '5.68.0'
 
 const DEFAULT_CONFIG = {
   version: 4,
@@ -348,6 +351,8 @@ export function seedDoc(key) {
   if (key === DOC_KEYS.mcp) return seedMcp()
   if (key === DOC_KEYS.textbook) return { version: 1, books: [] }
   if (key === DOC_KEYS.focus) return { version: 1, sessions: [] }
+  if (key === DOC_KEYS.events) return { version: 1, lastSeq: 0, truncatedBeforeSeq: 0, events: [], updatedAt: '' }
+  if (key === DOC_KEYS.twin) return emptyTwin()
   return null
 }
 
