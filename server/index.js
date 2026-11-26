@@ -44,6 +44,35 @@ function fail(res, status, message, code) {
   json(res, status, { error: message, code: code || undefined })
 }
 
+function recordLocalUsage({ source = 'site', promptChars = 0, completionChars = 0 } = {}) {
+  const now = new Date()
+  const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+  const month = day.slice(0, 7)
+  const suffix = source === 'own' ? '@own' : ''
+  const delta = {
+    requests: 1,
+    prompt_tokens: Math.ceil(Math.max(0, promptChars) / 3),
+    completion_tokens: Math.ceil(Math.max(0, completionChars) / 3),
+    chars: Math.max(0, completionChars),
+  }
+  store.mutateJSON('usage.json', [], (rows) => {
+    const list = Array.isArray(rows) ? rows : []
+    for (const period of [`${day}${suffix}`, `${month}${suffix}`]) {
+      const row = list.find((item) => item.period === period && (item.source || 'site') === source)
+      if (row) {
+        row.requests += delta.requests
+        row.prompt_tokens += delta.prompt_tokens
+        row.completion_tokens += delta.completion_tokens
+        row.chars += delta.chars
+        row.updated_at = now.toISOString()
+      } else {
+        list.push({ period, source, ...delta, updated_at: now.toISOString() })
+      }
+    }
+    return list.slice(-200)
+  }).catch(() => {})
+}
+
 async function appendLocalEvents(events) {
   try {
     const mod = await import('../functions/events.mjs')
@@ -576,6 +605,7 @@ async function handleChat(req, res) {
     }
     if (chars === 0 && !controller.signal.aborted) throw lastError || new Error('模型没有返回内容')
     send({ type: 'done', chars, ms: Date.now() - started, endedAt: nowISO(), truncated: /length|max_tokens/i.test(lastFinishReason) })
+    recordLocalUsage({ source: profile.site ? 'site' : 'own', promptChars: JSON.stringify(body.messages || []).length + String(body.system || '').length, completionChars: chars })
     await appendLocalEvents([{
       type: 'model.completed',
       at: new Date().toISOString(),
@@ -623,6 +653,7 @@ async function handleAIJSON(req, res) {
         maxTokens,
       }, signal)
     }, { signal, budget })
+    recordLocalUsage({ source: profile.site ? 'site' : 'own', promptChars: JSON.stringify(messages || []).length + String(body.system || '').length, completionChars: String(text || '').length })
     const parsed = parseJSONLoose(text)
     return json(res, 200, {
       text,
@@ -712,6 +743,7 @@ async function handleAgent(req, res) {
       mcpCatalog,
       callMcp,
     })
+    recordLocalUsage({ source: profile.site ? 'site' : 'own', promptChars: Number(turn.promptChars) || 0, completionChars: String(turn.text || '').length })
     const decision = body.allowTools === false ? null : ar.parseGlobalTeamAction(turn.text, teamCatalog)
     if (decision?.error) return fail(res, decision.error.status, decision.error.message, decision.error.code)
     if (decision?.action) {
@@ -1897,37 +1929,11 @@ async function handleCoach(req, res, url, action, match) {
 
     if (action === 'today') {
       if (req.method !== 'GET') return fail(res, 405, '方法不允许')
+      // 只读：展示不消耗每日预算，预算只统计用户真正回应过的动作。
       const now = new Date()
       const coachDoc = loadCoach()
       const state = await loadState(coachDoc)
-      const result = mod.buildToday(state, now)
-      const displayed = [result.primary, ...result.alternatives].filter(Boolean)
-      const alreadyShown = mod.shownActionIdsToday(coachDoc, now)
-      const fresh = displayed.filter((item) => !alreadyShown.has(item.id))
-      if (fresh.length) {
-        let doc = coachDoc
-        const events = []
-        for (const item of fresh) {
-          const recorded = mod.recordIntervention(doc, {
-            actionId: item.id,
-            kind: item.kind,
-            title: item.title,
-            why: item.why,
-            target: item.target,
-            status: 'shown',
-            score: item.score,
-            expectedGain: item.expectedGain,
-            urgency: item.urgency,
-            payload: item.payload,
-          }, now)
-          doc = recorded.doc
-          if (recorded.event) events.push(recorded.event)
-        }
-        store.writeJSON(coachFile, doc)
-        await appendLocalEvents(events)
-        result.budget = { ...result.budget, used: result.budget.used + fresh.length }
-      }
-      return json(res, 200, result)
+      return json(res, 200, mod.buildToday(state, now))
     }
 
     if (req.method !== 'POST') return fail(res, 405, '方法不允许')
@@ -2979,7 +2985,10 @@ async function route(req, res) {
       || pathname === '/api/admin/totp/setup' || pathname === '/api/admin/totp/enable' || pathname === '/api/admin/totp/disable') {
       return await handleLocalAdmin(req, res, url)
     }
-    if (pathname === '/api/usage/me' && req.method === 'GET') return json(res, 200, { rows: [] })
+    if (pathname === '/api/usage/me' && req.method === 'GET') {
+      const rows = store.readJSON('usage.json', [])
+      return json(res, 200, { rows: Array.isArray(rows) ? rows : [] })
+    }
     if (pathname === '/api/assessment/pending' || pathname === '/api/assessment/due' || pathname === '/api/assessment/create' || pathname === '/api/assessment/next' || pathname === '/api/assessment/answer') {
       return await handleLocalAssessment(req, res, url)
     }

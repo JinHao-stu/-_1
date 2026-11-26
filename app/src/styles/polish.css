@@ -1035,3 +1035,11 @@
     transform: none;
   }
 }
+
+/* ===== USAGE · 公共 / 自备 双序列 ===== */
+.usage-series { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.usage-series-head { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--ink-2); }
+.usage-series-head b { margin-left: auto; font-weight: 600; color: var(--ink-1); }
+.usage-series-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.usage-series-dot.is-site { background: var(--accent); }
+.usage-series-dot.is-own { background: #4d7fb5; }

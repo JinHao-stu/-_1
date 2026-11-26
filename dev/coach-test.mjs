@@ -153,6 +153,7 @@ test('daily budget limits coach to two proactive suggestions', () => {
   assert.equal(today.budget.limit, DAILY_LIMIT)
 
   let doc = normalizeCoach(null)
+  const ids = []
   for (const action of [today.primary, ...today.alternatives]) {
     const recorded = recordIntervention(doc, {
       actionId: action.id,
@@ -166,9 +167,13 @@ test('daily budget limits coach to two proactive suggestions', () => {
       payload: action.payload,
     }, NOW)
     doc = recorded.doc
+    ids.push(recorded.intervention.id)
   }
   assert.equal(doc.interventions.length, 2)
-  assert.equal(doc.lastShownAt[today.primary.target], NOW.toISOString())
+  // 展示本身不消耗预算；用户真正回应后才计入。
+  assert.equal(buildToday({ ...state, coach: doc }, NOW).budget.used, 0)
+  doc = updateIntervention(doc, ids[0], { status: 'accepted' }, NOW).doc
+  doc = updateIntervention(doc, ids[1], { status: 'dismissed', reason: 'later' }, NOW).doc
 
   const next = buildToday({ ...state, coach: doc }, NOW)
   assert.equal(next.budget.used, 2)
