@@ -128,3 +128,12 @@
   flex-direction: row; justify-content: flex-start; padding: 0 8px !important;
 }
 .side-rail.is-collapsed .side-rail-pins .side-rail-label { display: none; }
+
+/* 紧凑侧栏（无文字标签）：系统项改为纵向图标列，避免一行三个互相压叠 */
+.side-rail.is-compact .side-rail-pins {
+  flex-direction: column; align-items: center; justify-content: flex-start; gap: 2px;
+}
+.side-rail.is-compact .side-rail-pins .side-rail-item {
+  flex: 0 0 auto; width: 100%; min-width: 0;
+  flex-direction: row; justify-content: center; padding: 3px 0 !important;
+}
