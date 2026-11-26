@@ -268,14 +268,9 @@ export default function SettingsView({ payload, onConsumePayload }) {
   // 从侧栏进入站长管理时直接落到卡片，避免在超长设置页里手动翻找。
   useEffect(() => {
     if (!showAdmin) return undefined
-    let second = 0
-    const first = window.requestAnimationFrame(() => {
-      second = window.requestAnimationFrame(() => scrollTo('admin', 'auto'))
-    })
-    return () => {
-      window.cancelAnimationFrame(first)
-      if (second) window.cancelAnimationFrame(second)
-    }
+    scrollTo('admin', 'auto')
+    const timer = window.setTimeout(() => scrollTo('admin', 'auto'), 180)
+    return () => window.clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showAdmin, adminFocus])
 
