@@ -11,6 +11,21 @@
 
 export const UI_PROTOCOL = 'coisle.ui/v1'
 export const UI_BLOCK_TYPES = Object.freeze(['prose', 'figure', 'sim', 'game', 'quiz', 'steps', 'compare', 'video'])
+
+export const UI_MODEL_PROTOCOL = [
+  '## 可选：生成式界面 coisle.ui/v1',
+  '当“讲一段文字”不足以表达时（需要动手、对比、分步、看视频），在回复最末尾追加一个代码块，语言标记为 coisle-ui，内容严格 JSON：',
+  '```coisle-ui',
+  '{"protocol":"coisle.ui/v1","blocks":[',
+  '  {"type":"prose","variant":"intuition","md":"一句直觉"},',
+  '  {"type":"sim","engine":"bayes","controls":[{"id":"prior","min":0.001,"max":0.5,"step":0.001,"value":0.01}],"predict":{"prompt":"先猜：先验变大后后验会怎样？","options":["上升","下降"]}},',
+  '  {"type":"quiz","items":[{"question":"题干","options":[{"text":"A","feedback":"为什么错"},{"text":"B","correct":true,"feedback":"为什么对"}],"kTag":"K3","timeLimitSec":120}]}',
+  ']}',
+  '```',
+  '规则：最多 6 个块；只允许 prose/figure/sim/game/quiz/steps/compare/video；不要输出 HTML 或脚本；',
+  'sim 的 engine 只能是 clt/regression/bayes/projectile；quiz 必须给每个选项写 feedback，正确项用 correct:true 标记（渲染前会被剥离，服务端判分）；',
+  'video 只给 youtube 或 bilibili 的 id；图省事时不要用它，正文能讲清就不要堆块。',
+].join('\n')
 export const UI_LIMITS = Object.freeze({
   maxBlocks: 6,
   prose: 4000,
