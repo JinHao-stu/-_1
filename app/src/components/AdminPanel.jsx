@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  Check, Download, Globe2, KeyRound, Lock, RefreshCw, ScrollText, ShieldAlert, Trash2, Upload, Users, X,
+  Check, Download, Globe2, KeyRound, Lock, RefreshCw, ScrollText, ShieldAlert, Upload, X,
 } from 'lucide-react'
 import {
-  addAdminOwner, clearAdminCache, disableAdminSite, disableAdminTotp, enableAdminTotp, getAdminAuth, getAdminLogs, getAdminOwners, getAdminSite, getAdminUser, getAdminUsers, getHealth,
-  loginAdmin, removeAdminOwner, rotateAdminPassword, setupAdminTotp, saveAdminSite, saveAdminSitePolicy, setAdminToken, testAdminSite,
+  clearAdminCache, disableAdminSite, disableAdminTotp, enableAdminTotp, getAdminAuth, getAdminLogs, getAdminOwners, getAdminSite, getAdminUser, getAdminUsers, getHealth,
+  loginAdmin, rotateAdminPassword, setupAdminTotp, saveAdminSite, saveAdminSitePolicy, setAdminToken, testAdminSite,
 } from '../lib/api.js'
 import { useApp } from '../lib/app-context.jsx'
 import Modal from './ui/Modal.jsx'
@@ -78,9 +78,6 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
   const [totpBusy, setTotpBusy] = useState(false)
   const [totpSetup, setTotpSetup] = useState(null)
   const [owners, setOwners] = useState([])
-  const [ownerBusy, setOwnerBusy] = useState(false)
-  const [newOwnerId, setNewOwnerId] = useState('')
-  const [newOwnerName, setNewOwnerName] = useState('')
   const [logs, setLogs] = useState([])
   const [logChain, setLogChain] = useState(null)
   const [users, setUsers] = useState([])
@@ -272,38 +269,6 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
     setSite(null)
     setHealth(null)
     setAuthState('locked')
-  }
-
-  const inviteOwner = async () => {
-    const ownerId = newOwnerId.trim()
-    if (!ownerId) return
-    setOwnerBusy(true)
-    try {
-      const payload = await addAdminOwner({ ownerId, name: newOwnerName.trim() || ownerId })
-      setOwners(payload.owners || [])
-      setNewOwnerId('')
-      setNewOwnerName('')
-      await loadLogs()
-      showToast(payload.added ? '站长已加入名单' : '该账号已经是站长', 'success')
-    } catch (err) {
-      showToast(err.message || '添加站长失败')
-    } finally {
-      setOwnerBusy(false)
-    }
-  }
-
-  const dropOwner = async (ownerId) => {
-    setOwnerBusy(true)
-    try {
-      const payload = await removeAdminOwner(ownerId)
-      setOwners(payload.owners || [])
-      await loadLogs()
-      showToast('站长已移除', 'info')
-    } catch (err) {
-      showToast(err.message || '移除站长失败')
-    } finally {
-      setOwnerBusy(false)
-    }
   }
 
   const clearCache = async () => {
@@ -967,36 +932,24 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
       <div className="ui-card admin-operations" style={{ padding: 14 }}>
         <div className="ui-between" style={{ marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
           <div>
-            <div className="ui-section-label" style={{ margin: 0 }}>站长与运行治理</div>
-            <div className="ui-muted" style={{ marginTop: 4 }}>多个 Qoder 账号可共同管理站点；日志记录管理动作与 5xx 服务异常。</div>
+            <div className="ui-section-label" style={{ margin: 0 }}>站长账号与会话</div>
+            <div className="ui-muted" style={{ marginTop: 4 }}>管理权限只属于站点所有者；其他 Qoder 账号看不到入口，也无法调用管理接口。</div>
           </div>
-          <Tag tone="outline">{owners.length} 位站长</Tag>
+          <Tag tone="outline">仅所有者</Tag>
         </div>
-        <div className="admin-owner-list" aria-label="站长名单">
-          {owners.map((owner) => (
-            <div key={owner.id} className="admin-owner-row">
-              <span className="ui-mono" title={owner.id}>{owner.name || owner.id}</span>
-              <Btn size="sm" variant="ghost" onClick={() => dropOwner(owner.id)} disabled={ownerBusy || owners.length <= 1} icon={<Trash2 size={11} />}>移除</Btn>
+        {owners[0] ? (
+          <div className="admin-owner-list" aria-label="站长账号">
+            <div className="admin-owner-row">
+              <span className="ui-mono" title={owners[0].id}>{owners[0].name || owners[0].id}</span>
+              <span className="ui-muted">站点所有者</span>
             </div>
-          ))}
-        </div>
-        <div className="form-grid" style={{ marginTop: 10 }}>
-          <div className="ui-field">
-            <span className="ui-field-label">Qoder 账号 ID</span>
-            <input className="ui-input" value={newOwnerId} onChange={(e) => setNewOwnerId(e.target.value)} placeholder="粘贴要授权的账号 ID" />
           </div>
-          <div className="ui-field">
-            <span className="ui-field-label">显示名</span>
-            <input className="ui-input" value={newOwnerName} onChange={(e) => setNewOwnerName(e.target.value)} placeholder="可选" />
-          </div>
-        </div>
+        ) : null}
         <div className="ui-row" style={{ marginTop: 10, flexWrap: 'wrap' }}>
-          <Btn size="sm" variant="primary" onClick={inviteOwner} disabled={ownerBusy || !newOwnerId.trim()} icon={<Users size={12} />}>添加站长</Btn>
-          <Btn size="sm" variant="ghost" onClick={loadOwners} disabled={ownerBusy}>刷新名单</Btn>
           <Btn size="sm" variant="ghost" onClick={changePassword} disabled={authBusy || password.length < 8} icon={<KeyRound size={12} />}>轮换管理密码</Btn>
           <Btn size="sm" variant="ghost" onClick={unlockSession} icon={<Lock size={12} />}>退出管理会话</Btn>
         </div>
-        <div className="ui-muted" style={{ marginTop: 8 }}>添加站长前请确认对方 Qoder 账号 ID；密码轮换会使其他浏览器会话重新登录。</div>
+        <div className="ui-muted" style={{ marginTop: 8 }}>密码轮换会使其他浏览器上的管理会话立即失效。</div>
       </div>
 
       <div className="ui-card" style={{ padding: 14 }}>

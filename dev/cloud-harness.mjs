@@ -202,6 +202,8 @@ const adminLogin = await check('admin bootstrap', '/api/admin/auth/login', {
   user, method: 'POST', body: { password: 'site-admin-test' },
 }, 200, (d) => Boolean(d.token) && d.bootstrap === true && d.owners.some((owner) => owner.id === 'u1'))
 const adminHeaders = { 'x-coisle-admin-token': adminLogin?.token || '' }
+await check('non-owner admin identity stays hidden', '/api/admin/identity', { user: { id: 'u2' } }, 200, (d) => d.isAdmin === false && d.isOwner === false)
+await check('non-owner admin login is blocked', '/api/admin/auth/login', { user: { id: 'u2' }, method: 'POST', body: { password: 'site-admin-test' } }, 403, (d) => d.code === 'ADMIN_NOT_OWNER')
 await check('unauthorized admin site is hidden', '/api/admin/site', { user: { id: 'u2' } }, 404, (d) => d.code === 'not_found')
 await check('site policy defaults', '/api/admin/site/policy', { user, headers: adminHeaders }, 200, (d) => d.policy?.enabled === true && d.policy?.limits?.dailyRequests > 0)
 await check('site policy pause', '/api/admin/site/policy', { user, method: 'PUT', body: { enabled: false }, headers: adminHeaders }, 200, (d) => d.policy?.enabled === false)

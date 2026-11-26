@@ -1283,11 +1283,18 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     await writeDoc(db, SITE_LOGS_DOC.ownerId, SITE_LOGS_DOC.key, appendSiteLog(current, event))
   }
 
+  async function siteAdminOwner() {
+    const doc = await readDoc(db, SITE_DOC.ownerId, SITE_DOC.key).catch(() => null)
+    const ownerId = String(doc?.ownerId || '')
+    return { doc, ownerId, claimed: Boolean(ownerId) }
+  }
+
   async function requireAdminSite(request, ownerId, user) {
     const doc = await loadAdminDoc()
     const token = String(request.headers.get('x-coisle-admin-token') || '').trim()
     const verified = await verifyAdminToken(token, doc)
-    if (!verified || verified.userId !== ownerId) {
+    const site = await siteAdminOwner()
+    if (!verified || verified.userId !== ownerId || (site.claimed && verified.userId !== site.ownerId)) {
       const error = Object.assign(new Error('接口不存在'), { statusCode: 404, code: 'not_found' })
       throw error
     }
@@ -1490,13 +1497,11 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         }
         if (path === '/api/admin/identity' && method === 'GET') {
           const adminDoc = await loadAdminDoc()
-          const siteDoc = await readDoc(db, SITE_DOC.ownerId, SITE_DOC.key).catch(() => null)
-          const siteOwnerId = String(siteDoc?.ownerId || '')
-          const listed = adminDoc.owners.find((item) => item.id === ownerId)
-          const isSiteOwner = Boolean(siteOwnerId && siteOwnerId === ownerId)
+          const site = await siteAdminOwner()
+          const isSiteOwner = Boolean(site.claimed && site.ownerId === ownerId)
           return json({
-            isAdmin: isSiteOwner || Boolean(listed),
-            isOwner: isSiteOwner || adminDoc.owners[0]?.id === ownerId,
+            isAdmin: isSiteOwner,
+            isOwner: isSiteOwner,
             hasPassword: Boolean(adminDoc.hasPassword),
             totpEnabled: Boolean(adminDoc.totp?.enabled),
           })
@@ -1505,7 +1510,8 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         if (path === '/api/admin/auth' && method === 'GET') {
           const token = String(request.headers.get('x-coisle-admin-token') || '').trim()
           const verified = await verifyAdminToken(token, adminDoc)
-          const authenticated = Boolean(verified && verified.userId === ownerId)
+          const site = await siteAdminOwner()
+          const authenticated = Boolean(verified && verified.userId === ownerId && (!site.claimed || site.ownerId === ownerId))
           if (!authenticated) return json({ authenticated: false, hasPassword: Boolean(adminDoc.hasPassword), totpEnabled: Boolean(adminDoc.totp?.enabled) })
           return json({
             authenticated: true,
@@ -1521,12 +1527,24 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
             return fail(429, '管理登录尝试过多，请稍后再试', 'ADMIN_RATE_LIMITED')
           }
           const body = await readJson(request)
+          const site = await siteAdminOwner()
+          if (site.claimed && site.ownerId !== ownerId) {
+            return fail(403, '仅站长账号可登录管理', 'ADMIN_NOT_OWNER')
+          }
           let doc = adminDoc
           if (!doc.hasPassword) {
             const credential = await hashAdminPassword(body.password)
             doc = createAdminDoc({ ...doc, ...credential })
             const result = addAdminOwner(doc, ownerId, user.name || ownerId)
             doc = result.doc
+            if (!site.claimed) {
+              await writeDoc(db, SITE_DOC.ownerId, SITE_DOC.key, {
+                ...(site.doc || {}),
+                ownerId,
+                ownerName: user.name || ownerId,
+                updatedAt: new Date().toISOString(),
+              })
+            }
             await writeDoc(db, SITE_ADMIN_DOC.ownerId, SITE_ADMIN_DOC.key, doc)
             const persisted = await loadAdminDoc()
             if (!persisted.hasPassword || !persisted.owners.some((owner) => owner.id === ownerId)) {

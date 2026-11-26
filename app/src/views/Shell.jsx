@@ -121,7 +121,7 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
 
   // 站长身份：云端 /api/admin/identity 返回 { isAdmin, isOwner }；
   // 兼容返回 authenticated 的部署。只有明确为 true 才展示任何管理入口。
-  const adminGranted = adminIdentity?.isAdmin === true || adminIdentity?.authenticated === true
+  const adminGranted = adminIdentity?.isOwner === true
   const adminReady = adminIdentity !== undefined
 
   useEffect(() => {
@@ -240,7 +240,7 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
     { id: 'community', icon: Globe2, label: '知识社区', active: view === 'community' },
     { id: 'receipt', icon: ReceiptText, label: '学习回执', active: view === 'receipt' },
     { id: 'settings', icon: Settings, label: '设置', active: view === 'settings' },
-    ...(adminGranted ? [{ id: 'admin', icon: ShieldCheck, label: adminIdentity.isOwner ? '站长管理' : '管理员', active: view === 'admin' }] : []),
+    ...(adminGranted ? [{ id: 'admin', icon: ShieldCheck, label: '站长管理', active: view === 'admin' }] : []),
     { id: 'profile', icon: User, label: '个人主页', active: view === 'profile' },
   ]
 
