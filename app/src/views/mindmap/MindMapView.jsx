@@ -7,7 +7,7 @@ import { useApp } from '../../lib/app-context.jsx'
 import { getJson } from '../../lib/api.js'
 import { ownerScopedKey } from '../../lib/owner-scope.js'
 import { createSaveQueue } from '../../lib/save-queue.js'
-import { parseXmindFile } from '../../lib/xmind.js'
+import { mindmapToXmind, parseXmindFile } from '../../lib/xmind.js'
 import { Btn, EmptyState, IconBtn, Spinner, Tag } from '../../components/ui/ui.jsx'
 import Modal from '../../components/ui/Modal.jsx'
 import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
@@ -978,6 +978,7 @@ export default function MindMapView({ onNavigate }) {
     if (kind === 'opml') download(`${safeTitle}.opml`, mindmapToOpml(tree), 'application/opml+xml;charset=utf-8')
     if (kind === 'mmd') download(`${safeTitle}.mmd`, mindmapToMermaid(tree), 'text/plain;charset=utf-8')
     if (kind === 'mm') download(`${safeTitle}.mm`, mindmapToFreemind(tree), 'application/xml;charset=utf-8')
+    if (kind === 'xmind') download(`${safeTitle}.xmind`, mindmapToXmind(graph.tree, { title }), 'application/vnd.xmind.zen+zip')
     if (kind === 'svg') download(`${safeTitle}.svg`, mindmapToSvg(layout, { theme: currentTheme(), accent }), 'image/svg+xml;charset=utf-8')
     showToast('思维导图已导出', 'success')
   }
@@ -1042,6 +1043,7 @@ export default function MindMapView({ onNavigate }) {
                 <button type="button" onClick={() => { setMenu(''); exportPayload('opml') }}>OPML</button>
                 <button type="button" onClick={() => { setMenu(''); exportPayload('mmd') }}>Mermaid</button>
                 <button type="button" onClick={() => { setMenu(''); exportPayload('mm') }}>FreeMind</button>
+                <button type="button" onClick={() => { setMenu(''); exportPayload('xmind') }}>XMind</button>
                 <button type="button" onClick={() => { setMenu(''); exportPayload('svg') }}>SVG</button>
                 <button type="button" onClick={() => { setMenu(''); exportPng() }}>PNG</button>
                 <button type="button" onClick={() => { setMenu(''); exportPrintPdf() }}>PDF</button>
