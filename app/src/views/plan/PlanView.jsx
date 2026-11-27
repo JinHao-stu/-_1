@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import {
-  ArrowRight, BookOpen, CalendarDays, Check, ChevronDown, ChevronRight, Clapperboard, Clock3, Coffee, GraduationCap,
+  ArrowRight, BookOpen, CalendarDays, Check, ChevronDown, ChevronRight, Clapperboard, Clock3, Coffee, Compass, GraduationCap,
   ListTodo, Plus, Route, Sparkles, StickyNote, Target, Trash2, Upload, Wand2, X,
 } from 'lucide-react'
 import Modal from '../../components/ui/Modal.jsx'
@@ -1026,6 +1026,7 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
               <div className="ui-row" style={{ flexWrap: 'wrap' }}>
                 <b>{externalVideo.title}</b>
                 {externalVideo.sourceUrl ? <a className="ui-btn ui-btn-ghost ui-btn-sm" href={externalVideo.sourceUrl} target="_blank" rel="noreferrer">打开原视频</a> : null}
+                {externalVideo.sourceUrl ? <Btn size="sm" variant="ghost" onClick={() => onNavigate?.('browser', { url: externalVideo.sourceUrl, title: externalVideo.title })} icon={<Compass size={12} />}>在内置浏览器打开</Btn> : null}
                 <Btn size="sm" variant="ghost" onClick={askExternalPlan} icon={<Sparkles size={12} />}>就这份计划问 AI</Btn>
               </div>
               <div className="ui-muted" style={{ whiteSpace: 'pre-wrap', fontSize: 12.5 }}>{externalVideo.summary}</div>

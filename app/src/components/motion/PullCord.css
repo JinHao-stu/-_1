@@ -1,0 +1,117 @@
+@import './motion.css';
+
+.pull-cord {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 66px;
+  user-select: none;
+}
+
+.pc-figure {
+  position: relative;
+  width: 56px;
+  height: 118px;
+}
+
+.pc-plate {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 34px;
+  height: 20px;
+  border-radius: 10px 10px 5px 5px;
+  background: var(--bg-2);
+  border: 1px solid var(--line-strong);
+  display: grid;
+  place-items: center;
+  color: var(--ink-3);
+  transition: color 0.4s var(--t-base), background 0.4s var(--t-base), box-shadow 0.4s var(--t-base);
+  z-index: 2;
+}
+.pc-plate.is-dark {
+  color: var(--accent-2);
+  background: var(--bg-1);
+  box-shadow: 0 0 18px -2px var(--accent-2-soft);
+}
+.pc-glow {
+  position: absolute;
+  inset: -9px;
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--accent-2-soft), transparent 68%);
+  opacity: 0;
+  transition: opacity 0.45s var(--t-base);
+  pointer-events: none;
+}
+.pc-plate.is-dark .pc-glow { opacity: 1; }
+
+.pc-rope {
+  position: absolute;
+  top: 19px;
+  left: 50%;
+  width: 1px;
+  height: 42px;
+  background: repeating-linear-gradient(
+    to bottom,
+    var(--ink-3) 0 3px,
+    transparent 3px 5px
+  );
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.pc-knob {
+  position: absolute;
+  top: 60px;
+  left: 50%;
+  width: 17px;
+  height: 24px;
+  border-radius: 9px;
+  border: 1px solid var(--line-strong);
+  background: linear-gradient(160deg, var(--bg-1), var(--bg-2));
+  box-shadow: var(--shadow-sm);
+  transform: translate(-50%, 0);
+  touch-action: none;
+  cursor: grab;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  transition: box-shadow var(--t-fast), border-color var(--t-fast);
+  will-change: transform;
+  z-index: 3;
+}
+.pc-knob:hover { border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
+.pc-knob:active { cursor: grabbing; }
+.pc-knob:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.pc-knob:disabled { opacity: 0.5; cursor: not-allowed; }
+.pc-knob-shine {
+  width: 3px;
+  height: 9px;
+  border-radius: 2px;
+  background: var(--accent);
+  opacity: 0.45;
+}
+
+.pc-label {
+  font-size: 9.5px;
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  letter-spacing: 0.05em;
+  white-space: nowrap;
+}
+
+/* 全屏扩散遮罩：data-theme 让它直接使用目标主题的 --bg-0 */
+.pullcord-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2400;
+  background: var(--bg-0);
+  pointer-events: none;
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pc-plate, .pc-glow, .pc-knob { transition: none; }
+}

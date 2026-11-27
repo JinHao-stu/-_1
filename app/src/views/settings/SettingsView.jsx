@@ -25,6 +25,8 @@ import Counter from '../../components/Counter.jsx'
 import GooeyNav from '../../components/GooeyNav.jsx'
 import TechText from '../../components/bits/text/TechText.jsx'
 import LogoLoop from '../../components/bits/anim/LogoLoop.jsx'
+import CookieBite from '../../components/motion/CookieBite.jsx'
+import PullCord from '../../components/motion/PullCord.jsx'
 import ProviderGlyph from './ProviderGlyph.jsx'
 import {
   ACCENT_OPTIONS, STATUS_PRESETS, applyAccentTheme, fileToAvatarDataUrl, loadAccentTheme,
@@ -173,6 +175,7 @@ export default function SettingsView({ payload, onConsumePayload, canAdmin = fal
   const avatarInputRef = useRef(null)
   const [accent, setAccent] = useState(loadAccentTheme)
   const [profile, setProfile] = useState(loadProfileSettings)
+  const [clearOpen, setClearOpen] = useState(false)
   const [avatarBusy, setAvatarBusy] = useState(false)
   const [onboardOpen, setOnboardOpen] = useState(false)
   const [donateTitle, setDonateTitle] = useState('支持 COISLE')
@@ -621,6 +624,28 @@ export default function SettingsView({ payload, onConsumePayload, canAdmin = fal
 
   const registerRef = (id) => (el) => { refs.current[id] = el }
 
+  // 「清除本地数据」只清浏览器侧 coisle.* 键；笔记 / 闪卡 / 对话在数据目录或云端，不受影响。
+  const clearLocalData = () => {
+    // 保留 onboarding 标记与 owner 作用域：清除偏好不应把用户重新丢回新手引导，
+    // 也不应在下一次 /api/me 返回前把本机数据写到 guest 命名空间。
+    const KEEP = new Set(['coisle.onboarded', 'coisle.onboardShown', 'coisle.owner'])
+    try {
+      const clear = (storage) => {
+        const keys = []
+        for (let index = 0; index < storage.length; index += 1) {
+          const key = storage.key(index)
+          if (key && key.startsWith('coisle.') && !KEEP.has(key)) keys.push(key)
+        }
+        keys.forEach((key) => storage.removeItem(key))
+      }
+      clear(localStorage)
+      clear(sessionStorage)
+      showToast('本地数据已清除', 'success')
+    } catch {
+      showToast('浏览器拒绝清除，请手动处理', 'warn')
+    }
+  }
+
   return (
     <div className="settings-view">
       <aside className="settings-nav">
@@ -845,6 +870,16 @@ export default function SettingsView({ payload, onConsumePayload, canAdmin = fal
                 <span className="ui-field-hint">
                   保存到 localStorage「coisle.theme.accent」，并写入 documentElement 的 data-theme-accent 属性（rose / iris / teal / ink）。
                 </span>
+              </div>
+
+              <div className="ui-field" style={{ marginTop: 18, paddingTop: 16, borderTop: '1px dashed var(--line)' }}>
+                <span className="ui-field-label">灯绳彩蛋</span>
+                <div className="ui-row" style={{ alignItems: 'center', gap: 18, flexWrap: 'wrap' }}>
+                  <PullCord onFlip={(theme) => showToast(theme === 'dark' ? '已切换到深色' : '已切换到浅色', 'info')} />
+                  <span className="ui-field-hint" style={{ margin: 0, maxWidth: 280 }}>
+                    拉一下灯绳，整页明暗会从灯泡位置扩散切换。选择保存在本机；侧栏的明暗按钮仍是主入口。
+                  </span>
+                </div>
               </div>
             </SettingsCard>
 
@@ -1215,6 +1250,7 @@ export default function SettingsView({ payload, onConsumePayload, canAdmin = fal
                     <Btn size="sm" variant="ghost" onClick={exportCards} icon={<Download size={12} />}>导出闪卡 JSON</Btn>
                     {!cloud && <Btn size="sm" variant="ghost" onClick={() => revealPath('').catch((e) => showToast(e.message, 'warn'))} icon={<FolderOpen size={12} />}>打开笔记库目录</Btn>}
                     <Btn size="sm" variant="ghost" onClick={() => { refreshCards(); refreshMemory(); showToast('已刷新', 'success') }} icon={<RefreshCw size={12} />}>刷新</Btn>
+                    <Btn size="sm" variant="ghost" onClick={() => setClearOpen(true)} icon={<Trash2 size={12} />}>清除本地数据</Btn>
                   </div>
                 </div>
                 <div className="ui-muted settings-colophon-note">
@@ -1395,6 +1431,18 @@ export default function SettingsView({ payload, onConsumePayload, canAdmin = fal
         open={onboardOpen}
         onClose={() => setOnboardOpen(false)}
         onNavigate={handleStepperNavigate}
+      />
+
+      <CookieBite
+        open={clearOpen}
+        title="清除本地数据？"
+        description="会清空此浏览器里的个性化设置、承诺签名、通知偏好与缓存标记。笔记、闪卡与对话保存在数据目录或云端，不受影响。"
+        acceptLabel="接受并清除"
+        declineLabel="再想想"
+        receiptText="本地数据已清除"
+        onAccept={clearLocalData}
+        onDecline={() => setClearOpen(false)}
+        onClose={() => setClearOpen(false)}
       />
 
       <SwipeToast toast={toast} />

@@ -23,7 +23,7 @@ const { createLocalAssetStore } = require('./assets')
 const PORT = Number(process.env.PORT || 8787)
 const HOST = '127.0.0.1'
 const DIST = path.join(store.ROOT, 'app', 'dist')
-const VERSION = '5.50.0'
+const VERSION = '5.76.0'
 const LOCAL_RESEARCH_OWNER = 'local-user'
 
 // ---------------------------------------------------------------------------
@@ -709,6 +709,8 @@ async function handleAgent(req, res) {
   if (!message) return fail(res, 400, '说点什么再发送', 'NO_MESSAGE')
   const ar = await import('../functions/agent-runtime.mjs')
   const teamsMod = await import('../functions/teams.mjs')
+  const webMod = await import('../functions/web-tools.mjs')
+  const skillMod = await import('../functions/skill-discovery.mjs')
   const docs = loadAgentDocs(cfg)
   const teamsDoc = teamsMod.normalizeTeamsDoc(store.readJSON('teams.json', null) || teamsMod.seedTeamsDoc())
   const teamCatalog = ar.buildTeamCatalog(teamsDoc.teams)
@@ -730,32 +732,83 @@ async function handleAgent(req, res) {
   const context = String(body.context || '').slice(0, 4000)
   const started = Date.now()
   try {
+    const webTools = {
+      searchWeb: async (query) => {
+        const data = await webMod.webSearch(query, { limit: 5 })
+        return {
+          hits: data.results?.length || 0,
+          summary: webMod.buildWebSearchSummary(data),
+          sources: data.results || [],
+          engine: data.engine,
+        }
+      },
+      readWeb: async (url) => {
+        const data = await webMod.webRead(url)
+        if (!data.ok) return { hits: 0, summary: `网页读取失败：${data.error || '未知原因'}。不得据此编造正文内容。`, sources: [] }
+        return {
+          hits: 1,
+          summary: [`网页：${data.title || data.siteName || data.finalUrl}`, `链接：${data.finalUrl}`, '正文前 6000 字：', data.text || '（没有可读正文）'].join('\n'),
+          sources: [{ title: data.title || data.siteName || data.finalUrl, url: data.finalUrl, domain: data.siteName, snippet: String(data.text || '').slice(0, 240) }],
+        }
+      },
+      wiki: async (query) => {
+        const data = await webMod.wikiLookup(query)
+        if (!data.ok) return { hits: 0, summary: `维基百科没有查到「${query}」：${data.error || '没有结果'}。` }
+        return {
+          hits: 1,
+          summary: `维基百科「${data.title}」：\n${data.summary}\n链接：${data.url}`,
+          sources: [{ title: `维基百科 · ${data.title}`, url: data.url, domain: `${data.lang}.wikipedia.org`, snippet: String(data.summary || '').slice(0, 240) }],
+        }
+      },
+      githubSearch: async (query) => {
+        try {
+          const data = await skillMod.discoverSkills(query, { limit: 3 })
+          return {
+            hits: data.candidates.length,
+            summary: data.candidates.length
+              ? ['GitHub 候选技能（公开仓库，不代表已审计）：', ...data.candidates.map((item, index) => `${index + 1}. ${item.fullName}（★${item.stars}）\n${item.description || '无描述'}\n${item.url}`), '安装必须经过用户确认；不要在回答里假装已经安装。'].join('\n')
+              : data.note,
+            sources: data.candidates.map((item) => ({ title: item.fullName, url: item.url, domain: 'github.com', snippet: item.description || '' })),
+          }
+        } catch (error) {
+          return { hits: 0, summary: `GitHub 检索失败：${String(error?.message || error).slice(0, 200)}。` }
+        }
+      },
+    }
     const turn = await ar.runAgentTurn(profile, {
       callProvider: providers.callProvider,
       system,
       messages: [{ role: 'user', content: `${context}\n\n用户：${message}`.trim() }],
       docs,
       temperature: body.temperature ?? 0.4,
-      maxTokens: body.maxTokens ?? 700,
+      maxTokens: body.maxTokens ?? 900,
       signal: withTimeout(120000),
       allowTools: body.allowTools !== false,
+      maxToolRounds: 3,
       searchLiterature: literatureSearchTool(),
+      ...webTools,
       mcpCatalog,
       callMcp,
     })
     recordLocalUsage({ source: profile.site ? 'site' : 'own', promptChars: Number(turn.promptChars) || 0, completionChars: String(turn.text || '').length })
-    const decision = body.allowTools === false ? null : ar.parseGlobalTeamAction(turn.text, teamCatalog)
-    if (decision?.error) return fail(res, decision.error.status, decision.error.message, decision.error.code)
-    if (decision?.action) {
+    const settled = body.allowTools === false
+      ? { text: turn.text, suggestions: [], decision: null }
+      : ar.settleAgentOutput(turn.text, teamCatalog)
+    if (settled.decision?.error) return fail(res, settled.decision.error.status, settled.decision.error.message, settled.decision.error.code)
+    if (settled.decision?.action) {
       try {
-        const run = await executeLocalTeamRun(profile, { teamId: decision.action.teamId, task: decision.action.task }, cfg)
-        return json(res, 200, { run, action: decision.action, teamCatalog, rest: decision.rest, toolCalls: turn.toolCalls, ms: Date.now() - started })
+        const run = await executeLocalTeamRun(profile, { teamId: settled.decision.action.teamId, task: settled.decision.action.task }, cfg)
+        return json(res, 200, { run, action: settled.decision.action, teamCatalog, rest: settled.decision.rest, suggestions: [], sources: turn.sources, toolCalls: turn.toolCalls, ms: Date.now() - started })
       } catch (err) {
         if (err?.statusCode) return fail(res, err.statusCode, err.message, err.code)
         throw err
       }
     }
-    return json(res, 200, { text: turn.text, action: null, toolCalls: turn.toolCalls, teamCatalog, ms: Date.now() - started })
+    const suggestions = [...(settled.suggestions || [])]
+    if (!suggestions.length && body.allowTools !== false && ar.shouldSuggestTeam(message)) {
+      suggestions.push({ action: 'escalate_team', reason: '这个问题包含多个可并行子问题，适合交给专家团做多视角核验。', label: '交给专家团多视角检查' })
+    }
+    return json(res, 200, { text: settled.text, action: null, toolCalls: turn.toolCalls, sources: turn.sources, suggestions, teamCatalog, ms: Date.now() - started })
   } catch (err) {
     return fail(res, 502, String(err?.message || 'AI 调用失败').slice(0, 300), 'AI_FAILED')
   }
@@ -2046,6 +2099,94 @@ async function handleMemoryWrite(req, res) {
   return json(res, 200, item)
 }
 
+// ---------------------------------------------------------------------------
+// 联网工具 / GitHub 技能发现 / 梦境联想（与云端同构）
+// ---------------------------------------------------------------------------
+
+async function handleWebSearch(req, res) {
+  if (req.method !== 'POST') return fail(res, 405, '方法不允许')
+  const body = await readBody(req)
+  const query = String(body.query || '').trim().slice(0, 300)
+  if (!query) return fail(res, 400, '检索词不能为空', 'NO_QUERY')
+  const mod = await import('../functions/web-tools.mjs')
+  return json(res, 200, await mod.webSearch(query, { limit: Math.max(1, Math.min(8, Number(body.limit) || 5)) }))
+}
+
+async function handleWebRead(req, res) {
+  if (req.method !== 'POST') return fail(res, 405, '方法不允许')
+  const body = await readBody(req)
+  const url = String(body.url || '').trim().slice(0, 900)
+  if (!url) return fail(res, 400, '链接不能为空', 'NO_URL')
+  const mod = await import('../functions/web-tools.mjs')
+  const result = await mod.webRead(url)
+  if (!result.ok) {
+    const unsafe = ['HOST_NOT_ALLOWED', 'INVALID_URL', 'INVALID_SCHEME', 'CREDENTIALS_IN_URL', 'INVALID_PORT'].includes(result.code)
+    return fail(res, unsafe ? 400 : 422, result.error || '网页读取失败', result.code || 'WEB_READ_FAILED')
+  }
+  return json(res, 200, result)
+}
+
+async function handleWiki(req, res, url) {
+  if (req.method !== 'POST' && req.method !== 'GET') return fail(res, 405, '方法不允许')
+  const body = req.method === 'GET'
+    ? { query: url.searchParams.get('q') || '', lang: url.searchParams.get('lang') || '' }
+    : await readBody(req)
+  const query = String(body.query || body.q || '').trim().slice(0, 300)
+  if (!query) return fail(res, 400, '查询词不能为空', 'NO_QUERY')
+  const mod = await import('../functions/web-tools.mjs')
+  return json(res, 200, await mod.wikiLookup(query, { lang: String(body.lang || '').slice(0, 8) }))
+}
+
+async function handleSkillDiscover(req, res, url) {
+  if (req.method !== 'POST' && req.method !== 'GET') return fail(res, 405, '方法不允许')
+  const body = req.method === 'GET'
+    ? { query: url.searchParams.get('q') || '' }
+    : await readBody(req)
+  const query = String(body.query || body.q || '').trim().slice(0, 120)
+  if (!query) return fail(res, 400, '请先说明想找什么样的技能或工具', 'NO_QUERY')
+  try {
+    const mod = await import('../functions/skill-discovery.mjs')
+    const result = await mod.discoverSkills(query, { limit: 3 })
+    await appendLocalEvents([{
+      type: 'skill.proposed', at: new Date().toISOString(), actor: 'agent',
+      payload: { query, count: result.candidates.length, repos: result.candidates.map((item) => item.fullName).slice(0, 5) },
+    }])
+    return json(res, 200, result)
+  } catch (err) {
+    return fail(res, err.status || 502, String(err.message || 'GitHub 检索失败').slice(0, 300), err.code || 'SKILL_DISCOVERY_FAILED')
+  }
+}
+
+async function handleDream(req, res) {
+  if (req.method !== 'POST') return fail(res, 405, '方法不允许')
+  const body = await readBody(req)
+  const mod = await import('../functions/dream.mjs')
+  const cfg = store.loadConfig()
+  const { notes } = vault.listNotes(cfg)
+  const profile = store.getProfile(cfg, body.profileId)
+  const useModel = body.useModel !== false && Boolean(profile) && (!needsKey(profile) || profile.apiKey)
+  const callModel = useModel
+    ? async ({ system, messages, temperature, maxTokens }) => providers.callProvider(profile, { system, messages, temperature, maxTokens }, withTimeout(60000))
+    : null
+  const result = await mod.runDream({ notes: notes.slice(0, 300), seed: String(body.seed || '').slice(0, 80), callModel })
+  if (useModel && result.hypotheses.length && !result.fallback) {
+    recordLocalUsage({
+      source: profile.site ? 'site' : 'own',
+      promptChars: result.pairs.length * 600 + 800,
+      completionChars: result.hypotheses.map((item) => item.text).join('\n').length,
+    })
+  }
+  await appendLocalEvents([{
+    type: 'dream.generated', at: new Date().toISOString(), actor: 'agent',
+    payload: { seed: result.seed, pairs: result.pairs.length, hypotheses: result.hypotheses.length, fallback: result.fallback, model: useModel ? profile.model : '' },
+  }])
+  return json(res, 200, {
+    ...result,
+    model: useModel ? { name: profile.name, model: profile.model } : null,
+    note: '这些是待验证的联想假设，不是事实。每条都附了来源笔记与可核验的小实验/检索问题；存为种子或项目由你决定。',
+  })
+}
+
 async function handleSkills(req, res, match) {
   try {
     const id = match?.[1]
@@ -2056,7 +2197,12 @@ async function handleSkills(req, res, match) {
         if (!String(body.name || '').trim() || !String(body.instructions || '').trim()) {
           return fail(res, 400, '技能名称与指令不能为空')
         }
-        return json(res, 200, skillsStore.create(body))
+        const item = skillsStore.create(body)
+        await appendLocalEvents([{
+          type: 'skill.installed', at: new Date().toISOString(), actor: 'user',
+          payload: { skillId: item.id, source: item.source, repo: item.repo, kind: item.kind },
+        }])
+        return json(res, 200, item)
       }
       return fail(res, 405, '方法不允许')
     }
@@ -3286,6 +3432,11 @@ async function route(req, res) {
       const match = pathname.match(/^\/api\/memory\/([^/]+)$/)
       return handleMemory(req, res, url, match)
     }
+    if (pathname === '/api/web/search') return await handleWebSearch(req, res)
+    if (pathname === '/api/web/read') return await handleWebRead(req, res)
+    if (pathname === '/api/wiki') return await handleWiki(req, res, url)
+    if (pathname === '/api/skills/discover') return await handleSkillDiscover(req, res, url)
+    if (pathname === '/api/dream') return await handleDream(req, res)
     if (pathname === '/api/skills') {
       if (req.method === 'GET' || req.method === 'POST') return await handleSkills(req, res, null)
       return fail(res, 405, '方法不允许')

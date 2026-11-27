@@ -1,10 +1,13 @@
 export const MAX_IMPORT_NODES = 600
 
-const LAYOUT_MODES = ['balanced', 'tree', 'radial', 'left', 'org', 'timeline', 'fishbone']
-const BRANCH_PALETTE_LIGHT = ['#bc5a7e', '#4a7ba7', '#6d8a5b', '#8b6aa7', '#b07a3f', '#3b8c8a']
-const BRANCH_PALETTE_DARK = ['#d184a0', '#6f9ecb', '#8fae7c', '#ab8cc7', '#d2a05f', '#5fb3b0']
+const LAYOUT_MODES = ['logic', 'balanced', 'tree', 'radial', 'left', 'org', 'timeline', 'fishbone']
+// 纯净主题：克制的六色分支。参考 Minder「colorless / classic」：低饱和、只做点缀。
+const BRANCH_PALETTE_LIGHT = ['#5b8def', '#d98a63', '#5aa88a', '#a68ac7', '#c8a144', '#4f9fa6']
+const BRANCH_PALETTE_DARK = ['#7ca6f5', '#e5a27f', '#76c3a5', '#c0a6dd', '#ddb968', '#6fbcc2']
 // 学术风：低饱和、偏纸墨的六色，避免荧光感。
 const BRANCH_PALETTE_PAPER = ['#8c6d5a', '#5b7083', '#6f7d62', '#7d6b83', '#8a7a4f', '#5d7d7c']
+// 暖色主题：奶咖 / 陶土 / 橄榄，适合长时间阅读。
+const BRANCH_PALETTE_WARM = ['#c07a52', '#a8875f', '#8f9b6a', '#b56f64', '#c49a58', '#7f9a8f']
 
 let uidCounter = 0
 
@@ -15,7 +18,10 @@ export function uniqueId(prefix = 'mm') {
 }
 
 export function branchColor(branch, theme = 'light') {
-  const palette = theme === 'dark' ? BRANCH_PALETTE_DARK : theme === 'paper' ? BRANCH_PALETTE_PAPER : BRANCH_PALETTE_LIGHT
+  const palette = theme === 'dark' ? BRANCH_PALETTE_DARK
+    : theme === 'paper' ? BRANCH_PALETTE_PAPER
+      : theme === 'warm' ? BRANCH_PALETTE_WARM
+        : BRANCH_PALETTE_LIGHT
   return palette[Math.max(0, Number(branch) || 0) % palette.length]
 }
 
@@ -134,8 +140,8 @@ export function estimateMindNodeBox(node) {
       : clampNumber(96, 224, title.length * charWidth + 32)
   return {
     w: Math.round(width / 8) * 8,
-    h: depth === 0 ? 64 : depth === 1 ? 48 : 40,
-    r: depth === 0 ? 20 : depth === 1 ? 14 : 12,
+    h: depth === 0 ? 56 : depth === 1 ? 44 : 36,
+    r: depth === 0 ? 12 : depth === 1 ? 10 : 9,
     charWidth,
   }
 }
@@ -287,6 +293,61 @@ function layoutTree(rootCopy, nodes, width, height, mode) {
   for (const node of visibleNodes) node.y = yFor(node.depth)
 }
 
+// 右向逻辑图：中心主题在左，分支向右生长。
+// 参数参考 Minder「colorless」主题：parentChildrenMargin 90 / childrenMargin 16 / lineRadius 10，
+// 这里按 13px 字号等比缩小为水平 54px、纵向 14px，保证 500 节点也不会横向爆炸。
+function layoutLogic(rootCopy, nodes, width, height) {
+  const visibleNodes = nodes.filter((node) => node.visible)
+  const maxDepth = Math.max(0, ...visibleNodes.map((node) => node.depth))
+  const colWidth = new Array(maxDepth + 1).fill(0)
+  for (const node of visibleNodes) colWidth[node.depth] = Math.max(colWidth[node.depth], node.box.w)
+
+  const gapX = 54
+  const gapY = 14
+  const centerX = [colWidth[0] / 2]
+  for (let depth = 1; depth <= maxDepth; depth += 1) {
+    centerX[depth] = centerX[depth - 1] + colWidth[depth - 1] / 2 + gapX + colWidth[depth] / 2
+  }
+
+  const leaves = []
+  const collect = (node) => {
+    const children = visibleChildren(node)
+    if (!children.length) { leaves.push(node); return }
+    children.forEach(collect)
+  }
+  collect(rootCopy)
+  let cursor = 0
+  for (const leaf of leaves) {
+    leaf._row = cursor + leaf.box.h / 2
+    cursor += leaf.box.h + gapY
+  }
+  const total = Math.max(0, cursor - gapY)
+  const marginY = 28
+  const available = Math.max(1, height - marginY * 2)
+  const scaleY = total > available ? available / total : 1
+  const baseY = marginY + (available - total * scaleY) / 2
+  for (const leaf of leaves) leaf._y = baseY + leaf._row * scaleY
+
+  // 父节点取第一个和最后一个子节点的中点，让分支保持水平对称。
+  const setY = (node) => {
+    const children = visibleChildren(node)
+    if (!children.length) return
+    children.forEach(setY)
+    node._y = (children[0]._y + children[children.length - 1]._y) / 2
+  }
+  setY(rootCopy)
+
+  const contentWidth = centerX[maxDepth] + colWidth[maxDepth] / 2
+  const marginX = 28
+  const scaleX = contentWidth > width - marginX * 2 ? (width - marginX * 2) / contentWidth : 1
+  const place = (node) => {
+    node.x = Math.round(marginX + centerX[node.depth] * scaleX)
+    node.y = Math.round(node._y ?? height / 2)
+    visibleChildren(node).forEach(place)
+  }
+  place(rootCopy)
+}
+
 function layoutTimeline(rootCopy, nodes, width, height) {
   const visibleNodes = nodes.filter((node) => node.visible)
   const leaves = []
@@ -396,7 +457,8 @@ export function layoutMindMap(tree, options = {}) {
   }
   collectLinks(rootCopy)
 
-  if (mode === 'balanced') layoutBalanced(rootCopy, nodes, width, height)
+  if (mode === 'logic') layoutLogic(rootCopy, nodes, width, height)
+  else if (mode === 'balanced') layoutBalanced(rootCopy, nodes, width, height)
   else if (mode === 'radial') layoutRadial(rootCopy, nodes, width, height)
   else if (mode === 'timeline') layoutTimeline(rootCopy, nodes, width, height)
   else if (mode === 'fishbone') layoutFishbone(rootCopy, nodes, width, height)
@@ -501,6 +563,41 @@ export function mindmapEdgePath(edge, mode) {
   }
   const midX = (x1 + x2) / 2
   return `M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`
+}
+
+// 大纲粘贴：把多行文本 / Markdown 标题 / 缩进列表解析成层级。
+// 只返回相对层级（depth 从 0 开始），由调用方决定挂到锚点节点的兄弟还是子女。
+export function parseOutlinePaste(text, options = {}) {
+  const maxNodes = Math.max(2, Math.min(MAX_IMPORT_NODES, Number(options.maxNodes) || MAX_IMPORT_NODES))
+  const entries = []
+  let truncated = false
+  for (const rawLine of String(text || '').replace(/\r\n?/gu, '\n').split('\n')) {
+    if (!rawLine.trim()) continue
+    const heading = rawLine.match(/^\s*(#{1,6})\s+(.+?)\s*#*\s*$/u)
+    let indent = 0
+    let title = ''
+    if (heading) {
+      indent = heading[1].length - 1
+      title = heading[2]
+    } else {
+      const prefix = rawLine.match(/^[ \t]*/u)[0]
+      indent = prefix.replace(/\t/gu, '  ').length
+      title = rawLine.trim().replace(/^(?:[-*+•·]|\d+[.)、])\s*/u, '')
+    }
+    title = cleanText(title, 160)
+    if (!title) continue
+    if (entries.length >= maxNodes) { truncated = true; break }
+    entries.push({ indent, title })
+  }
+  // 用「缩进栈」把任意宽度（2/4 空格、Tab、标题层级）归一化成 0..n 的相对深度。
+  const levels = []
+  const items = []
+  for (const entry of entries) {
+    while (levels.length && entry.indent < levels[levels.length - 1]) levels.pop()
+    if (!levels.length || entry.indent > levels[levels.length - 1]) levels.push(entry.indent)
+    items.push({ depth: Math.max(0, levels.length - 1), title: entry.title })
+  }
+  return { items, truncated }
 }
 
 export function importMindmapFromMarkdown(markdown, options = {}) {
@@ -699,14 +796,18 @@ export function mindmapToFreemind(tree) {
 
 // 导出的 SVG 与界面共用布局坐标、节点盒子和分支色；只画可见节点与关系线，背景跟随主题。
 export function mindmapToSvg(layout, options = {}) {
-  const theme = options.theme === 'dark' ? 'dark' : options.theme === 'paper' ? 'paper' : 'light'
-  const academic = theme === 'paper' || options.academic === true
+  const theme = options.theme === 'dark' ? 'dark'
+    : options.theme === 'paper' ? 'paper'
+      : options.theme === 'warm' ? 'warm'
+        : 'clean'
+  const academic = theme === 'paper'
   const width = Math.max(320, Number(layout?.width) || 1200)
   const height = Math.max(240, Number(layout?.height) || 800)
   const themePalette = {
-    light: { bg: '#fbf8f3', grid: '#e8e1d6', card: '#fcfaf6', ink: '#241f2b', ink1: '#4c4560', accent: '#a8446a', rootText: '#ffffff' },
-    dark: { bg: '#16141b', grid: '#2a2632', card: '#1d1a22', ink: '#f1eef5', ink1: '#cbc4d8', accent: '#d184a0', rootText: '#2a1220' },
-    paper: { bg: '#f7f1e6', grid: '#e7ddcb', card: '#fcf8ef', ink: '#2b261f', ink1: '#6b6152', accent: '#7a5a3a', rootText: '#ffffff' },
+    clean: { bg: '#fbfbfc', grid: '#e9ecf1', card: '#ffffff', ink: '#1f2329', ink1: '#5f6672', accent: '#2f7cf6', rootText: '#ffffff', edge: '#c6ccd5', border: '#e3e6ea' },
+    dark: { bg: '#17151c', grid: '#2a2632', card: '#1f1c24', ink: '#f1eef5', ink1: '#cbc4d8', accent: '#6f9ecb', rootText: '#10233a', edge: '#4a4551', border: '#35313d' },
+    paper: { bg: '#f7f1e6', grid: '#e7ddcb', card: '#fcf8ef', ink: '#2b261f', ink1: '#6b6152', accent: '#6f5b45', rootText: '#ffffff', edge: '#cfc0a8', border: '#e3d6c0' },
+    warm: { bg: '#fbf6ef', grid: '#eee3d5', card: '#fffdf9', ink: '#3a3029', ink1: '#7a6a5c', accent: '#c97d55', rootText: '#ffffff', edge: '#d9c6b2', border: '#eadfd3' },
   }[theme]
   const fontFamily = academic ? "Newsreader, 'Songti SC', 'STSong', Georgia, serif" : "'Helvetica Neue', 'PingFang SC', system-ui, sans-serif"
   const accent = options.accent || themePalette.accent
@@ -740,8 +841,9 @@ export function mindmapToSvg(layout, options = {}) {
   const viewH = Math.max(1, Math.ceil(maxY - minY + pad * 2))
 
   const edgeSvg = edges.map((edge) => {
-    const color = branchColor(edge.branch, theme)
-    return `<path d="${mindmapEdgePath(edge, layout.mode)}" fill="none" stroke="${color}" stroke-opacity="${edge.depth <= 1 ? 0.72 : 0.4}" stroke-width="${edge.depth <= 1 ? 2.4 : 1.4}" stroke-linecap="round" />`
+    // 参考 Minder：连线统一用中性灰，分支色只用于节点描边，避免「彩虹线」。
+    const width = edge.depth <= 1 ? 2 : 1.4
+    return `<path d="${mindmapEdgePath(edge, layout.mode)}" fill="none" stroke="${themePalette.edge}" stroke-opacity="${edge.depth <= 1 ? 0.95 : 0.8}" stroke-width="${width}" stroke-linecap="round" />`
   }).join('')
   const crossSvg = crossLinks.map((edge) => {
     const point = mindmapCrossLabelPoint(edge)
@@ -754,20 +856,19 @@ export function mindmapToSvg(layout, options = {}) {
     const box = node.box || estimateMindNodeBox(node)
     const isRoot = node.depth === 0
     const isBranch = node.depth === 1
-    const nodeColor = node.color || ''
-    const color = nodeColor || (isRoot ? accent : branchColor(node.branch, theme))
+    const color = node.color || branchColor(node.branch, theme)
     const lines = wrapMindTitle(node.title, box, isRoot || isBranch ? 2 : 1)
-    const lineHeight = isRoot ? 20 : isBranch ? 17 : 14
-    const fontSize = isRoot ? 15 : isBranch ? 13 : 12
-    const hasCount = node.children.length > 0
-    const shiftUp = hasCount ? 6 : 0
-    const lineStart = -((lines.length - 1) * lineHeight) / 2 + 4 - shiftUp
+    const lineHeight = isRoot ? 21 : isBranch ? 18 : 15
+    const fontSize = isRoot ? 15 : isBranch ? 13.5 : 12.5
+    const lineStart = -((lines.length - 1) * lineHeight) / 2 + 4
     const text = lines.map((line, index) => `<tspan x="${node.x}" y="${(node.y + lineStart + index * lineHeight).toFixed(1)}">${escapeXml(line)}</tspan>`).join('')
-    const fill = isRoot ? color : themePalette.card
-    const stroke = color
-    const strokeOpacity = isRoot ? 1 : isBranch ? (academic ? 0.8 : 0.95) : (academic ? 0.42 : 0.55)
-    const strokeWidth = academic ? (isRoot ? 1.2 : isBranch ? 1.3 : 1) : (isRoot ? 1.6 : isBranch ? 2.2 : 1.1)
-    const tint = isBranch ? `<rect x="${node.x - box.w / 2}" y="${node.y - box.h / 2}" width="${box.w}" height="${box.h}" rx="${box.r}" fill="${color}" fill-opacity="${academic ? 0.08 : 0.13}" />` : ''
+    const fill = isRoot ? accent : themePalette.card
+    const stroke = isRoot ? accent : isBranch ? color : themePalette.border
+    const strokeOpacity = isRoot ? 1 : isBranch ? (academic ? 0.82 : 0.9) : 1
+    const strokeWidth = isRoot ? 0 : isBranch ? 1.4 : 1
+    const tint = isBranch
+      ? `<rect x="${node.x - box.w / 2}" y="${node.y - box.h / 2}" width="${box.w}" height="${box.h}" rx="${box.r}" fill="${color}" fill-opacity="${academic ? 0.08 : 0.06}" />`
+      : ''
     const number = options.numbers?.get?.(node.id) || ''
     const numberSvg = number
       ? `<text x="${node.x - box.w / 2}" y="${node.y - box.h / 2 - 5}" font-size="9.5" font-family="${fontFamily}" fill="${themePalette.ink1}" opacity="0.85">${escapeXml(number)}</text>`
@@ -776,10 +877,11 @@ export function mindmapToSvg(layout, options = {}) {
     const citeSvg = citation
       ? `<text x="${node.x + box.w / 2 - 7}" y="${node.y - box.h / 2 + 12}" text-anchor="end" font-size="9" font-family="${fontFamily}" fill="${themePalette.ink1}" opacity="0.8">[${citation}]</text>`
       : ''
-    const count = hasCount
-      ? `<text x="${node.x}" y="${node.y + box.h / 2 - 7}" text-anchor="middle" font-size="9" font-family="${fontFamily}" fill="${themePalette.ink1}" opacity="0.7">${node.children.length} 支</text>`
+    const collapse = node.children.length > 0 && !isRoot
+      ? `<g><circle cx="${node.x + box.w / 2}" cy="${node.y}" r="8" fill="${themePalette.card}" stroke="${themePalette.edge}" stroke-width="1" /><text x="${node.x + box.w / 2}" y="${node.y + 3.5}" text-anchor="middle" font-size="11" font-family="${fontFamily}" fill="${themePalette.ink1}">${node.collapsed ? '+' : '−'}</text></g>`
       : ''
-    return `<g><rect x="${node.x - box.w / 2}" y="${node.y - box.h / 2}" width="${box.w}" height="${box.h}" rx="${box.r}" fill="${fill}" stroke="${stroke}" stroke-opacity="${strokeOpacity}" stroke-width="${strokeWidth}" />${tint}${numberSvg}${citeSvg}<text text-anchor="middle" font-size="${fontSize}" font-family="${fontFamily}" font-weight="${isRoot ? 700 : isBranch ? 650 : 520}" fill="${isRoot ? themePalette.rootText : themePalette.ink}">${text}</text>${count}</g>`
+    const textColor = isRoot ? themePalette.rootText : themePalette.ink
+    return `<g><rect x="${node.x - box.w / 2}" y="${node.y - box.h / 2}" width="${box.w}" height="${box.h}" rx="${box.r}" fill="${fill}" stroke="${stroke}" stroke-opacity="${strokeOpacity}" stroke-width="${strokeWidth}" />${tint}${numberSvg}${citeSvg}<text text-anchor="middle" font-size="${fontSize}" font-family="${fontFamily}" font-weight="${isRoot ? 700 : isBranch ? 600 : 500}" fill="${textColor}">${text}</text>${collapse}</g>`
   }).join('')
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${viewW}" height="${viewH}" viewBox="${viewX} ${viewY} ${viewW} ${viewH}"><rect x="${viewX}" y="${viewY}" width="${viewW}" height="${viewH}" fill="${themePalette.bg}"/><pattern id="mm-grid" x="${viewX}" y="${viewY}" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="${themePalette.grid}"/></pattern><rect x="${viewX}" y="${viewY}" width="${viewW}" height="${viewH}" fill="url(#mm-grid)"/>${edgeSvg}${crossSvg}${nodeSvg}</svg>`

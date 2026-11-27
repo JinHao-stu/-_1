@@ -1,0 +1,423 @@
+// 内置浏览器：链接分类、嵌入地址、阅读模式、时间轴检查点与正文高亮。
+// 只做纯函数与浏览器本地存储，不发任何第三方请求（正文一律走 /api/reader）。
+import { readScoped, writeScoped } from './owner-scope.js'
+
+export const MAX_TABS = 6
+export const MAX_FAVORITES = 40
+
+const FAVORITES_KEY = 'coisle.browser.favorites.v1'
+const BLOCKED_KEY = 'coisle.browser.blockedHosts.v1'
+
+// iframe 统一沙箱：脚本 / 同源 / 展示 / 弹窗。不做代理绕过，不伪造 UA。
+export const IFRAME_SANDBOX = 'allow-scripts allow-same-origin allow-presentation allow-popups'
+export const VIDEO_ALLOW = 'autoplay; fullscreen; picture-in-picture; encrypted-media'
+
+// 已知会发 X-Frame-Options / CSP frame-ancestors 拒绝内嵌的站点。
+// 只用于「先直接进阅读模式」的体验优化；未知站点仍会先尝试 iframe，再由加载超时降级。
+const BLOCKED_SUFFIXES = [
+  'google.com', 'google.com.hk', 'googleusercontent.com', 'youtube.com', 'youtu.be',
+  'bilibili.com', 'b23.tv', 'github.com', 'githubusercontent.com',
+  'twitter.com', 'x.com', 'facebook.com', 'instagram.com', 'linkedin.com', 'reddit.com',
+  'zhihu.com', 'weibo.com', 'weibo.cn', 'douban.com', 'xiaohongshu.com',
+  'taobao.com', 'tmall.com', 'jd.com', '163.com', 'qq.com', 'baidu.com', 'bing.com',
+  'notion.so', 'figma.com', 'medium.com', 'quora.com', 'pinterest.com',
+  'tiktok.com', 'douyin.com', 'stackoverflow.com', 'stackexchange.com',
+  'csdn.net', 'jianshu.com', 'sohu.com', 'sina.com.cn', 'arxiv.org',
+  'openai.com', 'claude.ai', 'anthropic.com',
+]
+
+export function normalizeUrl(input) {
+  let raw = String(input || '').trim()
+  if (!raw) return ''
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(raw)) raw = `https://${raw}`
+  try {
+    const parsed = new URL(raw)
+    if (!/^https?:$/.test(parsed.protocol)) return ''
+    return parsed.toString()
+  } catch {
+    return ''
+  }
+}
+
+export function hostOf(url) {
+  try { return new URL(url).hostname.replace(/^www\./i, '') } catch { return String(url || '') }
+}
+
+function parseStartSeconds(value) {
+  if (value == null || value === '') return 0
+  if (/^\d+(\.\d+)?$/.test(String(value))) return Math.max(0, Math.floor(Number(value)))
+  const raw = String(value)
+  const clock = raw.match(/^(?:(\d{1,2}):)?(\d{1,2}):(\d{2})$/)
+  if (clock) {
+    const h = Number(clock[1] || 0)
+    const m = Number(clock[2] || 0)
+    const s = Number(clock[3] || 0)
+    return h * 3600 + m * 60 + s
+  }
+  const unit = raw.match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/i)
+  if (unit && (unit[1] || unit[2] || unit[3])) {
+    return Number(unit[1] || 0) * 3600 + Number(unit[2] || 0) * 60 + Number(unit[3] || 0)
+  }
+  return 0
+}
+
+export function secondsLabel(value) {
+  const total = Math.max(0, Math.floor(Number(value) || 0))
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+  return `${m}:${String(s).padStart(2, '0')}`
+}
+
+function parseBilibili(url) {
+  const host = url.hostname.toLowerCase()
+  if (host === 'b23.tv' || host === 'www.b23.tv') {
+    return { platform: 'bilibili', shortUrl: true, videoId: '', page: 1, start: 0 }
+  }
+  if (!(host === 'bilibili.com' || host.endsWith('.bilibili.com'))) return null
+  const bv = url.pathname.match(/\/video\/(BV[0-9A-Za-z]+)/)?.[1] || url.searchParams.get('bvid') || ''
+  const aid = url.pathname.match(/\/video\/av(\d+)/i)?.[1] || url.searchParams.get('aid') || ''
+  if (!bv && !aid) return null
+  const page = Math.max(1, Number.parseInt(url.searchParams.get('p') || '1', 10) || 1)
+  return {
+    platform: 'bilibili',
+    bvid: bv || '',
+    aid: aid || '',
+    videoId: bv || `av${aid}`,
+    page,
+    start: parseStartSeconds(url.searchParams.get('t') || url.searchParams.get('start')),
+  }
+}
+
+function parseYoutube(url) {
+  const host = url.hostname.toLowerCase().replace(/^www\./i, '')
+  let id = ''
+  if (host === 'youtu.be') {
+    id = url.pathname.split('/').filter(Boolean)[0] || ''
+  } else if (['youtube.com', 'm.youtube.com', 'youtube-nocookie.com'].includes(host)) {
+    if (url.pathname === '/watch') id = url.searchParams.get('v') || ''
+    else {
+      const match = url.pathname.match(/^\/(?:embed|shorts|live|v)\/([\w-]{6,})/)
+      if (match) id = match[1]
+    }
+  }
+  if (!/^[\w-]{6,20}$/.test(id)) return null
+  return {
+    platform: 'youtube',
+    videoId: id,
+    page: 0,
+    start: parseStartSeconds(url.searchParams.get('t') || url.searchParams.get('start')),
+  }
+}
+
+/** 返回 { kind, host, video, shortUrl }；kind: bilibili | youtube | pdf | web | shortlink */
+export function classifyUrl(input) {
+  let url
+  try { url = new URL(String(input || '')) } catch { return { kind: 'web', host: '', video: null } }
+  const host = url.hostname.replace(/^www\./i, '')
+  const bilibili = parseBilibili(url)
+  if (bilibili?.shortUrl) return { kind: 'shortlink', host, video: bilibili, shortUrl: true }
+  if (bilibili) return { kind: 'bilibili', host, video: bilibili }
+  const youtube = parseYoutube(url)
+  if (youtube) return { kind: 'youtube', host, video: youtube }
+  if (/\.pdf$/i.test(url.pathname) || /[?&](?:format|type)=pdf(?:&|$)/i.test(url.search)) {
+    return { kind: 'pdf', host, video: null }
+  }
+  return { kind: 'web', host, video: null }
+}
+
+export function embedUrlFor(kind, video, url, startSeconds) {
+  if (kind === 'bilibili' && video) {
+    const params = new URLSearchParams()
+    if (video.bvid) params.set('bvid', video.bvid)
+    else if (video.aid) params.set('aid', String(video.aid))
+    else if (/^BV/i.test(video.videoId || '')) params.set('bvid', video.videoId)
+    else if (/^av\d+$/i.test(video.videoId || '')) params.set('aid', String(video.videoId).slice(2))
+    params.set('page', String(video.page || 1))
+    params.set('high_quality', '1')
+    params.set('autoplay', '0')
+    const start = Number(startSeconds ?? video.start ?? 0)
+    if (start > 0) params.set('t', String(Math.floor(start)))
+    return `https://player.bilibili.com/player.html?${params.toString()}`
+  }
+  if (kind === 'youtube' && video?.videoId) {
+    const params = new URLSearchParams()
+    params.set('rel', '0')
+    const start = Number(startSeconds ?? video.start ?? 0)
+    if (start > 0) params.set('start', String(Math.floor(start)))
+    return `https://www.youtube.com/embed/${encodeURIComponent(video.videoId)}?${params.toString()}`
+  }
+  return url
+}
+
+export function isLikelyBlocked(input) {
+  let url
+  try { url = new URL(String(input || '')) } catch { return false }
+  const info = classifyUrl(input)
+  if (info.kind === 'bilibili' || info.kind === 'youtube') return false
+  const host = url.hostname.toLowerCase().replace(/^www\./i, '')
+  return BLOCKED_SUFFIXES.some((suffix) => host === suffix || host.endsWith(`.${suffix}`))
+}
+
+function readBlockedHosts() {
+  try {
+    const parsed = JSON.parse(readScoped(BLOCKED_KEY) || '[]')
+    return Array.isArray(parsed) ? parsed.filter((item) => typeof item === 'string') : []
+  } catch { return [] }
+}
+
+export function isRememberedBlocked(host) {
+  if (!host) return false
+  return readBlockedHosts().some((item) => item === host || item.endsWith(`.${host}`) || host.endsWith(`.${item}`))
+}
+
+export function rememberBlockedHost(host) {
+  if (!host) return
+  try {
+    const list = readBlockedHosts()
+    if (list.includes(host)) return
+    writeScoped(BLOCKED_KEY, JSON.stringify([host, ...list].slice(0, 80)))
+  } catch { /* storage unavailable */ }
+}
+
+export function loadFavorites() {
+  try {
+    const parsed = JSON.parse(readScoped(FAVORITES_KEY) || '[]')
+    if (!Array.isArray(parsed)) return []
+    return parsed
+      .filter((item) => item && typeof item.url === 'string' && item.url)
+      .slice(0, MAX_FAVORITES)
+      .map((item) => ({
+        url: item.url,
+        title: String(item.title || hostOf(item.url)).slice(0, 160),
+        host: String(item.host || hostOf(item.url)).slice(0, 120),
+        addedAt: Number(item.addedAt) || 0,
+      }))
+  } catch { return [] }
+}
+
+export function saveFavorites(list) {
+  try { writeScoped(FAVORITES_KEY, JSON.stringify(Array.isArray(list) ? list.slice(0, MAX_FAVORITES) : [])) } catch { /* ignore */ }
+}
+
+export function sameVideoUrl(a, b) {
+  if (!a || !b) return false
+  if (String(a).trim() === String(b).trim()) return true
+  const sa = classifyUrl(a)
+  const sb = classifyUrl(b)
+  if (sa.kind === 'bilibili' && sb.kind === 'bilibili' && sa.video?.videoId && sb.video?.videoId) {
+    return String(sa.video.videoId).toLowerCase() === String(sb.video.videoId).toLowerCase()
+  }
+  if (sa.kind === 'youtube' && sb.kind === 'youtube' && sa.video?.videoId && sb.video?.videoId) {
+    return String(sa.video.videoId).toLowerCase() === String(sb.video.videoId).toLowerCase()
+  }
+  try {
+    const ua = new URL(a)
+    const ub = new URL(b)
+    const norm = (u) => `${u.hostname.replace(/^www\./i, '')}${u.pathname.replace(/\/+$/, '')}${u.search}`.toLowerCase()
+    return norm(ua) === norm(ub)
+  } catch {
+    return false
+  }
+}
+
+export function matchVideoNote(videos, url, video) {
+  for (const note of Array.isArray(videos) ? videos : []) {
+    if (note?.sourceUrl && sameVideoUrl(note.sourceUrl, url)) return note
+    if (video?.videoId && note?.videoId && String(video.videoId).toLowerCase() === String(note.videoId).toLowerCase()) return note
+  }
+  return null
+}
+
+export function parseTimeLabel(value) {
+  const raw = String(value || '').trim()
+  if (!raw) return null
+  const clock = raw.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/)
+  if (clock) {
+    if (clock[3] != null) return Number(clock[1]) * 3600 + Number(clock[2]) * 60 + Number(clock[3])
+    return Number(clock[1]) * 60 + Number(clock[2])
+  }
+  if (/^\d+$/.test(raw)) return Number(raw)
+  return null
+}
+
+/** 从 /api/reader 的 transcriptLines 均匀取样，生成可跳转的时间轴检查点。 */
+export function transcriptCheckpoints(media, { max = 10 } = {}) {
+  const lines = Array.isArray(media?.transcriptLines)
+    ? media.transcriptLines.filter((line) => line && Number.isFinite(Number(line.start)) && String(line.text || '').trim())
+    : []
+  if (!lines.length) return []
+  const lastStart = Number(lines[lines.length - 1].start) || 0
+  const duration = Number(media?.durationSeconds) || lastStart + 20
+  const slots = Math.max(3, Math.min(max, Math.round(duration / 240) + 3))
+  const step = duration / slots
+  const out = []
+  const seen = new Set()
+  for (let index = 0; index < slots; index += 1) {
+    const target = Math.round(index * step)
+    const line = lines.find((item) => Number(item.start) >= target) || lines[lines.length - 1]
+    if (!line) continue
+    const seconds = Math.max(0, Math.floor(Number(line.start) || 0))
+    if (seen.has(seconds)) continue
+    seen.add(seconds)
+    const label = String(line.text).replace(/\s+/g, ' ').trim().slice(0, 96)
+    if (!label) continue
+    out.push({ id: `tr-${seconds}`, seconds, time: secondsLabel(seconds), label, source: 'transcript' })
+  }
+  return out
+}
+
+/** 视频伴学笔记里的章节 / 检查点。无时间戳的条目 seconds 为 null。 */
+export function noteTimeline(videoNote) {
+  if (!videoNote) return []
+  const items = [...(videoNote.chapters || []), ...(videoNote.checkpoints || [])]
+  const out = []
+  const seen = new Set()
+  for (const item of items) {
+    const label = String(item?.question || item?.title || item?.text || '').trim()
+    if (!label) continue
+    const seconds = parseTimeLabel(item?.start || item?.time)
+    const key = `${seconds == null ? 'x' : seconds}-${label.slice(0, 16)}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({
+      id: `note-${key}`,
+      seconds,
+      time: seconds == null ? '' : secondsLabel(seconds),
+      label: label.slice(0, 140),
+      source: 'note',
+    })
+  }
+  return out
+}
+
+export function paragraphsFromText(text) {
+  return String(text || '')
+    .split(/\n{2,}/)
+    .map((part) => part.replace(/[ \t]+/g, ' ').trim())
+    .filter((part) => part.length >= 80)
+    .slice(0, 30)
+}
+
+/** 模型不可用时，用正文段落兜底生成 3 个检查点。 */
+export function localCheckpoints(text) {
+  const paragraphs = paragraphsFromText(text)
+  if (!paragraphs.length) return []
+  const indexes = [...new Set([0, Math.floor(paragraphs.length / 2), paragraphs.length - 1])]
+  return indexes.map((index) => ({
+    question: '用自己的话复述这一段在讲什么，它和整页主题是什么关系？',
+    quote: paragraphs[index].slice(0, 120),
+  }))
+}
+
+const COMPANION_SYSTEM = [
+  '你是 COISLE 的「伴看」学习助教，正在陪用户一起看一个网页或视频。',
+  '只依据下面给出的页面标题、简介、正文与用户选区回答；正文没有提到的内容要明确说「页面里没有提到」，不要编造。',
+  '用中文 Markdown，先给结论，再展开；一般 150–280 字，讲清楚比讲多重要。',
+  '涉及视频时，有字幕才可以引用具体时间点；没有字幕就不要假装看过视频。',
+].join('\n')
+
+const CHECKPOINT_SYSTEM = [
+  COMPANION_SYSTEM,
+  '现在请基于页面正文生成 3 个检查点，帮助用户确认自己真的看懂了。',
+  '只输出 JSON 数组，不要解释，不要代码围栏。每项形如 {"question":"一个问题","quote":"正文里连续出现的 20–80 字原文片段"}。',
+  'quote 必须逐字来自正文，便于在页面上定位；找不到合适原文时 quote 留空字符串。',
+].join('\n')
+
+export { COMPANION_SYSTEM, CHECKPOINT_SYSTEM }
+
+export function buildPageContext(tab, selection = '') {
+  if (!tab) return ''
+  const source = tab.source || {}
+  const media = tab.media || null
+  const text = String(source.text || '').trim()
+  const lines = []
+  lines.push(`当前页面：${tab.title || source.title || tab.url || '未命名'}`)
+  if (tab.url) lines.push(`链接：${tab.url}`)
+  if (source.siteName) lines.push(`站点：${source.siteName}`)
+  if (source.description) lines.push(`页面简介：${String(source.description).slice(0, 400)}`)
+  if (media?.platform) {
+    lines.push(`视频平台：${media.platform === 'bilibili' ? '哔哩哔哩' : 'YouTube'}`)
+    if (media.author) lines.push(`作者：${media.author}`)
+    if (media.durationSeconds) lines.push(`时长：${secondsLabel(media.durationSeconds)}`)
+    if (media.transcriptAvailable) lines.push(`字幕：${media.transcriptLanguage || '自动'}，${media.transcriptLines?.length || 0} 行`)
+    else lines.push(`字幕：未获取${media.transcriptNotice ? `（${String(media.transcriptNotice).slice(0, 160)}）` : ''}`)
+  }
+  if (text) lines.push(`正文（服务端读取，最多截取 8000 字）：\n${text.slice(0, 8000)}`)
+  else lines.push('正文：未读取到。只能依据标题和用户的问题回答，不要假装看过页面内容。')
+  if (selection) lines.push(`用户选中的段落：\n${String(selection).slice(0, 1200)}`)
+  return lines.join('\n')
+}
+
+function nearestBlock(node) {
+  let element = node?.nodeType === 3 ? node.parentElement : node
+  while (element && element !== document.body) {
+    if (/^(P|LI|H1|H2|H3|H4|H5|H6|BLOCKQUOTE|TD|TH|PRE|DIV|FIGCAPTION)$/.test(element.tagName)) return element
+    element = element.parentElement
+  }
+  return null
+}
+
+function applyHighlightRange(node, start, length) {
+  const range = document.createRange()
+  range.setStart(node, start)
+  range.setEnd(node, Math.min(node.nodeValue.length, start + length))
+  const block = nearestBlock(node)
+  try {
+    if (typeof CSS !== 'undefined' && CSS.highlights && typeof Highlight === 'function') {
+      CSS.highlights.set('coisle-browser-hit', new Highlight(range))
+    }
+  } catch { /* older browsers fall back to the block outline */ }
+  if (block) {
+    block.classList.add('browser-quote-hit')
+    block.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  } else if (range.startContainer?.parentElement) {
+    range.startContainer.parentElement.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  }
+  window.setTimeout(() => {
+    try {
+      if (typeof CSS !== 'undefined' && CSS.highlights) CSS.highlights.delete('coisle-browser-hit')
+    } catch { /* ignore */ }
+    if (block) block.classList.remove('browser-quote-hit')
+  }, 6000)
+  return true
+}
+
+/**
+ * 在阅读模式的正文里按文本匹配定位并高亮，不向页面注入脚本。
+ * 先试完整片段，再退到前 24 个字（Markdown 往往把一句话拆成多个文本节点）。
+ */
+export function highlightQuote(container, quote) {
+  if (!container || !quote) return false
+  const normalized = String(quote).replace(/\s+/g, ' ').trim()
+  if (normalized.length < 4) return false
+  const probes = [normalized.slice(0, 60), normalized.slice(0, 32), normalized.slice(0, 16)]
+    .filter((probe, index, all) => probe.length >= 4 && all.indexOf(probe) === index)
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT, {
+    acceptNode: (node) => (node.nodeValue && node.nodeValue.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT),
+  })
+  const nodes = []
+  let node = walker.nextNode()
+  while (node) {
+    nodes.push(node)
+    node = walker.nextNode()
+  }
+  for (const probe of probes) {
+    for (const item of nodes) {
+      const index = item.nodeValue.indexOf(probe)
+      if (index >= 0) return applyHighlightRange(item, index, probe.length)
+    }
+  }
+  return false
+}
+
+/** 判断选区是否在阅读模式容器内，返回用于 AI 的选中文本。 */
+export function selectionInside(container) {
+  if (!container || typeof window === 'undefined') return ''
+  const selection = window.getSelection()
+  if (!selection || selection.isCollapsed) return ''
+  const anchor = selection.anchorNode
+  if (!anchor || !container.contains(anchor)) return ''
+  return String(selection.toString() || '').replace(/\s+/g, ' ').trim().slice(0, 1600)
+}

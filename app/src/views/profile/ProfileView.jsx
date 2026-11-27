@@ -21,6 +21,7 @@ import CommitmentCard from '../../components/growth/CommitmentCard.jsx'
 import SeedBoard from '../../components/growth/SeedBoard.jsx'
 import ProjectBoard from '../../components/growth/ProjectBoard.jsx'
 import StatusMark from '../../components/StatusMark.jsx'
+import MorphTooltip from '../../components/motion/MorphTooltip.jsx'
 import {
   ACCENT_OPTIONS, STATUS_PRESETS, fileToAvatarDataUrl, loadIdentityCard, loadProfileSettings, saveProfileField,
 } from '../../components/personalization.js'
@@ -34,6 +35,7 @@ import '../../styles/growth.css'
 export default function ProfileView({ onNavigate }) {
   const { vault, cards, runs, memory, conversations, config, cloud } = useApp()
   const [profile, setProfile] = useState(loadProfileSettings)
+  const [profileTab, setProfileTab] = useState('p-growth')
   const [identity, setIdentity] = useState({ uid: '', code: '' })
   const [adminIdentity, setAdminIdentity] = useState(null)
   const [editOpen, setEditOpen] = useState(false)
@@ -180,6 +182,18 @@ export default function ProfileView({ onNavigate }) {
 
   const recentRuns = runs.slice(0, 6)
   const recentReviews = cards.reviews.slice(-6).reverse()
+  const PROFILE_TABS = [
+    { id: 'p-growth', label: '成长' },
+    { id: 'p-identity', label: '身份' },
+    { id: 'p-stats', label: '数据' },
+    { id: 'p-wall', label: '成就墙' },
+    { id: 'p-history', label: '记录' },
+  ]
+  const jumpToProfileSection = (id) => {
+    setProfileTab(id)
+    const element = refs.current[id]
+    if (element?.scrollIntoView) element.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
   const uidDisplay = identity.uid
     ? `${identity.uid.slice(0, 8)}…${identity.uid.slice(-4)}`
     : '生成中…'
@@ -241,6 +255,15 @@ export default function ProfileView({ onNavigate }) {
             </div>
           </div>
         </SpotlightCard>
+
+        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+          <MorphTooltip
+            items={PROFILE_TABS}
+            value={profileTab}
+            onChange={jumpToProfileSection}
+            label="个人主页分区"
+          />
+        </div>
 
         <TwinPanel />
 

@@ -2,7 +2,7 @@ import React, { Suspense, useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
 import {
   Home, Network, MessagesSquare, Layers, Users, ReceiptText, Settings, User,
-  Bot, Brain, Plus, WifiOff, RefreshCw, CalendarDays, Frame, Workflow, Globe2, ShieldCheck, Castle,
+  Bot, Brain, Plus, WifiOff, RefreshCw, CalendarDays, Frame, Workflow, Globe2, ShieldCheck, Castle, Compass, MoonStar,
 } from 'lucide-react'
 import DriftWall from '../components/bits/comp/DriftWall.jsx'
 import SideRail from '../components/SideRail.jsx'
@@ -18,6 +18,8 @@ import ChatView from './chat/ChatView.jsx'
 const VaultView = React.lazy(() => import('./vault/VaultView.jsx'))
 const PalaceView = React.lazy(() => import('./palace/PalaceView.jsx'))
 const CanvasView = React.lazy(() => import('./canvas/CanvasView.jsx'))
+const BrowserView = React.lazy(() => import('./browser/BrowserView.jsx'))
+const DreamView = React.lazy(() => import('./dream/DreamView.jsx'))
 const MindMapView = React.lazy(() => import('./mindmap/MindMapView.jsx'))
 const WorkflowsView = React.lazy(() => import('./workflows/WorkflowsView.jsx'))
 const CardsView = React.lazy(() => import('./cards/CardsView.jsx'))
@@ -37,7 +39,7 @@ import { focusTimer } from '../lib/focus-timer.js'
 import { readScoped, removeScoped, setOwnerScope, writeScoped } from '../lib/owner-scope.js'
 import { cx, useToast } from './shared.js'
 
-const VIEWS = ['chat', 'vault', 'palace', 'canvas', 'mindmap', 'workflows', 'cards', 'plan', 'teams', 'commons', 'community', 'receipt', 'settings', 'profile', 'admin']
+const VIEWS = ['chat', 'vault', 'palace', 'canvas', 'browser', 'mindmap', 'workflows', 'cards', 'plan', 'teams', 'commons', 'dream', 'community', 'receipt', 'settings', 'profile', 'admin']
 
 export default function Shell({ pendingPrompt = null, onPromptConsumed = null }) {
   const { status, statusError, config, offline, saveConfig, activeProfile, cloud, needsLogin, login } = useApp()
@@ -110,6 +112,16 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
     document.documentElement.setAttribute('data-theme', theme)
     try { writeScoped('coisle.theme', theme) } catch { /* ignore */ }
   }, [theme])
+
+  // 设置页的「灯绳」直接改 documentElement；这里同步 React 状态，避免下一次渲染把它覆盖回去
+  useEffect(() => {
+    const onTheme = (event) => {
+      const next = event?.detail?.theme
+      if (next === 'light' || next === 'dark') setTheme(next)
+    }
+    window.addEventListener('coisle:theme', onTheme)
+    return () => window.removeEventListener('coisle:theme', onTheme)
+  }, [])
 
   useEffect(() => {
     let alive = true
@@ -231,12 +243,14 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
     { id: 'vault', icon: Network, label: '笔记与图谱', active: view === 'vault' },
     { id: 'palace', icon: Castle, label: '知栖', active: view === 'palace' },
     { id: 'canvas', icon: Frame, label: '画布', active: view === 'canvas' },
+    { id: 'browser', icon: Compass, label: '浏览器', active: view === 'browser' },
     { id: 'mindmap', icon: Brain, label: '思维导图', active: view === 'mindmap' },
     { id: 'workflows', icon: Workflow, label: '工作流', active: view === 'workflows' },
     { id: 'cards', icon: Layers, label: '闪卡', active: view === 'cards' },
     { id: 'plan', icon: CalendarDays, label: '伴学计划', active: view === 'plan' },
     { id: 'teams', icon: Bot, label: '专家团', active: view === 'teams' },
     { id: 'commons', icon: Users, label: '经验', active: view === 'commons' },
+    { id: 'dream', icon: MoonStar, label: '梦境', active: view === 'dream' },
     { id: 'community', icon: Globe2, label: '知识社区', active: view === 'community' },
     { id: 'receipt', icon: ReceiptText, label: '学习回执', active: view === 'receipt' },
     { id: 'settings', icon: Settings, label: '设置', active: view === 'settings' },
@@ -388,6 +402,7 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
       case 'vault': return <VaultView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />
       case 'palace': return <PalaceView onNavigate={navigate} />
       case 'canvas': return <CanvasView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />
+      case 'browser': return <BrowserView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />
       case 'mindmap': return <MindMapView onNavigate={navigate} />
       case 'workflows': return <WorkflowsView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />
       case 'cards': return <CardsView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />
@@ -406,6 +421,7 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
         />
       )
       case 'commons': return <CommonsView />
+      case 'dream': return <DreamView onNavigate={navigate} />
       case 'community': return <CommunityView onNavigate={navigate} />
       case 'receipt': return <ReceiptView onNavigate={navigate} />
       case 'settings': return <SettingsView payload={payload} onConsumePayload={() => setPayload(null)} canAdmin={adminGranted} />

@@ -63,9 +63,24 @@ export function qrPath(modules, { quiet = QR_QUIET_ZONE } = {}) {
 /** 身份卡二维码内容：COISLE:1:<code>:<uid> */
 export const QR_PAYLOAD_PREFIX = 'COISLE:1'
 
-export function qrPayload(code, uid) {
+export function qrPayload(code, uid, card = {}) {
   const memberCode = String(code || '').trim()
   const identity = String(uid || '').trim()
-  if (!memberCode || !identity) return ''
+  if (!memberCode) return ''
+  // 优先编码一个可被手机相机直接打开的名片页；本地/旧环境保留 COISLE:1 协议。
+  let origin = ''
+  try { origin = String(window.location.origin || '') } catch { /* SSR */ }
+  if (origin && /^https?:\/\//i.test(origin)) {
+    const base = /^(https?:\/\/)?(localhost|127\.0\.0\.1|\[::1\])/i.test(origin)
+      ? 'https://coisle-3b1z9etuvpl.qoder.zone'
+      : origin
+    const params = new URLSearchParams()
+    if (card.name) params.set('n', String(card.name).slice(0, 24))
+    if (card.status) params.set('s', String(card.status).slice(0, 48))
+    if (card.accent) params.set('a', String(card.accent).slice(0, 16))
+    const query = params.toString()
+    return `${base.replace(/\/+$/, '')}/#u/${encodeURIComponent(memberCode)}${query ? `?${query}` : ''}`
+  }
+  if (!identity) return ''
   return `${QR_PAYLOAD_PREFIX}:${memberCode}:${identity}`
 }

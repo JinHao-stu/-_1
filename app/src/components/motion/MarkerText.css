@@ -1,0 +1,48 @@
+@import './motion.css';
+
+.marker-text {
+  position: relative;
+  display: inline-block;
+  vertical-align: baseline;
+  max-width: 100%;
+}
+
+.marker-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.marker-mark {
+  position: relative;
+  z-index: 1;
+}
+
+.marker-stroke {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  transition: stroke-dashoffset 0.78s var(--ease-out);
+  vector-effect: non-scaling-stroke;
+}
+.marker-stroke.is-drawn { stroke-dashoffset: 0; }
+
+.marker-stroke-highlight { stroke: var(--accent); }
+.marker-stroke-underline { stroke: var(--accent); }
+.marker-stroke-strike { stroke: var(--sem-warn); }
+.marker-stroke-circle { stroke: var(--accent-2); }
+.marker-stroke-box { stroke: var(--accent-2); }
+
+/* 手绘感：轻微歪斜，不改变文字本身 */
+.marker-stroke-circle { transform: rotate(-1.4deg); transform-origin: center; }
+.marker-stroke-box { transform: rotate(-0.7deg); transform-origin: center; }
+
+@media (prefers-reduced-motion: reduce) {
+  .marker-stroke { transition: none; }
+}

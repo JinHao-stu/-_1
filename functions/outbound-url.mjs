@@ -7,6 +7,7 @@ const ALLOWED_HOSTS = new Set([
   'sciencedirect.com', 'wiley.com', 'tandfonline.com', 'sagepub.com', 'mdpi.com',
   'frontiersin.org', 'plos.org', 'biorxiv.org', 'medrxiv.org', 'aclweb.org',
   'ieee.org', 'acm.org', 'jstor.org', 'cambridge.org', 'oxfordacademic.com',
+  'bing.com', 'baidu.com', 'baike.baidu.com',
 ])
 
 // 视频平台：域名由服务端写死，用户不能自定义主机；这些站点只走 HTTPS。

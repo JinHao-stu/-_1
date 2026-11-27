@@ -13,6 +13,16 @@ import AudioVisualizer from './AudioVisualizer.jsx'
 
 const AUTO_KEY = 'coisle.focus-autoquiz.v1'
 const PRESETS = [15, 25, 45]
+const QUIZ_RECENT_KEY = 'coisle.quiz.recent.v1'
+const QUIZ_ANGLES = ['定义边界', '一个反例', '带数字的计算', '真实场景应用', '常见误解', '两个容易混的概念对比']
+const recentQuizStems = () => {
+  try { const list = JSON.parse(localStorage.getItem(QUIZ_RECENT_KEY) || '[]'); return Array.isArray(list) ? list.filter((x) => typeof x === 'string').slice(-6) : [] } catch { return [] }
+}
+const rememberQuizStem = (question) => {
+  const text = String(question || '').trim().slice(0, 120)
+  if (!text) return
+  try { const list = recentQuizStems().filter((item) => item !== text); list.push(text); localStorage.setItem(QUIZ_RECENT_KEY, JSON.stringify(list.slice(-6))) } catch { /* ignore */ }
+}
 
 export default function IslandFocus() {
   const { cards, notes, canChat, config } = useApp()
@@ -51,7 +61,12 @@ export default function IslandFocus() {
 
   useEffect(() => {
     getPendingAssessment()
-      .then((data) => { if (data?.probe) setQuiz(data.probe) })
+      .then((data) => {
+        const probe = data?.probe
+        const created = Number(probe?.createdAt) || 0
+        // 只显示 10 分钟内生成的待答题；过期的不再让用户看到同一道题
+        if (probe && (!created || Date.now() - created < 10 * 60_000)) setQuiz(probe)
+      })
       .catch(() => {})
   }, [])
 
@@ -107,11 +122,15 @@ export default function IslandFocus() {
     try {
       const focus = String(due?.topic || topic).slice(0, 180)
       const methods = studyMethodPrompt(config?.prefs)
+      const recent = recentQuizStems()
+      const angle = QUIZ_ANGLES[Math.floor(Math.random() * QUIZ_ANGLES.length)]
       const generated = await runJsonTask('quiz', {
         topic: focus,
         methods,
         mixTopics: (config?.prefs?.studyMethods || []).includes('interleaving'),
         context: [
+          `本次出题角度：${angle}。题干要具体、换一种问法，不要照抄常见原题。`,
+          recent.length ? `最近已经出过这些题，不要重复：${recent.map((q) => `「${q}」`).join('、')}` : '',
           due?.promptSeed ? `考核依据：${due.promptSeed}` : '',
           state.task ? `当前专注任务：${state.task}` : '',
           (cards?.items || []).slice(0, 6).map((card) => `${card.front} → ${card.back}`).join('\n'),
@@ -125,6 +144,7 @@ export default function IslandFocus() {
         quiz: due?.evidenceRefs?.length ? { ...raw, evidenceRefs: due.evidenceRefs } : raw,
         conceptId: due?.conceptId || cards?.items?.find((card) => card.front === raw.topic)?.conceptId || '',
       })
+      rememberQuizStem(raw.question)
       setQuiz(created.probe)
     } catch (error) {
       setQuizError(error.message || '主动考核生成失败')
@@ -204,7 +224,12 @@ export default function IslandFocus() {
               </button>
             </div>
             {quizError ? <div className="island-focus-error" role="alert">{quizError}</div> : null}
-            {quiz ? <div className="island-focus-probe"><GradedProbeCard probe={quiz} onResult={() => {}} onTeachMe={() => setOpen(false)} /></div> : null}
+            {quiz ? (
+              <div className="island-focus-probe">
+                <div className="probe-switch"><button type="button" onClick={() => askQuiz()} disabled={quizBusy}>换一题</button></div>
+                <GradedProbeCard probe={quiz} onResult={() => {}} onTeachMe={() => setOpen(false)} />
+              </div>
+            ) : null}
             <footer>
               <span>跨页面持续 · 到点主动考你</span>
               <button type="button" role="switch" aria-checked={autoQuiz} className={`island-auto${autoQuiz ? ' is-on' : ''}`} onClick={toggleAuto}>自动考核 {autoQuiz ? '开' : '关'}</button>

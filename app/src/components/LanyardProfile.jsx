@@ -42,7 +42,7 @@ export default function LanyardProfile({
   className = '',
 }) {
   const [qrOpen, setQrOpen] = useState(false)
-  const qrValue = qrPayload(memberCode, uid)
+  const qrValue = qrPayload(memberCode, uid, { name, status, accent })
   const initial = (name || '学').trim().slice(0, 1) || '学'
   const stageRef = useRef(null)
   const badgeRef = useRef(null)
@@ -283,7 +283,7 @@ export default function LanyardProfile({
         open={qrOpen && Boolean(qrValue)}
         onClose={() => setQrOpen(false)}
         title="身份二维码"
-        subtitle="静态展示 · 手机相机可直接扫描"
+        subtitle="手机相机直接扫 · 打开一张可保存的名片"
         width={360}
       >
         <div className="lanyard-qr-modal">
@@ -291,9 +291,9 @@ export default function LanyardProfile({
             <QrCode value={qrValue} size={240} dark label={`身份二维码 ${memberCode}`} />
           </div>
           <div className="lanyard-qr-modal-code ui-mono">{memberCode}</div>
-          <div className="lanyard-qr-modal-uid ui-mono" title={uid}>{uid}</div>
           <p className="lanyard-qr-modal-hint">
-            扫码内容为 COISLE:1:&lt;编号&gt;:&lt;uid&gt;。卡片本身带轻微挂绳位移，扫码请以这个静态大图为准。
+            扫码会在浏览器里打开一张 COISLE 名片：可以保存联系人、复制链接，或者直接和 ta 打个招呼。
+            二维码只编码称呼、状态与编号，不含任何笔记内容。卡片本身带轻微挂绳位移，扫码请以这个静态大图为准。
           </p>
         </div>
       </Modal>

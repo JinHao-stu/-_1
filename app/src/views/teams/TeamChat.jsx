@@ -526,8 +526,8 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
     return labels[0] || ''
   })()
   const activeSubtitle = dmMember
-    ? `PRIVATE THREAD · ${historyCount} 条消息 · 独立上下文${activeModelLabel ? ` · ${activeModelLabel}` : ''}`
-    : `GROUP CHAT · ${historyCount} 条消息 · ${team.members.length} 位专家${activeModelLabel ? ` · ${activeModelLabel}` : ''}`
+    ? `私聊 · ${historyCount} 条消息 · 独立上下文${activeModelLabel ? ` · ${activeModelLabel}` : ''}`
+    : `群聊 · ${historyCount} 条消息 · ${team.members.length} 位专家${activeModelLabel ? ` · ${activeModelLabel}` : ''}`
 
   const botMemories = dmMember
     ? (memory || []).filter((m) => m.memberId === dmMember.id && (!m.teamId || m.teamId === team.id))
@@ -643,6 +643,13 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
     }
     return map
   }, [messages])
+
+  const failedNames = [...failedErrorAt.keys()]
+  const lastFailureAt = Math.max(0, ...[...failedErrorAt.values()].map((at) => Date.parse(at) || 0))
+  const lastMemberAt = Math.max(0, ...messages.filter((message) => message.role !== 'system').map((message) => Date.parse(message.at) || 0))
+  const partialRound = lastRun?.status === 'partial'
+    || (lastFailureAt > 0 && lastFailureAt >= lastMemberAt)
+    || Boolean(lastRun?.agentOutputs?.some((output) => output?.error) && !lastRun?.agentOutputs?.every((output) => output?.error))
 
   const memberStats = useMemo(() => {
     const run = teamRuns[0]
@@ -870,7 +877,7 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
                 回复 {message.replyTo.name}：{message.replyTo.excerpt}
               </button>
             ) : null}
-            {message.content}
+            <div className="tg-md"><Markdown text={String(message.content || '')} /></div>
           </div>
         </div>
       )
@@ -1121,8 +1128,8 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
         <div className="tg-top-left">
           <IconBtn label="返回团队列表" onClick={onBack}><ArrowLeft size={14} /></IconBtn>
           {dmMember
-            ? <AgentAvatar name={dmMember.name} role={dmMember.role} size={36} status="online" />
-            : <BloubAvatar size={36} state={sending ? 'working' : 'idle'} label={team.name} />}
+            ? <AgentAvatar name={dmMember.name} role={dmMember.role} size={30} status="online" />
+            : <BloubAvatar size={30} state={sending ? 'working' : 'idle'} label={team.name} />}
           <div className="tg-title-block">
             <div className="tg-title-row">
               <span className="tg-title" title={activeTitle}>{activeTitle}</span>
@@ -1161,7 +1168,7 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
       <div className={`tg-panes is-${pane}`}>
         <aside className="tg-rail" aria-label="团队成员">
           <div className="tg-rail-head">
-            <span className="tg-label">MEMBERS · 成员</span>
+            <span className="tg-label">成员</span>
             <span>{liveMembers.length}/{team.members.length}</span>
           </div>
           <button type="button" className={`tg-channel${activeMemberId ? '' : ' is-on'}`} onClick={openGroup} title="团队群聊：所有专家">
@@ -1197,7 +1204,7 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
         <section className="tg-board" aria-label={boardTitle}>
           <header className="tg-board-head">
             <div>
-              <span className="tg-label">{dmMember ? 'PRIVATE DESK' : 'BLACKBOARD'}</span>
+              <span className="tg-label">{dmMember ? '成员信息' : '协作工作区'}</span>
               <h2>{boardTitle}</h2>
             </div>
             {coverageStatus ? <span className={`tg-board-status ${coverageStatus.tone}`}>{coverageStatus.label}</span> : null}
@@ -1243,8 +1250,8 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
         <section className="tg-stream" aria-label="消息流">
           <header className="tg-stream-head">
             <div>
-              <span className="tg-label">{dmMember ? 'PRIVATE THREAD' : 'MESSAGES'}</span>
-              <h2>{dmMember ? `与 ${dmMember.name} 的私聊` : '群聊 · 线程 · 接力'}</h2>
+              <span className="tg-label">{dmMember ? '私聊线程' : '消息线程'}</span>
+              <h2>{dmMember ? `与 ${dmMember.name} 的私聊` : '群聊'}</h2>
             </div>
             <div className="tg-stream-tools">
               {threadFilter ? (
@@ -1262,7 +1269,16 @@ function TeamChat({ team, chatSummary, canChat, onBack, onRefresh, onNavigate, r
               <button type="button" onClick={() => setReloadKey((key) => key + 1)}>重试</button>
             </div>
           ) : null}
-          <div className="tg-stream-scroll" ref={scroller} onScroll={handleScroll} tabIndex={0} aria-label="消息列表">
+          {!dmMember && partialRound ? (
+            <div className="tg-partial-banner" role="status">
+              <AlertTriangle size={12} />
+              <span>
+                部分完成：{failedNames.length ? `${failedNames.slice(0, 2).join('、')}${failedNames.length > 2 ? ` 等 ${failedNames.length} 位` : ''}调用失败` : '这一轮有成员未产出'}
+                ，其余专家的产出与合并结论已保留。
+              </span>
+            </div>
+          ) : null}
+          <div className="tg-stream-scroll" ref={scroller} onScroll={handleScroll} tabIndex={0} aria-label="消息列表" aria-busy={loading || sending}>
             {loading ? (
               <div>
                 <div className="tg-loading"><Spinner size={14} /> 正在读取群聊…</div>

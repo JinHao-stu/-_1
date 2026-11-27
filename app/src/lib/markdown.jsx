@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react'
+import React, { useMemo } from 'react'
 import MathView from './math.jsx'
 import MermaidBlock from '../components/MermaidBlock.jsx'
+import CopyButton from '../components/motion/CopyButton.jsx'
 import { splitMath } from './math-syntax.js'
 
 // Obsidian 风格的 Markdown 渲染器（React 元素，不使用 innerHTML）：
@@ -253,19 +254,11 @@ function renderInline(text, ctx, depth = 0) {
 }
 
 function CodeBlock({ code, lang }) {
-  const [copied, setCopied] = useState(false)
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(code)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1200)
-    } catch { /* clipboard unavailable */ }
-  }
   return (
     <div className="md-pre">
       <div className="md-pre-head">
         <span>{lang || 'text'}</span>
-        <button type="button" onClick={copy}>{copied ? '已复制' : '复制'}</button>
+        <CopyButton text={code} compact labels={{ copy: '复制', copied: '已复制' }} ariaLabel="复制代码" />
       </div>
       <pre><code>{code}</code></pre>
     </div>

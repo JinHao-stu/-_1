@@ -69,7 +69,10 @@ import {
 } from './teamchat.mjs'
 
 const CHANNEL_SPEAKER_LIMIT = Math.min(2, SPEAKER_LIMIT)
-import { runAgentTurn, buildAgentSystem, KNOWLEDGE_TOOL_HINT, buildTeamCatalog, buildTeamActionHint, parseGlobalTeamAction } from './agent-runtime.mjs'
+import { runAgentTurn, buildAgentSystem, KNOWLEDGE_TOOL_HINT, buildTeamCatalog, buildTeamActionHint, parseGlobalTeamAction, settleAgentOutput, shouldSuggestTeam } from './agent-runtime.mjs'
+import { webSearch, webRead, wikiLookup, buildWebSearchSummary } from './web-tools.mjs'
+import { discoverSkills } from './skill-discovery.mjs'
+import { runDream } from './dream.mjs'
 import { SITE_SOCIAL, normalizeSocialGlobal, normalizeSocialUser, publicSocial, makeTicket } from './social.mjs'
 import { normalizeCanvas, publicCanvas } from './canvas.mjs'
 import { normalizeWorkflowsDoc } from './workflows.mjs'
@@ -440,6 +443,65 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
       completionTokens,
       chars,
     }, { source }).catch(() => {})
+  }
+
+  function webToolOptions() {
+    return evidenceFetch ? { fetchImpl: evidenceFetch } : {}
+  }
+
+  async function webSearchTool(query) {
+    const data = await webSearch(query, { limit: 5, ...webToolOptions() })
+    return {
+      hits: data.results?.length || 0,
+      summary: buildWebSearchSummary(data),
+      sources: (data.results || []).map((item) => ({ ...item })),
+      engine: data.engine,
+    }
+  }
+
+  async function webReadTool(url) {
+    const data = await webRead(url, webToolOptions())
+    if (!data.ok) return { hits: 0, summary: `网页读取失败：${data.error || '未知原因'}。不得据此编造正文内容。`, sources: [] }
+    return {
+      hits: 1,
+      summary: [
+        `网页：${data.title || data.siteName || data.finalUrl}`,
+        `链接：${data.finalUrl}`,
+        '正文前 6000 字：',
+        data.text || '（没有可读正文）',
+        '规则：引用正文时保留链接；不要把网页摘要写成全文或因果结论。',
+      ].join('\n'),
+      sources: [{ title: data.title || data.siteName || data.finalUrl, url: data.finalUrl, domain: data.siteName, snippet: String(data.text || '').slice(0, 240) }],
+    }
+  }
+
+  async function wikiTool(query) {
+    const data = await wikiLookup(query, webToolOptions())
+    if (!data.ok) return { hits: 0, summary: `维基百科没有查到「${query}」：${data.error || '没有结果'}。不要用记忆补造条目内容。` }
+    return {
+      hits: 1,
+      summary: `维基百科「${data.title}」：\n${data.summary}\n链接：${data.url}`,
+      sources: [{ title: `维基百科 · ${data.title}`, url: data.url, domain: `${data.lang}.wikipedia.org`, snippet: String(data.summary || '').slice(0, 240) }],
+    }
+  }
+
+  async function githubSkillTool(query) {
+    try {
+      const data = await discoverSkills(query, { limit: 3, ...webToolOptions() })
+      return {
+        hits: data.candidates.length,
+        summary: data.candidates.length
+          ? [
+            'GitHub 候选技能（公开仓库，不代表已审计）：',
+            ...data.candidates.map((item, index) => `${index + 1}. ${item.fullName}（★${item.stars}）\n${item.description || '无描述'}\n${item.url}`),
+            '安装必须经过用户确认；不要在回答里假装已经安装。',
+          ].join('\n')
+          : data.note,
+        sources: data.candidates.map((item) => ({ title: item.fullName, url: item.url, domain: 'github.com', snippet: item.description || '' })),
+      }
+    } catch (error) {
+      return { hits: 0, summary: `GitHub 检索失败：${String(error?.message || error).slice(0, 200)}。` }
+    }
   }
 
   async function handleChat(request, ownerId) {
@@ -846,10 +908,15 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         messages: [{ role: 'user', content: `${context}\n\n用户：${message}`.trim() }],
         docs,
         temperature: body.temperature ?? 0.4,
-        maxTokens: body.maxTokens ?? 700,
+        maxTokens: body.maxTokens ?? 900,
         signal: withTimeout(120000),
         allowTools: body.allowTools !== false,
+        maxToolRounds: 3,
         searchLiterature: literatureSearchTool(ownerId),
+        searchWeb: webSearchTool,
+        readWeb: webReadTool,
+        wiki: wikiTool,
+        githubSearch: githubSkillTool,
         mcpCatalog,
         callMcp: mcpCatalog?.tools?.length ? await mcpExecutionBroker(ownerId, mcpCatalog, withTimeout(60000)) : undefined,
       })
@@ -858,17 +925,27 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         completionTokens: Math.ceil(turn.text.length / 3),
         chars: turn.text.length,
       }, profile.site ? 'site' : 'own')
-      const decision = body.allowTools === false ? null : parseGlobalTeamAction(turn.text, teamCatalog)
-      if (decision.error) return fail(decision.error.status, decision.error.message, decision.error.code)
-      if (decision.action) {
+      const settled = body.allowTools === false
+        ? { text: turn.text, suggestions: [], decision: null }
+        : settleAgentOutput(turn.text, teamCatalog)
+      if (settled.decision?.error) return fail(settled.decision.error.status, settled.decision.error.message, settled.decision.error.code)
+      if (settled.decision?.action) {
         const teamResponse = await executeTeamRun(ownerId, profile, {
-          teamId: decision.action.teamId, task: decision.action.task,
+          teamId: settled.decision.action.teamId, task: settled.decision.action.task,
         }, cfg)
         const teamData = await teamResponse.json()
         if (!teamResponse.ok) return json(teamData, teamResponse.status)
-        return json({ ...teamData, action: decision.action, teamCatalog, rest: decision.rest, ms: Date.now() - started })
+        return json({ ...teamData, action: settled.decision.action, teamCatalog, rest: settled.decision.rest, suggestions: [], sources: turn.sources, ms: Date.now() - started })
       }
-      return json({ text: turn.text, action: null, toolCalls: turn.toolCalls, teamCatalog, mcpCatalog, ms: Date.now() - started })
+      const suggestions = [...(settled.suggestions || [])]
+      if (!suggestions.length && body.allowTools !== false && shouldSuggestTeam(message)) {
+        suggestions.push({
+          action: 'escalate_team',
+          reason: '这个问题包含多个可并行子问题，适合交给专家团做多视角核验。',
+          label: '交给专家团多视角检查',
+        })
+      }
+      return json({ text: settled.text, action: null, toolCalls: turn.toolCalls, sources: turn.sources, suggestions, teamCatalog, mcpCatalog, ms: Date.now() - started })
     } catch (error) {
       return fail(502, String(error?.message || 'AI 调用失败').slice(0, 300), 'AI_FAILED')
     }
@@ -1470,6 +1547,11 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           '/api/focus/session': { get: { summary: '专注记录' }, post: { summary: '写入专注记录' } },
           '/api/assessment/answer': { post: { summary: '提交作答并评分' } },
           '/api/verify/adversarial': { post: { summary: '多路由对抗核验' } },
+          '/api/web/search': { post: { summary: '联网搜索（Bing 主通道 / 百度降级 / DuckDuckGo 兜底）' } },
+          '/api/web/read': { post: { summary: '读取白名单网页正文' } },
+          '/api/wiki': { get: { summary: '维基摘要' }, post: { summary: '维基摘要' } },
+          '/api/skills/discover': { get: { summary: 'GitHub 技能发现' }, post: { summary: 'GitHub 技能发现' } },
+          '/api/dream': { post: { summary: '梦境联想假设' } },
           '/api/textbook/ingest': { post: { summary: '课本拆章' } },
           '/api/textbook/{id}/lesson': { post: { summary: '按章节生成讲解' } },
           '/api/teams/{id}/chat/stream': { post: { summary: '专家团 SSE 群聊' } },
@@ -2302,6 +2384,87 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         return fail(405, '方法不允许')
       }
 
+      if (path === '/api/web/search' && method === 'POST') {
+        const body = await readJson(request)
+        const query = String(body.query || '').trim().slice(0, 300)
+        if (!query) return fail(400, '检索词不能为空', 'NO_QUERY')
+        const limit = researchLimit(body.limit, 5)
+        return json(await webSearch(query, { limit: Math.min(8, limit), ...webToolOptions() }))
+      }
+
+      if (path === '/api/web/read' && method === 'POST') {
+        const body = await readJson(request)
+        const url = String(body.url || '').trim().slice(0, 900)
+        if (!url) return fail(400, '链接不能为空', 'NO_URL')
+        const result = await webRead(url, webToolOptions())
+        if (!result.ok) {
+          const unsafe = ['HOST_NOT_ALLOWED', 'INVALID_URL', 'INVALID_SCHEME', 'CREDENTIALS_IN_URL', 'INVALID_PORT'].includes(result.code)
+          return fail(unsafe ? 400 : 422, result.error || '网页读取失败', result.code || 'WEB_READ_FAILED')
+        }
+        return json(result)
+      }
+
+      if (path === '/api/wiki' && (method === 'POST' || method === 'GET')) {
+        const body = method === 'GET'
+          ? { query: new URL(request.url).searchParams.get('q') || '', lang: new URL(request.url).searchParams.get('lang') || '' }
+          : await readJson(request)
+        const query = String(body.query || body.q || '').trim().slice(0, 300)
+        if (!query) return fail(400, '查询词不能为空', 'NO_QUERY')
+        return json(await wikiLookup(query, { lang: String(body.lang || '').slice(0, 8), ...webToolOptions() }))
+      }
+
+      if (path === '/api/skills/discover' && (method === 'POST' || method === 'GET')) {
+        const body = method === 'GET'
+          ? { query: new URL(request.url).searchParams.get('q') || '' }
+          : await readJson(request)
+        const query = String(body.query || body.q || '').trim().slice(0, 120)
+        if (!query) return fail(400, '请先说明想找什么样的技能或工具', 'NO_QUERY')
+        try {
+          const result = await discoverSkills(query, { limit: 3, ...webToolOptions() })
+          appendOwnerEvents(ownerId, [{
+            type: 'skill.proposed', at: nowISO(), actor: 'agent',
+            payload: { query, count: result.candidates.length, repos: result.candidates.map((item) => item.fullName).slice(0, 5) },
+          }]).catch(() => {})
+          return json(result)
+        } catch (error) {
+          return fail(error?.status || 502, String(error?.message || 'GitHub 检索失败').slice(0, 300), error?.code || 'SKILL_DISCOVERY_FAILED')
+        }
+      }
+
+      if (path === '/api/dream' && method === 'POST') {
+        const body = await readJson(request)
+        const seed = String(body.seed || '').slice(0, 80)
+        const vaultDoc = await ensureDoc(db, ownerId, DOC_KEYS.vault)
+        const notes = listNotes(vaultDoc).notes.slice(0, 300)
+        const cfg = await loadConfigDoc(ownerId)
+        const dreamProfile = getProfile(cfg, body.profileId, env)
+        let useModel = body.useModel !== false && Boolean(dreamProfile) && !(needsKey(dreamProfile) && !dreamProfile.apiKey)
+        if (useModel) {
+          const access = await guardSiteAccess(ownerId, dreamProfile)
+          if (access instanceof Response) useModel = false
+        }
+        const callModel = useModel
+          ? async ({ system, messages, temperature, maxTokens }) => callProvider(dreamProfile, { system, messages, temperature, maxTokens }, withTimeout(60000))
+          : null
+        const result = await runDream({ notes, seed, callModel })
+        if (useModel && result.hypotheses.length && !result.fallback) {
+          await trackUsage(ownerId, {
+            promptTokens: estimateTokens(result.pairs.length * 600 + 800),
+            completionTokens: estimateTokens(result.hypotheses.map((item) => item.text).join('\n')),
+            chars: result.hypotheses.map((item) => item.text).join('\n').length,
+          }, dreamProfile.site ? 'site' : 'own').catch(() => {})
+        }
+        appendOwnerEvents(ownerId, [{
+          type: 'dream.generated', at: nowISO(), actor: 'agent',
+          payload: { seed: result.seed, pairs: result.pairs.length, hypotheses: result.hypotheses.length, fallback: result.fallback, model: useModel ? dreamProfile.model : '' },
+        }]).catch(() => {})
+        return json({
+          ...result,
+          model: useModel ? { name: dreamProfile.name, model: dreamProfile.model } : null,
+          note: '这些是待验证的联想假设，不是事实。每条都附了来源笔记与可核验的小实验/检索问题；存为种子或项目由你决定。',
+        })
+      }
+
       if (path === '/api/skills') {
         const doc = await ensureDoc(db, ownerId, DOC_KEYS.skills)
         if (method === 'GET') return json({ skills: publicSkills(doc) })
@@ -2312,6 +2475,10 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           }
           const item = createSkill(doc, body)
           await writeDoc(db, ownerId, DOC_KEYS.skills, Array.isArray(doc) ? doc : { skills: doc.skills })
+          appendOwnerEvents(ownerId, [{
+            type: 'skill.installed', at: nowISO(), actor: 'user',
+            payload: { skillId: item.id, source: item.source, repo: item.repo, kind: item.kind },
+          }]).catch(() => {})
           return json(item)
         }
         return fail(405, '方法不允许')

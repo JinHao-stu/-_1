@@ -2,9 +2,15 @@
 // 系统提示词组装 + 知识检索工具循环。上层只决定身份与温度，不重复实现工具协议。
 
 import { validateMcpToolCall } from './mcp-broker.mjs'
+import { parseSuggestionLines, shouldSuggestTeam } from './agent-actions.mjs'
 
-const MAX_TOOL_QUERY = 200
-const TOOL_RE = /TOOL_CALL:\s*(?:mcp\s*\|\s*([^\s|]{1,300})\s*\|\s*(.{0,20000})|([a-zA-Z_]+)\s*\|\s*([^\n]{1,200}))/
+export { parseSuggestionLines, shouldSuggestTeam } from './agent-actions.mjs'
+
+const MAX_TOOL_QUERY = 300
+const TOOL_NAMES = new Set([
+  'search_knowledge', 'search_literature', 'web_search', 'web_read', 'wiki', 'github_search',
+])
+const TOOL_RE = /TOOL_CALL:\s*(?:mcp\s*\|\s*([^\s|]{1,300})\s*\|\s*(.{0,20000})|([a-zA-Z_]+)\s*\|\s*([^\n]{1,300}))/
 const TEAM_TASK_MAX = 3000
 
 /** Public, bounded catalog for the global assistant. Private instructions never leave the server. */
@@ -116,8 +122,11 @@ export function parseToolCall(text, mcpCatalog = null) {
     if (!mcpCatalog || validated.error) return null
     return { tool: 'mcp', serverToolId: match[1], args: validated.args }
   }
-  if (!['search_knowledge', 'search_literature'].includes(match[3])) return null
-  return { tool: match[3], query: match[4].trim().slice(0, MAX_TOOL_QUERY) }
+  const tool = match[3].toLowerCase()
+  if (!TOOL_NAMES.has(tool)) return null
+  const query = match[4].trim().slice(0, MAX_TOOL_QUERY)
+  if (!query) return null
+  return { tool, query }
 }
 
 export function stripToolCall(text) {
@@ -157,11 +166,24 @@ export function executeTool(call, docs = {}) {
 }
 
 export const KNOWLEDGE_TOOL_HINT = [
+  '## 工具协议（每轮最多调用一次，调用后等后端返回结果再回答）',
   '如果需要核对用户自己的经验、记忆、闪卡、笔记或团队资料，单独输出一行：',
   'TOOL_CALL: search_knowledge | 关键词',
-  '如果需要真实学术文献，单独输出一行：',
+  '如果需要真实学术文献（带 DOI/摘要/证据等级），单独输出一行：',
   'TOOL_CALL: search_literature | 检索词',
-  '后端会返回检索结果，你再给出最终回答。每轮最多检索一次；没有依据就直说，文献证据不足时明确写 insufficient_evidence。',
+  '如果问题涉及外部事实（推荐、最新、有哪些、值不值得、现在怎么样、价格、政策、新闻），必须先联网：',
+  'TOOL_CALL: web_search | 检索词',
+  '需要维基百科的稳定摘要时：',
+  'TOOL_CALL: wiki | 概念名',
+  '需要核对某个已给出链接的正文时：',
+  'TOOL_CALL: web_read | https://...',
+  '要为用户发现可安装的 GitHub 技能 / 工具时：',
+  'TOOL_CALL: github_search | 关键词',
+  '联网结果会作为下一轮输入。回答必须给出对应来源链接；没有查到就明确说「没查到」，不得用记忆补造。',
+  '本地知识只作为补充；外部事实优先看联网结果。学术结论必须区分摘要级（L1/L2）与全文核验（L3+）。',
+  '如果回答后适合出题、画导图、上微课，或任务值得多视角并行，可在最后单独一行输出：',
+  'ACTION: start_quiz | 一句话理由（也可用 start_mindmap / start_lesson / escalate_team）',
+  'ACTION 行不会展示给用户，只用于渲染「开始 / 稍后」建议卡；每轮最多一条。',
 ].join('\n')
 
 /** 统一系统提示词：身份（base）+ 个人状态（persona）+ 可选工具协议 */
@@ -189,6 +211,10 @@ export async function runAgentTurn(profile, {
   maxToolRounds = 1,
   followupPrompt,
   searchLiterature,
+  searchWeb,
+  readWeb,
+  wiki,
+  githubSearch,
   mcpCatalog = null,
   callMcp,
 } = {}) {
@@ -201,6 +227,7 @@ export async function runAgentTurn(profile, {
     maxTokens,
   }, signal) || '')
   const toolCalls = []
+  const sources = []
 
   for (let round = 0; round < maxToolRounds; round += 1) {
     const call = allowTools ? parseToolCall(raw, mcpCatalog) : null
@@ -213,6 +240,38 @@ export async function runAgentTurn(profile, {
           : { hits: 0, evidenceStatus: 'insufficient_evidence', summary: 'insufficient_evidence：文献检索工具未配置。' }
       } catch {
         result = { hits: 0, evidenceStatus: 'insufficient_evidence', summary: 'insufficient_evidence：文献检索失败，不得把先前记忆当作本次文献证据。' }
+      }
+    } else if (call.tool === 'web_search') {
+      try {
+        result = typeof searchWeb === 'function'
+          ? await searchWeb(call.query)
+          : { hits: 0, summary: '联网检索工具未配置：不得凭空回答外部事实，明确告诉用户「没查到」。' }
+      } catch (error) {
+        result = { hits: 0, summary: `联网检索失败：${String(error?.message || error).slice(0, 200)}。不得用记忆补造外部事实。` }
+      }
+    } else if (call.tool === 'web_read') {
+      try {
+        result = typeof readWeb === 'function'
+          ? await readWeb(call.query)
+          : { hits: 0, summary: '网页读取工具未配置。' }
+      } catch (error) {
+        result = { hits: 0, summary: `网页读取失败：${String(error?.message || error).slice(0, 200)}。` }
+      }
+    } else if (call.tool === 'wiki') {
+      try {
+        result = typeof wiki === 'function'
+          ? await wiki(call.query)
+          : { hits: 0, summary: '维基摘要工具未配置。' }
+      } catch (error) {
+        result = { hits: 0, summary: `维基摘要读取失败：${String(error?.message || error).slice(0, 200)}。` }
+      }
+    } else if (call.tool === 'github_search') {
+      try {
+        result = typeof githubSearch === 'function'
+          ? await githubSearch(call.query)
+          : { hits: 0, summary: 'GitHub 检索工具未配置。' }
+      } catch (error) {
+        result = { hits: 0, summary: `GitHub 检索失败：${String(error?.message || error).slice(0, 200)}。` }
       }
     } else if (call.tool === 'mcp') {
       try {
@@ -229,12 +288,19 @@ export async function runAgentTurn(profile, {
     } else {
       result = executeTool(call, docs)
     }
+    const resultSources = Array.isArray(result.sources) ? result.sources.slice(0, 8) : []
+    for (const source of resultSources) {
+      if (!source?.url || sources.some((item) => item.url === source.url)) continue
+      sources.push(source)
+    }
     toolCalls.push({
       tool: call.tool,
       query: call.tool === 'mcp' ? call.serverToolId : call.query,
       hits: Number(result.hits) || 0,
       ...(call.tool === 'mcp' && result.evidenceStatus ? { serverToolId: call.serverToolId, evidenceStatus: result.evidenceStatus } : (call.tool === 'mcp' ? { serverToolId: call.serverToolId } : {})),
       ...(call.tool === 'search_literature' ? { evidenceStatus: result.evidenceStatus || 'insufficient_evidence' } : {}),
+      ...(result.engine ? { engine: result.engine } : {}),
+      ...(resultSources.length ? { sources: resultSources } : {}),
     })
     promptChars += result.summary.length
     const followup = typeof followupPrompt === 'function'
@@ -252,5 +318,17 @@ export async function runAgentTurn(profile, {
     }, signal) || '')
   }
 
-  return { text: stripToolCall(raw), toolCalls, promptChars }
+  return { text: stripToolCall(raw), toolCalls, sources, promptChars }
+}
+
+/**
+ * 统一收尾：先识别严格的 run_team JSON 动作，再摘出单行建议动作。
+ * 返回 { text, suggestions, decision }；decision.error 需要由调用方转成 HTTP 错误。
+ */
+export function settleAgentOutput(text, teams) {
+  const decision = parseGlobalTeamAction(text, teams)
+  if (decision?.error) return { text: String(text || ''), suggestions: [], decision }
+  if (decision?.action) return { text: decision.rest, suggestions: [], decision }
+  const parsed = parseSuggestionLines(text)
+  return { text: parsed.text, suggestions: parsed.suggestions, decision: null }
 }

@@ -1,0 +1,107 @@
+@import './motion.css';
+
+.tag-input { display: flex; flex-direction: column; gap: 5px; max-width: 100%; }
+.tag-input.is-disabled { opacity: 0.6; }
+
+.tag-input-field {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  min-height: 40px;
+  padding: 7px 10px;
+  border-radius: var(--r-squircle);
+  border: 1px solid var(--line);
+  background: var(--bg-1);
+  cursor: text;
+  transition: border-color var(--t-fast), box-shadow var(--t-fast);
+  max-width: 100%;
+}
+.tag-input-field:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.tag-input-hash { flex: none; margin-top: 6px; color: var(--ink-3); }
+
+.tag-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+
+.tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 220px;
+  height: 26px;
+  padding: 0 4px 0 9px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--accent-soft);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 550;
+  overflow: hidden;
+  flex: none;
+  transform-origin: left center;
+  transition:
+    max-width 0.22s var(--ease-out),
+    padding 0.22s var(--ease-out),
+    margin 0.22s var(--ease-out),
+    opacity 0.18s var(--t-fast),
+    transform 0.22s var(--ease-out);
+}
+.tag-chip.is-leaving {
+  max-width: 0;
+  margin-right: -6px;
+  padding-left: 0;
+  padding-right: 0;
+  opacity: 0;
+  transform: scale(0.86);
+  border-width: 0;
+}
+.tag-chip-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.tag-chip-x {
+  flex: none;
+  width: 18px; height: 18px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--accent);
+  display: grid;
+  place-items: center;
+  opacity: 0.7;
+  transition: background var(--t-fast), opacity var(--t-fast);
+}
+.tag-chip-x:hover { background: var(--accent-soft); opacity: 1; }
+
+.tag-input-native {
+  flex: 1;
+  min-width: 90px;
+  height: 26px;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--ink-0);
+  font-size: 12.5px;
+}
+.tag-input-native::placeholder { color: var(--ink-3); }
+
+.tag-input-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 10.5px;
+  color: var(--ink-3);
+  padding: 0 2px;
+}
+.tag-input-count { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+
+@media (prefers-reduced-motion: reduce) {
+  .tag-chip, .tag-input-field { transition: none; }
+}

@@ -483,3 +483,23 @@
   cursor: pointer;
 }
 .assistant-retry button:hover { border-color: var(--accent); color: var(--accent); }
+
+/* 全局 AI 语音输入（AiVoice） */
+.assistant-mic {
+  width: 42px;
+  height: 42px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--bg-1) 84%, transparent);
+  color: var(--ink-2);
+  cursor: pointer;
+  transition: color 160ms ease, border-color 160ms ease, background 160ms ease;
+}
+.assistant-mic:hover { color: var(--accent); border-color: var(--accent); }
+.assistant-mic.is-on { color: #fff; background: var(--accent); border-color: transparent; }
+.assistant-voice { padding: 10px 16px 0; border-top: 1px solid var(--line); }
+.assistant-voice-status { display: block; padding: 6px 4px 0; font-size: 11px; color: var(--ink-2); }
+.assistant-panel.is-siri .assistant-voice { position: relative; }

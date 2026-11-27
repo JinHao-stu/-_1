@@ -1,0 +1,94 @@
+@import './motion.css';
+
+.signature-pad {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--bg-1);
+  padding: 10px 12px 9px;
+  max-width: 100%;
+}
+.signature-pad.is-disabled { opacity: 0.65; }
+
+.sp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.sp-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+}
+.sp-tools { display: flex; gap: 3px; }
+.sp-tool {
+  width: 26px; height: 26px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-2);
+  display: grid;
+  place-items: center;
+  transition: color var(--t-fast), background var(--t-fast), border-color var(--t-fast);
+}
+.sp-tool:hover:not(:disabled) { color: var(--accent); background: var(--accent-soft); border-color: var(--accent-soft); }
+.sp-tool:disabled { opacity: 0.35; cursor: not-allowed; }
+
+.sp-canvas-wrap {
+  position: relative;
+  border-radius: 12px;
+  background:
+    linear-gradient(var(--bg-1), var(--bg-1)) padding-box,
+    repeating-linear-gradient(0deg, transparent 0 23px, var(--line) 23px 24px) border-box;
+  border: 1px solid var(--line);
+  overflow: hidden;
+  touch-action: none;
+  min-height: 110px;
+}
+.sp-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+  touch-action: none;
+}
+.sp-placeholder {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  pointer-events: none;
+  font-family: var(--font-serif);
+  font-style: italic;
+  letter-spacing: 0.02em;
+}
+.sp-baseline {
+  position: absolute;
+  left: 18px;
+  right: 18px;
+  bottom: 30px;
+  border-bottom: 1px dashed var(--line-strong);
+  pointer-events: none;
+}
+.sp-foot {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 10px;
+  color: var(--ink-3);
+  line-height: 1.45;
+}
+.sp-dot { width: 4px; height: 4px; border-radius: 50%; background: var(--accent); opacity: 0.6; }
+
+@media (prefers-reduced-motion: reduce) {
+  .sp-tool { transition: none; }
+}

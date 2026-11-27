@@ -1,11 +1,13 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { Clock3, Flag, Pause, Play, Square } from 'lucide-react'
+import { Clock3, Flag, PenLine, Pause, Play, Square, Trash2 } from 'lucide-react'
 import { Btn, Spinner, Tag } from '../ui/ui.jsx'
+import SignaturePad from '../motion/SignaturePad.jsx'
 import { getCommitment, recordCommitmentSessionApi, saveCommitmentApi } from '../../lib/api.js'
 import { focusTimer } from '../../lib/focus-timer.js'
 import { readScoped, removeScoped, writeScoped } from '../../lib/owner-scope.js'
 
 const ACTIVE_KEY = 'coisle.commitment.active'
+const SIGNATURE_KEY = 'coisle.commitment.signature'
 const LEVELS = [
   {
     value: 'remind',
@@ -47,6 +49,14 @@ function mmss(seconds) {
   return `${String(Math.floor(value / 60)).padStart(2, '0')}:${String(value % 60).padStart(2, '0')}`
 }
 
+// 承诺签名只存本机 localStorage；顺手校验一下，避免旧数据把 img 弄坏。
+function readSignature() {
+  try {
+    const value = readScoped(SIGNATURE_KEY) || ''
+    return /^data:image\/(png|jpeg|webp);/.test(value) ? value : ''
+  } catch { return '' }
+}
+
 export default function CommitmentCard() {
   const timer = useSyncExternalStore(focusTimer.subscribe, focusTimer.getSnapshot, focusTimer.getSnapshot)
   const [settings, setSettings] = useState({ level: 'remind', focusMinutes: 25 })
@@ -54,6 +64,7 @@ export default function CommitmentCard() {
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const [active, setActive] = useState(readActive)
+  const [signature, setSignature] = useState(readSignature)
   const completedRef = useRef('')
 
   useEffect(() => {
@@ -139,6 +150,15 @@ export default function CommitmentCard() {
   }
 
   const level = LEVELS.find((item) => item.value === settings.level) || LEVELS[0]
+  const saveSignature = (dataUrl) => {
+    if (dataUrl) {
+      writeScoped(SIGNATURE_KEY, dataUrl)
+      setSignature(dataUrl)
+    } else {
+      removeScoped(SIGNATURE_KEY)
+      setSignature('')
+    }
+  }
   const committed = settings.level !== 'remind'
   const activeLabel = timer.done ? '已完成' : timer.running ? '专注中' : timer.remaining < timer.total ? '已暂停' : '待开始'
 
@@ -168,6 +188,52 @@ export default function CommitmentCard() {
             <span className="commitment-level-desc">{item.desc}</span>
           </button>
         ))}
+      </div>
+
+      <div
+        className="commitment-signature"
+        style={{
+          marginTop: 16,
+          paddingTop: 14,
+          borderTop: '1px dashed var(--line)',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 8,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+          <span className="ui-field-label" style={{ margin: 0 }}><PenLine size={12} /> 签下这个承诺</span>
+          <span className="ui-field-hint" style={{ margin: 0 }}>签名只保存在本机浏览器，可随时清除。</span>
+        </div>
+        {signature ? (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <div
+              style={{
+                flex: '1 1 180px',
+                minWidth: 0,
+                borderRadius: 12,
+                border: '1px solid var(--line)',
+                background: 'var(--bg-1)',
+                padding: '4px 10px',
+              }}
+            >
+              <img
+                src={signature}
+                alt="我的承诺签名"
+                style={{ display: 'block', width: '100%', maxHeight: 92, objectFit: 'contain' }}
+              />
+            </div>
+            <Btn size="sm" variant="ghost" icon={<Trash2 size={12} />} onClick={() => saveSignature(null)}>
+              清除签名
+            </Btn>
+          </div>
+        ) : (
+          <SignaturePad
+            label="承诺签名"
+            hint="按住并拖动签名；笔迹只保存在本机，可撤销或清除。"
+            onChange={saveSignature}
+          />
+        )}
       </div>
 
       <div className="commitment-focus-setting">

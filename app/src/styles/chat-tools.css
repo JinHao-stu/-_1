@@ -865,3 +865,10 @@
   top: auto; bottom: calc(100% + 8px); left: auto; right: 0; transform: none;
   width: min(290px, calc(100vw - 32px)); z-index: 420;
 }
+
+/* 思考区：Kokonut 风格步骤（AiSteps）+ Goo 胶囊 */
+.msg-goo { display: flex; justify-content: flex-start; padding: 4px 0; }
+.msg-reasoning-box { margin: 6px 0 2px; border-radius: 12px; background: color-mix(in srgb, var(--ink-0) 3.5%, transparent); }
+.msg-reasoning-box > summary { cursor: pointer; padding: 6px 10px; font-size: 10px; color: var(--ink-3); list-style: none; }
+.msg-reasoning-box > summary::-webkit-details-marker { display: none; }
+.msg-reasoning-box > pre { margin: 0; padding: 0 11px 10px; font-family: var(--font-sans); font-size: 11px; line-height: 1.7; color: var(--ink-2); white-space: pre-wrap; word-break: break-word; max-height: 240px; overflow: auto; }

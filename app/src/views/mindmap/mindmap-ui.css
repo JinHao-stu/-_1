@@ -505,3 +505,571 @@
   .mmfree-colors { display: none; }
   .mmmd-textarea { min-height: 240px; }
 }
+/* ============================================================
+   幕布式主大纲（OutlineView）
+   结构参数照搬 Transno / 幕布：
+   正文 16px / 行高 1.6 / 行内 3px 上下留白 / 圆点 6×6 放在 18×18 容器 /
+   内容左内边距 31px / 每级缩进 28px / 祖级竖线 1px。
+   ============================================================ */
+.mmo2 {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  background: var(--bg-1);
+  outline: none;
+  overflow: hidden;
+}
+.mmo2-scroll { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; }
+.mmo2-doc { max-width: 920px; margin: 0 auto; padding: 46px 40px 200px; }
+.mmo2-doc-empty { display: grid; place-items: center; min-height: 62vh; }
+.mmo2-readonly {
+  flex: none;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 8px 16px;
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 24%, var(--line));
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg-1));
+  color: var(--ink-2); font-size: 12px;
+}
+.mmo2-readonly button {
+  flex: none; border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--line));
+  border-radius: 999px; background: var(--bg-1); color: var(--accent);
+  font: inherit; font-size: 11px; padding: 5px 11px; cursor: pointer;
+}
+.mmo2-readonly button:hover { background: var(--accent-soft); }
+
+.mmo2-root { position: relative; }
+.mmo2-root-title {
+  margin: 0 0 0 -5px; padding: 2px 5px;
+  font-family: var(--font-sans); font-size: 28px; font-weight: 700;
+  line-height: 1.4; letter-spacing: -.012em; color: var(--ink-0);
+  border-radius: 7px; cursor: text;
+}
+.mmo2-root-title:hover { background: color-mix(in srgb, var(--ink-0) 3%, transparent); }
+.mmo2-root-input {
+  display: block; width: 100%; min-height: 39px; margin-left: -5px; padding: 2px 5px;
+  resize: none; overflow: hidden; border: 0; outline: none; background: transparent;
+  font-family: var(--font-sans); font-size: 28px; font-weight: 700;
+  line-height: 1.4; letter-spacing: -.012em; color: var(--ink-0);
+}
+.mmo2-root-note { margin: 6px 0 0; color: var(--ink-2); font-size: 13px; line-height: 1.65; white-space: pre-wrap; }
+.mmo2-rule { height: 1px; margin: 20px 0 16px; background: var(--line); }
+
+.mmo2-list { position: relative; }
+.mmo2-row {
+  position: relative;
+  display: flex; align-items: flex-start;
+  min-height: 30px;
+  padding-top: 3px; padding-bottom: 3px; padding-right: 34px;
+  border-radius: 6px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 32px;
+  transition: background-color .12s ease, box-shadow .12s ease;
+}
+.mmo2-row:hover { background: color-mix(in srgb, var(--ink-0) 2.8%, transparent); }
+.mmo2-row.is-selected,
+.mmo2-row.is-focus { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.mmo2-row.is-dragging { opacity: .38; }
+.mmo2-row.is-free .mmo2-title { font-style: italic; }
+.mmo2-row.is-drop-child {
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent);
+}
+.mmo2-guide {
+  position: absolute; top: 0; bottom: 0; width: 1px;
+  background: color-mix(in srgb, var(--line-strong) 48%, transparent);
+  pointer-events: none;
+}
+.mmo2-drop-line {
+  position: absolute; left: 44px; right: 12px; height: 2px;
+  border-radius: 2px; background: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent);
+  pointer-events: none;
+}
+.mmo2-drop-line.is-before { top: -1px; }
+.mmo2-drop-line.is-after { bottom: -1px; }
+
+/* 左侧悬停工具条：拖拽柄 + 加子级（参考 action-wrapper 放在圆点左侧） */
+.mmo2-tools {
+  position: absolute; top: 2px;
+  left: calc(2px + var(--depth) * 28px);
+  display: flex; align-items: center; gap: 1px;
+  opacity: 0; pointer-events: none;
+  transition: opacity .12s ease;
+  z-index: 3;
+}
+.mmo2-row:hover .mmo2-tools,
+.mmo2-row:focus-within .mmo2-tools { opacity: 1; pointer-events: auto; }
+.mmo2-tool {
+  display: grid; place-items: center;
+  width: 20px; height: 24px; padding: 0;
+  border: 0; border-radius: 5px; background: transparent;
+  color: var(--ink-3); cursor: pointer;
+}
+.mmo2-tool:hover:not(:disabled) { background: var(--hover-soft); color: var(--accent); }
+.mmo2-tool:disabled { opacity: .35; cursor: not-allowed; }
+.mmo2-grip { cursor: grab; }
+.mmo2-grip:active { cursor: grabbing; }
+
+/* 圆点：默认 6×6；有子级时悬停显示箭头；折叠后变成浅色圆盘 + 箭头 */
+.mmo2-bullet {
+  position: relative; flex: none;
+  display: grid; place-items: center;
+  width: 18px; height: 18px; margin-top: 3px; padding: 0;
+  border: 0; border-radius: 50%; background: transparent;
+  cursor: pointer;
+}
+.mmo2-bullet.has-kids { cursor: pointer; }
+.mmo2-bullet:not(.has-kids) { cursor: default; }
+.mmo2-dot {
+  width: 6px; height: 6px; border-radius: 3px;
+  background: #646a73;
+  transition: opacity .14s ease, transform .14s ease;
+}
+[data-theme='dark'] .mmo2-dot { background: #b9b3c4; }
+.mmo2-bullet.has-kids:hover { background: color-mix(in srgb, var(--ink-0) 6%, transparent); }
+.mmo2-bullet.has-kids:hover .mmo2-dot { opacity: 0; }
+.mmo2-chevron {
+  position: absolute; display: none; place-items: center;
+  color: var(--ink-2); transition: transform .14s ease;
+}
+.mmo2-bullet.has-kids:hover .mmo2-chevron { display: grid; }
+.mmo2-bullet.has-kids:not(.is-collapsed):hover .mmo2-chevron svg { transform: rotate(90deg); }
+.mmo2-bullet.is-collapsed { background: color-mix(in srgb, var(--ink-0) 8%, transparent); }
+.mmo2-bullet.is-collapsed .mmo2-dot { opacity: 0; }
+.mmo2-bullet.is-collapsed .mmo2-chevron { display: grid; }
+
+.mmo2-content { flex: 1; min-width: 0; padding-left: 13px; }
+.mmo2-title {
+  padding: 0;
+  font-family: var(--font-sans); font-size: 16px; font-weight: 400;
+  line-height: 1.6; color: var(--ink-0);
+  white-space: pre-wrap; overflow-wrap: anywhere; cursor: text;
+}
+.mmo2-row.is-selected .mmo2-title { color: var(--ink-0); font-weight: 500; }
+.mmo2-note {
+  margin-top: 1px;
+  font-size: 12.5px; line-height: 1.6; color: var(--ink-3);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.mmo2-free {
+  margin-left: 6px; padding: 0 5px; border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+  color: var(--accent); font-size: 9px; vertical-align: 1px;
+}
+.mmo2-input {
+  display: block; width: 100%; min-height: 26px;
+  padding: 0; resize: none; overflow: hidden;
+  border: 0; outline: none; background: transparent;
+  font-family: var(--font-sans); font-size: 16px; font-weight: 400;
+  line-height: 1.6; color: var(--ink-0);
+}
+.mmo2-input::placeholder { color: var(--ink-3); }
+.mmo2-more {
+  position: absolute; top: 3px; right: 2px;
+  display: grid; place-items: center;
+  width: 26px; height: 26px; padding: 0;
+  border: 0; border-radius: 6px; background: transparent;
+  color: var(--ink-3); cursor: pointer;
+  opacity: 0; transition: opacity .12s ease;
+}
+.mmo2-row:hover .mmo2-more,
+.mmo2-row:focus-within .mmo2-more { opacity: 1; }
+.mmo2-more:hover { background: var(--hover-soft); color: var(--accent); }
+
+.mmo2-first-row {
+  display: flex; align-items: center; gap: 13px;
+  width: 100%; margin-top: 2px; padding: 5px 0 5px 44px;
+  border: 0; border-radius: 6px; background: transparent;
+  color: var(--ink-3); font: inherit; font-family: var(--font-sans);
+  font-size: 15px; text-align: left; cursor: text;
+}
+.mmo2-first-row:hover { background: color-mix(in srgb, var(--ink-0) 2.8%, transparent); color: var(--ink-2); }
+.mmo2-first-dot { width: 6px; height: 6px; margin-left: 6px; border-radius: 3px; background: var(--line-strong); }
+
+.mmo2-foot {
+  flex: none;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 2px 14px;
+  padding: 7px 16px;
+  border-top: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg-1) 94%, transparent);
+  color: var(--ink-3); font-size: 10px;
+}
+.mmo2-foot b { color: var(--ink-2); font-weight: 600; }
+.mmo2-selbar {
+  position: absolute; left: 50%; bottom: 52px; transform: translateX(-50%);
+  z-index: 8;
+  display: flex; align-items: center; gap: 4px;
+  padding: 5px 6px 5px 12px;
+  border-radius: 999px; border: 1px solid var(--line-strong);
+  background: var(--bg-glass-strong); backdrop-filter: blur(18px);
+  box-shadow: 0 18px 40px -24px rgba(30, 20, 40, .55);
+  font-size: 11px; color: var(--ink-2);
+}
+.mmo2-selcount { margin-right: 4px; color: var(--accent); font-weight: 600; }
+.mmo2-selbar button {
+  display: inline-flex; align-items: center; gap: 4px;
+  height: 26px; padding: 0 9px;
+  border: 0; border-radius: 999px; background: transparent;
+  color: var(--ink-2); font: inherit; font-size: 11px; cursor: pointer;
+}
+.mmo2-selbar button:hover:not(:disabled) { background: var(--hover-soft); color: var(--accent); }
+.mmo2-selbar button.is-danger { color: #b3455a; }
+.mmo2-selbar button:disabled { opacity: .4; cursor: not-allowed; }
+
+.mmo2-menu {
+  min-width: 190px; padding: 6px;
+  border-radius: 15px; border: 1px solid var(--line-strong);
+  background: var(--bg-glass-strong); backdrop-filter: blur(22px);
+  box-shadow: 0 20px 50px -24px rgba(36, 31, 43, .5);
+  display: grid; gap: 1px;
+}
+.mmo2-menu-title {
+  padding: 5px 9px 7px; margin-bottom: 3px;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink-3); font-size: 10px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.mmo2-menu button {
+  display: flex; align-items: center; gap: 7px;
+  width: 100%; padding: 7px 9px;
+  border: 0; border-radius: 8px; background: transparent;
+  color: var(--ink-1); font: inherit; font-size: 12px; text-align: left; cursor: pointer;
+}
+.mmo2-menu button:hover { background: var(--hover-soft); color: var(--accent); }
+.mmo2-menu button.is-danger { color: #b3455a; }
+.mmo2-menu button:disabled { opacity: .4; cursor: not-allowed; }
+.mmo2-menu-sep { height: 1px; margin: 4px 6px; background: var(--line); }
+
+@media (max-width: 760px) {
+  .mmo2-doc { padding: 30px 18px 170px; }
+  .mmo2-root-title, .mmo2-root-input { font-size: 23px; }
+  .mmo2-tools { display: none; }
+  .mmo2-foot { display: none; }
+}
+
+
+/* ============================================================
+   2026 重做：幕布 / Minder 视觉移植
+   参考 Minder「colorless / classic」主题参数：
+   - 卡片圆角 8px、细边框 1px、孩子间距 16、父子水平间距约 54；
+   - 连线 2px 中性灰、圆角折线（这里用平滑三次贝塞尔）；
+   - 正文字号分层：根 15 / 一级 13.5 / 叶子 12.5，行高约 1.4；
+   - 折叠按钮是 9px 圆点，贴在卡片右缘。
+   ============================================================ */
+
+/* ---------- 顶部工具条：更紧凑，给大纲/脑图腾出高度 ---------- */
+.mindmap-head {
+  align-items: center;
+  gap: 12px;
+  padding: 11px 18px 9px;
+}
+.mm-head-title { display: flex; align-items: baseline; gap: 10px; min-width: 0; flex: 1 1 auto; }
+.mm-head-title .ui-mono { flex: none; font-size: 9px; letter-spacing: .16em; color: var(--ink-3); }
+.mm-head-title strong {
+  min-width: 0; max-width: min(34vw, 340px);
+  font-family: var(--font-sans); font-size: 16px; font-weight: 620;
+  letter-spacing: -.01em; color: var(--ink-0);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.mindmap-controls.mm-controls {
+  flex: 0 1 auto; gap: 4px; padding: 4px; border-radius: 14px;
+}
+.mm-tool-group {
+  display: flex; align-items: center; gap: 0;
+  margin-left: 2px; padding-left: 4px; border-left: 1px solid var(--line);
+}
+.mindmap-workspaces button { font-size: 11px; padding: 5px 9px; }
+.mindmap-search { height: 30px; }
+.mindmap-search input { width: 132px; font-size: 12px; }
+.mindmap-zoom { padding: 2px; }
+
+.mindmap-menu-label {
+  display: flex; align-items: center; gap: 5px;
+  padding: 7px 10px 3px;
+  font-size: 9.5px; letter-spacing: .08em; color: var(--ink-3);
+}
+.mm-theme-dot {
+  flex: none; width: 14px; height: 14px; border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--ink-0) 14%, transparent);
+  background: var(--bg-2);
+}
+.mm-theme-dot.is-clean { background: linear-gradient(135deg, #2f7cf6 0 42%, #ffffff 42% 100%); }
+.mm-theme-dot.is-academic { background: #f7f1e6; border-color: #c9b697; }
+.mm-theme-dot.is-warm { background: linear-gradient(135deg, #c97d55 0 42%, #fffdf9 42% 100%); }
+.mm-theme-copy { display: grid; gap: 0; min-width: 0; line-height: 1.25; }
+.mm-theme-copy em { font-style: normal; font-size: 9.5px; color: var(--ink-3); }
+
+/* ---------- 三套主题变量 ---------- */
+.mindmap-viewport.mm-theme-clean,
+.mindmap-svg.mm-theme-clean {
+  --mm-canvas: #f8f9fb;
+  --mm-dot: #e2e6ec;
+  --mm-card: #ffffff;
+  --mm-border: #e1e5ea;
+  --mm-ink: #1f2329;
+  --mm-ink2: #616a75;
+  --mm-edge: #c9cfd8;
+  --mm-root: #2f7cf6;
+  --mm-root-ink: #ffffff;
+}
+.mindmap-viewport.mm-theme-academic,
+.mindmap-svg.mm-theme-academic {
+  --mm-canvas: #f7f1e6;
+  --mm-dot: #ddd0bb;
+  --mm-card: #fcf8ef;
+  --mm-border: #e3d6c0;
+  --mm-ink: #2b261f;
+  --mm-ink2: #6b6152;
+  --mm-edge: #cfc0a8;
+  --mm-root: #6f5b45;
+  --mm-root-ink: #ffffff;
+}
+.mindmap-viewport.mm-theme-warm,
+.mindmap-svg.mm-theme-warm {
+  --mm-canvas: #fbf6ef;
+  --mm-dot: #eadfd3;
+  --mm-card: #fffdf9;
+  --mm-border: #eadfd3;
+  --mm-ink: #3a3029;
+  --mm-ink2: #7a6a5c;
+  --mm-edge: #d9c6b2;
+  --mm-root: #c97d55;
+  --mm-root-ink: #ffffff;
+}
+[data-theme='dark'] .mindmap-viewport.mm-theme-clean,
+[data-theme='dark'] .mindmap-svg.mm-theme-clean {
+  --mm-canvas: #17151c;
+  --mm-dot: #2a2632;
+  --mm-card: #1f1c24;
+  --mm-border: #35313d;
+  --mm-ink: #f1eef5;
+  --mm-ink2: #c1bbc9;
+  --mm-edge: #4a4551;
+  --mm-root: #5d8ed6;
+  --mm-root-ink: #0f1c2e;
+}
+
+.mindmap-viewport {
+  border-radius: 20px;
+  background-color: var(--mm-canvas);
+  background-image: radial-gradient(circle at 1px 1px, var(--mm-dot) 1px, transparent 0);
+  background-size: 22px 22px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .25);
+}
+.mindmap-viewport.mm-theme-academic {
+  background-image:
+    radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--mm-dot) 72%, transparent) 1px, transparent 0),
+    linear-gradient(160deg, rgba(122, 90, 58, .04), transparent 46%);
+  background-size: 22px 22px, 100% 100%;
+}
+
+/* ---------- 节点卡片：细边框 + 极轻阴影 ---------- */
+.mindmap-svg .mindmap-node .mindmap-card {
+  fill: var(--mm-card);
+  stroke: var(--mm-border);
+  stroke-width: 1;
+  filter: drop-shadow(0 1px 2px rgba(16, 24, 40, .06));
+  transition: fill .18s ease, stroke .18s ease, stroke-width .18s ease, filter .18s ease;
+}
+.mindmap-svg .mindmap-node.depth-0 .mindmap-card {
+  fill: var(--node-color, var(--mm-root));
+  stroke: color-mix(in srgb, var(--node-color, var(--mm-root)) 82%, #000);
+  stroke-width: 0;
+  filter: drop-shadow(0 8px 20px color-mix(in srgb, var(--node-color, var(--mm-root)) 28%, transparent));
+}
+.mindmap-svg .mindmap-node.depth-1 .mindmap-card {
+  fill: color-mix(in srgb, var(--branch) 6%, var(--mm-card));
+  stroke: color-mix(in srgb, var(--branch) 46%, var(--mm-border));
+  stroke-width: 1.2;
+  filter: drop-shadow(0 2px 5px rgba(16, 24, 40, .07));
+}
+.mindmap-svg .mindmap-node.depth-2 .mindmap-card,
+.mindmap-svg .mindmap-node.depth-3 .mindmap-card,
+.mindmap-svg .mindmap-node.depth-4 .mindmap-card {
+  fill: var(--mm-card);
+  stroke: var(--mm-border);
+  stroke-width: 1;
+}
+.mindmap-svg .mindmap-node:hover .mindmap-card,
+.mindmap-svg .mindmap-node:focus-visible .mindmap-card {
+  stroke: color-mix(in srgb, var(--node-color, var(--branch)) 62%, var(--mm-border));
+  stroke-width: 1.5;
+  filter: drop-shadow(0 6px 14px rgba(16, 24, 40, .13));
+}
+.mindmap-svg .mindmap-node.is-path .mindmap-card { stroke-width: 1.2; }
+.mindmap-svg .mindmap-node.is-selected .mindmap-card {
+  stroke: var(--node-color, var(--branch, var(--mm-root)));
+  stroke-width: 1.8;
+  filter: drop-shadow(0 7px 16px color-mix(in srgb, var(--node-color, var(--branch)) 28%, transparent));
+}
+.mindmap-card-ring {
+  fill: none;
+  stroke: color-mix(in srgb, var(--branch, var(--mm-root)) 38%, transparent);
+  stroke-width: 1;
+  opacity: .75;
+}
+.mindmap-node.is-free .mindmap-card { stroke-dasharray: 5 4; }
+.mindmap-node.is-drop-child .mindmap-card {
+  stroke-width: 1.8; stroke-dasharray: 4 3;
+  filter: drop-shadow(0 0 10px color-mix(in srgb, var(--mm-root) 38%, transparent));
+}
+.mindmap-node.is-drop-sibling .mindmap-card { stroke-width: 1.6; }
+.mindmap-node.is-dragging { opacity: .42; }
+.mindmap-node.is-editing .mindmap-card {
+  stroke: var(--mm-root); stroke-width: 1.5; stroke-dasharray: 4 3;
+}
+
+.mindmap-svg .mindmap-title {
+  fill: var(--mm-ink);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 500;
+  letter-spacing: .002em;
+}
+.mindmap-svg .mindmap-title.is-root {
+  fill: var(--mm-root-ink);
+  font-size: 15px;
+  font-weight: 650;
+}
+.mindmap-svg .mindmap-node.depth-1 .mindmap-title { font-weight: 600; font-size: 13.5px; }
+.mindmap-svg .mindmap-node.depth-2 .mindmap-title { font-weight: 500; }
+.mindmap-svg .mindmap-node.depth-3 .mindmap-title,
+.mindmap-svg .mindmap-node.depth-4 .mindmap-title { font-weight: 450; fill: var(--mm-ink2); }
+.mindmap-svg.mm-theme-academic .mindmap-title {
+  font-family: var(--font-serif);
+  font-size: 12.5px;
+  letter-spacing: .004em;
+}
+.mindmap-svg.mm-theme-academic .mindmap-title.is-root { font-weight: 640; }
+.mindmap-svg.mm-theme-academic .mindmap-node.depth-1 .mindmap-title { font-weight: 600; }
+
+.mindmap-svg .mindmap-toggle circle {
+  fill: var(--mm-card);
+  stroke: var(--mm-edge);
+  stroke-width: 1;
+  transition: fill .15s ease, stroke .15s ease;
+}
+.mindmap-svg .mindmap-toggle text {
+  fill: var(--mm-ink2);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+}
+.mindmap-svg .mindmap-toggle:hover circle {
+  fill: color-mix(in srgb, var(--branch) 10%, var(--mm-card));
+  stroke: color-mix(in srgb, var(--branch) 55%, var(--mm-edge));
+}
+.mindmap-svg .mindmap-toggle:hover text { fill: var(--branch); }
+
+/* ---------- 连线：中性灰为主，分支色只作轻微染色 ---------- */
+.mindmap-svg .mindmap-edge {
+  stroke: color-mix(in srgb, var(--branch) 20%, var(--mm-edge));
+  stroke-opacity: 1;
+  stroke-width: 1.3;
+}
+.mindmap-svg .mindmap-edge.depth-0 {
+  stroke: var(--mm-edge);
+  stroke-width: 2.2;
+}
+.mindmap-svg .mindmap-edge.depth-1 {
+  stroke: color-mix(in srgb, var(--branch) 32%, var(--mm-edge));
+  stroke-width: 1.7;
+}
+.mindmap-svg .mindmap-edge:hover,
+.mindmap-svg .mindmap-edge.is-active {
+  stroke: var(--branch);
+  stroke-opacity: .9;
+  stroke-width: 2.2;
+}
+.mindmap-svg .mindmap-cross {
+  stroke: var(--mm-ink2);
+  stroke-opacity: .3;
+  stroke-dasharray: 5 5;
+  stroke-width: 1.2;
+}
+.mindmap-svg .mindmap-edge-label { fill: var(--mm-ink2); font-size: 10px; font-weight: 500; }
+
+/* ---------- 主题分支色（Minder 低饱和六色） ---------- */
+.mindmap-svg.mm-theme-clean .branch-0 { --branch: #5b8def; }
+.mindmap-svg.mm-theme-clean .branch-1 { --branch: #d98a63; }
+.mindmap-svg.mm-theme-clean .branch-2 { --branch: #5aa88a; }
+.mindmap-svg.mm-theme-clean .branch-3 { --branch: #a68ac7; }
+.mindmap-svg.mm-theme-clean .branch-4 { --branch: #c8a144; }
+.mindmap-svg.mm-theme-clean .branch-5 { --branch: #4f9fa6; }
+.mindmap-svg.mm-theme-academic .branch-0 { --branch: #8c6d5a; }
+.mindmap-svg.mm-theme-academic .branch-1 { --branch: #5b7083; }
+.mindmap-svg.mm-theme-academic .branch-2 { --branch: #6f7d62; }
+.mindmap-svg.mm-theme-academic .branch-3 { --branch: #7d6b83; }
+.mindmap-svg.mm-theme-academic .branch-4 { --branch: #8a7a4f; }
+.mindmap-svg.mm-theme-academic .branch-5 { --branch: #5d7d7c; }
+.mindmap-svg.mm-theme-warm .branch-0 { --branch: #c07a52; }
+.mindmap-svg.mm-theme-warm .branch-1 { --branch: #a8875f; }
+.mindmap-svg.mm-theme-warm .branch-2 { --branch: #8f9b6a; }
+.mindmap-svg.mm-theme-warm .branch-3 { --branch: #b56f64; }
+.mindmap-svg.mm-theme-warm .branch-4 { --branch: #c49a58; }
+.mindmap-svg.mm-theme-warm .branch-5 { --branch: #7f9a8f; }
+[data-theme='dark'] .mindmap-svg.mm-theme-clean .branch-0 { --branch: #7ca6f5; }
+[data-theme='dark'] .mindmap-svg.mm-theme-clean .branch-1 { --branch: #e5a27f; }
+[data-theme='dark'] .mindmap-svg.mm-theme-clean .branch-2 { --branch: #76c3a5; }
+[data-theme='dark'] .mindmap-svg.mm-theme-clean .branch-3 { --branch: #c0a6dd; }
+[data-theme='dark'] .mindmap-svg.mm-theme-clean .branch-4 { --branch: #ddb968; }
+[data-theme='dark'] .mindmap-svg.mm-theme-clean .branch-5 { --branch: #6fbcc2; }
+
+/* 500 节点：关掉阴影与过渡，保证拖拽/缩放不卡 */
+.mindmap-svg.is-heavy .mindmap-node,
+.mindmap-svg.is-heavy .mindmap-edge,
+.mindmap-svg.is-heavy .mindmap-card { transition: none; }
+.mindmap-svg.is-heavy .mindmap-card { filter: none; }
+.mindmap-svg.is-heavy .mindmap-edge { stroke-width: 1.1; }
+.mindmap-svg.is-heavy .mindmap-edge.depth-0 { stroke-width: 1.8; }
+
+.mindmap-inline input {
+  border: 1.2px solid var(--mm-root);
+  border-radius: 9px;
+  background: var(--mm-card);
+  color: var(--mm-ink);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--mm-root) 16%, transparent), 0 12px 26px -18px rgba(16, 24, 40, .5);
+}
+
+/* AI 状态在非画布工作区也需要可见 */
+.mindmap-ai-chip.mm-float-top,
+.mindmap-ai-error.mm-float-top {
+  top: 72px; bottom: auto;
+}
+
+/* 窄屏：隐藏次级按钮文字，保留图标 */
+@media (max-width: 1100px) {
+  .mm-head-title strong { max-width: 40vw; }
+  .mindmap-workspaces button span { display: none; }
+  .mm-tool-group .ui-btn span { display: inline; }
+}
+@media (max-width: 900px) {
+  .mm-head-title strong { max-width: 52vw; }
+  .mm-tool-group { border-left: 0; padding-left: 0; margin-left: 0; }
+  .mindmap-search input { width: 120px; }
+}
+
+/* 中等宽度：标题一行，工具条一行横向滚动，避免按钮散成三四行 */
+@media (max-width: 1320px) {
+  .mindmap-head { flex-wrap: wrap; row-gap: 6px; }
+  .mm-head-title { flex: 1 1 100%; }
+  .mindmap-controls.mm-controls {
+    flex: 1 1 100%; justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+  .mm-controls > * { flex: none; }
+}
+
+.mmo2-collapsed {
+  display: flex; align-items: center; gap: 8px;
+  margin: 4px 0 8px 32px; padding: 7px 12px;
+  border: 1px dashed var(--line-strong); border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
+  color: var(--ink-2); font: inherit; font-size: 12.5px; cursor: pointer;
+}
+.mmo2-collapsed:hover { color: var(--accent); border-color: var(--accent); }

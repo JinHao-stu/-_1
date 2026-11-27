@@ -280,6 +280,15 @@ export const addTeamTaskApi = (id, payload) => api(`/api/teams/${encodeURICompon
 export const patchTeamTaskApi = (id, taskId, payload) => api(`/api/teams/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId)}`, { method: 'PATCH', body: payload })
 export const deleteTeamTaskApi = (id, taskId) => api(`/api/teams/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId)}`, { method: 'DELETE' })
 export const readUrlApi = (url) => api('/api/reader', { method: 'POST', body: { url } })
+
+// 联网 / 技能发现 / 梦境联想
+export const webSearchApi = (payload) => api('/api/web/search', { method: 'POST', body: payload })
+export const webReadApi = (payload) => api('/api/web/read', { method: 'POST', body: payload })
+export const wikiApi = (payload) => api('/api/wiki', { method: 'POST', body: payload })
+export const discoverSkillsApi = (payload) => api('/api/skills/discover', { method: 'POST', body: payload })
+export const dreamApi = (payload) => api('/api/dream', { method: 'POST', body: payload })
+// 内置浏览器伴看：全局 AI 的工具链入口（非流式；流式优先走 streamChat）。
+export const askAgentApi = (payload, options = {}) => api('/api/agent', { method: 'POST', body: payload, signal: options.signal })
 export const getTeamSources = (id) => api(`/api/teams/${encodeURIComponent(id)}/sources`)
 export const addTeamSourceApi = (id, payload) => api(`/api/teams/${encodeURIComponent(id)}/sources`, { method: 'POST', body: payload })
 export const getTeamSourceApi = (id, sourceId) => api(`/api/teams/${encodeURIComponent(id)}/sources/${encodeURIComponent(sourceId)}`)

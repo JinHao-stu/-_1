@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { AnimatePresence } from 'framer-motion'
 import Splash from './views/Splash.jsx'
 import Shell from './views/Shell.jsx'
@@ -6,6 +6,7 @@ import { AppProvider } from './lib/app-context.jsx'
 import { CLOUD } from './lib/api.js'
 import AchievementLayer from './components/AchievementLayer.jsx'
 import RuntimeBoundary from './components/RuntimeBoundary.js'
+import BadgeView, { readBadgeRoute } from './views/badge/BadgeView.jsx'
 
 // COISLE 共屿 · 应用根
 // 首次进入播放品牌开屏；之后直接落在「对话」入口。
@@ -46,11 +47,50 @@ export default function App() {
   // 每次冷启动/刷新都播放品牌开屏，让评委和用户看到完整入场
   const [stage, setStage] = useState('splash')
   const [pendingPrompt, setPendingPrompt] = useState(null)
+  const [badge, setBadge] = useState(() => readBadgeRoute())
+
+  useEffect(() => {
+    const onHash = () => setBadge(readBadgeRoute())
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
+  }, [])
+
+  // 从名片页「打个招呼」进来：把名片信息变成第一条对话
+  useEffect(() => {
+    if (badge) return
+    let raw = ''
+    try { raw = sessionStorage.getItem('coisle.badgeGreet') || '' } catch { raw = '' }
+    if (!raw) return
+    try { sessionStorage.removeItem('coisle.badgeGreet') } catch { /* ignore */ }
+    try {
+      const info = JSON.parse(raw)
+      setPendingPrompt({
+        id: `badge_${Date.now().toString(36)}`,
+        text: `我刚扫了「${info.name || '一位学习者'}」的 COISLE 名片（${info.code || ''}）。ta 的状态是：${info.status || '正在学习'}。请先根据名片猜测 ta 可能正在学什么、卡在哪，再给我三个具体、不冒犯的开场问题。`,
+      })
+      setStage('harness')
+    } catch { /* ignore */ }
+  }, [badge])
 
   const finish = (prompt = '') => {
     const text = String(prompt || '').trim()
     if (text) setPendingPrompt({ id: Date.now(), text })
     setStage('harness')
+  }
+
+  if (badge) {
+    return (
+      <ErrorBoundary>
+        <BadgeView
+          route={badge}
+          onEnter={() => {
+            try { history.replaceState(null, '', `${window.location.pathname}${window.location.search}`) } catch { /* ignore */ }
+            setBadge(null)
+            setStage('harness')
+          }}
+        />
+      </ErrorBoundary>
+    )
   }
 
   return (

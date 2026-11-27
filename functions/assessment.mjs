@@ -1,4 +1,5 @@
 const MAX_PROBES = 80
+const READ_GRACE_MS = 30 * 60_000
 const DEFAULT_TTL_MS = 30 * 60_000
 const DEFAULT_COOLDOWN_MS = 12 * 60_000
 const DEFAULT_DAILY_CAP = 6
@@ -109,7 +110,8 @@ export function createAssessmentProbe(input, quiz, { now = () => Date.now(), ttl
     createdAt: at,
     expiresAt: at + Math.max(60_000, Math.min(2 * 60 * 60_000, Number(ttlMs) || DEFAULT_TTL_MS)),
     timeLimitSec,
-    deadlineAt: timeLimitSec ? at + timeLimitSec * 1000 : 0,
+    // 先给用户读完讲解的时间，再开始计时；前端点击「开始作答」后才显示倒计时。
+    deadlineAt: timeLimitSec ? at + timeLimitSec * 1000 + READ_GRACE_MS : 0,
     usedAt: 0,
   }
   const period = dayKey(at)

@@ -223,6 +223,7 @@ export default function AudioVisualizer() {
   const stopAudio = () => {
     const audio = audioRef.current
     audioRef.current = null
+    if (audio?.bellTimer) { clearTimeout(audio.bellTimer); audio.bellTimer = 0 }
     playingRef.current = false
     cancelAnimationFrame(rafRef.current)
     rafRef.current = 0
@@ -268,21 +269,33 @@ export default function AudioVisualizer() {
 
       const filter = ctx.createBiquadFilter()
       filter.type = 'lowpass'
-      filter.frequency.setValueAtTime(1150, t0)
-      filter.Q.setValueAtTime(0.55, t0)
+      filter.frequency.setValueAtTime(820, t0)
+      filter.Q.setValueAtTime(0.35, t0)
 
       const master = ctx.createGain()
       master.gain.setValueAtTime(0.0001, t0)
-      master.gain.exponentialRampToValueAtTime(0.17, t0 + 1.6)
+      master.gain.exponentialRampToValueAtTime(0.085, t0 + 2.6)
       audio.master = master
 
-      // A 小调和弦：低频正弦打底，中频三角波与少量锯齿波提供泛音，频谱更完整
+      // 一条很轻的反馈延迟，让声音像在一个安静的大房间里
+      const delay = ctx.createDelay(1.6)
+      delay.delayTime.setValueAtTime(0.42, t0)
+      const feedback = ctx.createGain()
+      feedback.gain.setValueAtTime(0.26, t0)
+      const wet = ctx.createGain()
+      wet.gain.setValueAtTime(0.16, t0)
+      delay.connect(feedback)
+      feedback.connect(delay)
+      delay.connect(wet)
+      wet.connect(filter)
+
+      // D 大调开放和声：根音 + 五度 + 九度，全部正弦/三角波，没有锯齿
       const voices = [
-        { freq: 110, type: 'sine', gain: 0.5, detune: -3 },
-        { freq: 164.81, type: 'triangle', gain: 0.22, detune: 4 },
-        { freq: 220, type: 'sawtooth', gain: 0.055, detune: -5 },
-        { freq: 261.63, type: 'triangle', gain: 0.09, detune: 3 },
-        { freq: 329.63, type: 'sine', gain: 0.06, detune: -2 },
+        { freq: 146.83, type: 'sine', gain: 0.42, detune: -2 },  // D3
+        { freq: 220.0, type: 'sine', gain: 0.26, detune: 3 },    // A3
+        { freq: 293.66, type: 'triangle', gain: 0.10, detune: -3 }, // D4
+        { freq: 369.99, type: 'sine', gain: 0.05, detune: 2 },   // F#4
+        { freq: 440.0, type: 'sine', gain: 0.035, detune: -4 },  // A4
       ]
 
       voices.forEach((voice, index) => {
@@ -294,29 +307,97 @@ export default function AudioVisualizer() {
         const gain = ctx.createGain()
         gain.gain.setValueAtTime(voice.gain, t0)
 
-        // 每个声部独立的慢速呼吸，让柱状有自然的起伏
+        // 每个声部独立的慢呼吸（周期 20–50 秒），像潮汐，不像颤音
         const lfo = ctx.createOscillator()
-        lfo.frequency.setValueAtTime(0.05 + index * 0.018, t0)
+        lfo.frequency.setValueAtTime(0.02 + index * 0.007, t0)
         const lfoDepth = ctx.createGain()
-        lfoDepth.gain.setValueAtTime(voice.gain * 0.32, t0)
+        lfoDepth.gain.setValueAtTime(voice.gain * 0.28, t0)
         lfo.connect(lfoDepth)
         lfoDepth.connect(gain.gain)
+
+        // 轻微失谐漂移，避免电子管的死板感
+        const drift = ctx.createOscillator()
+        drift.frequency.setValueAtTime(0.031 + index * 0.006, t0)
+        const driftDepth = ctx.createGain()
+        driftDepth.gain.setValueAtTime(2.2, t0)
+        drift.connect(driftDepth)
+        driftDepth.connect(osc.detune)
 
         osc.connect(gain)
         gain.connect(filter)
         osc.start(t0)
         lfo.start(t0)
-        audio.nodes.push(osc, lfo, gain, lfoDepth)
+        drift.start(t0)
+        audio.nodes.push(osc, lfo, gain, lfoDepth, drift, driftDepth)
       })
 
+      // 极轻的空气底噪：像窗外的风，而不是电流声
+      const noiseBuffer = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 4), ctx.sampleRate)
+      const noiseData = noiseBuffer.getChannelData(0)
+      let lastNoise = 0
+      for (let i = 0; i < noiseData.length; i += 1) {
+        const white = Math.random() * 2 - 1
+        lastNoise = lastNoise * 0.985 + white * 0.015
+        noiseData[i] = lastNoise * 2.4
+      }
+      const noise = ctx.createBufferSource()
+      noise.buffer = noiseBuffer
+      noise.loop = true
+      const noiseFilter = ctx.createBiquadFilter()
+      noiseFilter.type = 'lowpass'
+      noiseFilter.frequency.setValueAtTime(520, t0)
+      const noiseGain = ctx.createGain()
+      noiseGain.gain.setValueAtTime(0.018, t0)
+      noise.connect(noiseFilter)
+      noiseFilter.connect(noiseGain)
+      noiseGain.connect(filter)
+      noise.start(t0)
+      audio.nodes.push(noise, noiseFilter, noiseGain)
+
       const filterLfo = ctx.createOscillator()
-      filterLfo.frequency.setValueAtTime(0.043, t0)
+      filterLfo.frequency.setValueAtTime(0.017, t0)
       const filterDepth = ctx.createGain()
-      filterDepth.gain.setValueAtTime(380, t0)
+      filterDepth.gain.setValueAtTime(180, t0)
       filterLfo.connect(filterDepth)
       filterDepth.connect(filter.frequency)
       filterLfo.start(t0)
-      audio.nodes.push(filterLfo, filterDepth, filter, master, analyser)
+      audio.nodes.push(filterLfo, filterDepth, filter, master, analyser, delay, feedback, wet)
+
+      // 偶尔落下一颗很轻的铃音（D 大调五声），给安静留一点呼吸
+      const bells = [587.33, 659.25, 739.99, 880.0, 987.77, 1174.66]
+      let bellTimer = 0
+      let bellIndex = 0
+      const ringBell = () => {
+        if (!mountedRef.current || audioRef.current !== audio) return
+        const now = ctx.currentTime
+        const freq = bells[(bellIndex++ * 3 + Math.floor(Math.random() * 2)) % bells.length]
+        const osc = ctx.createOscillator()
+        osc.type = 'sine'
+        osc.frequency.setValueAtTime(freq, now)
+        const partial = ctx.createOscillator()
+        partial.type = 'sine'
+        partial.frequency.setValueAtTime(freq * 2.01, now)
+        const bellGain = ctx.createGain()
+        bellGain.gain.setValueAtTime(0.0001, now)
+        bellGain.gain.exponentialRampToValueAtTime(0.032, now + 0.04)
+        bellGain.gain.exponentialRampToValueAtTime(0.0001, now + 4.2)
+        const partialGain = ctx.createGain()
+        partialGain.gain.setValueAtTime(0.0001, now)
+        partialGain.gain.exponentialRampToValueAtTime(0.009, now + 0.03)
+        partialGain.gain.exponentialRampToValueAtTime(0.0001, now + 2.6)
+        osc.connect(bellGain)
+        partial.connect(partialGain)
+        bellGain.connect(filter)
+        bellGain.connect(delay)
+        partialGain.connect(filter)
+        osc.start(now)
+        partial.start(now)
+        osc.stop(now + 4.4)
+        partial.stop(now + 2.8)
+        bellTimer = window.setTimeout(ringBell, 7000 + Math.random() * 9000)
+      }
+      bellTimer = window.setTimeout(ringBell, 3200 + Math.random() * 2600)
+      audio.bellTimer = bellTimer
 
       filter.connect(master)
       master.connect(analyser)

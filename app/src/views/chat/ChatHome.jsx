@@ -12,6 +12,7 @@ import RotatingText from '../../components/bits/text/RotatingText.jsx'
 import SplitText from '../../components/bits/text/SplitText.jsx'
 import BorderGlow from '../../components/bits/comp/BorderGlow.jsx'
 import Counter from '../../components/bits/comp/Counter.jsx'
+import MarkerText, { Mark } from '../../components/motion/MarkerText.jsx'
 import LoopStrip from '../../components/LoopStrip.jsx'
 import TodayCoach from '../../components/TodayCoach.jsx'
 import { useApp } from '../../lib/app-context.jsx'
@@ -306,7 +307,11 @@ export default function ChatHome({
         <div className="home-hero-copy">
           <div className="hero-eyebrow">{dateLabel} · COISLE 共屿</div>
           <h1 className="hero-title">
-            <SplitText text="今天，想" className="hero-title-main" delay={0.08} />
+            <MarkerText className="hero-title-marker" delay={0.45}>
+              <Mark variant="underline">
+                <SplitText text="今天，想" className="hero-title-main" delay={0.08} />
+              </Mark>
+            </MarkerText>
             <span className="hero-rotor">
               <RotatingText className="hero-rotor-text" words={ROTATING} interval={2800} />
             </span>

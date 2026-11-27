@@ -1,0 +1,68 @@
+/* 梦境联想 */
+.dream-view {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 28px 24px 60px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.dream-head { display: flex; flex-direction: column; gap: 10px; }
+.dream-title-row { display: flex; align-items: center; gap: 12px; }
+.dream-mark {
+  width: 40px; height: 40px; border-radius: 12px;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
+}
+.dream-kicker { font-size: 9.5px; letter-spacing: 0.14em; color: var(--ink-3); }
+.dream-head h1 { margin: 2px 0 0; font-size: 22px; letter-spacing: -0.01em; }
+.dream-intro { margin: 0; max-width: 72ch; font-size: 13px; line-height: 1.75; color: var(--ink-2); }
+.dream-meta { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.dream-reason { font-size: 11px; color: var(--ink-3); }
+.dream-error, .dream-empty, .dream-loading {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--surface-soft); font-size: 13px; color: var(--ink-2);
+}
+.dream-error { border-color: var(--sem-warn-soft); color: var(--sem-warn); }
+.dream-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 14px;
+}
+.dream-card {
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 16px 16px 14px;
+  background: var(--surface);
+  display: flex; flex-direction: column; gap: 10px;
+  min-width: 0;
+}
+.dream-pair { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.dream-pair-chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  border: 1px solid var(--line-strong); background: var(--surface-soft);
+  color: var(--ink-1); border-radius: 99px; padding: 3px 9px;
+  font-size: 11px; cursor: pointer; max-width: 100%;
+}
+.dream-pair-chip:hover { border-color: var(--accent); color: var(--accent); }
+.dream-pair-distance { font-size: 9.5px; color: var(--ink-3); margin-left: auto; }
+.dream-card h2 { margin: 0; font-size: 15px; line-height: 1.5; }
+.dream-hypothesis { margin: 0; font-size: 13px; line-height: 1.75; color: var(--ink-1); }
+.dream-field { display: flex; flex-direction: column; gap: 3px; }
+.dream-field-label {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 10.5px; color: var(--ink-3); font-family: var(--font-mono);
+}
+.dream-field p { margin: 0; font-size: 12px; line-height: 1.65; color: var(--ink-2); }
+.dream-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-top: 2px; }
+.dream-note {
+  padding: 10px 14px; border: 1px dashed var(--line-strong); border-radius: 10px;
+  font-size: 11.5px; line-height: 1.7; color: var(--ink-3);
+}
+@media (max-width: 640px) {
+  .dream-view { padding: 18px 14px 48px; }
+  .dream-grid { grid-template-columns: 1fr; }
+}

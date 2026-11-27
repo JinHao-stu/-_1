@@ -38,19 +38,34 @@ function ClampBlock({ text, limit = 760 }) {
   )
 }
 
-export function TeamCard({ team, onRun, onChat, onEdit, onDelete, busy, chatCount, unread = 0 }) {
+export function TeamCard({
+  team, onRun, onChat, onEdit, onDelete, busy, chatCount = 0, unread = 0,
+  status, lastRun = null, runCount = 0,
+}) {
   const lead = team.members.find((m) => m.id === team.leadAgentId) || team.members[0]
   const visible = team.members.slice(0, 3)
   const rest = Math.max(0, team.members.length - visible.length)
+  const state = status || (busy ? { label: '运行中', tone: 'live' } : { label: '待命', tone: 'idle' })
+  const memberStateOf = (member) => {
+    if (busy) return 'thinking'
+    const output = lastRun?.agentOutputs?.find((item) => item.name === member.name)
+    if (output?.error) return 'error'
+    if (output?.output) return 'done'
+    return 'idle'
+  }
   return (
-    <article className={`tg-team-card${busy ? ' is-busy' : ''}`}>
+    <article className={`tg-team-card is-${state.tone || 'idle'}`}>
       <div className="tg-team-card-top">
-        <BloubAvatar size={38} state={busy ? 'working' : 'idle'} label={team.name} />
+        <BloubAvatar size={44} state={busy ? 'working' : 'idle'} label={team.name} />
         <div className="tg-team-id">
-          <h3 title={team.name}>{team.name}</h3>
+          <div className="tg-team-name-row">
+            <h3 title={team.name}>{team.name}</h3>
+            <span className={`tg-team-status is-${state.tone || 'idle'}`} title={`状态：${state.label}`}>{state.label}</span>
+            {unread ? <span className="tg-unread" title={`${unread} 条未读`}>{unread > 9 ? '9+' : unread}</span> : null}
+          </div>
           <div className="tg-team-meta">
-            {team.preset ? 'PRESET' : 'CUSTOM'} · {team.members.length} EXPERTS
-            {chatCount ? ` · ${chatCount} MSG` : ''}
+            {team.preset ? '预设' : '自定义'} · {team.members.length} 位专家
+            {chatCount ? ` · ${chatCount} 条消息` : ''}
           </div>
         </div>
         <div className="tg-team-card-actions">
@@ -63,31 +78,44 @@ export function TeamCard({ team, onRun, onChat, onEdit, onDelete, busy, chatCoun
         {team.goal || '还没有写团队目标 — 编辑团队时写一句，所有成员每轮都会读到。'}
       </p>
 
+      <div className="tg-team-facts" aria-label="团队运行统计">
+        <span className="tg-fact"><i>协作</i><b>{runCount} 次</b></span>
+        <span className="tg-fact"><i>消息</i><b>{chatCount} 条</b></span>
+        <span className="tg-fact"><i>最近</i><b>{lastRun ? relativeTime(lastRun.at) || '刚刚' : '—'}</b></span>
+      </div>
+
       <div className="tg-roster">
-        {visible.map((member) => (
-          <div key={member.id} className="tg-roster-row">
-            <AgentAvatar name={member.name} role={member.role} size={18} />
-            <b title={member.name}>{member.name}</b>
-            <small title={member.role}>
-              {member.id === lead?.id ? <span className="tg-lead">主</span> : null} {member.role}
-            </small>
-          </div>
-        ))}
+        {visible.map((member) => {
+          const memberState = memberStateOf(member)
+          return (
+            <div key={member.id} className="tg-roster-row">
+              <AgentAvatar name={member.name} role={member.role} size={18} state={memberState === 'thinking' ? 'thinking' : 'idle'} />
+              <b title={member.name}>{member.name}</b>
+              {member.id === lead?.id ? <span className="tg-lead">主</span> : null}
+              <small title={member.role}>{member.role}</small>
+              <span className={`tg-roster-dot is-${memberState}`} title={memberState === 'thinking' ? '本轮思考中' : memberState === 'done' ? '本轮有产出' : memberState === 'error' ? '本轮失败' : '待命'} aria-hidden="true" />
+            </div>
+          )
+        })}
         {rest ? <div className="tg-roster-more">+{rest} 位专家</div> : null}
         {!team.members.length ? <div className="tg-roster-more">还没有成员，先编辑团队补上。</div> : null}
       </div>
 
       <div className="tg-team-foot">
-        <span className="tg-mono">
-          {unread ? <span className="tg-unread" title={`${unread} 条未读`}>{unread > 9 ? '9+' : unread}</span> : null}
-          {' '}主 agent {lead?.name || '未指定'}
-        </span>
+        <div className="tg-team-faces">
+          <span className="tg-face-stack" aria-hidden="true">
+            {team.members.slice(0, 4).map((member) => (
+              <AgentAvatar key={member.id} name={member.name} role={member.role} size={18} />
+            ))}
+          </span>
+          <span>{team.members.length} 位成员 · 主 {lead?.name || '未指定'}</span>
+        </div>
         <div className="tg-team-ctas">
           <Btn size="sm" variant="ghost" onClick={() => onChat(team)} disabled={busy || !team.members.length} icon={<AtSign size={11} />}>
             群聊
           </Btn>
           <Btn size="sm" variant="primary" onClick={() => onRun(team)} disabled={busy || !team.members.length} icon={busy ? <Spinner size={11} /> : <Play size={11} />}>
-            {busy ? '组队中…' : '拉群协作'}
+            {busy ? '组队中…' : '协作'}
           </Btn>
         </div>
       </div>

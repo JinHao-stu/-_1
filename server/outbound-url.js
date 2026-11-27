@@ -10,6 +10,7 @@ const ALLOWED_HOSTS = [
   'sciencedirect.com', 'wiley.com', 'tandfonline.com', 'sagepub.com', 'mdpi.com',
   'frontiersin.org', 'plos.org', 'biorxiv.org', 'medrxiv.org', 'aclweb.org',
   'ieee.org', 'acm.org', 'jstor.org', 'cambridge.org', 'oxfordacademic.com',
+  'bing.com', 'baidu.com', 'baike.baidu.com',
 ]
 
 const MAX_EVIDENCE_CONTENT_BYTES = 2 * 1024 * 1024

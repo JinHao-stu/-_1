@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import {
-  Bot, Clock3, ExternalLink, Github, Plus, Sparkles, Star, Trash2, Wand2, X,
+  AlertCircle, Bot, Clock3, ExternalLink, Github, Plus, RefreshCw, Search, Sparkles, Star, Trash2, Wand2, X,
 } from 'lucide-react'
 import Modal from '../../components/ui/Modal.jsx'
 import { Btn, IconBtn, Spinner } from '../../components/ui/ui.jsx'
@@ -12,7 +12,7 @@ import { getJson, learnGithub } from '../../lib/api.js'
 import { RunCard, TeamCard } from './team-cards.jsx'
 import TeamChat from './TeamChat.jsx'
 import AgentAvatar from '../../components/AgentAvatar.jsx'
-import BloubAvatar from '../../components/BloubAvatar.jsx'
+import { firstLine, relativeTime } from './team-board.js'
 import '../../components/bits/bits.css'
 import '../../styles/plan-teams.css'
 import './teams.css'
@@ -51,6 +51,21 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
   const [ghError, setGhError] = useState('')
   const [ghCandidates, setGhCandidates] = useState([])
   const [rsiBusy, setRsiBusy] = useState(false)
+  const [query, setQuery] = useState('')
+  const [loadState, setLoadState] = useState('idle')
+  const [refreshError, setRefreshError] = useState('')
+
+  const reloadTeams = async () => {
+    setLoadState('loading')
+    setRefreshError('')
+    try {
+      await refreshTeams()
+      setLoadState('ready')
+    } catch (err) {
+      setLoadState('error')
+      setRefreshError(err?.message || '团队列表刷新失败')
+    }
+  }
 
   useEffect(() => {
     if (payload?.create) {
@@ -78,6 +93,20 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [payload])
 
+  useEffect(() => {
+    let alive = true
+    setLoadState('loading')
+    refreshTeams()
+      .then(() => { if (alive) { setLoadState('ready'); setRefreshError('') } })
+      .catch((err) => {
+        if (!alive) return
+        setLoadState('error')
+        setRefreshError(err?.message || '团队列表刷新失败')
+      })
+    return () => { alive = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   const teamsList = teams?.teams || []
   const profiles = config?.profiles || []
   const defaultProfileName = profiles.find((p) => p.id === config?.activeProfileId)?.name || '当前默认模型'
@@ -87,6 +116,40 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
   const groupChatOf = (id) => chatSummaries.find((c) => c.teamId === id && (!c.memberId || c.scope === 'group')) || null
   const chatCountOf = (id) => groupChatOf(id)?.count || 0
   const chatSummaryOf = (id) => groupChatOf(id)
+
+  const runStats = useMemo(() => {
+    const byTeam = new Map()
+    for (const team of teamsList) {
+      const list = runs.filter((run) => run.teamId === team.id)
+      byTeam.set(team.id, { count: list.length, last: list[0] || null })
+    }
+    return byTeam
+  }, [teamsList, runs])
+
+  const statusOf = (team) => {
+    if (busyTeam === team.id) return { label: '运行中', tone: 'live' }
+    const last = runStats.get(team.id)?.last
+    if (last?.status === 'error') return { label: '上轮失败', tone: 'error' }
+    if (last?.status === 'partial') return { label: '部分完成', tone: 'partial' }
+    if (last) return { label: '空闲', tone: 'idle' }
+    return { label: '待命', tone: 'idle' }
+  }
+
+  const normalizedQuery = query.trim().toLowerCase()
+  const visibleTeams = useMemo(() => {
+    if (!normalizedQuery) return teamsList
+    return teamsList.filter((team) => [
+      team.name,
+      team.goal,
+      team.instructions,
+      ...(team.members || []).flatMap((member) => [member.name, member.role]),
+    ].join(' ').toLowerCase().includes(normalizedQuery))
+  }, [teamsList, normalizedQuery])
+
+  const recentRuns = useMemo(() => runs.slice(0, 4).map((run) => ({
+    ...run,
+    teamLabel: run.teamName || teamsList.find((team) => team.id === run.teamId)?.name || '专家团',
+  })), [runs, teamsList])
 
   const memberCount = useMemo(() => teamsList.reduce((sum, team) => sum + (team.members?.length || 0), 0), [teamsList])
   const unreadTotal = useMemo(() => chatSummaries.reduce((sum, chat) => sum + (Number(chat.unread) || 0), 0), [chatSummaries])
@@ -347,15 +410,23 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
     <div className="teams-view tg-page">
       <header className="tg-page-head">
         <div>
-          <div className="tg-kicker">EXPERT TEAMS · 专家团</div>
-          <h1 className="tg-page-title">主 agent 拉群组队</h1>
+          <div className="tg-kicker">工作区 · EXPERT TEAMS</div>
+          <h1 className="tg-page-title">专家团</h1>
           <p className="tg-page-sub">
-            进入群聊逐条对话、@ 点名与检索，或交给主 agent 并行产出后合并。
-            成员各自独立发言，共享黑板保留主张、决策、产出与分歧，不强行统一。
+            多位专家各自判断、共享黑板、保留分歧；主 agent 负责路由与合并。
+            进入群聊逐条对话，或直接发起一次并行协作。
           </p>
         </div>
         <div className="tg-head-actions">
-          <BloubAvatar size={40} state={busyTeam ? 'working' : 'idle'} label="COISLE 专家团" />
+          <button
+            type="button"
+            className={`tg-refresh${loadState === 'loading' ? ' is-loading' : ''}`}
+            onClick={reloadTeams}
+            disabled={loadState === 'loading'}
+            title="刷新团队与协作记录"
+          >
+            <RefreshCw size={12} /> 刷新
+          </button>
           <Btn size="sm" variant="primary" onClick={() => { setDraft(emptyTeam()); setEditOpen(true) }} icon={<Plus size={12} />}>新建团队</Btn>
         </div>
       </header>
@@ -366,11 +437,31 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
         </div>
       ) : null}
 
+      {refreshError ? (
+        <div className="tg-error-banner" role="alert">
+          <AlertCircle size={13} />
+          <span>{teamsList.length ? `${refreshError}，当前展示的是缓存数据。` : refreshError}</span>
+          <button type="button" onClick={reloadTeams}>重试</button>
+        </div>
+      ) : null}
+
       <div className="tg-stats" aria-label="专家团概览">
-        <div className="tg-stat"><b>{teamsList.length}</b><span>专家团</span></div>
-        <div className="tg-stat"><b>{memberCount}</b><span>成员席位 · 每团最多 5</span></div>
-        <div className="tg-stat"><b>{runs.length}</b><span>协作记录</span></div>
-        <div className={`tg-stat${unreadTotal ? ' is-live' : ''}`}><b>{unreadTotal}</b><span>未读消息</span></div>
+        <div className="tg-stat">
+          <span className="tg-stat-label">专家团</span>
+          <b className="tg-stat-value">{teamsList.length}</b>
+        </div>
+        <div className="tg-stat">
+          <span className="tg-stat-label">成员席位 · 每团最多 5</span>
+          <b className="tg-stat-value">{memberCount}</b>
+        </div>
+        <div className="tg-stat">
+          <span className="tg-stat-label">协作记录</span>
+          <b className="tg-stat-value">{runs.length}</b>
+        </div>
+        <div className={`tg-stat${unreadTotal ? ' is-live' : ''}`}>
+          <span className="tg-stat-label">未读消息</span>
+          <b className="tg-stat-value">{unreadTotal}</b>
+        </div>
       </div>
 
       <div className="tg-toolbar">
@@ -382,20 +473,56 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
             <Clock3 size={12} /> 协作记录 <span className="tg-mono">{runs.length}</span>
           </button>
         </div>
-        <span className="tg-toolbar-note">MAX 5 EXPERTS / TEAM · 分歧保留 · 证据分层</span>
+        {tab === 'teams' && teamsList.length ? (
+          <div className="tg-search">
+            <Search size={13} />
+            <input
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="搜索团队、目标或成员"
+              aria-label="搜索团队、目标或成员"
+            />
+            {query ? (
+              <button type="button" className="tg-search-clear" onClick={() => setQuery('')} aria-label="清空搜索">
+                <X size={11} />
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+        <span className="tg-toolbar-note">
+          {tab === 'teams'
+            ? (normalizedQuery ? `${visibleTeams.length} / ${teamsList.length} 个团队` : '每团最多 5 位专家 · 分歧保留 · 证据分层')
+            : `${runs.length} 条记录 · 最多保留 30 条`}
+        </span>
       </div>
 
       {tab === 'teams' && (
         <>
-          {teamsList.length ? (
+          {loadState === 'loading' && !teamsList.length ? (
+            <div className="tg-team-grid" aria-busy="true" aria-label="正在加载专家团">
+              {[0, 1, 2, 3].map((key) => (
+                <div key={key} className="tg-skeleton-card">
+                  <div className="tg-skeleton-line is-title" />
+                  <div className="tg-skeleton-line is-short" />
+                  <div className="tg-skeleton-line is-mid" />
+                  <div className="tg-skeleton-line is-full" />
+                  <div className="tg-skeleton-line is-full" />
+                  <div className="tg-skeleton-line is-mid" />
+                </div>
+              ))}
+            </div>
+          ) : visibleTeams.length ? (
             <div className="tg-team-grid">
-              {teamsList.map((team) => (
+              {visibleTeams.map((team) => (
                 <TeamCard
                   key={team.id}
                   team={team}
                   busy={busyTeam === team.id}
                   chatCount={chatCountOf(team.id)}
                   unread={chatSummaryOf(team.id)?.unread || 0}
+                  status={statusOf(team)}
+                  lastRun={runStats.get(team.id)?.last || null}
+                  runCount={runStats.get(team.id)?.count || 0}
                   onChat={openChat}
                   onRun={startRun}
                   onEdit={openEdit}
@@ -405,44 +532,85 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
             </div>
           ) : (
             <div className="tg-empty">
-              <div className="tg-empty-icon"><Bot size={19} /></div>
-              <div className="tg-empty-title">还没有专家团</div>
-              <div className="tg-empty-desc">从预设一键建队，或自己定义专家与职责。建好后进入群聊，主 agent 会先判断意图，再让成员依次或并行发言。</div>
-              <Btn size="sm" variant="primary" onClick={() => { setDraft(emptyTeam()); setEditOpen(true) }} icon={<Plus size={12} />}>创建专家团</Btn>
+              <div className="tg-empty-icon">{normalizedQuery ? <Search size={19} /> : <Bot size={19} />}</div>
+              <div className="tg-empty-title">{normalizedQuery ? '没有匹配的团队' : '还没有专家团'}</div>
+              <div className="tg-empty-desc">
+                {normalizedQuery
+                  ? `没有找到包含「${query.trim()}」的团队。可以换个关键词，或清空搜索。`
+                  : '从模板一键建队，或自己定义专家与职责。建好后进入群聊，主 agent 会先判断意图，再让成员依次或并行发言。'}
+              </div>
+              {normalizedQuery ? (
+                <Btn size="sm" variant="ghost" onClick={() => setQuery('')} icon={<X size={12} />}>清空搜索</Btn>
+              ) : (
+                <Btn size="sm" variant="primary" onClick={() => { setDraft(emptyTeam()); setEditOpen(true) }} icon={<Plus size={12} />}>创建专家团</Btn>
+              )}
             </div>
           )}
 
-          {(presets.length > 0 || agents.length > 0) && (
+          {(presets.length > 0 || agents.length > 0 || recentRuns.length > 0) && (
             <div className="tg-lower">
               {presets.length > 0 && (
                 <section className="tg-panel">
                   <div className="tg-panel-head">
-                    <span className="tg-label">PRESETS · 一键建队</span>
-                    <Sparkles size={12} style={{ color: 'var(--accent)' }} />
+                    <span className="tg-panel-title">模板与预设</span>
+                    <span className="tg-panel-count">{presets.length}</span>
                   </div>
-                  <div className="tg-preset-list">
-                    {presets.map((p) => (
-                      <button key={p.key} type="button" className="tg-preset" onClick={() => applyPreset(p)}>
+                  <div className="tg-panel-rows">
+                    {presets.map((preset) => (
+                      <button key={preset.key} type="button" className="tg-preset-row" onClick={() => applyPreset(preset)}>
+                        <span className="tg-preset-icon"><Sparkles size={13} /></span>
                         <span>
-                          <b>{p.name}</b>
-                          <small>{p.goal}</small>
+                          <b>{preset.name}</b>
+                          <small>{preset.goal}</small>
                         </span>
-                        <span>{p.members.length} EXPERTS</span>
+                        <span className="tg-preset-action">{preset.members.length} 位 · 使用</span>
                       </button>
                     ))}
                   </div>
                 </section>
               )}
+              <section className="tg-panel">
+                <div className="tg-panel-head">
+                  <span className="tg-panel-title">最近协作</span>
+                  <span className="tg-panel-count">{recentRuns.length ? `${runs.length} 条` : '暂无'}</span>
+                </div>
+                {recentRuns.length ? (
+                  <div className="tg-panel-rows">
+                    {recentRuns.map((run) => {
+                      const tone = run.status === 'error' ? 'error' : run.status === 'partial' ? 'partial' : 'done'
+                      const label = run.status === 'error' ? '失败' : run.status === 'partial' ? '部分完成' : '完成'
+                      return (
+                        <button
+                          key={run.id}
+                          type="button"
+                          className="tg-recent-row"
+                          onClick={() => { setLastRun(run); setTab('runs') }}
+                          title={run.task || '查看协作记录'}
+                        >
+                          <span className={`tg-dot is-${tone === 'done' ? 'done' : tone === 'error' ? 'failed' : 'paused'}`} aria-hidden="true" />
+                          <span className="tg-recent-main">
+                            <b>{firstLine(run.task, 42) || '（没有任务描述）'}</b>
+                            <small>{run.teamLabel} · {relativeTime(run.at) || '刚刚'}</small>
+                          </span>
+                          <span className={`tg-recent-state is-${tone}`}>{label}</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                ) : (
+                  <div className="tg-panel-empty">还没有协作记录。选择一个团队发起协作，成员的产出与合并结论会出现在这里。</div>
+                )}
+              </section>
               {agents.length > 0 && (
                 <section className="tg-panel">
                   <div className="tg-panel-head">
-                    <span className="tg-label">BOTS · 单 Agent 私聊</span>
-                    <Bot size={12} style={{ color: 'var(--accent)' }} />
+                    <span className="tg-panel-title">单 Agent 私聊</span>
+                    <span className="tg-panel-count">{agents.length}</span>
                   </div>
                   <div className="tg-agent-list">
                     {agents.slice(0, 8).map((item) => (
                       <button key={item.id} type="button" className="tg-agent" onClick={() => onOpenAgent?.(item)} title={item.desc}>
-                        <AgentAvatar name={item.name} role={item.desc} size={30} status="online" />
+                        <AgentAvatar name={item.name} role={item.desc} size={26} status="online" />
                         <span className="tg-agent-info">
                           <b>{item.name}</b>
                           <small>{item.desc || '随时可以开始一段对话'}</small>
@@ -462,7 +630,7 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
         activeRun ? (
           <div className="tg-runs">
             <div className="tg-runs-head">
-              <span className="tg-label">{lastRun ? 'JUST NOW · 刚刚的协作' : 'LATEST · 最近协作'}</span>
+              <span className="tg-label">{lastRun ? '协作详情' : '最近协作'}</span>
               <span className="tg-toolbar-note">{runs.length} 条记录 · 最多保留 30 条</span>
             </div>
             <RunCard run={activeRun} onNavigate={onNavigate} />

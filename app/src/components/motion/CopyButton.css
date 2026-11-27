@@ -1,0 +1,86 @@
+@import './motion.css';
+
+.copy-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--line);
+  background: var(--bg-1);
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 600;
+  overflow: hidden;
+  white-space: nowrap;
+  transition:
+    color var(--t-fast),
+    background var(--t-fast),
+    border-color var(--t-fast);
+  will-change: width;
+}
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.copy-btn.is-copied { color: var(--sem-mastered); border-color: var(--sem-mastered); background: var(--sem-mastered-soft); }
+.copy-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.cb-icon {
+  position: relative;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  display: grid;
+  place-items: center;
+}
+.cb-icon svg {
+  position: absolute;
+  inset: 0;
+  transition: transform 0.26s var(--ease-out), opacity 0.2s var(--t-fast);
+}
+.cb-copy { opacity: 1; transform: rotate(0deg) scale(1); }
+.cb-check { opacity: 0; transform: rotate(-40deg) scale(0.5); }
+.copy-btn.is-copied .cb-copy { opacity: 0; transform: rotate(40deg) scale(0.5); }
+.copy-btn.is-copied .cb-check { opacity: 1; transform: rotate(0deg) scale(1); }
+.copy-btn.is-copied .cb-check path {
+  stroke-dasharray: 22;
+  stroke-dashoffset: 22;
+  animation: cb-tick 0.32s 0.04s var(--ease-out) forwards;
+}
+@keyframes cb-tick { to { stroke-dashoffset: 0; } }
+
+.cb-label-roll {
+  display: block;
+  height: 1.25em;
+  overflow: hidden;
+  line-height: 1.25em;
+  text-align: left;
+  transition: transform 0.3s var(--ease-out);
+}
+.cb-label { display: block; height: 1.25em; line-height: 1.25em; }
+.copy-btn.is-copied .cb-label-roll { transform: translateY(-1.25em); }
+
+/* Markdown 代码块头部内嵌：沿用原有暗色头部配色，仅保留动效 */
+.md-pre-head .copy-btn.is-compact {
+  height: 22px;
+  min-width: 0;
+  padding: 0 6px;
+  gap: 4px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #a59fbd;
+  font-size: 10.5px;
+  font-weight: 500;
+}
+.md-pre-head .copy-btn.is-compact:hover { color: #fff; background: rgba(255, 255, 255, 0.08); }
+.md-pre-head .copy-btn.is-compact.is-copied { color: #8ce0ca; background: rgba(95, 214, 189, 0.1); }
+.md-pre-head .copy-btn.is-compact .cb-icon { width: 11px; height: 11px; }
+.md-pre-head .copy-btn.is-compact .cb-label-roll { height: 1.2em; }
+.md-pre-head .copy-btn.is-compact .cb-label { height: 1.2em; line-height: 1.2em; }
+.md-pre-head .copy-btn.is-compact.is-copied .cb-label-roll { transform: translateY(-1.2em); }
+
+@media (prefers-reduced-motion: reduce) {
+  .copy-btn, .cb-icon svg, .cb-label-roll { transition: none; }
+  .copy-btn.is-copied .cb-check path { animation: none; stroke-dashoffset: 0; }
+}

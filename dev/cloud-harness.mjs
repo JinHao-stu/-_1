@@ -1809,6 +1809,43 @@ await check('donate save', '/api/social/donate', {
   })
 }
 
+// 联网工具 / GitHub 技能发现：路由、白名单与解析（mock 外部网络，不打真实站点）
+{
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async (url) => {
+    const value = String(url)
+    if (value.includes('so.com/s')) {
+      return new Response('<h3><a href="https://example.org/paper">间隔复习 研究</a></h3><p class="res-desc">关于间隔复习的公开研究摘要</p>', {
+        status: 200, headers: { 'content-type': 'text/html' },
+      })
+    }
+    if (value.includes('bing.com/search')) {
+      return new Response('<li class="b_algo"><h2><a href="https://example.org/paper">间隔复习 研究</a></h2><p>关于间隔复习的公开研究摘要</p></li>', {
+        status: 200, headers: { 'content-type': 'text/html' },
+      })
+    }
+    if (value.includes('/search/repositories')) {
+      return new Response(JSON.stringify({
+        items: [{
+          full_name: 'owner/repo', name: 'repo', description: 'A study skill', html_url: 'https://github.com/owner/repo',
+          stargazers_count: 12, license: { spdx_id: 'MIT' }, topics: ['study'], updated_at: '2026-01-01T00:00:00Z',
+        }],
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    if (value.endsWith('/readme')) return new Response('# Repo\n\nUsage steps.', { status: 200 })
+    throw new Error(`unexpected fetch ${value}`)
+  }
+  try {
+    await check('web search returns sources', '/api/web/search', { user, method: 'POST', body: { query: '间隔复习' } }, 200, (d) => d.ok === true && d.results?.[0]?.url === 'https://example.org/paper')
+    await check('web read blocks non-whitelisted host', '/api/web/read', { user, method: 'POST', body: { url: 'https://evil.example/secret' } }, 400, (d) => d.code === 'HOST_NOT_ALLOWED')
+    await check('skill discovery returns installable candidates', '/api/skills/discover', { user, method: 'POST', body: { query: 'study skill' } }, 200, (d) => d.candidates?.length === 1 && d.candidates[0].install?.source === 'github' && d.candidates[0].stars === 12)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+}
+
+await check('dream generates three verifiable hypotheses', '/api/dream', { user, method: 'POST', body: { seed: 'harness-dream', useModel: false } }, 200, (d) => d.hypotheses?.length === 3 && d.hypotheses.every((item) => item.sources?.length === 2 && item.experiment && item.query))
+
 let failed = 0
 for (const r of results) {
   if (!r.ok) failed += 1

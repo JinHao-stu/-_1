@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import {
-  AlertCircle, Bookmark, Check, Copy, History, Layers, Link2,
+  AlertCircle, Bookmark, Check, Compass, Copy, History, Layers, Link2,
   MessageSquare, PanelLeft, Plus, RotateCcw, Sprout, Stethoscope, StickyNote, Trash2, X,
 } from 'lucide-react'
 import Composer from './Composer.jsx'
@@ -10,7 +10,8 @@ import ResearchPanel from './ResearchPanel.jsx'
 import LabCard from '../../components/labs/LabCard.jsx'
 import { parseLabSpec } from '../../components/labs/InteractiveLab.jsx'
 import { getBuiltinLab } from '../../components/labs/registry.js'
-import ThinkTrace from '../../components/chat/ThinkTrace.jsx'
+import AiSteps from '../../components/motion/AiSteps.jsx'
+import GooThinking from '../../components/motion/GooThinking.jsx'
 import PlanCard, { parsePlanBlock } from '../../components/chat/PlanCard.jsx'
 import LiteratureCard from '../../components/chat/LiteratureCard.jsx'
 import SedimentCard from '../../components/chat/SedimentCard.jsx'
@@ -26,9 +27,16 @@ import Markdown from '../../lib/markdown.jsx'
 import { useApp } from '../../lib/app-context.jsx'
 import {
   buildSystem, buildSystemBounded, parseCardsBlock, parseToolBlocks, searchNotes, searchExperiences, extractUrls,
-  profileLabel, MODES, runJsonTask, detectToolIntents,
+  profileLabel, MODES, runJsonTask, detectToolIntents, detectDepthIntent, needsWebLookup, buildWebContextBlock,
+  webQueryOf, wantsSkillDiscovery, parseSuggestionLines, shouldSuggestTeam, suggestionPrompt, REWRITE_TASKS,
 } from '../../lib/ai.js'
-import { checkEvidence, createAssessment, importNotesApi, verifyAdversarial } from '../../lib/api.js'
+import { checkEvidence, createAssessment, importNotesApi, verifyAdversarial, webSearchApi, discoverSkillsApi, createSeedApi } from '../../lib/api.js'
+import SourcesCard from '../../components/agent/SourcesCard.jsx'
+import SuggestionCard from '../../components/agent/SuggestionCard.jsx'
+import SkillCandidateCard from '../../components/agent/SkillCandidateCard.jsx'
+import KnowledgeChips from '../../components/agent/KnowledgeChips.jsx'
+import FocusBar from '../../components/agent/FocusBar.jsx'
+import '../../components/agent/agent.css'
 import { extractEvidenceClaims } from '../../lib/evidence-claims.js'
 import { searchResearch, buildContextBlock } from '../../lib/research.js'
 import { buildConversationContext, buildMentionTask, prepareMentionRoute } from '../../lib/mentions.js'
@@ -87,6 +95,11 @@ function toSaved(messages) {
       tools: m.tools,
       teamRun: m.teamRun,
       sediment: m.sediment,
+      suggestions: m.suggestions,
+      connections: m.connections,
+      seedSaved: m.seedSaved,
+      linked: m.linked,
+      skillCandidates: m.skillCandidates,
       conceptId: m.conceptId,
       conceptName: m.conceptName,
       createdAt: m.createdAt,
@@ -204,16 +217,18 @@ function parseAssistantOutput(input) {
   const planned = parsePlanBlock(labbed.text)
   const tooled = parseToolBlocks(planned.text)
   const cards = parseCardsBlock(tooled.text)
+  const actioned = parseSuggestionLines(cards.text)
   // 协议优先级：coisle.ui/v1 > coisle-cards > coisle-lab；同一回复只渲染一种。
   const hasUi = ui.docs.length > 0
   const hasCards = cards.cards.length > 0
   return {
-    text: cards.text,
+    text: actioned.text,
     cards: hasUi ? [] : cards.cards,
     labs: hasUi || hasCards ? [] : labbed.labs,
     plan: planned.plan,
     requests: tooled.requests,
     ui: ui.docs,
+    suggestions: actioned.suggestions,
   }
 }
 
@@ -370,7 +385,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     config, activeProfile, canChat, offline, status, statusError, needsLogin, login, cloud, saveConfig,
     notes, cards, conversations, memory, skills, experiences, plugins: pluginsRaw,
     teams: teamsData, runTeam, plan, recordMastery,
-    addCards, addMemory, addSkill, createNote, addExperience, saveConversation, loadConversation,
+    addCards, addMemory, addSkill, createNote, saveNote, addExperience, saveConversation, loadConversation,
     deleteConversation, logRunQuietly, updateRun, refreshConversations, refreshVault,
   } = useApp()
   const plugins = Array.isArray(pluginsRaw) ? pluginsRaw : []
@@ -403,6 +418,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
   const [rememberFor, setRememberFor] = useState(null)
   const [rememberText, setRememberText] = useState('')
   const [rememberKind, setRememberKind] = useState('Lesson')
+  const [escalating, setEscalating] = useState('')
   const [toast, showToast] = useToast()
 
   const abortRef = useRef(null)
@@ -479,6 +495,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
       plan: parsed.plan,
       reasoning: liveReasoning,
       trace: live.trace,
+      suggestions: parsed.suggestions,
       stopped: true,
       conceptId: live.concept?.id || '',
       conceptName: live.concept?.name || '',
@@ -650,8 +667,9 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     }
   }, [canChat, offline, activeProfile, memory, skills, updateMessage, persistSnapshot])
 
-  const runAssistant = useCallback(async (prior, { convId, title, question, searchQuery, planOverride, token, createdAt: runCreatedAt, concept, hasLecture = false }) => {
+  const runAssistant = useCallback(async (prior, { convId, title, question, searchQuery, planOverride, token, createdAt: runCreatedAt, concept, hasLecture = false, modeOverride = '', depth = null, webData = null }) => {
     if (!activeProfile || !threadsRef.current.isCurrent(token)) return
+    const effectiveMode = modeOverride || mode
     const learningConcept = concept || currentConcept
     const effectivePlan = planOverride == null ? planMode : Boolean(planOverride)
     const assistantId = uid()
@@ -676,7 +694,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     if (directorDecision.move) logEvent({ type: 'move.selected', payload: { move: directorDecision.move, reason: directorDecision.reason } })
 
     const bounded = buildSystemBounded({
-      mode,
+      mode: effectiveMode,
       style: config?.prefs?.style || 'balanced',
       explainStyle: config?.prefs?.explainStyle || 'auto',
       hasLecture,
@@ -692,6 +710,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
       query: searchQuery || question,
       profileName: activeProfile.model || activeProfile.name,
       concept: learningConcept,
+      depth,
     })
     const contextManifest = bounded.manifest
     const system = [bounded.system, personaPrompt(buildPersona(loadProfileSettings())), studyMethodPrompt(config?.prefs), directionPrompt].filter(Boolean).join('\n\n')
@@ -810,6 +829,18 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
         } : card)
       }
       const links = extractUrls(parsed.text)
+      const relatedNotes = searchNotes(notes, searchQuery || question, 8)
+        .filter((note) => !contextNotes.some((item) => item.path === note.path))
+        .slice(0, 2)
+        .map((note) => ({ path: note.path, title: note.title, excerpt: note.excerpt, reason: '与本次问题关键词相近，可建立双链继续追' }))
+      const suggestions = [...(parsed.suggestions || [])]
+      if (!suggestions.length && shouldSuggestTeam(searchQuery || question) && Array.isArray(teamsData?.teams) && teamsData.teams.length) {
+        suggestions.push({
+          action: 'escalate_team',
+          reason: '这个问题包含多个可并行子问题，适合交给专家团做多视角核验；产出会回到这段对话。',
+          label: '交给专家团多视角检查',
+        })
+      }
       const elapsed = Date.now() - startedMs
       const finalTrace = traceSteps.map((step) => (step.id === 'model'
         ? { ...step, detail: `${parsed.text.length} 字 · ${Math.round(elapsed / 100) / 10}s`, status: aborted ? 'warn' : 'done' }
@@ -826,6 +857,8 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
         manualTools: manualChips.map((c) => ({ type: c.type, name: c.name })),
         planMode: effectivePlan,
         links,
+        webSources: webData?.results || [],
+        depth,
         ms: elapsed,
       }
       const finalMsg = {
@@ -840,6 +873,8 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
         trace: finalTrace,
         meta,
         stopped: aborted,
+        suggestions,
+        connections: relatedNotes,
         conceptId: learningConcept?.id || '',
         conceptName: learningConcept?.name || '',
         createdAt: new Date().toISOString(),
@@ -909,6 +944,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
           plan: parsed.plan,
           reasoning: reasoningAcc,
           trace: traceSteps.map((s) => (s.id === 'model' ? { ...s, status: 'warn', detail: '已停止生成' } : s)),
+          suggestions: parsed.suggestions,
           stopped: true,
           createdAt: new Date().toISOString(),
         }
@@ -972,7 +1008,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
         if (liveRef.current?.token === token) liveRef.current = null
       }
     }
-  }, [activeProfile, config, mode, notes, memory, skills, plugins, toolChips, planMode, experiences, agent, strict, createdAt, currentConcept, saveConversation, logRunQuietly, refreshConversations, showToast, commitMessages, updateMessage, runLiteratureTool, runTimerTool, runSediment])
+  }, [activeProfile, config, mode, notes, memory, skills, plugins, toolChips, planMode, experiences, agent, strict, createdAt, currentConcept, saveConversation, logRunQuietly, refreshConversations, showToast, commitMessages, updateMessage, runLiteratureTool, runTimerTool, runSediment, teamsData])
 
   const applyAutoTools = useCallback((text, userMsgId, token) => {
     let intents = detectToolIntents(text)
@@ -1003,6 +1039,10 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
       ? files.map((file) => `> 附件：${file.name}\n\n\`\`\`\n${file.content}\n\`\`\``).join('\n\n')
       : ''
     const composed = [rawText, attachmentBlock].filter(Boolean).join('\n\n')
+    const activeMode = typeof mode === 'undefined' ? 'auto' : mode
+    const depthIntent = activeMode === 'auto' && typeof detectDepthIntent === 'function' ? detectDepthIntent(rawText) : null
+    const modeOverride = depthIntent ? (depthIntent === 'research' ? 'guide' : depthIntent) : ''
+    if (depthIntent && typeof setMode === 'function') setMode(modeOverride)
     let route
     try {
       route = await prepareMentionRoute(rawText, mentionItems, {
@@ -1082,6 +1122,69 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
       applyAutoTools(rawText, userMsg.id, token)
       if (toolChips.length) setToolChips([])
 
+      // 「帮我找工具 / 加个 skill」：先走真实 GitHub 检索，候选由用户决定是否安装。
+      const canDiscoverSkills = typeof wantsSkillDiscovery === 'function' && typeof discoverSkillsApi === 'function'
+      const isOffline = typeof offline !== 'undefined' && offline
+      if (canDiscoverSkills && wantsSkillDiscovery(rawText) && !isOffline && !files.length) {
+        try {
+          const data = await discoverSkillsApi({ query: webQueryOf(rawText) })
+          if (!threadsRef.current.isCurrent(token)) return
+          const cardMsg = {
+            id: uid(),
+            role: 'assistant',
+            content: data?.candidates?.length
+              ? '我从 GitHub 找到了这些公开候选。安装只会写入你的技能说明，不会执行仓库里的脚本；安装与否由你决定。'
+              : (data?.note || '没有找到匹配的公开仓库，可以换一个更具体的关键词。'),
+            skillCandidates: data,
+            meta: { profile: 'GitHub 技能发现', model: '公开仓库检索', agent: '技能侦察' },
+            conceptId: learningConcept?.id || '',
+            conceptName: learningConcept?.name || '',
+            createdAt: new Date().toISOString(),
+          }
+          const nextMessages = commitMessages((current) => [...current, cardMsg], token)
+          await saveConversation({ id: convId, title, createdAt: convCreatedAt, messages: toSaved(nextMessages) }).catch(() => {})
+          if (!threadsRef.current.isCurrent(token)) return
+          refreshConversations()
+          if (data?.candidates?.length) showToast(`找到 ${data.candidates.length} 个候选技能`, 'success')
+          return
+        } catch (err) {
+          showToast(`GitHub 技能发现失败：${err?.message || '请稍后重试'}`, 'warn')
+          // 继续走普通回答，不把孩子和洗澡水一起倒掉
+        }
+      }
+
+      // 外部事实先联网：把真实检索结果注入本轮问题，并在消息上留下来源卡片。
+      let webData = null
+      let webBlock = ''
+      const canWebLookup = typeof needsWebLookup === 'function' && typeof webSearchApi === 'function' && typeof buildWebContextBlock === 'function'
+      if (canWebLookup && needsWebLookup(rawText)) {
+        if (isOffline) {
+          webBlock = '【联网检索】当前处于离线 / 本地服务未连接，无法联网核实外部事实。请明确告诉用户「没查到」，不要凭记忆编造外部事实。'
+        } else try {
+          const data = await webSearchApi({ query: webQueryOf(rawText), limit: 5 })
+          if (!threadsRef.current.isCurrent(token)) return
+          if (data?.ok && data.results?.length) {
+            webData = data
+            webBlock = buildWebContextBlock(data)
+            if (typeof updateMessage === 'function') {
+              updateMessage(userMsg.id, (m) => ({
+                ...m,
+                tools: [
+                  ...(m.tools || []).filter((tool) => tool.type !== 'web'),
+                  { id: `web_${Date.now().toString(36)}`, type: 'web', query: data.query, engine: data.engine, at: data.at, results: data.results },
+                ],
+              }), token)
+            }
+          } else {
+            webBlock = `【联网检索】没有查到可用结果：${data?.error || '搜索服务没有返回结果'}。请明确告诉用户「没查到」，不要编造外部事实；可以给出建议的检索词。`
+            showToast('联网检索没有查到结果', 'warn')
+          }
+        } catch (err) {
+          webBlock = `【联网检索】本次检索失败：${String(err?.message || '网络或代理问题').slice(0, 120)}。请明确告诉用户当前无法联网核实。`
+          showToast(`联网检索失败：${err?.message || '请稍后重试'}`, 'warn')
+        }
+      }
+
       const { parsed } = route
       const context = route.context
       const baseTask = buildMentionTask({ ...route, context: '' }, 3000)
@@ -1095,7 +1198,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
           maxChars: Math.max(200, contextBudget), maxRecords: 3, maxMessages: 12, maxMessageChars: 800,
         })
         const teamFiles = attachmentBlock.slice(0, Math.max(0, remaining - teamContext.length - 2))
-        const task = [taskBase, teamContext, teamFiles].filter(Boolean).join('\n\n').slice(0, 3000)
+        const task = [taskBase, webBlock, teamContext, teamFiles].filter(Boolean).join('\n\n').slice(0, 3000)
         try {
           const run = await runTeam({ ...target, task })
           if (!threadsRef.current.isCurrent(token)) return
@@ -1124,16 +1227,19 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
           const fallback = context
             ? [baseTask || '请结合引用对话继续。', context, attachmentBlock].filter(Boolean).join('\n\n')
             : baseTask ? [baseTask, attachmentBlock].filter(Boolean).join('\n\n') : composed
-          await runAssistant(withError, { convId, title, createdAt: convCreatedAt, question: fallback, searchQuery: baseTask || rawText || files[0]?.name || '', planOverride: opts.planMode, concept: learningConcept, token, hasLecture: files.length > 0 })
+          await runAssistant(withError, { convId, title, createdAt: convCreatedAt, question: fallback, searchQuery: baseTask || rawText || files[0]?.name || '', planOverride: opts.planMode, concept: learningConcept, token, hasLecture: files.length > 0, modeOverride, depth: depthIntent, webData })
           if (!threadsRef.current.isCurrent(token)) return
         }
         return
       }
-      const question = context
-        ? [baseTask || '请结合以上引用对话继续。', context, attachmentBlock].filter(Boolean).join('\n\n')
-        : parsed.mentions.length ? [baseTask, attachmentBlock].filter(Boolean).join('\n\n') || composed : composed
+      const question = [
+        context ? (baseTask || '请结合以上引用对话继续。') : (parsed.mentions.length ? baseTask : ''),
+        context,
+        attachmentBlock,
+        webBlock,
+      ].filter(Boolean).join('\n\n') || composed
       await runAssistant(prior, {
-        convId, title, createdAt: convCreatedAt, question, searchQuery: baseTask || rawText || files[0]?.name || '', planOverride: opts.planMode, concept: learningConcept, token, hasLecture: files.length > 0,
+        convId, title, createdAt: convCreatedAt, question, searchQuery: baseTask || rawText || files[0]?.name || '', planOverride: opts.planMode, concept: learningConcept, token, hasLecture: files.length > 0, modeOverride, depth: depthIntent, webData,
       })
       if (!threadsRef.current.isCurrent(token)) return
     } catch (err) {
@@ -1150,7 +1256,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     } finally {
       if (sendingRef.current === token) sendingRef.current = null
     }
-  }, [input, attachments, streaming, canChat, toolChips, mentionItems, currentConcept, plan?.mastery, runTeam, loadConversation, runAssistant, applyAutoTools, showToast, saveConversation, refreshConversations, refreshVault, commitMessages, prepareMentionRoute])
+  }, [input, attachments, streaming, canChat, toolChips, mentionItems, currentConcept, plan?.mastery, runTeam, loadConversation, runAssistant, applyAutoTools, showToast, saveConversation, refreshConversations, refreshVault, commitMessages, updateMessage, prepareMentionRoute, mode, offline, conversationId, conversationTitle])
 
   sendRef.current = send
 
@@ -1411,6 +1517,135 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     }
   }
 
+  // 把回答里的新想法存为种子：只在用户点击后写入，带来源对话 id 与概念。
+  const saveAsSeed = async (msg) => {
+    if (!msg || msg.seedSaved) return
+    const idx = messages.findIndex((m) => m.id === msg.id)
+    const question = [...messages.slice(0, Math.max(0, idx))].reverse().find((m) => m.role === 'user')?.display
+      || conversationTitle
+      || '当前对话'
+    const firstLine = String(msg.content || '').split(/\n+/)
+      .map((line) => line.replace(/^#{1,6}\s*/, '').replace(/^[-*+]\s*/, '').trim())
+      .find(Boolean) || ''
+    const seedText = (msg.sediment?.memory?.text || `关于「${question}」：${firstLine}`).slice(0, 2000)
+    try {
+      await createSeedApi({
+        text: seedText,
+        source: `对话 · ${conversationTitle || '未命名'}（${convMetaRef.current.id || conversationId || ''}）`,
+        concepts: [msg.conceptName || currentConcept?.name].filter(Boolean),
+      })
+      updateMessage(msg.id, (m) => ({ ...m, seedSaved: true }))
+      persistSnapshot()
+      showToast('已存为种子 · 可在「经验」里转成笔记或项目', 'success')
+    } catch (err) {
+      showToast(err?.message || '种子保存失败', 'warn')
+    }
+  }
+
+  // 知识连接：看这条线只导航；建立双链是用户点过之后的显式写入。
+  const openConnection = (item) => {
+    onNavigate?.('vault', { path: item.path })
+  }
+
+  const linkConnection = async (msg, item) => {
+    if (!item?.path || (msg.linked || []).includes(item.path)) return
+    const conceptTitle = msg.conceptName || currentConcept?.name || conversationTitle || '对话概念'
+    const title = `${conceptTitle} × ${item.title}`.replace(/[\\/:*?"<>|]/g, ' ').trim().slice(0, 60)
+    try {
+      await createNote({
+        title,
+        folder: '概念连接',
+        content: `---\ntitle: ${title}\ntags: [概念连接, 对话沉淀]\ncreated: ${new Date().toISOString().slice(0, 10)}\n---\n\n# ${title}\n\n- [[${item.title}]]\n- 来自对话：${conversationTitle || '未命名'}（${convMetaRef.current.id || conversationId || ''}）\n\n## 连接点\n\n${item.excerpt || item.reason || '与当前问题关键词相近'}\n\n## 待验证\n\n- \n`,
+      })
+      const target = notes.find((note) => note.path === item.path)
+      const targetContent = target?.content ?? target?.body
+      if (targetContent && !String(targetContent).includes(`[[${title}]]`)) {
+        await saveNote({ path: item.path, content: `${String(targetContent).trimEnd()}\n\n## 连接\n\n- [[${title}]]\n` })
+      }
+      updateMessage(msg.id, (m) => ({ ...m, linked: [...(m.linked || []), item.path] }))
+      persistSnapshot()
+      refreshVault?.()
+      showToast(targetContent ? '已建立双向链接' : '已新建连接笔记（原笔记缺少正文，未改动）', 'success')
+    } catch (err) {
+      showToast(err?.message || '建立双链失败', 'warn')
+    }
+  }
+
+  const rewriteAnswer = (task) => {
+    if (streaming || sendingRef.current) return
+    send(task.prompt)
+  }
+
+  const dismissSuggestion = (msg) => {
+    updateMessage(msg.id, (m) => ({ ...m, suggestions: [] }))
+    persistSnapshot()
+  }
+
+  const runTeamEscalation = async (msg, suggestion) => {
+    if (escalating) return
+    const team = Array.isArray(teamsData?.teams) ? teamsData.teams[0] : null
+    if (!team) {
+      showToast('还没有专家团。可以先在「专家团」里创建一个，再加入多视角检查。', 'warn')
+      return
+    }
+    const idx = messages.findIndex((m) => m.id === msg.id)
+    const question = [...messages.slice(0, Math.max(0, idx))].reverse().find((m) => m.role === 'user')?.content || conversationTitle || ''
+    const transcript = messages.slice(Math.max(0, idx - 5), idx + 1)
+      .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content)
+      .slice(-4)
+      .map((m) => `${m.role === 'user' ? '用户' : '助手'}：${String(m.content).slice(0, 900)}`)
+      .join('\n\n')
+    const task = [
+      `用户的问题：${String(question).slice(0, 1200)}`,
+      `上下文摘要：\n${transcript}`,
+      suggestion?.reason ? `升级原因：${suggestion.reason}` : '',
+      '请从不同视角并行检查：分别指出支持证据、矛盾证据、证据不足之处，并给出下一步可执行建议。不要编造文献或数据。',
+    ].filter(Boolean).join('\n\n').slice(0, 3000)
+    setEscalating(msg.id)
+    try {
+      const run = await runTeam({ teamId: team.id, task })
+      if (!run) throw new Error('专家团没有返回执行结果')
+      if (run.status === 'error') throw new Error(run.agentOutputs?.find((output) => output?.error)?.error || '专家团执行失败')
+      const runMsg = {
+        id: uid(),
+        role: 'assistant',
+        content: run.synthesis || '专家团已完成协作。',
+        teamRun: run,
+        meta: { model: '专家团', profile: run.teamName || '专家协作', teamRun: true },
+        conceptId: msg.conceptId || '',
+        conceptName: msg.conceptName || '',
+        createdAt: new Date().toISOString(),
+      }
+      updateMessage(msg.id, (m) => ({ ...m, suggestions: [] }))
+      const finalMessages = commitMessages((current) => [...current, runMsg])
+      await saveConversation({
+        id: convMetaRef.current.id || `conv_${Date.now().toString(36)}`,
+        title: convMetaRef.current.title || makeTitle(question),
+        createdAt: convMetaRef.current.createdAt || new Date().toISOString(),
+        messages: toSaved(finalMessages),
+      }).catch(() => {})
+      refreshConversations()
+      showToast(`已交给「${run.teamName || team.name}」并回到当前对话`, 'success')
+    } catch (err) {
+      showToast(`专家团执行失败：${err?.message || '请稍后重试'}`, 'warn')
+    } finally {
+      setEscalating('')
+    }
+  }
+
+  const startSuggestion = async (msg, suggestion) => {
+    if (!suggestion?.action) return
+    if (suggestion.action === 'escalate_team') {
+      await runTeamEscalation(msg, suggestion)
+      return
+    }
+    const prompt = suggestionPrompt(suggestion.action)
+    if (!prompt) return
+    updateMessage(msg.id, (m) => ({ ...m, suggestions: [] }))
+    persistSnapshot()
+    send(prompt)
+  }
+
   // 真实调用模型生成「卡点假设 + 最小探针」；不伪造 BKT 数值
   const runDiagnosis = async (msg) => {
     if (!canChat) { showToast('先接入模型 API 才能做卡点诊断', 'warn'); return }
@@ -1640,6 +1875,14 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
               </div>
             )
           }
+          if (tool?.type === 'web') {
+            return (
+              <SourcesCard
+                key={tool.id || `web-${index}`}
+                data={{ engine: tool.engine, at: tool.at, query: tool.query, results: tool.results || [] }}
+              />
+            )
+          }
           if (tool?.type === 'lab' && tool.spec) {
             return (
               <LabCard
@@ -1706,20 +1949,29 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
             {msg.teamRun ? (
               <div className="chat-team-run"><RunCard run={msg.teamRun} onNavigate={onNavigate} /></div>
             ) : null}
-            {(msg.trace?.length > 0 || msg.reasoning) ? (
-              <ThinkTrace
-                steps={msg.trace || []}
-                reasoning={msg.reasoning || ''}
-                streaming={Boolean(msg.streaming)}
-                model={msg.meta?.model || activeProfile?.model || ''}
-                durationMs={msg.streaming ? 0 : (msg.meta?.ms || 0)}
+            {msg.trace?.length > 0 ? (
+              <AiSteps
+                steps={msg.trace.map((step, index) => ({
+                  id: step.id || `step-${index}`,
+                  label: step.label || '步骤',
+                  status: step.status || 'done',
+                  logs: step.detail ? [step.detail] : [],
+                  duration: step.id === 'model' && !msg.streaming && msg.meta?.ms ? msg.meta.ms / 1000 : undefined,
+                }))}
+                elapsed={!msg.streaming && msg.meta?.ms ? msg.meta.ms / 1000 : undefined}
+                title="思考过程"
               />
+            ) : null}
+            {msg.reasoning ? (
+              <details className="msg-reasoning-box">
+                <summary>模型推理 · 上游真实返回</summary>
+                <pre>{msg.reasoning}</pre>
+              </details>
             ) : null}
 
             {!msg.teamRun && (msg.streaming && !msg.content ? (
-              <div className="msg-thinking" role="status" aria-live="polite">
-                <span className="msg-thinking-mark" aria-hidden="true"><i /><i /><i /></span>
-                <span className="msg-thinking-text">正在思考</span>
+              <div className="msg-goo" role="status" aria-live="polite">
+                <GooThinking thinking />
               </div>
             ) : null)}
             {!msg.teamRun && (
@@ -1756,6 +2008,38 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
               />
             ) : null}
             {renderInlineCards(msg)}
+            {msg.skillCandidates ? (
+              <SkillCandidateCard
+                data={msg.skillCandidates}
+                onInstall={async (install) => {
+                  try {
+                    await addSkill(install)
+                    persistSnapshot()
+                    showToast(`已安装技能「${install?.name || '未命名'}」`, 'success')
+                  } catch (err) {
+                    showToast(err?.message || '技能安装失败', 'warn')
+                    throw err
+                  }
+                }}
+                onDismiss={() => { updateMessage(msg.id, (m) => ({ ...m, skillCandidates: null })); persistSnapshot() }}
+              />
+            ) : null}
+            {msg.suggestions?.length > 0 && !msg.streaming ? (
+              <SuggestionCard
+                suggestion={msg.suggestions[0]}
+                busy={escalating === msg.id}
+                onStart={(suggestion) => startSuggestion(msg, suggestion)}
+                onLater={() => dismissSuggestion(msg)}
+              />
+            ) : null}
+            {msg.connections?.length > 0 && msg.content && !msg.streaming ? (
+              <KnowledgeChips
+                connections={msg.connections}
+                linked={msg.linked || []}
+                onOpen={openConnection}
+                onLink={(item) => linkConnection(msg, item)}
+              />
+            ) : null}
             {msg.diagnosis && (
               <DiagnosisCard
                 data={msg.diagnosis}
@@ -1793,6 +2077,28 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
             )}
             {ev?.error && <div className="ui-muted" style={{ color: 'var(--sem-warn)' }}>{ev.error}</div>}
 
+            {msg.meta?.links?.length > 0 && (
+              <div className="msg-actions" style={{ opacity: 1, marginTop: 6 }}>
+                {msg.meta.links.slice(0, 4).map((url) => {
+                  let host = url
+                  try { host = new URL(url).hostname.replace(/^www\./i, '') } catch { /* keep raw */ }
+                  return (
+                    <button
+                      key={url}
+                      type="button"
+                      className="msg-action"
+                      style={{ border: '1px solid var(--line)', borderRadius: 999, background: 'var(--bg-1)' }}
+                      onClick={() => onNavigate?.('browser', { url })}
+                      title={`在内置浏览器打开：${url}`}
+                    >
+                      <Compass size={11} /> {host} <span style={{ color: 'var(--accent)' }}>内置浏览器打开</span>
+                    </button>
+                  )
+                })}
+                {msg.meta.links.length > 4 ? <span className="ui-mono" style={{ opacity: 0.6, fontSize: 10 }}>+{msg.meta.links.length - 4}</span> : null}
+              </div>
+            )}
+
             {!msg.teamRun && msg.content && !msg.streaming && (
               <div className="msg-actions">
                 <button type="button" className="msg-action" onClick={() => copyText(msg.content)}><Copy size={12} /> 复制</button>
@@ -1817,6 +2123,21 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
                 {msg.meta?.contextNotes?.length > 0 && (
                   <span className="ui-mono" style={{ marginLeft: 4 }}>引用了 {msg.meta.contextNotes.length} 篇笔记</span>
                 )}
+                {REWRITE_TASKS.map((task) => (
+                  <button
+                    key={task.id}
+                    type="button"
+                    className="msg-action"
+                    onClick={() => rewriteAnswer(task)}
+                    disabled={streaming}
+                    title={`让模型${task.label}地重写这条回答（保留事实与来源）`}
+                  >
+                    {task.label}
+                  </button>
+                ))}
+                <button type="button" className="msg-action" onClick={() => saveAsSeed(msg)} disabled={msg.seedSaved}>
+                  {msg.seedSaved ? <Check size={12} /> : <Sprout size={12} />} {msg.seedSaved ? '已存种子' : '存为种子'}
+                </button>
               </div>
             )}
             {diagnosing === msg.id && !msg.diagnosis && (
@@ -1868,6 +2189,8 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
           {loadingConv && <Spinner size={14} />}
           <IconBtn label="新对话（⌘K）" onClick={resetThread}><Plus size={16} /></IconBtn>
         </div>
+
+        <FocusBar />
 
         {showHome ? (
           <div className="chat-scroll">
