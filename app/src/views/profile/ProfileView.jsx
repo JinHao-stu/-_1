@@ -315,7 +315,7 @@ export default function ProfileView({ onNavigate }) {
               <h2 className="serif-display" style={{ fontSize: 24, color: 'var(--ink-0)', marginTop: 4 }}>把身份挂在身上</h2>
               <p className="ui-muted" style={{ marginTop: 8, lineHeight: 1.75 }}>
                 挂绳、金属夹与工牌全部由 CSS 绘制。卡片读取本机头像、称呼、简介与状态；
-                二维码编码你的唯一编号，手机相机可直接扫描。点击工牌上的二维码可放大。
+                二维码会打开一张可保存、可打招呼的 COISLE 名片。点击工牌上的二维码可放大。
               </p>
 
               <div style={{
@@ -330,6 +330,18 @@ export default function ProfileView({ onNavigate }) {
                 </div>
                 <div className="ui-row" style={{ marginTop: 8, gap: 8, flexWrap: 'wrap' }}>
                   <Btn size="sm" variant="ghost" onClick={copyUid} icon={<Copy size={12} />}>复制 uid</Btn>
+                  <Btn
+                    size="sm"
+                    variant="ghost"
+                    icon={<Sparkles size={12} />}
+                    onClick={() => {
+                      const params = new URLSearchParams({ n: String(profile.name || '').slice(0, 24), s: String(profile.status || '').slice(0, 48), a: profile.cardAccent })
+                      const url = `${window.location.origin}/#u/${encodeURIComponent(identity.code)}?${params.toString()}`
+                      window.open(url, '_blank', 'noopener')
+                    }}
+                  >
+                    预览名片
+                  </Btn>
                   <span className="ui-field-hint" style={{ flex: 1, minWidth: 180 }}>
                     这是你的唯一编号：换设备可重新生成，同一账号（云端）跨设备一致。
                   </span>
