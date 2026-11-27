@@ -118,6 +118,32 @@ add('接口兼容', unmatched.length === 0, unmatched.length
   ? `前端调用了后端没有的路由：${unmatched.slice(0, 8).join(' | ')}`
   : `${used.size} 个前端调用点都能在后端找到路由（后端 ${routes.literals.size} 条精确路由 + ${routes.patterns.length} 条参数路由）`)
 
+// React Hook 必须显式导入；漏导入会在渲染时抛 ReferenceError，把整页打崩。
+const HOOK_NAMES = [
+  'useState', 'useEffect', 'useMemo', 'useRef', 'useCallback', 'useReducer', 'useContext',
+  'useLayoutEffect', 'useId', 'useTransition', 'useDeferredValue', 'useSyncExternalStore', 'useImperativeHandle',
+]
+const hookOffenders = []
+for (const file of appFiles) {
+  const text = fs.readFileSync(file, 'utf8')
+  const imported = new Set()
+  for (const m of text.matchAll(/import\s+([\s\S]*?)\s+from\s+['"]react['"]/g)) {
+    const braces = m[1].match(/\{([\s\S]*?)\}/)
+    for (const part of (braces ? braces[1] : '').split(',')) {
+      const name = part.trim().split(/\s+as\s+/)[0].trim()
+      if (name) imported.add(name)
+    }
+  }
+  for (const hook of HOOK_NAMES) {
+    if (imported.has(hook)) continue
+    if (!new RegExp(`(?:^|[^.\\w$])${hook}\\s*\\(`, 'm').test(text)) continue
+    hookOffenders.push(`${path.relative(ROOT, file)} → ${hook}`)
+  }
+}
+add('React Hook 导入', hookOffenders.length === 0, hookOffenders.length
+  ? `调用了未导入的 Hook：${hookOffenders.slice(0, 8).join(' | ')}`
+  : `app/src 中 ${HOOK_NAMES.length} 类 Hook 的调用都已在模块内导入`)
+
 
 // ---------- 4. 数据库结构兼容 ----------
 const schemaSql = read('schema.sql')

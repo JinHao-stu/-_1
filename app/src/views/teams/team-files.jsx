@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react'
+import React, { useMemo, useState } from 'react'
 import { FileCode2, FileText, Table2 } from 'lucide-react'
 import Modal from '../../components/ui/Modal.jsx'
 import CopyButton from '../../components/motion/CopyButton.jsx'
