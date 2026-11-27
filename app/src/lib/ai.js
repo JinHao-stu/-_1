@@ -1,6 +1,7 @@
 import { getJson, synthesizeBoundResearch } from './api.js'
 import { buildContextBlock, summarizeResearch } from './research.js'
 import { assembleSystem } from '../../../functions/context-budget.mjs'
+import { retrieveContext } from '../../../functions/context-engine.mjs'
 import { UI_MODEL_PROTOCOL } from '../../../functions/ui-protocol.mjs'
 import { LAB_MODEL_PROTOCOL } from '../components/labs/registry.js'
 import { needsWebLookup, buildWebContextBlock } from '../../../functions/web-tools.mjs'
@@ -280,7 +281,40 @@ export function buildSystemBounded(input = {}, { limitTokens } = {}) {
     mode = 'guide', style = 'balanced', explainStyle = 'auto', hasLecture = false,
     memories = [], notes = [], skills = [], plugins = [], directives = [], experiences = [],
     agent = null, strict = false, plan = false, query = '', profileName = '模型', concept = null, depth = null,
+    // 新版上下文引擎的可选入口：传入完整的笔记池后，由引擎做混合召回与预算打包。
+    // 不传时保持旧行为（调用方已用 searchNotes 挑过笔记）。
+    notePool = null, cards = [], seeds = [], events = [], usage = null,
+    retrievalBudget = null, retrieval = null, threadSummary = '', contextEngine = true,
   } = input
+  const hasNotePool = Array.isArray(notePool)
+  let engine = retrieval && retrieval.manifest ? retrieval : null
+  if (!engine && contextEngine !== false && (hasNotePool || (query && notes.length))) {
+    engine = retrieveContext({
+      query,
+      notes: hasNotePool ? notePool : notes,
+      experiences: hasNotePool ? experiences : [],
+      cards: hasNotePool ? cards : [],
+      seeds: hasNotePool ? seeds : [],
+      memories: hasNotePool ? memories : [],
+      events,
+      usage,
+      budget: retrievalBudget || undefined,
+    })
+  }
+  let promptNotes = notes
+  let promptExperiences = experiences
+  let promptMemories = memories
+  const noteItems = engine ? engine.items.filter((item) => item.type === 'note') : []
+  const seedItems = engine ? engine.items.filter((item) => item.type === 'seed') : []
+  const cardItems = engine ? engine.items.filter((item) => item.type === 'card') : []
+  if (hasNotePool && engine) {
+    promptNotes = noteItems.map((item) => item.ref).filter(Boolean)
+    promptExperiences = engine.items.filter((item) => item.type === 'experience').map((item) => item.ref).filter(Boolean)
+    promptMemories = engine.items.filter((item) => item.type === 'memory').map((item) => item.ref).filter(Boolean)
+  } else if (noteItems.length) {
+    // 只替换「笔记取前几条」这一段；经验 / 记忆仍由调用方按原逻辑筛选。
+    promptNotes = noteItems.map((item) => item.ref).filter(Boolean)
+  }
   const sections = []
   const add = (id, text, priority, mustKeep = false) => {
     if (text) sections.push({ id, text, priority, mustKeep })
@@ -330,8 +364,8 @@ export function buildSystemBounded(input = {}, { limitTokens } = {}) {
   if (directives.length) {
     add('directives', '## 本轮用户手动启用的技能 / 插件（优先遵循）\n' + directives.map((d) => String(d).slice(0, 4000)).join('\n\n'), 4)
   }
-  if (memories.length) {
-    add('memory', '## 用户允许引用的记忆\n' + memories.map((m) => `- [${m.kind}] ${m.text}（来源：${m.source || '未知'}）`).join('\n'), 6)
+  if (promptMemories.length) {
+    add('memory', '## 用户允许引用的记忆（只取与当前问题相关、置信度达标的条目）\n' + promptMemories.map((m) => `- [${m.kind}] ${m.text}（来源：${m.source || '未知'}${Number.isFinite(Number(m.effectiveConfidence ?? m.confidence)) ? `；置信度 ${Math.round(Number(m.effectiveConfidence ?? m.confidence) * 100) / 100}` : ''}）`).join('\n'), 6)
   }
   const activeSkills = (skills || []).filter((s) => s.enabled !== false && s.instructions).slice(0, 6)
   if (activeSkills.length) {
@@ -348,14 +382,28 @@ export function buildSystemBounded(input = {}, { limitTokens } = {}) {
     })
     add('plugins', '## 已启用的插件（作为能力提示，按需使用，不要机械套用）\n' + blocks.join('\n\n'), 5)
   }
-  if (experiences.length) {
-    add('experiences', '## 可复用的经验卡（来自你或导入的卡包）\n' + experiences.map((c) => `### [[${c.title}]]\n推荐理由：${c.reason || '触发信号相近'}\n触发：${c.trigger || '—'}\n常见误解：${c.misconception || '—'}\n解法：${c.solution || '—'}\n反例：${c.counterExample || '—'}\n边界：${c.boundary || '—'}`).join('\n\n')
+  if (promptExperiences.length) {
+    add('experiences', '## 可复用的经验卡（来自你或导入的卡包）\n' + promptExperiences.map((c) => `### [[${c.title}]]\n推荐理由：${c.reason || '触发信号相近'}\n触发：${c.trigger || '—'}\n常见误解：${c.misconception || '—'}\n解法：${c.solution || '—'}\n反例：${c.counterExample || '—'}\n边界：${c.boundary || '—'}`).join('\n\n')
       + '\n先判断这些经验是否真的适应当前问题；不要把卡片的验证次数当作本轮结论的证据。', 8)
   }
-  notes.forEach((n, index) => {
-    add(`note:${index}`, `### [[${n.title}]]  (${n.path})\n标签：${(n.tags || []).join(', ') || '无'}\n${excerpt(n.body || n.content, query)}`, 9)
-  })
-  if (notes.length) add('notes-rule', '使用这些笔记时不要整段照搬；先判断是否真的相关。', 9)
+  if (seedItems.length) {
+    add('retrieved-seeds', '## 与当前问题相关的种子笔记\n' + seedItems.map((item) => item.fragment).join('\n\n'), 8)
+  }
+  if (cardItems.length) {
+    add('retrieved-cards', '## 与当前问题可能相关的已有闪卡\n' + cardItems.map((item) => item.fragment).join('\n\n') + '\n只把这些闪卡当作复习材料，不要照搬为结论。', 8)
+  }
+  if (threadSummary) {
+    add('thread-summary', `## 更早对话摘要（滚动压缩，不是原文）\n${threadSummary}`, 6)
+  }
+  if (engine && noteItems.length) {
+    noteItems.forEach((item, index) => add(`note:${index}`, item.fragment, 9))
+    add('notes-rule', '使用这些笔记时不要整段照搬；先判断是否真的相关。', 9)
+  } else {
+    promptNotes.forEach((n, index) => {
+      add(`note:${index}`, `### [[${n.title}]]  (${n.path})\n标签：${(n.tags || []).join(', ') || '无'}\n${excerpt(n.body || n.content, query)}`, 9)
+    })
+    if (promptNotes.length) add('notes-rule', '使用这些笔记时不要整段照搬；先判断是否真的相关。', 9)
+  }
   if (concept?.id) {
     const evidence = {
       id: String(concept.id).slice(0, 120),
@@ -371,7 +419,7 @@ export function buildSystemBounded(input = {}, { limitTokens } = {}) {
   add('lab', LAB_MODEL_PROTOCOL, 10, true)
   add('tools', AUTO_TOOLS_PROTOCOL, 10, true)
 
-  return assembleSystem({ sections, limitTokens })
+  return assembleSystem({ sections, limitTokens, context: engine?.manifest || null })
 }
 
 export function buildSystem(input = {}) {

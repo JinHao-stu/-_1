@@ -73,6 +73,7 @@ import { runAgentTurn, buildAgentSystem, KNOWLEDGE_TOOL_HINT, buildTeamCatalog, 
 import { webSearch, webRead, wikiLookup, buildWebSearchSummary } from './web-tools.mjs'
 import { discoverSkills } from './skill-discovery.mjs'
 import { runDream } from './dream.mjs'
+import { handleLessonRequest } from './lesson.mjs'
 import { SITE_SOCIAL, normalizeSocialGlobal, normalizeSocialUser, publicSocial, makeTicket } from './social.mjs'
 import { normalizeCanvas, publicCanvas } from './canvas.mjs'
 import { normalizeWorkflowsDoc } from './workflows.mjs'
@@ -542,6 +543,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
                 system: body.system,
                 temperature: attempt > 1 ? Math.max(0.2, (body.temperature ?? cfg.prefs.temperature) - 0.1) : (body.temperature ?? cfg.prefs.temperature),
                 maxTokens: budget.maxTokens,
+                reasoningEffort: body.reasoningEffort || '',
               }, (text) => {
                 emitted = true
                 chars += text.length
@@ -641,6 +643,9 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
       let data = null
       try { data = JSON.parse(text) } catch { /* ignore */ }
       if (!upstream.ok) {
+        if (upstream.status === 404 || upstream.status === 405) {
+          return fail(400, '当前模型不支持语音转写；请使用输入框的浏览器语音输入，或在设置里配置 OpenAI Whisper 兼容模型。', 'STT_UNSUPPORTED')
+        }
         const detail = data?.error?.message || data?.message || text
         return fail(upstream.status >= 500 ? 502 : upstream.status, `语音转写失败：${String(detail).slice(0, 300)}`, 'STT_FAILED')
       }
@@ -853,6 +858,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           system: body.system,
           temperature: body.temperature ?? 0.3,
           maxTokens,
+          reasoningEffort: body.reasoningEffort || '',
         }, withRequestTimeout(request, 120000))
       }, { signal: request.signal, budget })
       const parsed = parseJSONLoose(text)
@@ -909,6 +915,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         docs,
         temperature: body.temperature ?? 0.4,
         maxTokens: body.maxTokens ?? 900,
+        reasoningEffort: body.reasoningEffort || '',
         signal: withTimeout(120000),
         allowTools: body.allowTools !== false,
         maxToolRounds: 3,
@@ -1209,6 +1216,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           docs: docsForMember(member),
           temperature: 0.6,
           maxTokens: dmMember ? 1200 : 700,
+          reasoningEffort: body.reasoningEffort || '',
           signal: withTimeout(60000),
           followupPrompt: ({ result }) => [{
             role: 'user',
@@ -2429,6 +2437,33 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         } catch (error) {
           return fail(error?.status || 502, String(error?.message || 'GitHub 检索失败').slice(0, 300), error?.code || 'SKILL_DISCOVERY_FAILED')
         }
+      }
+
+      if (path === '/api/teach/lesson' && method === 'POST') {
+        const body = await readJson(request)
+        const cfg = await loadConfigDoc(ownerId)
+        const profile = getProfile(cfg, body.profileId, env)
+        let useModel = body.useModel !== false && Boolean(profile) && !(needsKey(profile) && !profile.apiKey)
+        if (useModel) {
+          const access = await guardSiteAccess(ownerId, profile)
+          if (access instanceof Response) useModel = false
+        }
+        const callModel = useModel
+          ? async ({ system, messages, temperature, maxTokens }) => callProvider(profile, { system, messages, temperature, maxTokens, reasoningEffort: body.reasoningEffort || '' }, withTimeout(90000))
+          : null
+        const result = await handleLessonRequest({ body, callModel, profile, useModel })
+        if (useModel && result.meta?.source !== 'fallback') {
+          await trackUsage(ownerId, {
+            promptTokens: estimateTokens(String(body.concept || body.question || '') + 'x'.repeat(1200)),
+            completionTokens: estimateTokens(result.text),
+            chars: String(result.text || '').length,
+          }, profile.site ? 'site' : 'own').catch(() => {})
+        }
+        appendOwnerEvents(ownerId, [{
+          type: 'lesson.generated', at: nowISO(), actor: 'agent',
+          payload: { concept: result.meta?.concept || '', source: result.meta?.source || '', blocks: result.ui?.blocks?.length || 0, useModel },
+        }]).catch(() => {})
+        return json(result)
       }
 
       if (path === '/api/dream' && method === 'POST') {

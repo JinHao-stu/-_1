@@ -169,6 +169,7 @@ const member = (raw) => ({
 
 const team = (raw) => ({
   ...copyTextFields(raw, ['id', 'name', 'goal', 'instructions', 'leadAgentId', 'preset', 'createdAt', 'updatedAt']),
+  ...(Array.isArray(raw.skillIds) ? { skillIds: raw.skillIds.map((id) => text(id)).filter(Boolean).slice(0, 50) } : {}),
   members: records(raw.members).map(member),
 })
 

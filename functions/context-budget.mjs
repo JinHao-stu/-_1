@@ -16,6 +16,10 @@ export const DEFAULT_CONTEXT_BUDGET = Object.freeze({
   minTurns: 2,
 })
 
+// v2：manifest 可以挂载 context-engine 的检索说明（items / why / coverage）。
+// 旧字段保持不变，旧调用方无需改动。
+export const CONTEXT_MANIFEST_VERSION = 2
+
 const CJK = /[㐀-鿿　-〿＀-￯]/
 
 export function estimateTokensText(value) {
@@ -45,10 +49,42 @@ function truncateToTokens(text, limit) {
   return out
 }
 
+export { truncateToTokens }
+
+/** 只保留可 JSON 化的检索说明字段，避免把正文/原始对象带进 manifest。 */
+function sanitizeContextManifest(context) {
+  if (!context || typeof context !== 'object') return null
+  const pick = (value) => (value && typeof value === 'object' ? JSON.parse(JSON.stringify(value)) : value)
+  return {
+    version: Number(context.version) || 1,
+    engine: String(context.engine || 'context-engine').slice(0, 40),
+    query: context.query && typeof context.query === 'object' ? pick(context.query) : null,
+    budget: context.budget && typeof context.budget === 'object' ? pick(context.budget) : null,
+    tokens: Number(context.tokens) || 0,
+    totalTokens: Number(context.totalTokens ?? context.tokens) || 0,
+    items: Array.isArray(context.items) ? pick(context.items.slice(0, 32)) : [],
+    counts: context.counts && typeof context.counts === 'object' ? pick(context.counts) : null,
+    coverage: context.coverage && typeof context.coverage === 'object' ? pick(context.coverage) : null,
+    dropped: Array.isArray(context.dropped) ? pick(context.dropped.slice(0, 16)) : [],
+  }
+}
+
+/** 把新版上下文 manifest 附加到预算 manifest 上；不覆盖旧字段。 */
+export function attachContextManifest(manifest, context) {
+  const base = manifest && typeof manifest === 'object' ? { ...manifest } : {}
+  const safe = sanitizeContextManifest(context)
+  return {
+    ...base,
+    version: CONTEXT_MANIFEST_VERSION,
+    totalTokens: Number(base.totalTokens ?? base.tokens) || 0,
+    context: safe,
+  }
+}
+
 /**
- * @param {{sections:Array<{id:string,text:string,priority?:number,mustKeep?:boolean,maxTokens?:number}>, limitTokens?:number}} input
+ * @param {{sections:Array<{id:string,text:string,priority?:number,mustKeep?:boolean,maxTokens?:number}>, limitTokens?:number, context?:object}} input
  */
-export function assembleSystem({ sections = [], limitTokens = DEFAULT_CONTEXT_BUDGET.systemTokens } = {}) {
+export function assembleSystem({ sections = [], limitTokens = DEFAULT_CONTEXT_BUDGET.systemTokens, context = null } = {}) {
   const normalized = (Array.isArray(sections) ? sections : [])
     .filter((section) => section && section.text)
     .map((section, index) => ({
@@ -81,14 +117,14 @@ export function assembleSystem({ sections = [], limitTokens = DEFAULT_CONTEXT_BU
   }
   return {
     system: kept.map((section) => section.text).join('\n\n'),
-    manifest: {
+    manifest: attachContextManifest({
       limitTokens,
       tokens: used,
       overflow: used > limitTokens,
       kept: kept.map((section) => ({ id: section.id, tokens: section.tokens })),
       dropped,
       truncated,
-    },
+    }, context),
   }
 }
 
@@ -115,16 +151,19 @@ export function trimHistory(messages = [], { limitTokens = DEFAULT_CONTEXT_BUDGE
   }
 }
 
-export function applyContextBudget({ sections = [], messages = [], limit = DEFAULT_CONTEXT_BUDGET } = {}) {
-  const system = assembleSystem({ sections, limitTokens: limit.systemTokens })
+export function applyContextBudget({ sections = [], messages = [], limit = DEFAULT_CONTEXT_BUDGET, context = null } = {}) {
+  const system = assembleSystem({ sections, limitTokens: limit.systemTokens, context })
   const history = trimHistory(messages, { limitTokens: limit.historyTokens, minTurns: limit.minTurns })
   return {
     system: system.system,
     messages: history.messages,
     manifest: {
+      ...system.manifest,
       system: system.manifest,
       history: history.manifest,
       totalTokens: system.manifest.tokens + history.manifest.tokens,
+      context: system.manifest.context,
+      version: CONTEXT_MANIFEST_VERSION,
     },
   }
 }

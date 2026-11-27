@@ -32,6 +32,7 @@ test('Bilibili import reads title, pages and public subtitles through the proxy'
           code: 0,
           data: {
             bvid: 'BV1xx411c7mD',
+            aid: 987654,
             title: '线性代数第一讲',
             desc: '向量空间与基',
             duration: 640,
@@ -60,6 +61,9 @@ test('Bilibili import reads title, pages and public subtitles through the proxy'
   assert.equal(source.title, '线性代数第一讲')
   assert.equal(source.finalUrl, 'https://www.bilibili.com/video/BV1xx411c7mD')
   assert.equal(media.platform, 'bilibili')
+  assert.equal(media.videoId, 'BV1xx411c7mD')
+  assert.equal(media.aid, 987654)
+  assert.equal(media.cid, 123)
   assert.equal(media.pages.length, 2)
   assert.equal(media.durationSeconds, 640)
   assert.equal(media.transcriptAvailable, true)
@@ -147,4 +151,27 @@ test('ordinary web pages still use the bounded reader and reject private address
     fetchImportLink('http://127.0.0.1/private', { lookup: publicLookup }),
     /私网|保留地址/,
   )
+})
+
+test('a page that refuses framing is reported so the browser can fall back to reader mode', async () => {
+  const { source, media } = await fetchImportLink('https://example.com/blocked', {
+    lookup: publicLookup,
+    fetchImpl: async () => new Response('<html><head><title>拒绝内嵌</title></head><body><p>正文仍然可读。</p></body></html>', {
+      status: 200,
+      headers: { 'content-type': 'text/html; charset=utf-8', 'x-frame-options': 'SAMEORIGIN' },
+    }),
+  })
+  assert.equal(source.title, '拒绝内嵌')
+  assert.match(source.text, /正文仍然可读/)
+  assert.equal(media.frameBlocked, true)
+  assert.match(media.frameReason, /SAMEORIGIN/)
+})
+
+test('reader/import chain accepts transparent-proxy fake-IP for public HTTPS pages', async () => {
+  const { source } = await fetchImportLink('https://example.com/fake-ip', {
+    lookup: async () => [{ address: '198.18.0.41' }, { address: '2001:2::29' }],
+    fetchImpl: async () => htmlResponse('<html><head><title>fake-IP 页面</title></head><body><p>正文可读。</p></body></html>'),
+  })
+  assert.equal(source.title, 'fake-IP 页面')
+  assert.match(source.text, /正文可读/)
 })

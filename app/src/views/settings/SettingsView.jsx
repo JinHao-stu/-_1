@@ -32,6 +32,10 @@ import {
   ACCENT_OPTIONS, STATUS_PRESETS, applyAccentTheme, fileToAvatarDataUrl, loadAccentTheme,
   loadProfileSettings, saveProfileField,
 } from '../../components/personalization.js'
+import {
+  CHAT_STYLES, REASONING_EFFORTS, useChatStyle, useReasoningEffort,
+  writeChatStyle, writeReasoningEffort,
+} from '../../components/ai/chat-prefs.js'
 import '../../styles/polish.css'
 
 const PRESETS = [
@@ -161,6 +165,8 @@ export default function SettingsView({ payload, onConsumePayload, canAdmin = fal
   const [memEdit, setMemEdit] = useState(null)
   const [memForm, setMemForm] = useState({ kind: 'Fact', text: '', source: '手动添加', quotable: true })
   const [prefs, setPrefs] = useState(config?.prefs || { defaultMode: 'guide', style: 'balanced', temperature: 0.7, maxTokens: 8192 })
+  const chatStyle = useChatStyle()
+  const reasoningEffort = useReasoningEffort()
   const [toggles, setToggles] = useState(() => {
     try { return { review: false, reuse: false, ...(JSON.parse(localStorage.getItem('coisle.notify') || '{}')) } } catch { return { review: false, reuse: false } }
   })
@@ -1116,6 +1122,20 @@ export default function SettingsView({ payload, onConsumePayload, canAdmin = fal
                     {EXPLAIN_STYLES.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
                   </select>
                   <span className="ui-field-hint">AI 会优先按这个顺序组织讲解，再结合记忆与对话历史微调。</span>
+                </div>
+                <div className="ui-field">
+                  <span className="ui-field-label">对话样式</span>
+                  <select className="ui-select" value={chatStyle} onChange={(e) => writeChatStyle(e.target.value)}>
+                    {CHAT_STYLES.map((item) => <option key={item.value} value={item.value}>{item.label} · {item.hint}</option>)}
+                  </select>
+                  <span className="ui-field-hint">只影响本机显示：主界面对话与全局 AI（⌘J）同时生效，存在浏览器 localStorage。</span>
+                </div>
+                <div className="ui-field">
+                  <span className="ui-field-label">思考强度</span>
+                  <select className="ui-select" value={reasoningEffort} onChange={(e) => writeReasoningEffort(e.target.value)}>
+                    {REASONING_EFFORTS.map((item) => <option key={item.value} value={item.value}>{item.label} · {item.hint}</option>)}
+                  </select>
+                  <span className="ui-field-hint">随下一条消息发送 reasoningEffort；模型支持扩展参数时生效，不支持时由服务端忽略。</span>
                 </div>
                 <div className="ui-field">
                   <span className="ui-field-label">语音转写配置</span>

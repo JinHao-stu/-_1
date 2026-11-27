@@ -286,7 +286,7 @@ export default function CompanionPanel({
               </p>
               {!tab.readerLoading && !contextReady ? (
                 <div className="browser-context-warn">
-                  <AlertCircle size={12} /> 服务端没有读到正文{tab.metaError ? `：${tab.metaError}` : ''}。可切到阅读模式重试，或直接在下方提问。
+                  <AlertCircle size={12} /> 服务端没有读到正文{tab.metaError ? `：${String(tab.metaError).replace(/[。.\s]+$/, '')}` : ''}。可切到阅读模式重试，或直接在下方提问。
                 </div>
               ) : null}
             </div>

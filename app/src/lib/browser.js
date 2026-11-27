@@ -127,15 +127,29 @@ export function classifyUrl(input) {
   return { kind: 'web', host, video: null }
 }
 
-export function embedUrlFor(kind, video, url, startSeconds) {
+export function embedUrlFor(kind, video, url, startSeconds, options = {}) {
   if (kind === 'bilibili' && video) {
     const params = new URLSearchParams()
-    if (video.bvid) params.set('bvid', video.bvid)
-    else if (video.aid) params.set('aid', String(video.aid))
-    else if (/^BV/i.test(video.videoId || '')) params.set('bvid', video.videoId)
-    else if (/^av\d+$/i.test(video.videoId || '')) params.set('aid', String(video.videoId).slice(2))
-    params.set('page', String(video.page || 1))
+    const page = Math.max(1, Math.floor(Number(options.page ?? video.page) || 1))
+    const aid = Number(options.aid ?? video.aid) || 0
+    const cid = Number(options.cid ?? video.cid) || 0
+    // 默认走 bvid 播放器；播放器打不开时可以切到 aid/cid 变体。
+    if (options.variant === 'aid' && aid && cid) {
+      params.set('aid', String(aid))
+      params.set('cid', String(cid))
+    } else if (video.bvid) {
+      params.set('bvid', video.bvid)
+    } else if (video.aid) {
+      params.set('aid', String(video.aid))
+      if (cid) params.set('cid', String(cid))
+    } else if (/^BV/i.test(video.videoId || '')) {
+      params.set('bvid', video.videoId)
+    } else if (/^av\d+$/i.test(video.videoId || '')) {
+      params.set('aid', String(video.videoId).slice(2))
+    }
+    params.set('page', String(page))
     params.set('high_quality', '1')
+    params.set('danmaku', '0')
     params.set('autoplay', '0')
     const start = Number(startSeconds ?? video.start ?? 0)
     if (start > 0) params.set('t', String(Math.floor(start)))
@@ -149,6 +163,21 @@ export function embedUrlFor(kind, video, url, startSeconds) {
     return `https://www.youtube.com/embed/${encodeURIComponent(video.videoId)}?${params.toString()}`
   }
   return url
+}
+
+/** B 站视频在系统浏览器里的真实观看地址（带分P）。 */
+export function watchUrlFor(kind, video, media, url, page) {
+  if (kind !== 'bilibili') return url
+  const canonical = String(media?.canonicalUrl || url || '')
+  try {
+    const parsed = new URL(canonical)
+    const p = Math.max(1, Math.floor(Number(page ?? video?.page) || 1))
+    if (p > 1) parsed.searchParams.set('p', String(p))
+    else parsed.searchParams.delete('p')
+    return parsed.toString()
+  } catch {
+    return canonical || url
+  }
 }
 
 export function isLikelyBlocked(input) {

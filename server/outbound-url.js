@@ -50,7 +50,44 @@ function isPublicAddress(address) {
   return !/^(?:2001:db8|2001:2|2001:10|2001:20|64:ff9b::)/.test(addressValue)
 }
 
-async function assertSafeEvidenceUrl(input, { lookup = defaultLookup, allowAllHosts = false } = {}) {
+// 与 functions/outbound-url.mjs 保持同一行为：透明代理 fake-IP 下只对
+// 「普通公网域名 + HTTPS」放行 198.18.0.0/15（IPv4）与 2001:2::/48（IPv6）。
+function expandIpv6(address) {
+  const value = String(address || '').toLowerCase().replace(/^\[|\]$/g, '')
+  if (isIP(value) !== 6) return ''
+  const [head, tail] = value.split('::')
+  const left = head ? head.split(':') : []
+  const right = tail ? tail.split(':') : []
+  const missing = value.includes('::') ? Math.max(0, 8 - left.length - right.length) : 0
+  return [...left, ...Array(missing).fill('0'), ...right].map((part) => part.padStart(4, '0')).join(':')
+}
+
+function isFakeIpAddress(address) {
+  const value = String(address || '').toLowerCase()
+  if (isIP(value) === 4) {
+    const [a, b] = value.split('.').map(Number)
+    return a === 198 && (b === 18 || b === 19)
+  }
+  return expandIpv6(value).startsWith('2001:0002:0000:')
+}
+
+function isNormalPublicHostname(hostname) {
+  const host = String(hostname || '').toLowerCase().replace(/\.$/, '')
+  if (!host || isIP(host)) return false
+  if (!host.includes('.')) return false
+  if (/(?:^|\.)(?:localhost|local|localdomain|lan|internal|home|corp|arpa)$/.test(host)) return false
+  return true
+}
+
+function allowsFakeIp(url, hostname, records) {
+  if (url.protocol !== 'https:') return false
+  if (!isNormalPublicHostname(hostname)) return false
+  const hasFake = records.some((record) => isFakeIpAddress(record?.address))
+  if (!hasFake) return false
+  return records.every((record) => isFakeIpAddress(record?.address) || isPublicAddress(record?.address))
+}
+
+async function assertSafeEvidenceUrl(input, { lookup = defaultLookup, allowAllHosts = false, allowFakeIp = false } = {}) {
   let url
   try { url = new URL(input) } catch { throw new UnsafeUrlError('无效的链接', 'INVALID_URL') }
   if (!/^https?:$/.test(url.protocol)) throw new UnsafeUrlError('只允许 HTTP(S) 链接', 'INVALID_SCHEME')
@@ -66,7 +103,9 @@ async function assertSafeEvidenceUrl(input, { lookup = defaultLookup, allowAllHo
   try { records = await lookup(hostname, { all: true, verbatim: true }) } catch {
     throw new UnsafeUrlError('无法解析该域名', 'DNS_FAILED')
   }
-  if (!records.length || records.some((record) => !isPublicAddress(record.address))) {
+  if (!records.length) throw new UnsafeUrlError('域名没有解析结果', 'DNS_FAILED')
+  if (allowFakeIp && allowsFakeIp(url, hostname, records)) return url
+  if (records.some((record) => !isPublicAddress(record.address))) {
     throw new UnsafeUrlError('域名解析到私网或保留地址', 'PRIVATE_ADDRESS')
   }
   return url
@@ -78,6 +117,7 @@ function evidenceFetchOptions(options = {}) {
     lookup: options.lookup || defaultLookup,
     timeoutMs: Number(options.timeoutMs) || 8000,
     allowAllHosts: options.allowAllHosts === true,
+    allowFakeIp: options.allowFakeIp === true,
   }
 }
 
@@ -93,6 +133,14 @@ function decodeHtmlEntities(value) {
     .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
     .replace(/&#39;/gi, "'")
+    .replace(/&copy;/gi, '©')
+    .replace(/&mdash;/gi, '—')
+    .replace(/&ndash;/gi, '–')
+    .replace(/&hellip;/gi, '…')
+    .replace(/&rsquo;/gi, '’')
+    .replace(/&lsquo;/gi, '‘')
+    .replace(/&ldquo;/gi, '“')
+    .replace(/&rdquo;/gi, '”')
     .replace(/&#(\d+);/gu, (_, code) => String.fromCharCode(Number(code)))
 }
 
@@ -139,20 +187,62 @@ function extractOpenGraph(body, contentType = '') {
   }
 }
 
+function htmlFragmentToText(html) {
+  return decodeHtmlEntities(String(html || '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<li\b[^>]*>/gi, '\n• ')
+    .replace(/<\/(?:p|div|section|article|main|li|ul|ol|h[1-6]|tr|blockquote|pre|table|figure|figcaption|details)>/gi, '\n\n')
+    .replace(/<(?:td|th)\b[^>]*>/gi, ' ')
+    .replace(/<[^>]*>/g, ' '))
+    .replace(/[ \t\f\v]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
 function publicDocumentToText(body, contentType = '') {
   const type = String(contentType || '').toLowerCase()
   if (type.includes('text/html') || type.includes('application/xhtml')) {
-    return decodeHtmlEntities(String(body || '')
+    const html = String(body || '')
       .replace(/<script[\s\S]*?<\/script\s*>/gi, ' ')
       .replace(/<style[\s\S]*?<\/style\s*>/gi, ' ')
       .replace(/<noscript[\s\S]*?<\/noscript\s*>/gi, ' ')
       .replace(/<!--[\s\S]*?-->/g, ' ')
-      .replace(/<[^>]*>/g, ' '))
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, MAX_EVIDENCE_TEXT_CHARS)
+    const article = html.match(/<article\b[\s\S]*?<\/article\s*>/i)?.[0]
+      || html.match(/<main\b[\s\S]*?<\/main\s*>/i)?.[0]
+      || ''
+    const withoutChrome = html.replace(/<(nav|footer|header|aside|form|svg)\b[\s\S]*?<\/\1\s*>/gi, ' ')
+    let text = article ? htmlFragmentToText(article) : ''
+    if (text.length < 200) text = htmlFragmentToText(withoutChrome)
+    if (text.length < 200) text = htmlFragmentToText(html)
+    return text.slice(0, MAX_EVIDENCE_TEXT_CHARS)
   }
   return String(body || '').replace(/\s+/g, ' ').trim().slice(0, MAX_EVIDENCE_TEXT_CHARS)
+}
+
+// 与 functions/outbound-url.mjs 保持同一行为。
+function frameEmbeddingPolicy(headers) {
+  const get = (name) => String(headers?.get?.(name) || '').trim()
+  const xfo = get('x-frame-options').toLowerCase()
+  if (xfo) {
+    if (xfo.includes('deny')) return { frameable: false, frameReason: 'X-Frame-Options: DENY' }
+    if (xfo.includes('sameorigin')) return { frameable: false, frameReason: 'X-Frame-Options: SAMEORIGIN' }
+    if (xfo.includes('allow-from')) return { frameable: false, frameReason: `X-Frame-Options: ${get('x-frame-options')}` }
+  }
+  const csp = get('content-security-policy')
+  if (csp) {
+    for (const directive of csp.split(';')) {
+      const parts = directive.trim().split(/\s+/)
+      if (String(parts[0] || '').toLowerCase() !== 'frame-ancestors') continue
+      const value = parts.slice(1).join(' ').toLowerCase()
+      if (!value || value === "'none'" || value === "'self'" || value.includes("'none'")) {
+        return { frameable: false, frameReason: `CSP frame-ancestors ${value || "'none'"}` }
+      }
+      if (value === '*' || value.split(/\s+/).includes('*')) return { frameable: true, frameReason: '' }
+      return { frameable: false, frameReason: `CSP frame-ancestors ${value.slice(0, 120)}` }
+    }
+  }
+  return { frameable: true, frameReason: '' }
 }
 
 async function readEvidenceText(response, maxBytes) {
@@ -201,9 +291,10 @@ async function fetchEvidenceContent(input, options = {}) {
       continue
     }
     const contentType = String(response.headers.get('content-type') || '')
+    const frame = frameEmbeddingPolicy(response.headers)
     if (!response.ok) {
       try { await response.body?.cancel() } catch { /* already closed */ }
-      return { ok: false, status: response.status, finalUrl: String(url), contentType, text: '', openGraph: { title: '', description: '', siteName: '' } }
+      return { ok: false, status: response.status, finalUrl: String(url), contentType, text: '', openGraph: { title: '', description: '', siteName: '' }, ...frame }
     }
     const textType = /^text\/|application\/(json|xhtml\+xml)/i.test(contentType)
     if (!textType) {
@@ -219,6 +310,7 @@ async function fetchEvidenceContent(input, options = {}) {
       title: extractHtmlTitle(raw, contentType),
       openGraph: extractOpenGraph(raw, contentType),
       text: publicDocumentToText(raw, contentType),
+      ...frame,
     }
   }
   throw new UnsafeUrlError('重定向次数超过限制', 'TOO_MANY_REDIRECTS')
@@ -247,11 +339,14 @@ async function fetchEvidenceUrl(input, options = {}) {
 module.exports = {
   UnsafeUrlError,
   isPublicAddress,
+  isFakeIpAddress,
+  frameEmbeddingPolicy,
   assertSafeEvidenceUrl,
   fetchEvidenceUrl,
   fetchEvidenceContent,
   extractHtmlTitle,
   extractOpenGraph,
+  publicDocumentToText,
   MAX_EVIDENCE_CONTENT_BYTES,
   MAX_EVIDENCE_TEXT_CHARS,
 }

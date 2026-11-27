@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { CalendarDays, CornerDownLeft, GraduationCap, Layers, ListTodo, Loader2, Mic, X } from 'lucide-react'
+import { CalendarDays, CornerDownLeft, GraduationCap, Highlighter, Layers, ListTodo, X } from 'lucide-react'
 import Markdown from '../lib/markdown.jsx'
-import { api, getJson, runTeamApi, webSearchApi, discoverSkillsApi, createSeedApi, transcribeAudio } from '../lib/api.js'
+import { api, getJson, runTeamApi, webSearchApi, discoverSkillsApi, createSeedApi } from '../lib/api.js'
 import { buildWebContextBlock, needsWebLookup, webQueryOf, wantsSkillDiscovery, suggestionPrompt } from '../lib/ai.js'
 import { useApp } from '../lib/app-context.jsx'
 import { buildMentionCatalog, buildMentionTask, prepareMentionRoute } from '../lib/mentions.js'
@@ -10,11 +10,17 @@ import StatusMark from './StatusMark.jsx'
 import LiquidOrb from './bits/anim/LiquidOrb.jsx'
 import { buildPersona, loadProfileSettings, personaPrompt } from './personalization.js'
 import { RunCard } from '../views/teams/TeamsView.jsx'
-import AgentTrace from './agent/AgentTrace.jsx'
-import SourcesCard from './agent/SourcesCard.jsx'
-import SuggestionCard from './agent/SuggestionCard.jsx'
-import AiVoice from './motion/AiVoice.jsx'
 import SkillCandidateCard from './agent/SkillCandidateCard.jsx'
+import Reasoning from './ai/Reasoning.jsx'
+import MessageActions from './ai/MessageActions.jsx'
+import SuggestionCard from './ai/SuggestionCard.jsx'
+import SelectionToolbar from './ai/SelectionToolbar.jsx'
+import AnnotationsDialog from './ai/AnnotationsDialog.jsx'
+import SpeechButton from './ai/SpeechButton.jsx'
+import AiVoiceFallback from './ai/AiVoiceFallback.jsx'
+import { addAnnotation, useAnnotations } from './ai/annotations.js'
+import { useChatStyle, readReasoningEffort } from './ai/chat-prefs.js'
+import { appendTranscript } from '../lib/speech.js'
 import './agent/agent.css'
 import './assistant.css'
 
@@ -43,8 +49,13 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
   const [voiceOpen, setVoiceOpen] = useState(false)
-  const [voiceBusy, setVoiceBusy] = useState(false)
+  const [voiceFallback, setVoiceFallback] = useState(false)
+  const [voiceNotice, setVoiceNotice] = useState('')
   const [thread, setThread] = useState([])
+  const [previewId, setPreviewId] = useState(null)
+  const [annotationsOpen, setAnnotationsOpen] = useState(false)
+  const chatStyle = useChatStyle()
+  const annotations = useAnnotations()
   const [profile, setProfile] = useState(loadProfileSettings)
   const inputRef = useRef(null)
   const bodyRef = useRef(null)
@@ -108,37 +119,11 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
     { id: 'review', icon: Layers, label: '待复习', value: `${cards?.stats?.due || 0} 张`, target: 'cards' },
   ]
 
-  const blobToDataUrl = (blob) => new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(String(reader.result || ''))
-    reader.onerror = () => reject(new Error('录音读取失败'))
-    reader.readAsDataURL(blob)
-  })
-
-  const sendVoice = async ({ audio, simulated }) => {
-    if (simulated || !audio) {
-      setThread((prev) => [...prev, {
-        role: 'assistant',
-        text: '没有拿到可用的录音（可能是麦克风权限被拒）。可以直接打字，或在系统设置里允许 COISLE 使用麦克风后再试。',
-      }])
-      return
-    }
-    if (voiceBusy) return
-    setVoiceBusy(true)
+  const copyText = async (text) => {
     try {
-      const dataUrl = await blobToDataUrl(audio)
-      const result = await transcribeAudio({ audio: dataUrl, mimeType: audio.type || 'audio/webm' })
-      const text = String(result?.text || '').trim()
-      if (!text) throw new Error('语音服务没有返回文字')
-      setVoiceOpen(false)
-      await send(text)
-    } catch (err) {
-      setThread((prev) => [...prev, {
-        role: 'assistant',
-        text: `语音转写失败：${err?.message || '请稍后重试'}。可以直接打字继续。`,
-      }])
-    } finally {
-      setVoiceBusy(false)
+      await navigator.clipboard.writeText(String(text || ''))
+    } catch {
+      pushThread({ role: 'assistant', text: '浏览器不允许访问剪贴板；可以手动选中复制。' })
     }
   }
 
@@ -151,6 +136,34 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
     .map((message) => `${message.role === 'user' ? '用户' : '助手'}：${String(message.text).slice(0, 900)}`)
     .join('\n\n')
   const lastAssistantText = () => [...thread].reverse().find((message) => message.role === 'assistant' && message.text)?.text || ''
+  const recentRounds = (rounds = 2) => thread
+    .filter((message) => (message.role === 'user' || message.role === 'assistant') && message.text)
+    .slice(-(rounds * 2))
+    .map((message) => ({ role: message.role, text: String(message.text).slice(0, 900) }))
+
+  // 跳转对话 / 专家团时把全局 AI 的页面上下文与最近两轮一起带过去。
+  // Shell 只透传 {prompt}，因此 chat 另存一份 sessionStorage 交接；teams 直接放在 payload 里。
+  const navigateWithHandoff = (target, payload = null) => {
+    if ((target === 'chat' || target === 'teams') && payload?.prompt) {
+      const summary = {
+        contextSummary: payload.contextSummary || context,
+        recent: Array.isArray(payload.recent) ? payload.recent : recentRounds(2),
+        source: 'global',
+      }
+      if (target === 'chat') {
+        try {
+          sessionStorage.setItem('coisle.globalHandoff', JSON.stringify({
+            prompt: String(payload.prompt || ''),
+            ...summary,
+            at: Date.now(),
+          }))
+        } catch { /* ignore */ }
+      }
+      onNavigate?.(target, { ...payload, ...summary })
+      return
+    }
+    onNavigate?.(target, payload)
+  }
 
   const createSeedFromThread = async (explicit = '') => {
     const candidate = String(explicit || '').trim()
@@ -228,7 +241,7 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
     }
     const prompt = suggestionPrompt(suggestion.action)
     if (!prompt) return
-    onNavigate?.('chat', { prompt })
+    navigateWithHandoff('chat', { prompt })
     dismiss()
   }
 
@@ -258,7 +271,7 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
       if (routing.kind === 'model' && !routing.parsed.mentions.length) {
         const intent = matchIntent(text)
         if (intent) {
-          onNavigate?.(intent.target, intent.payload)
+          navigateWithHandoff(intent.target, intent.payload)
           setThread((prev) => [...prev, { role: 'assistant', text: `> 已执行：${intent.label}` }])
           setOpen(false)
           return
@@ -267,7 +280,7 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
       // 链接 / 视频：交给伴学计划的导入器（服务端统一代理抓取，前端不直连第三方）
       const urls = text.match(/https?:\/\/[^\s<>"'）)]+/g) || []
       if (urls.length && /导入|视频|链接|资料|课|学|读|论文|看/.test(text)) {
-        onNavigate?.('plan', { importLink: urls[0], autoImport: true })
+        navigateWithHandoff('plan', { importLink: urls[0], autoImport: true })
         setThread((prev) => [...prev, {
           role: 'assistant',
           text: `> 已交给伴学计划的导入器：${urls[0]}\n\n导入面板会显示解析到的标题、字幕与可加入计划的任务；没有公开字幕时会明确标注，并基于可得文本先生成伴学框架。`,
@@ -299,7 +312,7 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
 
       if (routing.kind === 'member-chat') {
         const prompt = buildMentionTask(routing, 1900)
-        onNavigate?.('teams', {
+        navigateWithHandoff('teams', {
           teamId: routing.teamId,
           memberId: routing.memberId,
           prompt,
@@ -370,6 +383,7 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
             temperature: 0.4,
             maxTokens: 1200,
             allowTools: true,
+            reasoningEffort: readReasoningEffort(),
           },
         })
         teamRun = data?.run || null
@@ -387,6 +401,7 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
           messages: [{ role: 'user', content: `${agentContext}\n\n用户：${task}` }],
           temperature: 0.4,
           maxTokens: 1200,
+          reasoningEffort: readReasoningEffort(),
         })
         replyText = data?.text
       }
@@ -395,7 +410,7 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
       if (action) {
         const done = runIntentKey(action.key, action.arg)
         if (done) {
-          onNavigate?.(done.target, done.payload)
+          navigateWithHandoff(done.target, done.payload)
           reply = `${action.rest ? `${action.rest}\n\n` : ''}> 已执行：${done.label}`
         } else {
           reply = action.rest || '这个操作暂时不可用，可以换一种说法。'
@@ -431,6 +446,32 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
     }
   }
 
+  const quoteSelection = (text) => {
+    const quoted = String(text || '').split('\n').map((line) => `> ${line}`).join('\n')
+    setInput((prev) => `${prev ? `${String(prev).replace(/\s+$/, '')}\n\n` : ''}${quoted}\n\n`)
+    requestAnimationFrame(() => inputRef.current?.focus())
+  }
+
+  const askSelection = (text) => {
+    if (busyRef.current) {
+      pushThread({ role: 'assistant', text: '我正在处理上一条消息，稍后再追问。' })
+      return
+    }
+    const quoted = String(text || '').split('\n').map((line) => `> ${line}`).join('\n')
+    send(`请围绕我选中的这段内容继续：\n\n${quoted}\n\n请解释它的含义、指出关键假设，并给我一个能验证理解的问题。`)
+  }
+
+  const annotateSelection = (text) => {
+    const item = addAnnotation({ text, source: PAGE_LABEL[view] || view })
+    if (item) pushThread({ role: 'assistant', text: '> 已保存到本机批注；可在顶栏「批注」里查看或删除。' })
+  }
+
+  const retryMessage = (message) => {
+    const index = thread.findIndex((item) => item.id === message.id)
+    const question = [...thread.slice(0, index < 0 ? thread.length : index)].reverse().find((item) => item.role === 'user')?.text
+    if (question) send(question)
+  }
+
   return (
     <>
       {aura && <div className="assistant-aura" aria-hidden="true" />}
@@ -454,12 +495,12 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
               <button type="button" className="assistant-close" onClick={dismiss} aria-label="关闭"><X size={14} /></button>
             </div>
 
-            <div className="assistant-body" ref={bodyRef}>
+            <div className={`assistant-body is-${chatStyle}`} ref={bodyRef}>
               {thread.length === 0 && (
                 <div className="assistant-intro">
                   <div className="assistant-glance">
                     {glance.map((g) => (
-                      <button key={g.id} type="button" className="assistant-glance-cell" onClick={() => { onNavigate?.(g.target); dismiss() }}>
+                      <button key={g.id} type="button" className="assistant-glance-cell" onClick={() => { navigateWithHandoff(g.target); dismiss() }}>
                         <g.icon size={13} />
                         <b>{g.value}</b>
                         <small>{g.label}</small>
@@ -476,14 +517,49 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
               )}
               {thread.map((m, i) => (
                 <div key={m.id || i} className={`assistant-msg is-${m.role}`}>
-                  {m.role === 'assistant' ? <Markdown text={m.text} /> : <p>{m.text}</p>}
-                  {m.toolCalls?.length ? <AgentTrace toolCalls={m.toolCalls} /> : null}
-                  {m.sources?.length ? (
-                    <SourcesCard
-                      compact
-                      data={{ engine: 'web', at: new Date().toISOString(), results: m.sources }}
-                    />
-                  ) : null}
+                  {m.role === 'assistant' ? (
+                    <>
+                      <Reasoning
+                        steps={[
+                          ...(m.toolCalls || []).map((call, index) => ({
+                            id: `tool-${index}-${call.tool}`,
+                            type: 'tool',
+                            label: call.tool || '工具调用',
+                            detail: `${call.query ? String(call.query).slice(0, 120) : '已执行'}${call.hits ? ` · ${call.hits} 条` : ''}${call.evidenceStatus ? ` · ${call.evidenceStatus}` : ''}`,
+                            status: 'done',
+                          })),
+                          ...(m.sources?.length ? [{
+                            id: 'ga-sources',
+                            type: 'sources',
+                            label: '联网来源',
+                            detail: `${m.sources.length} 条`,
+                            sources: m.sources.map((source, index) => ({
+                              id: source.url || `source-${index}`,
+                              title: source.title || source.url,
+                              url: source.url || '',
+                              snippet: source.snippet || '',
+                            })),
+                          }] : []),
+                          ...(m.run ? [{
+                            id: 'ga-team',
+                            type: 'subagent',
+                            label: m.run.teamName || '专家团',
+                            detail: '多视角协作',
+                            status: m.run.status === 'error' ? 'error' : 'done',
+                          }] : []),
+                          ...(m.skillCandidates ? [{
+                            id: 'ga-skill',
+                            type: 'tool',
+                            label: '技能发现',
+                            detail: `${m.skillCandidates.candidates?.length || 0} 个候选`,
+                          }] : []),
+                        ]}
+                      />
+                      {previewId === m.id ? <pre className="ai-md-source">{m.text}</pre> : <Markdown text={m.text} />}
+                    </>
+                  ) : (
+                    <p>{m.text}</p>
+                  )}
                   {m.skillCandidates ? (
                     <SkillCandidateCard
                       data={m.skillCandidates}
@@ -502,53 +578,84 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
                     />
                   ) : null}
                   {m.run ? <div className="assistant-team-run"><RunCard run={m.run} onNavigate={onNavigate} /></div> : null}
-                  {m.retry ? (
-                    <div className="assistant-retry">
-                      <button type="button" onClick={() => send(m.retry)} disabled={busy}>重试一次</button>
-                    </div>
-                  ) : null}
+                  <MessageActions
+                    role={m.role === 'assistant' ? 'assistant' : 'user'}
+                    onCopy={() => copyText(m.text)}
+                    preview={previewId === m.id}
+                    onTogglePreview={m.role === 'assistant' ? () => setPreviewId((current) => (current === m.id ? null : m.id)) : undefined}
+                    onRetry={m.role === 'assistant' ? () => (m.retry ? send(m.retry) : retryMessage(m)) : undefined}
+                    busy={busy}
+                  />
                 </div>
               ))}
               {busy && (
                 <div className="assistant-msg is-assistant">
-                  <span className="assistant-thinking"><Loader2 size={12} className="ui-spin" /> 正在看你的上下文…</span>
+                  <Reasoning
+                    streaming
+                    steps={[{ id: 'ga-busy', type: 'task', label: '正在看你的上下文…', status: 'running' }]}
+                  />
                 </div>
               )}
             </div>
 
-            <div className="assistant-context" aria-hidden="true">
+            <SelectionToolbar
+              containerRef={bodyRef}
+              onQuote={quoteSelection}
+              onAsk={askSelection}
+              onAnnotate={annotateSelection}
+            />
+
+            <div className="assistant-context">
               <span className="assistant-context-chip">页面 · {PAGE_LABEL[view] || view}</span>
               <span className="assistant-context-chip">笔记 {vault?.stats?.notes || 0}</span>
               <span className="assistant-context-chip">待复习 {cards?.stats?.due || 0}</span>
               <span className="assistant-context-chip">待办 {(plan?.todos || []).filter((t) => !t.done).length}</span>
+              <button
+                type="button"
+                className="assistant-context-chip is-action"
+                onClick={() => setAnnotationsOpen(true)}
+              >
+                <Highlighter size={10} /> 批注 {annotations.length}
+              </button>
               <span className="assistant-context-hint">可随时执行：新建笔记 · 记待办 · 开始复习 · 打开页面</span>
             </div>
 
-            {voiceOpen ? (
-              <div className="assistant-voice">
-                <AiVoice onSend={sendVoice} onDiscard={() => setVoiceOpen(false)} disabled={voiceBusy || busy} />
-                {voiceBusy ? <span className="assistant-voice-status">正在把语音变成文字…</span> : null}
+            {(voiceNotice || voiceFallback) ? (
+              <div className="ai-speech-notice" role="status">
+                {voiceNotice ? <span>{voiceNotice}</span> : null}
+                {voiceFallback ? (
+                  <button type="button" className="ai-speech-fallback" onClick={() => setVoiceOpen((value) => !value)}>
+                    {voiceOpen ? '收起录音转写' : '改用录音转写（备用）'}
+                  </button>
+                ) : null}
               </div>
             ) : null}
+            <AiVoiceFallback
+              open={voiceOpen}
+              onClose={() => setVoiceOpen(false)}
+              onInsert={(text) => {
+                setInput((prev) => appendTranscript(prev, text))
+                requestAnimationFrame(() => inputRef.current?.focus())
+              }}
+              disabled={busy}
+            />
             <form
               className="assistant-input-row"
               onSubmit={(e) => { e.preventDefault(); send() }}
             >
-              <button
-                type="button"
-                className={`assistant-mic${voiceOpen ? ' is-on' : ''}`}
-                aria-label={voiceOpen ? '收起语音输入' : '语音输入'}
-                aria-pressed={voiceOpen}
-                onClick={() => setVoiceOpen((value) => !value)}
-              >
-                <Mic size={15} />
-              </button>
+              <SpeechButton
+                value={input}
+                onChange={setInput}
+                disabled={busy}
+                onNotice={setVoiceNotice}
+                onFallback={() => setVoiceFallback(true)}
+              />
               <input
                 ref={inputRef}
                 className="ui-input"
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder="例如：查一下最新进展 / 帮我找个专注力工具 / 建种子：… / 拉专家团"
+                placeholder="例如：查一下最新进展 / 给我出题 / 建种子：… / 拉专家团"
                 maxLength={400}
               />
               <button type="submit" className="assistant-send" disabled={!input.trim() || busy} aria-label="发送">
@@ -557,6 +664,8 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
             </form>
         </div>
       )}
+
+      <AnnotationsDialog open={annotationsOpen} onClose={() => setAnnotationsOpen(false)} />
     </>
   )
 }

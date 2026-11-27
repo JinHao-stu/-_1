@@ -6,18 +6,21 @@ import './SignaturePad.css'
 const HEIGHT = 160
 
 /**
- * SignaturePad — 指针笔迹带弹簧、速度变粗细、撤销/清除。
- * onChange 在落笔结束 / 撤销 / 清除时触发，传出 PNG dataURL（清空时为 null）。
- * 不负责持久化；自动保存在本机 localStorage 由调用方决定。
+ * SignaturePad — 指针笔迹带弹簧、速度变粗细、多笔叠加、撤销/清除。
+ * onChange / onDraft 在每落一笔、撤销、清除时触发，传出 PNG dataURL（清空时为 null）。
+ * 不负责持久化；两者都是「当前画板快照」，不会自动保存。
+ *   - onChange：调用方希望自己决定何时持久化时的兼容回调。
+ *   - onDraft：只接收草稿，适合「写完多笔后点保存」的流程。
  *
  * 用法：
- *   <SignaturePad onChange={(dataUrl) => saveSignature(dataUrl)} />
+ *   <SignaturePad onDraft={(dataUrl) => setDraft(dataUrl)} />
  */
 export default function SignaturePad({
   onChange,
+  onDraft,
   height = HEIGHT,
   label = '签名',
-  hint = '按住并拖动签名；笔迹只保存在本机。',
+  hint = '按住并拖动签名；可以写多笔，笔迹只保存在本机。',
   disabled = false,
   className = '',
 }) {
@@ -39,6 +42,8 @@ export default function SignaturePad({
   const [message, setMessage] = useState('')
   const onChangeRef = useRef(onChange)
   onChangeRef.current = onChange
+  const onDraftRef = useRef(onDraft)
+  onDraftRef.current = onDraft
 
   const prepare = () => {
     const canvas = canvasRef.current
@@ -116,9 +121,14 @@ export default function SignaturePad({
     if (!canvas) return
     if (!strokesRef.current.length) {
       onChangeRef.current?.(null)
+      onDraftRef.current?.(null)
       return
     }
-    try { onChangeRef.current?.(canvas.toDataURL('image/png')) } catch { /* canvas unavailable */ }
+    try {
+      const url = canvas.toDataURL('image/png')
+      onChangeRef.current?.(url)
+      onDraftRef.current?.(url)
+    } catch { /* canvas unavailable */ }
   }
 
   useTicker((dt) => {
@@ -267,7 +277,7 @@ export default function SignaturePad({
     }
     currentRef.current = null
     setDrawing(false)
-    setMessage('已记录签名')
+    setMessage(onDraftRef.current ? '已记录这一笔，可继续写或保存' : '已记录签名')
     emit()
   }
 
@@ -289,7 +299,7 @@ export default function SignaturePad({
     redraw()
     setHasInk(false)
     setMessage('已清空签名')
-    onChangeRef.current?.(null)
+    emit()
   }
 
   return (

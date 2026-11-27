@@ -23,7 +23,7 @@ const { createLocalAssetStore } = require('./assets')
 const PORT = Number(process.env.PORT || 8787)
 const HOST = '127.0.0.1'
 const DIST = path.join(store.ROOT, 'app', 'dist')
-const VERSION = '5.76.0'
+const VERSION = '5.77.0'
 const LOCAL_RESEARCH_OWNER = 'local-user'
 
 // ---------------------------------------------------------------------------
@@ -579,6 +579,7 @@ async function handleChat(req, res) {
           system: body.system,
           temperature: attempt > 1 ? Math.max(0.2, (body.temperature ?? cfg.prefs.temperature) - 0.1) : (body.temperature ?? cfg.prefs.temperature),
           maxTokens: budget.maxTokens,
+          reasoningEffort: body.reasoningEffort || '',
         }, (text) => {
           emitted = true
           chars += text.length
@@ -651,6 +652,7 @@ async function handleAIJSON(req, res) {
         system: body.system,
         temperature: body.temperature ?? 0.3,
         maxTokens,
+        reasoningEffort: body.reasoningEffort || '',
       }, signal)
     }, { signal, budget })
     recordLocalUsage({ source: profile.site ? 'site' : 'own', promptChars: JSON.stringify(messages || []).length + String(body.system || '').length, completionChars: String(text || '').length })
@@ -782,6 +784,7 @@ async function handleAgent(req, res) {
       docs,
       temperature: body.temperature ?? 0.4,
       maxTokens: body.maxTokens ?? 900,
+      reasoningEffort: body.reasoningEffort || '',
       signal: withTimeout(120000),
       allowTools: body.allowTools !== false,
       maxToolRounds: 3,
@@ -1558,6 +1561,7 @@ async function handleTeamChat(req, res, teamId, { emit = null } = {}) {
         docs: docsForMember(member),
         temperature: 0.6,
         maxTokens: dmMember ? 1200 : 700,
+        reasoningEffort: body.reasoningEffort || '',
         signal: withTimeout(60000),
         followupPrompt: ({ result }) => [{
           role: 'user',
@@ -2157,6 +2161,31 @@ async function handleSkillDiscover(req, res, url) {
   }
 }
 
+async function handleTeachLesson(req, res) {
+  if (req.method !== 'POST') return fail(res, 405, '方法不允许')
+  const body = await readBody(req)
+  const mod = await import('../functions/lesson.mjs')
+  const cfg = store.loadConfig()
+  const profile = store.getProfile(cfg, body.profileId)
+  const useModel = body.useModel !== false && Boolean(profile) && (!needsKey(profile) || profile.apiKey)
+  const callModel = useModel
+    ? async ({ system, messages, temperature, maxTokens }) => providers.callProvider(profile, { system, messages, temperature, maxTokens, reasoningEffort: body.reasoningEffort || '' }, withTimeout(90000))
+    : null
+  const result = await mod.handleLessonRequest({ body, callModel, profile, useModel })
+  if (useModel && result.meta?.source !== 'fallback') {
+    recordLocalUsage({
+      source: profile.site ? 'site' : 'own',
+      promptChars: 1200 + String(body.concept || body.question || '').length * 2,
+      completionChars: String(result.text || '').length,
+    })
+  }
+  await appendLocalEvents([{
+    type: 'lesson.generated', at: new Date().toISOString(), actor: 'agent',
+    payload: { concept: result.meta?.concept || '', source: result.meta?.source || '', blocks: result.ui?.blocks?.length || 0, useModel },
+  }])
+  return json(res, 200, result)
+}
+
 async function handleDream(req, res) {
   if (req.method !== 'POST') return fail(res, 405, '方法不允许')
   const body = await readBody(req)
@@ -2380,6 +2409,9 @@ async function handleTranscribe(req, res) {
     let data = null
     try { data = JSON.parse(text) } catch { /* ignore */ }
     if (!upstream.ok) {
+      if (upstream.status === 404 || upstream.status === 405) {
+        return fail(res, 400, '当前模型不支持语音转写；请使用输入框的浏览器语音输入，或在设置里配置 OpenAI Whisper 兼容模型。', 'STT_UNSUPPORTED')
+      }
       const detail = data?.error?.message || data?.message || text
       return fail(res, upstream.status >= 500 ? 502 : upstream.status, `语音转写失败：${String(detail).slice(0, 300)}`, 'STT_FAILED')
     }
@@ -3437,6 +3469,7 @@ async function route(req, res) {
     if (pathname === '/api/wiki') return await handleWiki(req, res, url)
     if (pathname === '/api/skills/discover') return await handleSkillDiscover(req, res, url)
     if (pathname === '/api/dream') return await handleDream(req, res)
+    if (pathname === '/api/teach/lesson') return await handleTeachLesson(req, res)
     if (pathname === '/api/skills') {
       if (req.method === 'GET' || req.method === 'POST') return await handleSkills(req, res, null)
       return fail(res, 405, '方法不允许')

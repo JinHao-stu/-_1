@@ -1,9 +1,10 @@
-import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import React, { useEffect, useState, useSyncExternalStore } from 'react'
 import { Clock3, Flag, PenLine, Pause, Play, Square, Trash2 } from 'lucide-react'
 import { Btn, Spinner, Tag } from '../ui/ui.jsx'
 import SignaturePad from '../motion/SignaturePad.jsx'
-import { getCommitment, recordCommitmentSessionApi, saveCommitmentApi } from '../../lib/api.js'
+import { getCommitment, saveCommitmentApi } from '../../lib/api.js'
 import { focusTimer } from '../../lib/focus-timer.js'
+import { commitmentLock } from '../../lib/commitment-lock.js'
 import { readScoped, removeScoped, writeScoped } from '../../lib/owner-scope.js'
 
 const ACTIVE_KEY = 'coisle.commitment.active'
@@ -19,13 +20,13 @@ const LEVELS = [
     value: 'commit',
     label: '承诺',
     title: '开始一次专注',
-    desc: '你可以为一段专注按下开始，页面上显示剩余时间；什么时候结束由你决定。',
+    desc: '开始后，导航里的娱乐入口会进入锁定态；紧急退出随时可用，退出不扣分、不写画像。',
   },
   {
     value: 'strict',
     label: '严格',
-    title: '更明确的提醒',
-    desc: '同样是自愿的专注闭环，只是提醒更明确。随时可以退出，没有惩罚。',
+    title: '全站学习锁',
+    desc: '开始后全站进入学习锁：完成当前任务，或通过 2–3 道练习题（答对 ≥2）才解锁；随时可以紧急退出。',
   },
 ]
 const MINUTES_MIN = 5
@@ -59,13 +60,14 @@ function readSignature() {
 
 export default function CommitmentCard() {
   const timer = useSyncExternalStore(focusTimer.subscribe, focusTimer.getSnapshot, focusTimer.getSnapshot)
+  const lock = useSyncExternalStore(commitmentLock.subscribe, commitmentLock.getSnapshot, commitmentLock.getSnapshot)
   const [settings, setSettings] = useState({ level: 'remind', focusMinutes: 25 })
   const [status, setStatus] = useState('loading')
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const [active, setActive] = useState(readActive)
   const [signature, setSignature] = useState(readSignature)
-  const completedRef = useRef('')
+  const [draft, setDraft] = useState('')
 
   useEffect(() => {
     let alive = true
@@ -82,26 +84,32 @@ export default function CommitmentCard() {
     return () => { alive = false }
   }, [])
 
-  const finishSession = async (session, completed) => {
-    if (!session) return
-    const payload = {
-      id: session.id,
-      minutes: session.minutes,
-      startedAt: session.startedAt,
-      endedAt: new Date().toISOString(),
-      completed,
-    }
-    writeActive(null)
-    setActive(null)
-    try { await recordCommitmentSessionApi(payload) } catch { /* 记录失败不影响学习 */ }
-  }
-
-  // 计时自然结束时，把这次承诺记完；不弹窗、不强迫继续。
+  // 锁状态由 StudyLock（Shell 常驻）负责完成/记录；这里只同步本页的 active 标记。
   useEffect(() => {
-    if (!timer.done || !active || completedRef.current === active.id) return
-    completedRef.current = active.id
-    finishSession(active, true)
-  }, [timer.done, active])
+    const onLock = (event) => {
+      const detail = event?.detail
+      if (!detail || !active || detail.sessionId !== active.id) return
+      if (detail.status === 'completed' || detail.status === 'aborted') {
+        writeActive(null)
+        setActive(null)
+      }
+    }
+    window.addEventListener('coisle:commitment-lock', onLock)
+    return () => window.removeEventListener('coisle:commitment-lock', onLock)
+  }, [active])
+
+  // 兼容升级前的会话：本机有 active、但还没有学习锁时，恢复成对应的锁。
+  useEffect(() => {
+    if (status !== 'ready' || !active || settings.level === 'remind') return
+    if (lock.status !== 'idle') return
+    commitmentLock.start({
+      level: settings.level,
+      sessionId: active.id,
+      minutes: active.minutes,
+      startedAt: active.startedAt,
+      task: settings.level === 'strict' ? null : { title: '完成这次专注', target: 'chat' },
+    })
+  }, [status, active, settings.level, lock.status])
 
   const save = async (patch) => {
     setBusy('save')
@@ -129,35 +137,48 @@ export default function CommitmentCard() {
       startedAt: new Date().toISOString(),
       minutes,
     }
-    completedRef.current = ''
     writeActive(session)
     setActive(session)
-    focusTimer.setTask('承诺专注')
+    // 「承诺」锁娱乐入口，「严格」进入全站学习锁；都由 Shell 常驻的 StudyLock 呈现。
+    commitmentLock.start({
+      level: settings.level === 'strict' ? 'strict' : 'commit',
+      sessionId: session.id,
+      minutes,
+      startedAt: session.startedAt,
+      task: settings.level === 'strict' ? null : { title: '完成这次专注', target: 'chat' },
+    })
+    // 保留教练先前设置的当前任务；没有时才用通用标签。
+    const previousTask = focusTimer.getSnapshot().task
+    focusTimer.setTask(previousTask && previousTask !== '承诺专注' ? previousTask : '承诺专注')
     focusTimer.start(minutes)
-    try {
-      await recordCommitmentSessionApi({ ...session, completed: false })
-    } catch { /* 本地计时继续，记录可稍后补 */ }
   }
 
+  // 「结束本次」= 紧急退出：只清理本地锁与计时，不写 session、不扣分、不写画像。
   const end = async () => {
     setBusy('end')
     try {
       if (timer.running) focusTimer.pause()
-      await finishSession(active, timer.done === true)
+      commitmentLock.abort('manual')
+      writeActive(null)
+      setActive(null)
     } finally {
       setBusy('')
     }
   }
 
   const level = LEVELS.find((item) => item.value === settings.level) || LEVELS[0]
-  const saveSignature = (dataUrl) => {
-    if (dataUrl) {
-      writeScoped(SIGNATURE_KEY, dataUrl)
-      setSignature(dataUrl)
-    } else {
-      removeScoped(SIGNATURE_KEY)
-      setSignature('')
-    }
+  const lockActive = lock.status === 'active'
+  // 多笔落墨只更新草稿；点「保存签名」才写入本机 localStorage。
+  const saveSignature = () => {
+    if (!draft) return
+    writeScoped(SIGNATURE_KEY, draft)
+    setSignature(draft)
+    setDraft('')
+  }
+  const clearSignature = () => {
+    removeScoped(SIGNATURE_KEY)
+    setSignature('')
+    setDraft('')
   }
   const committed = settings.level !== 'remind'
   const activeLabel = timer.done ? '已完成' : timer.running ? '专注中' : timer.remaining < timer.total ? '已暂停' : '待开始'
@@ -169,8 +190,8 @@ export default function CommitmentCard() {
         <span className="ui-mono">当前 · {level.title}</span>
       </div>
       <p className="growth-desc">
-        承诺是给自己看的，不是给系统交作业。三档只影响提醒的力度：
-        <b>随时可以退出，退出不扣分、不写进画像。</b>
+        承诺是给自己看的。三档只影响「开始后锁住多少」：
+        <b>任何时候都能紧急退出；退出不羞辱、不扣分、不写进画像。</b>
       </p>
 
       <div className="commitment-levels" role="radiogroup" aria-label="承诺等级">
@@ -181,7 +202,7 @@ export default function CommitmentCard() {
             role="radio"
             aria-checked={settings.level === item.value}
             className={`commitment-level${settings.level === item.value ? ' is-on' : ''}`}
-            disabled={busy === 'save' || status === 'loading'}
+            disabled={busy === 'save' || status === 'loading' || lockActive}
             onClick={() => save({ level: item.value })}
           >
             <span className="commitment-level-label">{item.label}</span>
@@ -203,7 +224,9 @@ export default function CommitmentCard() {
       >
         <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
           <span className="ui-field-label" style={{ margin: 0 }}><PenLine size={12} /> 签下这个承诺</span>
-          <span className="ui-field-hint" style={{ margin: 0 }}>签名只保存在本机浏览器，可随时清除。</span>
+          <span className="ui-field-hint" style={{ margin: 0 }}>
+            可以签真名、昵称或画一个代号；只保存在本机浏览器，不用于身份验证，可随时清除。
+          </span>
         </div>
         {signature ? (
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
@@ -219,20 +242,30 @@ export default function CommitmentCard() {
             >
               <img
                 src={signature}
-                alt="我的承诺签名"
+                alt="本机保存的承诺签名"
                 style={{ display: 'block', width: '100%', maxHeight: 92, objectFit: 'contain' }}
               />
             </div>
-            <Btn size="sm" variant="ghost" icon={<Trash2 size={12} />} onClick={() => saveSignature(null)}>
+            <Btn size="sm" variant="ghost" icon={<Trash2 size={12} />} onClick={clearSignature}>
               清除签名
             </Btn>
           </div>
         ) : (
-          <SignaturePad
-            label="承诺签名"
-            hint="按住并拖动签名；笔迹只保存在本机，可撤销或清除。"
-            onChange={saveSignature}
-          />
+          <>
+            <SignaturePad
+              label="承诺签名"
+              hint="可以写多笔；写完点「保存签名」才会写入本机，之前只是草稿，不会自动提交。"
+              onDraft={(value) => setDraft(value || '')}
+            />
+            <div className="ui-row" style={{ flexWrap: 'wrap' }}>
+              <Btn size="sm" variant="primary" icon={<PenLine size={12} />} onClick={saveSignature} disabled={!draft}>
+                保存签名
+              </Btn>
+              <span className="ui-field-hint">
+                {draft ? '草稿已就绪；保存前不会离开这台浏览器内存。' : '还没有落笔。写一两笔或画个代号都算。'}
+              </span>
+            </div>
+          </>
         )}
       </div>
 
@@ -287,7 +320,7 @@ export default function CommitmentCard() {
             </span>
           </div>
           <div className="ui-row" style={{ flexWrap: 'wrap' }}>
-            {!timer.running && !timer.done ? (
+            {!active && !timer.running && !timer.done ? (
               <Btn size="sm" variant="primary" icon={<Play size={12} />} onClick={start} disabled={busy === 'end' || busy === 'save'}>
                 开始一次专注
               </Btn>
@@ -309,7 +342,7 @@ export default function CommitmentCard() {
               </Btn>
             ) : null}
             <span className="ui-field-hint">
-              结束是主动选择，不是失败；这一轮的记录只用于你自己回看。
+              结束就是紧急退出：不扣分、不写画像。严格模式会在全站显示学习锁，完成当前任务或通过练习后自动解除。
             </span>
           </div>
         </div>

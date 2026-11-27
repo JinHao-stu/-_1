@@ -10,8 +10,9 @@ const CONTAINER_TAGS = new Set(['g', 'defs', 'linearGradient'])
  */
 function SvgNode({ node }) {
   if (!node || !node.el) return null
-  const { el, attrs = {}, children, text } = node
-  const props = { ...attrs }
+  // 兼容两种写法：协议层归一化后的 { el, attrs }，以及课程/模型直接给的扁平 { el, x, y, fill }。
+  const { el, attrs = {}, children, text, ...rest } = node
+  const props = { ...rest, ...attrs }
 
   if (PLAIN_SHAPES.has(el)) {
     if (!props.fill && !props.stroke) {

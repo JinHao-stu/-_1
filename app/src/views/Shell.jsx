@@ -1,8 +1,8 @@
-import React, { Suspense, useEffect, useState } from 'react'
+import React, { Suspense, useEffect, useState, useSyncExternalStore } from 'react'
 import { motion } from 'framer-motion'
 import {
   Home, Network, MessagesSquare, Layers, Users, ReceiptText, Settings, User,
-  Bot, Brain, Plus, WifiOff, RefreshCw, CalendarDays, Frame, Workflow, Globe2, ShieldCheck, Castle, Compass, MoonStar,
+  Bot, Brain, Plus, WifiOff, RefreshCw, CalendarDays, Frame, Workflow, Globe2, ShieldCheck, Castle, Compass, MoonStar, Lock,
 } from 'lucide-react'
 import DriftWall from '../components/bits/comp/DriftWall.jsx'
 import SideRail from '../components/SideRail.jsx'
@@ -32,14 +32,24 @@ const SettingsView = React.lazy(() => import('./settings/SettingsView.jsx'))
 const ProfileView = React.lazy(() => import('./profile/ProfileView.jsx'))
 const AdminView = React.lazy(() => import('./admin/AdminView.jsx'))
 import Stepper from '../components/Stepper.jsx'
+import StudyLock from '../components/growth/StudyLock.jsx'
 import { useApp } from '../lib/app-context.jsx'
 import { getAdminIdentity } from '../lib/api.js'
 import { api } from '../lib/api.js'
 import { focusTimer } from '../lib/focus-timer.js'
+import { commitmentLock } from '../lib/commitment-lock.js'
 import { readScoped, removeScoped, setOwnerScope, writeScoped } from '../lib/owner-scope.js'
 import { cx, useToast } from './shared.js'
 
 const VIEWS = ['chat', 'vault', 'palace', 'canvas', 'browser', 'mindmap', 'workflows', 'cards', 'plan', 'teams', 'commons', 'dream', 'community', 'receipt', 'settings', 'profile', 'admin']
+// 「承诺」锁住的娱乐 / 非学习入口；「严格」只放行学习入口。
+const LEISURE_VIEWS = new Set(['dream', 'community', 'commons'])
+const STRICT_LEARNING_VIEWS = new Set(['chat', 'vault', 'palace', 'canvas', 'browser', 'mindmap', 'workflows', 'cards', 'plan', 'teams'])
+const VIEW_LABELS = {
+  chat: '对话', vault: '笔记与图谱', palace: '知栖', canvas: '画布', browser: '浏览器', mindmap: '思维导图',
+  workflows: '工作流', cards: '闪卡', plan: '伴学计划', teams: '专家团', commons: '经验', dream: '梦境',
+  community: '知识社区', receipt: '学习回执', settings: '设置', profile: '个人主页', admin: '站长管理', new: '新对话',
+}
 
 export default function Shell({ pendingPrompt = null, onPromptConsumed = null }) {
   const { status, statusError, config, offline, saveConfig, activeProfile, cloud, needsLogin, login } = useApp()
@@ -69,6 +79,21 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
     try { return readScoped('coisle.theme') || 'light' } catch { return 'light' }
   })
   const [toast, showToast] = useToast()
+  const lock = useSyncExternalStore(commitmentLock.subscribe, commitmentLock.getSnapshot, commitmentLock.getSnapshot)
+  const [lockWake, setLockWake] = useState(0)
+  const strictLocked = lock.status === 'active' && lock.level === 'strict'
+  const commitLocked = lock.status === 'active' && lock.level === 'commit'
+
+  useEffect(() => {
+    const onLock = (event) => {
+      const detail = event?.detail
+      if (detail?.status === 'aborted' && detail.level === 'strict') {
+        showToast('已紧急退出严格模式：不扣分、不写画像。', 'warn')
+      }
+    }
+    window.addEventListener('coisle:commitment-lock', onLock)
+    return () => window.removeEventListener('coisle:commitment-lock', onLock)
+  }, [showToast])
   const [onboardOpen, setOnboardOpen] = useState(() => {
     // 从开屏直接带着问题进来时，先把问题接住；引导留到下次冷启动。
     if (pendingPrompt?.text) return false
@@ -142,6 +167,12 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
     }
     const sync = () => {
       if (typeof window === 'undefined' || window.location.hash !== '#admin') return
+      if (strictLocked) {
+        clearHash()
+        showToast('严格模式进行中：先完成当前任务或紧急退出。', 'warn')
+        setLockWake((value) => value + 1)
+        return
+      }
       if (adminGranted) { setView('admin'); setPayload(null); return }
       if (adminReady) {
         clearHash()
@@ -152,12 +183,17 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
     sync()
     window.addEventListener('hashchange', sync)
     return () => window.removeEventListener('hashchange', sync)
-  }, [adminGranted, adminReady, showToast])
+  }, [adminGranted, adminReady, showToast, strictLocked])
 
   useEffect(() => {
     const shortcut = (event) => {
       if (!(event.metaKey || event.ctrlKey) || !event.shiftKey || event.key.toLowerCase() !== 'a') return
       event.preventDefault()
+      if (strictLocked) {
+        showToast('严格模式进行中：先完成当前任务或紧急退出。', 'warn')
+        setLockWake((value) => value + 1)
+        return
+      }
       if (!adminGranted) { showToast('无权访问：仅站长可进入管理面板', 'warn'); return }
       try { window.location.hash = 'admin' } catch { /* ignore */ }
       setView('admin')
@@ -165,7 +201,7 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
     }
     window.addEventListener('keydown', shortcut)
     return () => window.removeEventListener('keydown', shortcut)
-  }, [adminGranted, showToast])
+  }, [adminGranted, showToast, strictLocked])
 
   useEffect(() => {
     let raf2
@@ -174,8 +210,27 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
     return () => { cancelAnimationFrame(raf1); if (raf2) cancelAnimationFrame(raf2); clearTimeout(t) }
   }, [])
 
+  // 全站锁：严格模式只放行学习入口；承诺模式锁娱乐/非学习入口。
+  const lockBlocks = (id) => {
+    if (!id || id === 'new') return false
+    if (strictLocked) return !STRICT_LEARNING_VIEWS.has(id)
+    if (commitLocked) return LEISURE_VIEWS.has(id)
+    return false
+  }
+
+  const denyLocked = (id) => {
+    const label = VIEW_LABELS[id] || id
+    if (strictLocked) {
+      showToast(`严格模式进行中：「${label}」暂不可用。先完成当前任务，或通过练习题解锁。`, 'warn')
+      setLockWake((value) => value + 1)
+      return
+    }
+    showToast(`承诺专注进行中：「${label}」已锁定。先完成本次专注，或在个人主页紧急退出。`, 'warn')
+  }
+
   const navigate = (next, nextPayload = null) => {
     if (!VIEWS.includes(next)) return
+    if (lockBlocks(next)) { denyLocked(next); return }
     if (next !== 'admin' && typeof window !== 'undefined' && window.location.hash === '#admin') {
       try { history.replaceState(null, '', `${window.location.pathname}${window.location.search}`) } catch { /* ignore */ }
     }
@@ -206,6 +261,7 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
   }
 
   const onItem = (id) => {
+    if (lockBlocks(id)) { denyLocked(id); return }
     if (id !== 'admin' && typeof window !== 'undefined' && window.location.hash === '#admin') {
       try { history.replaceState(null, '', `${window.location.pathname}${window.location.search}`) } catch { /* ignore */ }
     }
@@ -257,6 +313,10 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
     ...(adminGranted ? [{ id: 'admin', icon: ShieldCheck, label: '站长管理', active: view === 'admin' }] : []),
     { id: 'profile', icon: User, label: '个人主页', active: view === 'profile' },
   ]
+  // 锁定态只改导航呈现；真正拦截在 onItem / navigate 里。
+  const navItems = sidebarItems.map((item) => (lockBlocks(item.id)
+    ? { ...item, icon: Lock, label: `${item.label} · 锁定` }
+    : item))
 
   const profiles = config?.profiles || []
   const agents = [...DEFAULT_AGENTS, ...customAgents.map((a) => ({ ...a, icon: Bot }))]
@@ -505,7 +565,7 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
           onMouseLeave={() => { if (railAuto) setRailHover(false) }}
         >
           <SideRail
-            items={sidebarItems}
+            items={navItems}
             onItem={onItem}
             theme={theme}
             width={railEfectiveWidth}
@@ -563,7 +623,7 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
 
         {isMobile && (
           <MobileDock
-            items={sidebarItems}
+            items={navItems}
             onItem={onItem}
             onAssistant={() => setAssistantSignal((n) => n + 1)}
           />
@@ -601,6 +661,8 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
           <WifiOff size={11} /> 本地服务未连接 · 降级模式
         </div>
       )}
+
+      <StudyLock wakeSignal={lockWake} onNavigate={navigate} />
 
       <SwipeToast toast={toast} />
 

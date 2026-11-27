@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ArrowLeft, ArrowRight, ChevronDown, Compass, ExternalLink, PanelRightClose, PanelRightOpen,
-  Plus, RotateCw, Star, X,
+  ArrowLeft, ArrowRight, ChevronDown, Compass, ExternalLink, PanelRightClose, Plus, RotateCw, Sparkles, Star, X,
 } from 'lucide-react'
 import PageFrame from './PageFrame.jsx'
 import CompanionPanel from './CompanionPanel.jsx'
@@ -9,9 +8,9 @@ import { useApp } from '../../lib/app-context.jsx'
 import { readUrlApi } from '../../lib/api.js'
 import { collectImportedVideos } from '../../lib/plan-import.js'
 import {
-  MAX_TABS, classifyUrl, embedUrlFor, highlightQuote, hostOf, isLikelyBlocked, isRememberedBlocked,
-  loadFavorites, matchVideoNote, normalizeUrl, rememberBlockedHost, sameVideoUrl, saveFavorites,
-  secondsLabel, selectionInside,
+  MAX_TABS, classifyUrl, embedUrlFor, highlightQuote, hostOf, isLikelyBlocked,
+  loadFavorites, matchVideoNote, normalizeUrl, sameVideoUrl, saveFavorites,
+  secondsLabel, selectionInside, watchUrlFor,
 } from '../../lib/browser.js'
 import { useToast } from '../shared.js'
 import './browser.css'
@@ -34,21 +33,68 @@ function blankTab() {
     source: null,
     media: null,
     frameKey: 0,
+    frameHint: '',
+    playerVariant: 'bvid',
+    playerVariantLocked: false,
+    forceEmbed: false,
     history: [],
     hidx: -1,
   }
 }
 
+function readerFailureText(error, url) {
+  const code = String(error?.code || '')
+  const raw = String(error?.message || '').trim()
+  const host = hostOf(url) || '该站点'
+  if (code === 'OFFLINE') return '本地/云端服务没有连上，暂时无法用服务端读取正文。可以稍后重试，或先在系统浏览器打开。'
+  if (code === 'PRIVATE_ADDRESS') {
+    return '服务端拒绝读取：该域名被解析到私网或保留地址。若本机使用 Clash/Surge 的 fake-IP，请确认打开的是普通公网 HTTPS 链接。'
+  }
+  if (code === 'DNS_FAILED') return `域名解析失败：${host} 没有返回 DNS 记录。请检查拼写或网络。`
+  if (code === 'INVALID_URL' || code === 'INVALID_SCHEME' || code === 'CREDENTIALS_IN_URL') {
+    return `链接格式不被读取接口接受：${raw || '只支持 http(s) 且不能带账号密码'}。`
+  }
+  if (code === 'UNSUPPORTED_CONTENT_TYPE') return '这个链接不是网页文本（可能是 PDF、图片或下载文件）。请用系统浏览器打开。'
+  if (code === 'EMPTY_CONTENT') return '服务端读到了页面，但没有可显示的正文（可能需要登录或由脚本渲染）。'
+  if (code === 'READ_FAILED') {
+    const status = raw.match(/HTTP\s*(\d{3})/i)?.[1]
+    return status
+      ? `${host} 返回 HTTP ${status}，可能需要登录、验证码，或站点拒绝服务端读取。`
+      : `服务端读取失败：${raw || '站点没有返回可读内容'}。`
+  }
+  if (error?.name === 'TimeoutError' || /timeout|超时/i.test(raw)) return `${host} 在限定时间内没有响应（读取超时）。`
+  return raw ? `${host}：${raw}` : `${host} 的正文读取失败，原因未知。`
+}
+
 const MOBILE_QUERY = '(max-width: 760px)'
+
+// 浏览器视图在切换「聊天 / 计划 / 笔记」时会被 Shell 卸载。把标签保存在模块级缓存里，
+// 再回来时不丢标签；瞬时加载状态清掉，避免留下永远转圈的骨架。
+let TAB_CACHE = null
+
+function restoreCachedTabs() {
+  if (!TAB_CACHE?.tabs?.length) return null
+  return {
+    tabs: TAB_CACHE.tabs.map((tab) => ({
+      ...tab,
+      loading: false,
+      readerLoading: false,
+      frameHint: '',
+    })),
+    activeId: TAB_CACHE.activeId || TAB_CACHE.tabs[0].id,
+  }
+}
 
 export default function BrowserView({ payload, onConsumePayload, onNavigate }) {
   const { notes } = useApp()
-  const [tabs, setTabs] = useState(() => [blankTab()])
-  const [activeId, setActiveId] = useState(() => tabs[0].id)
+  const initialRef = useRef()
+  if (initialRef.current === undefined) initialRef.current = restoreCachedTabs()
+  const [tabs, setTabs] = useState(() => initialRef.current?.tabs || [blankTab()])
+  const [activeId, setActiveId] = useState(() => initialRef.current?.activeId || tabs[0].id)
   const [address, setAddress] = useState('')
   const [favorites, setFavorites] = useState(() => loadFavorites())
   const [favOpen, setFavOpen] = useState(false)
-  const [panelOpen, setPanelOpen] = useState(true)
+  const [panelOpen, setPanelOpen] = useState(false)
   const [selectedText, setSelectedText] = useState('')
   const [isMobile, setIsMobile] = useState(() => typeof window !== 'undefined' && window.matchMedia(MOBILE_QUERY).matches)
   const [mobilePane, setMobilePane] = useState('page')
@@ -59,11 +105,16 @@ export default function BrowserView({ payload, onConsumePayload, onNavigate }) {
   const activeIdRef = useRef(activeId)
   activeIdRef.current = activeId
   const readerRef = useRef(null)
+  const addressRef = useRef(null)
   const readerTokens = useRef(new Map())
   const readerCache = useRef(new Map())
   const watchdogs = useRef(new Map())
 
   const active = tabs.find((tab) => tab.id === activeId) || tabs[0]
+
+  useEffect(() => {
+    TAB_CACHE = { tabs, activeId }
+  }, [tabs, activeId])
 
   useEffect(() => {
     setAddress(active?.url || '')
@@ -104,13 +155,12 @@ export default function BrowserView({ payload, onConsumePayload, onNavigate }) {
     const timer = window.setTimeout(() => {
       const current = tabsRef.current.find((tab) => tab.id === tabId)
       if (!current || current.url !== url || current.mode !== 'embed' || !current.loading) return
-      rememberBlockedHost(host)
+      // 只有「确实超时且 onLoad 没触发」才提示；不自动切阅读模式，避免把慢站点误判成空白。
       patchTab(tabId, {
-        mode: 'reader',
         loading: false,
-        notice: `「${host || '该站点'}」不允许内嵌或加载超时，已自动切换到阅读模式；正文由 COISLE 服务端读取。`,
+        frameHint: `「${host || '该站点'}」8 秒内没有完成加载，可能拒绝内嵌或网络较慢。可以改用阅读模式，或到系统浏览器打开。`,
       })
-    }, 6000)
+    }, 8000)
     watchdogs.current.set(tabId, timer)
   }, [clearWatchdog, patchTab])
 
@@ -131,14 +181,19 @@ export default function BrowserView({ payload, onConsumePayload, onNavigate }) {
     }
     if (readerTokens.current.get(tabId) !== token) return
     if (data.__error) {
-      patchTab(tabId, (tab) => ({
-        readerLoading: false,
-        metaError: data.__error,
-        loading: false,
-        ...(tab.mode === 'reader'
-          ? { error: tab.kind === 'shortlink' ? `短链接没能解析：${data.__error}` : data.__error }
-          : {}),
-      }))
+      const friendly = readerFailureText({ message: data.__error, code: data.__code }, url)
+      patchTab(tabId, (tab) => {
+        const next = { readerLoading: false, metaError: friendly, loading: false }
+        if (tab.mode === 'reader') {
+          next.error = tab.kind === 'shortlink' ? `短链接没能解析：${friendly}` : friendly
+        } else if (tab.kind === 'web' && isLikelyBlocked(tab.url)) {
+          // 已知会拒绝内嵌的站点，服务端也读不到时，至少把真实原因显示出来。
+          next.mode = 'reader'
+          next.notice = `「${tab.host}」通常拒绝内嵌，已切换到阅读模式。`
+          next.error = friendly
+        }
+        return next
+      })
       return
     }
     const source = data?.source || {}
@@ -162,31 +217,72 @@ export default function BrowserView({ payload, onConsumePayload, onNavigate }) {
             ...next,
             kind: info.kind,
             video: info.video,
-            embedUrl: embedUrlFor(info.kind, info.video, canonical),
+            embedUrl: embedUrlFor(info.kind, info.video, canonical, 0, { aid: media.aid, cid: media.cid }),
             mode: 'embed',
             notice: '短链接已解析为视频，正在使用官方播放器。',
             loading: true,
             error: '',
             frameKey: tab.frameKey + 1,
+            frameHint: '',
             history: tab.hidx >= 0 ? tab.history.map((item, index) => (index === tab.hidx ? canonical : item)) : tab.history,
           }
         }
       }
-      if (next.mode === 'reader' && !String(source.text || '').trim() && !media) {
-        next.error = '这个页面没有可读正文；可在系统浏览器打开。'
+      // B 站 bvid 播放器在第三方 iframe 里可能显示「视频链接失效」，而同一视频的
+      // aid/cid 变体可以正常出画面；拿到 view 接口的 aid/cid 后自动升级。
+      if (next.kind === 'bilibili' && media?.platform === 'bilibili' && media.aid && !tab.playerVariantLocked) {
+        const page = Math.max(1, Number(next.video?.page) || 1)
+        const pageInfo = (media.pages || []).find((item) => Number(item.page) === page)
+        const cid = pageInfo?.cid || media.cid
+        if (cid) {
+          const aidEmbed = embedUrlFor('bilibili', next.video, next.url || tab.url, next.video?.start || 0, {
+            page, aid: media.aid, cid, variant: 'aid',
+          })
+          if (aidEmbed !== next.embedUrl) {
+            next = {
+              ...next,
+              playerVariant: 'aid',
+              embedUrl: aidEmbed,
+              loading: true,
+              frameKey: Number(next.frameKey || tab.frameKey) + 1,
+              frameHint: '',
+            }
+          }
+        }
+      }
+      // 服务端在响应头里看到 X-Frame-Options / CSP frame-ancestors 拒绝内嵌：
+      // 此时 iframe 的 onLoad 仍会触发，但画面是一张浏览器的拒绝错误页，所以自动切阅读模式。
+      if (media?.frameBlocked && next.mode === 'embed' && next.kind === 'web' && !next.forceEmbed) {
+        next.mode = 'reader'
+        next.loading = false
+        next.frameHint = ''
+        next.notice = `「${next.host}」拒绝被内嵌（${String(media.frameReason || 'X-Frame-Options / CSP').slice(0, 140)}），已自动切换到阅读模式；正文由 COISLE 服务端读取。`
+      }
+      if (next.mode === 'reader' && !String(source.text || '').trim() && !media?.platform) {
+        next.error = '页面拒绝内嵌，服务端也没有读到可显示的正文。可以在系统浏览器打开。'
       }
       return next
     })
   }, [patchTab])
+
+  // 从别的视图切回浏览器时，恢复的标签可能缺少正文/视频元数据（上次请求被卸载打断），
+  // 补一次读取；有 source 的标签直接复用，不重复请求。
+  useEffect(() => {
+    for (const tab of tabsRef.current) {
+      if (tab.url && !tab.source && !tab.readerLoading) loadReader(tab.id, tab.url)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const openUrl = useCallback((tabId, raw, { push = true, hidx = null } = {}) => {
     const url = normalizeUrl(raw)
     if (!url) { showToast('只支持 http(s) 链接，请检查地址', 'warn'); return }
     const info = classifyUrl(url)
     const host = hostOf(url)
-    const blocked = info.kind === 'web' && (isLikelyBlocked(url) || isRememberedBlocked(host))
     const shortlink = info.kind === 'shortlink'
-    const mode = blocked || shortlink ? 'reader' : 'embed'
+    // 普通网页一律先 iframe 直开；站点用 X-Frame-Options / CSP 拒绝时，
+    // 等服务端读取结果回来再自动降级到阅读模式。
+    const mode = shortlink ? 'reader' : 'embed'
     const embedUrl = info.kind === 'bilibili' || info.kind === 'youtube'
       ? embedUrlFor(info.kind, info.video, url)
       : url
@@ -209,7 +305,7 @@ export default function BrowserView({ payload, onConsumePayload, onNavigate }) {
         video: info.video || null,
         embedUrl,
         mode,
-        notice: blocked ? `「${host}」通常不允许内嵌，已直接使用阅读模式；正文由 COISLE 服务端读取。` : '',
+        notice: shortlink ? '正在解析短链接…' : '',
         title: baseTitle,
         loading: mode === 'embed',
         readerLoading: true,
@@ -218,12 +314,16 @@ export default function BrowserView({ payload, onConsumePayload, onNavigate }) {
         source: null,
         media: null,
         frameKey: tab.frameKey + 1,
+        frameHint: '',
+        playerVariant: 'bvid',
+        playerVariantLocked: false,
+        forceEmbed: false,
         history,
         hidx: index,
       }
     }))
     loadReader(tabId, url)
-    if (info.kind === 'web') armWatchdog(tabId, url, host)
+    if (mode === 'embed') armWatchdog(tabId, url, host)
     else clearWatchdog(tabId)
   }, [armWatchdog, clearWatchdog, loadReader, showToast])
 
@@ -256,6 +356,11 @@ export default function BrowserView({ payload, onConsumePayload, onNavigate }) {
     }
   }, [openUrl])
 
+  const changeVideo = useCallback(() => {
+    addTab()
+    window.setTimeout(() => addressRef.current?.focus(), 60)
+  }, [addTab])
+
   const closeTab = useCallback((id) => {
     clearWatchdog(id)
     const current = tabsRef.current
@@ -286,8 +391,13 @@ export default function BrowserView({ payload, onConsumePayload, onNavigate }) {
       loadReader(tab.id, tab.url, { fresh: true })
       return
     }
-    patchTab(tab.id, { frameKey: tab.frameKey + 1, loading: true })
-    if (tab.kind === 'web') armWatchdog(tab.id, tab.url, tab.host)
+    // 视频元数据可能因为本地服务短暂不可用而没读到；刷新时顺带重取，
+    // 否则会一直停在 bvid 播放器的错误页，拿不到 aid/cid 变体。
+    if (tab.kind === 'bilibili' || tab.kind === 'youtube') {
+      loadReader(tab.id, tab.url, { fresh: true })
+    }
+    patchTab(tab.id, { frameKey: tab.frameKey + 1, loading: true, frameHint: '' })
+    armWatchdog(tab.id, tab.url, tab.host)
   }, [armWatchdog, loadReader, patchTab])
 
   const switchMode = useCallback((tabId, mode) => {
@@ -300,20 +410,72 @@ export default function BrowserView({ payload, onConsumePayload, onNavigate }) {
         ? '已切换到阅读模式：正文由 COISLE 服务端读取，第三方脚本不会在我们的页面里运行。'
         : '',
       loading: mode === 'embed',
+      frameHint: '',
+      forceEmbed: mode === 'embed',
       frameKey: tab.frameKey + 1,
     })
     if (mode === 'reader' && !String(tab.source?.text || '').trim() && !tab.readerLoading) {
       loadReader(tabId, tab.url)
     }
-    if (mode === 'embed' && tab.kind === 'web') armWatchdog(tabId, tab.url, tab.host)
+    if (mode === 'embed') armWatchdog(tabId, tab.url, tab.host)
   }, [armWatchdog, loadReader, patchTab])
 
   const seek = useCallback((seconds) => {
     const tab = tabsRef.current.find((item) => item.id === activeIdRef.current)
     if (!tab?.video) return
-    const nextEmbed = embedUrlFor(tab.kind, tab.video, tab.url, seconds)
-    patchTab(tab.id, { embedUrl: nextEmbed, frameKey: tab.frameKey + 1, loading: true })
+    const page = Math.max(1, Number(tab.video.page) || 1)
+    const pageInfo = (tab.media?.pages || []).find((item) => Number(item.page) === page)
+    const nextEmbed = embedUrlFor(tab.kind, tab.video, tab.url, seconds, {
+      page,
+      aid: tab.media?.aid,
+      cid: pageInfo?.cid || tab.media?.cid,
+      variant: tab.playerVariant,
+    })
+    patchTab(tab.id, { embedUrl: nextEmbed, frameKey: tab.frameKey + 1, loading: true, frameHint: '' })
     showToast(`已跳到 ${secondsLabel(seconds)}`, 'success')
+  }, [patchTab, showToast])
+
+  const selectVideoPage = useCallback((pageNumber) => {
+    const tab = tabsRef.current.find((item) => item.id === activeIdRef.current)
+    if (!tab?.video) return
+    const page = Math.max(1, Math.floor(Number(pageNumber) || 1))
+    const pageInfo = (tab.media?.pages || []).find((item) => Number(item.page) === page)
+    const video = { ...tab.video, page }
+    patchTab(tab.id, {
+      video,
+      embedUrl: embedUrlFor(tab.kind, video, tab.url, 0, {
+        page,
+        aid: tab.media?.aid,
+        cid: pageInfo?.cid || tab.media?.cid,
+        variant: tab.playerVariant,
+      }),
+      frameKey: tab.frameKey + 1,
+      loading: true,
+      frameHint: '',
+    })
+    showToast(`已切换到第 ${page} P${pageInfo?.title ? `：${pageInfo.title}` : ''}`, 'info')
+  }, [patchTab, showToast])
+
+  const switchPlayerVariant = useCallback((variant) => {
+    const tab = tabsRef.current.find((item) => item.id === activeIdRef.current)
+    if (!tab?.video) return
+    const nextVariant = variant || (tab.playerVariant === 'aid' ? 'bvid' : 'aid')
+    const page = Math.max(1, Number(tab.video.page) || 1)
+    const pageInfo = (tab.media?.pages || []).find((item) => Number(item.page) === page)
+    patchTab(tab.id, {
+      playerVariant: nextVariant,
+      playerVariantLocked: true,
+      embedUrl: embedUrlFor(tab.kind, tab.video, tab.url, 0, {
+        page,
+        aid: tab.media?.aid,
+        cid: pageInfo?.cid || tab.media?.cid,
+        variant: nextVariant,
+      }),
+      frameKey: tab.frameKey + 1,
+      loading: true,
+      frameHint: '',
+    })
+    showToast(nextVariant === 'aid' ? '已改用 aid/cid 播放器地址' : '已改用 bvid 播放器地址', 'info')
   }, [patchTab, showToast])
 
   const highlight = useCallback((quote) => {
@@ -345,7 +507,8 @@ export default function BrowserView({ payload, onConsumePayload, onNavigate }) {
 
   const openExternal = useCallback((tab) => {
     if (!tab?.url) return
-    window.open(tab.url, '_blank', 'noopener,noreferrer')
+    const target = watchUrlFor(tab.kind, tab.video, tab.media, tab.url, tab.video?.page)
+    window.open(target, '_blank', 'noopener,noreferrer')
   }, [])
 
   const toggleFavorite = useCallback(() => {
@@ -452,6 +615,7 @@ export default function BrowserView({ payload, onConsumePayload, onNavigate }) {
             <span className="browser-addr-mark" aria-hidden="true">{active?.readerLoading ? <span className="browser-addr-pulse" /> : (addressMark || <Compass size={11} />)}</span>
             <input
               className="browser-address"
+              ref={addressRef}
               value={address}
               onChange={(event) => setAddress(event.target.value)}
               placeholder="输入网址，例如 bilibili.com/video/BV…"
@@ -511,10 +675,10 @@ export default function BrowserView({ payload, onConsumePayload, onNavigate }) {
                 type="button"
                 className={`browser-icon-btn${panelOpen ? ' is-on' : ''}`}
                 onClick={() => setPanelOpen((open) => !open)}
-                title={panelOpen ? '收起伴看' : '展开伴看'}
-                aria-label={panelOpen ? '收起伴看' : '展开伴看'}
+                title={panelOpen ? '收起 AI 伴看' : '打开 AI 伴看（只在打开时占宽）'}
+                aria-label={panelOpen ? '收起 AI 伴看' : '打开 AI 伴看'}
               >
-                {panelOpen ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
+                {panelOpen ? <PanelRightClose size={14} /> : <Sparkles size={14} />}
               </button>
             ) : null}
           </div>
@@ -533,13 +697,28 @@ export default function BrowserView({ payload, onConsumePayload, onNavigate }) {
             readerRef={readerRef}
             favorites={favorites}
             onOpenFavorite={(url) => openSmart(url)}
-            onFrameLoad={(tabId) => { clearWatchdog(tabId); patchTab(tabId, { loading: false }) }}
+            onFrameLoad={(tabId) => {
+              clearWatchdog(tabId)
+              patchTab(tabId, { loading: false, frameHint: '' })
+            }}
             onSwitchMode={(mode) => switchMode(active.id, mode)}
+            onDismissHint={() => patchTab(active.id, { frameHint: '' })}
+            onSelectPage={selectVideoPage}
+            onSwitchPlayer={switchPlayerVariant}
+            onReload={reload}
+            onChangeVideo={changeVideo}
             onReaderRetry={() => loadReader(active.id, active.url, { fresh: true })}
             onReaderSelection={() => setSelectedText(readSelection())}
             onOpenExternal={() => openExternal(active)}
           />
         </div>
+
+        {toast?.text ? (
+          <div className={`browser-statusbar is-${toast.tone}`} role="status" aria-live="polite">
+            <span>{toast.text}</span>
+            <button type="button" onClick={() => showToast('', 'info', 1)} aria-label="关闭提示"><X size={11} /></button>
+          </div>
+        ) : null}
       </div>
 
       {showCompanion ? (
@@ -559,10 +738,6 @@ export default function BrowserView({ payload, onConsumePayload, onNavigate }) {
           isMobile={isMobile}
           showToast={showToast}
         />
-      ) : null}
-
-      {toast ? (
-        <div className={`browser-toast is-${toast.tone}`} role="status" aria-live="polite">{toast.text}</div>
       ) : null}
     </div>
   )

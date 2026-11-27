@@ -56,7 +56,49 @@ export function isPublicAddress(address) {
   return !/^(?:2001:db8|2001:2|2001:10|2001:20|64:ff9b::)/.test(addressValue)
 }
 
-export async function assertSafeEvidenceUrl(input, { lookup = defaultLookup, allowAllHosts = false } = {}) {
+// 透明代理（Clash / Surge / sing-box 的 fake-IP 模式）会把正常公网域名解析到
+// 198.18.0.0/15（RFC 2544 基准测试保留段），IPv6 则常用 2001:2::/48 这个
+// 同样不可路由的基准测试段；再由代理在连接层转发到真实地址。
+// 这里只对「普通公网域名 + HTTPS」放行这些 fake-IP：IP 字面量、localhost、.local
+// 等仍然按私网拒绝，TLS 证书校验继续兜底，避免把内网地址误开放出去。
+function expandIpv6(address) {
+  const value = String(address || '').toLowerCase().replace(/^\[|\]$/g, '')
+  if (isIP(value) !== 6) return ''
+  const [head, tail] = value.split('::')
+  const left = head ? head.split(':') : []
+  const right = tail ? tail.split(':') : []
+  const missing = value.includes('::') ? Math.max(0, 8 - left.length - right.length) : 0
+  return [...left, ...Array(missing).fill('0'), ...right].map((part) => part.padStart(4, '0')).join(':')
+}
+
+export function isFakeIpAddress(address) {
+  const value = String(address || '').toLowerCase()
+  if (isIP(value) === 4) {
+    const [a, b] = value.split('.').map(Number)
+    return a === 198 && (b === 18 || b === 19)
+  }
+  return expandIpv6(value).startsWith('2001:0002:0000:')
+}
+
+function isNormalPublicHostname(hostname) {
+  const host = String(hostname || '').toLowerCase().replace(/\.$/, '')
+  if (!host || isIP(host)) return false
+  if (!host.includes('.')) return false
+  if (/(?:^|\.)(?:localhost|local|localdomain|lan|internal|home|corp|arpa)$/.test(host)) return false
+  return true
+}
+
+function allowsFakeIp(url, hostname, records) {
+  if (url.protocol !== 'https:') return false
+  if (!isNormalPublicHostname(hostname)) return false
+  const hasFake = records.some((record) => isFakeIpAddress(record?.address))
+  if (!hasFake) return false
+  // fake-IP 环境里 A 记录可能是 198.18/15，AAAA 可能仍是真实公网地址（或为空）；
+  // 只要所有记录都是 fake-IP 或真实公网地址就放行。混入任何其他私网地址都拒绝。
+  return records.every((record) => isFakeIpAddress(record?.address) || isPublicAddress(record?.address))
+}
+
+export async function assertSafeEvidenceUrl(input, { lookup = defaultLookup, allowAllHosts = false, allowFakeIp = false } = {}) {
   let url
   try { url = new URL(input) } catch { throw new UnsafeUrlError('无效的链接', 'INVALID_URL') }
   if (!/^https?:$/.test(url.protocol)) throw new UnsafeUrlError('只允许 HTTP(S) 链接', 'INVALID_SCHEME')
@@ -76,7 +118,9 @@ export async function assertSafeEvidenceUrl(input, { lookup = defaultLookup, all
   try { records = await lookup(hostname, { all: true, verbatim: true }) } catch {
     throw new UnsafeUrlError('无法解析该域名', 'DNS_FAILED')
   }
-  if (!records.length || records.some((record) => !isPublicAddress(record.address))) {
+  if (!records.length) throw new UnsafeUrlError('域名没有解析结果', 'DNS_FAILED')
+  if (allowFakeIp && allowsFakeIp(url, hostname, records)) return url
+  if (records.some((record) => !isPublicAddress(record.address))) {
     throw new UnsafeUrlError('域名解析到私网或保留地址', 'PRIVATE_ADDRESS')
   }
   return url
@@ -88,6 +132,7 @@ function evidenceFetchOptions(options) {
     lookup: options.lookup || defaultLookup,
     timeoutMs: Number(options.timeoutMs) || 8000,
     allowAllHosts: options.allowAllHosts === true,
+    allowFakeIp: options.allowFakeIp === true,
   }
 }
 
@@ -103,6 +148,14 @@ function decodeHtmlEntities(value) {
     .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
     .replace(/&#39;/gi, "'")
+    .replace(/&copy;/gi, '©')
+    .replace(/&mdash;/gi, '—')
+    .replace(/&ndash;/gi, '–')
+    .replace(/&hellip;/gi, '…')
+    .replace(/&rsquo;/gi, '’')
+    .replace(/&lsquo;/gi, '‘')
+    .replace(/&ldquo;/gi, '“')
+    .replace(/&rdquo;/gi, '”')
     .replace(/&#(\d+);/gu, (_, code) => String.fromCharCode(Number(code)))
 }
 
@@ -150,20 +203,64 @@ export function extractOpenGraph(body, contentType = '') {
   }
 }
 
+function htmlFragmentToText(html) {
+  return decodeHtmlEntities(String(html || '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<li\b[^>]*>/gi, '\n• ')
+    .replace(/<\/(?:p|div|section|article|main|li|ul|ol|h[1-6]|tr|blockquote|pre|table|figure|figcaption|details)>/gi, '\n\n')
+    .replace(/<(?:td|th)\b[^>]*>/gi, ' ')
+    .replace(/<[^>]*>/g, ' '))
+    .replace(/[ \t\f\v]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
 export function publicDocumentToText(body, contentType = '') {
   const type = String(contentType || '').toLowerCase()
   if (type.includes('text/html') || type.includes('application/xhtml')) {
-    return decodeHtmlEntities(String(body || '')
+    const html = String(body || '')
       .replace(/<script[\s\S]*?<\/script\s*>/gi, ' ')
       .replace(/<style[\s\S]*?<\/style\s*>/gi, ' ')
       .replace(/<noscript[\s\S]*?<\/noscript\s*>/gi, ' ')
       .replace(/<!--[\s\S]*?-->/g, ' ')
-      .replace(/<[^>]*>/g, ' '))
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, MAX_EVIDENCE_TEXT_CHARS)
+    const article = html.match(/<article\b[\s\S]*?<\/article\s*>/i)?.[0]
+      || html.match(/<main\b[\s\S]*?<\/main\s*>/i)?.[0]
+      || ''
+    const withoutChrome = html.replace(/<(nav|footer|header|aside|form|svg)\b[\s\S]*?<\/\1\s*>/gi, ' ')
+    let text = article ? htmlFragmentToText(article) : ''
+    if (text.length < 200) text = htmlFragmentToText(withoutChrome)
+    if (text.length < 200) text = htmlFragmentToText(html)
+    return text.slice(0, MAX_EVIDENCE_TEXT_CHARS)
   }
   return String(body || '').replace(/\s+/g, ' ').trim().slice(0, MAX_EVIDENCE_TEXT_CHARS)
+}
+
+// 服务端读取页面时顺便看响应头，判断这个页面是否允许被我们的 iframe 内嵌。
+// 只用于「iframe 被拒绝时自动切阅读模式」；不代理页面、不修改站点响应。
+export function frameEmbeddingPolicy(headers) {
+  const get = (name) => String(headers?.get?.(name) || '').trim()
+  const xfo = get('x-frame-options').toLowerCase()
+  if (xfo) {
+    if (xfo.includes('deny')) return { frameable: false, frameReason: 'X-Frame-Options: DENY' }
+    if (xfo.includes('sameorigin')) return { frameable: false, frameReason: 'X-Frame-Options: SAMEORIGIN' }
+    if (xfo.includes('allow-from')) return { frameable: false, frameReason: `X-Frame-Options: ${get('x-frame-options')}` }
+  }
+  const csp = get('content-security-policy')
+  if (csp) {
+    for (const directive of csp.split(';')) {
+      const parts = directive.trim().split(/\s+/)
+      if (String(parts[0] || '').toLowerCase() !== 'frame-ancestors') continue
+      const value = parts.slice(1).join(' ').toLowerCase()
+      if (!value || value === "'none'" || value === "'self'" || value.includes("'none'")) {
+        return { frameable: false, frameReason: `CSP frame-ancestors ${value || "'none'"}` }
+      }
+      if (value === '*' || value.split(/\s+/).includes('*')) return { frameable: true, frameReason: '' }
+      // 明确列出允许来源时，不是我们的域就当作拒绝；阅读模式仍然可用。
+      return { frameable: false, frameReason: `CSP frame-ancestors ${value.slice(0, 120)}` }
+    }
+  }
+  return { frameable: true, frameReason: '' }
 }
 
 async function readEvidenceText(response, maxBytes, maxChars = MAX_EVIDENCE_TEXT_CHARS) {
@@ -212,9 +309,10 @@ export async function fetchEvidenceContent(input, options = {}) {
       continue
     }
     const contentType = String(response.headers.get('content-type') || '')
+    const frame = frameEmbeddingPolicy(response.headers)
     if (!response.ok) {
       try { await response.body?.cancel() } catch { /* already closed */ }
-      return { ok: false, status: response.status, finalUrl: String(url), contentType, text: '', openGraph: { title: '', description: '', siteName: '' } }
+      return { ok: false, status: response.status, finalUrl: String(url), contentType, text: '', openGraph: { title: '', description: '', siteName: '' }, ...frame }
     }
     const textType = /^text\/|application\/(json|xhtml\+xml)/i.test(contentType)
     if (!textType) {
@@ -230,6 +328,7 @@ export async function fetchEvidenceContent(input, options = {}) {
       title: extractHtmlTitle(raw, contentType),
       openGraph: extractOpenGraph(raw, contentType),
       text: publicDocumentToText(raw, contentType),
+      ...frame,
     }
   }
   throw new UnsafeUrlError('重定向次数超过限制', 'TOO_MANY_REDIRECTS')
@@ -304,8 +403,12 @@ async function safeImportFetchText(input, options = {}) {
   const resolved = evidenceFetchOptions({ timeoutMs: IMPORT_TIMEOUT_MS, ...options })
   const maxBytes = Math.max(1, Math.min(IMPORT_MAX_BYTES, Number(options.maxBytes) || IMPORT_MAX_BYTES))
   const hostAllowed = options.hostAllowed || (() => true)
-  const headers = { 'User-Agent': IMPORT_USER_AGENT, accept: 'application/json,text/html,text/plain;q=0.9,*/*;q=0.1', ...(options.headers || {}) }
-  let url = await validateEvidenceUrl(input, { ...options, allowAllHosts: true })
+  const headers = {
+    ...(options.omitUserAgent ? {} : { 'User-Agent': IMPORT_USER_AGENT }),
+    accept: 'application/json,text/html,text/plain;q=0.9,*/*;q=0.1',
+    ...(options.headers || {}),
+  }
+  let url = await validateEvidenceUrl(input, { ...options, allowAllHosts: true, allowFakeIp: options.allowFakeIp !== false })
   if (!hostAllowed(url)) throw new UnsafeUrlError('该链接不在导入允许的域名范围内', 'HOST_NOT_ALLOWED')
   for (let redirects = 0; redirects <= 3; redirects += 1) {
     const response = await resolved.fetchImpl(url, {
@@ -319,7 +422,7 @@ async function safeImportFetchText(input, options = {}) {
       try { await response.body?.cancel() } catch { /* already closed */ }
       if (!location) throw new UnsafeUrlError('链接跳转缺少目标地址', 'BAD_REDIRECT')
       if (redirects === 3) throw new UnsafeUrlError('重定向次数超过限制', 'TOO_MANY_REDIRECTS')
-      url = await validateEvidenceUrl(new URL(location, url), { ...options, allowAllHosts: true })
+      url = await validateEvidenceUrl(new URL(location, url), { ...options, allowAllHosts: true, allowFakeIp: options.allowFakeIp !== false })
       if (!hostAllowed(url)) throw new UnsafeUrlError('链接跳转到了不允许的域名', 'HOST_NOT_ALLOWED')
       continue
     }
@@ -367,6 +470,7 @@ async function bilibiliSubtitle(bvid, aid, pages, options) {
       player = await safeImportFetchText(`https://api.bilibili.com/x/player/v2?${params}`, {
         ...options,
         hostAllowed: isBilibiliApiHost,
+        omitUserAgent: true,
         headers: { referer: BILIBILI_REFERER, origin: 'https://www.bilibili.com' },
       })
     } catch { continue }
@@ -385,6 +489,7 @@ async function bilibiliSubtitle(bvid, aid, pages, options) {
         maxBytes: SUBTITLE_MAX_BYTES,
         maxChars: 2_000_000,
         hostAllowed: isBilibiliSubtitleHost,
+        omitUserAgent: true,
       })
       if (!subtitle.ok) continue
       const body = JSON.parse(subtitle.text)?.body
@@ -409,6 +514,7 @@ async function fetchBilibiliVideo(input, options = {}) {
       ...options,
       hostAllowed: (url) => ['b23.tv', 'www.b23.tv'].includes(url.hostname.toLowerCase()) || isBilibiliHost(url),
       maxBytes: 64 * 1024,
+      omitUserAgent: true,
     })
     parsed = parseVideoLink(resolved.url)
     if (!parsed || parsed.platform !== 'bilibili') throw new UnsafeUrlError('短链接没有跳转到 B 站视频页', 'BAD_REDIRECT')
@@ -420,6 +526,8 @@ async function fetchBilibiliVideo(input, options = {}) {
   const response = await safeImportFetchText(`https://api.bilibili.com/x/web-interface/view?${params}`, {
     ...options,
     hostAllowed: isBilibiliApiHost,
+    // 带上 COISLE 标识 UA 会触发 B 站风控 412；留空由运行时发送默认 UA，不伪造浏览器身份。
+    omitUserAgent: true,
     headers: { referer: BILIBILI_REFERER, origin: 'https://www.bilibili.com' },
   })
   if (!response.ok) throw new UnsafeUrlError(`B 站接口返回 HTTP ${response.status}`, 'UPSTREAM')
@@ -442,6 +550,9 @@ async function fetchBilibiliVideo(input, options = {}) {
   const media = {
     platform: 'bilibili',
     videoId: parsed.videoId || `av${parsed.aid}`,
+    bvid: clip(data.bvid, 24) || parsed.videoId || '',
+    aid: Math.max(0, Math.floor(Number(data.aid) || Number(parsed.aid) || 0)),
+    cid: Math.max(0, Math.floor(Number(data.cid) || Number(pages[0]?.cid) || 0)),
     canonicalUrl: parsed.canonicalUrl,
     title,
     author: clip(data.owner?.name, 120),
@@ -569,10 +680,21 @@ async function genericImportLink(input, options = {}, fallbackMedia = null) {
   const content = await fetchEvidenceContent(input, {
     ...resolved,
     allowAllHosts: true,
+    allowFakeIp: true,
     maxBytes: Math.min(IMPORT_MAX_BYTES, Number(options.maxBytes) || IMPORT_MAX_BYTES),
   })
   if (!content.ok) throw new UnsafeUrlError(`页面读取失败（HTTP ${content.status}）`, 'READ_FAILED')
   const text = String(content.text || '').slice(0, 200000)
+  // /api/reader 只透传 source 与 media，因此把「是否允许内嵌」挂在 media 上。
+  // 普通网页没有 frameBlocked 时仍返回 null，保持旧协议不变。
+  let media = fallbackMedia
+  if (content.frameable === false) {
+    media = {
+      ...(fallbackMedia || {}),
+      frameBlocked: true,
+      frameReason: String(content.frameReason || 'X-Frame-Options / CSP 拒绝内嵌').slice(0, 200),
+    }
+  }
   return {
     source: {
       url: String(input),
@@ -583,7 +705,7 @@ async function genericImportLink(input, options = {}, fallbackMedia = null) {
       text,
       chars: text.length,
     },
-    media: fallbackMedia,
+    media,
   }
 }
 

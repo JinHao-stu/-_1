@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import {
-  AlertCircle, Bookmark, Check, Compass, Copy, History, Layers, Link2,
-  MessageSquare, PanelLeft, Plus, RotateCcw, Sprout, Stethoscope, StickyNote, Trash2, X,
+  AlertCircle, Bookmark, Brain, Check, Compass, Highlighter, History, Layers, Lightbulb, Link2,
+  MessageSquare, MoonStar, PanelLeft, Plus, Settings, Sprout, Stethoscope, StickyNote, Timer, Trash2, X,
 } from 'lucide-react'
 import Composer from './Composer.jsx'
 import ChatHome from './ChatHome.jsx'
@@ -10,13 +10,12 @@ import ResearchPanel from './ResearchPanel.jsx'
 import LabCard from '../../components/labs/LabCard.jsx'
 import { parseLabSpec } from '../../components/labs/InteractiveLab.jsx'
 import { getBuiltinLab } from '../../components/labs/registry.js'
-import AiSteps from '../../components/motion/AiSteps.jsx'
-import GooThinking from '../../components/motion/GooThinking.jsx'
 import PlanCard, { parsePlanBlock } from '../../components/chat/PlanCard.jsx'
 import LiteratureCard from '../../components/chat/LiteratureCard.jsx'
 import SedimentCard from '../../components/chat/SedimentCard.jsx'
 import { focusTimer } from '../../lib/focus-timer.js'
-import { logEvent } from '../../lib/event-log.js'
+import { eventQueue, logEvent } from '../../lib/event-log.js'
+import { summarizeThread } from '../../../../functions/context-engine.mjs'
 import { chooseStance, decide, listen, proposeMoves, rankMoves } from '../../lib/director.js'
 import { parseUiDocument } from '../../lib/ui-protocol.js'
 import UiDocument from '../../components/ui/UiDocument.jsx'
@@ -30,13 +29,22 @@ import {
   profileLabel, MODES, runJsonTask, detectToolIntents, detectDepthIntent, needsWebLookup, buildWebContextBlock,
   webQueryOf, wantsSkillDiscovery, parseSuggestionLines, shouldSuggestTeam, suggestionPrompt, REWRITE_TASKS,
 } from '../../lib/ai.js'
-import { checkEvidence, createAssessment, importNotesApi, verifyAdversarial, webSearchApi, discoverSkillsApi, createSeedApi } from '../../lib/api.js'
+import { checkEvidence, createAssessment, importNotesApi, verifyAdversarial, webSearchApi, discoverSkillsApi, createSeedApi, api } from '../../lib/api.js'
 import SourcesCard from '../../components/agent/SourcesCard.jsx'
-import SuggestionCard from '../../components/agent/SuggestionCard.jsx'
 import SkillCandidateCard from '../../components/agent/SkillCandidateCard.jsx'
 import KnowledgeChips from '../../components/agent/KnowledgeChips.jsx'
 import FocusBar from '../../components/agent/FocusBar.jsx'
 import '../../components/agent/agent.css'
+import Reasoning from '../../components/ai/Reasoning.jsx'
+import { buildTraceSteps } from '../../components/ai/trace-model.js'
+import MessageActions from '../../components/ai/MessageActions.jsx'
+import SelectionToolbar from '../../components/ai/SelectionToolbar.jsx'
+import AnnotationsDialog from '../../components/ai/AnnotationsDialog.jsx'
+import { addAnnotation, useAnnotations } from '../../components/ai/annotations.js'
+import SuggestionCard from '../../components/ai/SuggestionCard.jsx'
+import CommandPalette from '../../components/ai/CommandPalette.jsx'
+import Questionnaire from '../../components/ai/Questionnaire.jsx'
+import { readReasoningEffort, useChatStyle, useReasoningEffort, writeChatStyle } from '../../components/ai/chat-prefs.js'
 import { extractEvidenceClaims } from '../../lib/evidence-claims.js'
 import { searchResearch, buildContextBlock } from '../../lib/research.js'
 import { buildConversationContext, buildMentionTask, prepareMentionRoute } from '../../lib/mentions.js'
@@ -81,6 +89,7 @@ function toSaved(messages) {
       role: m.role,
       content: m.content || '',
       display: m.display,
+      source: m.source,
       cards: m.cards,
       meta: m.meta,
       error: m.error,
@@ -88,6 +97,7 @@ function toSaved(messages) {
       diagnosis: m.diagnosis,
       labs: m.labs,
       ui: m.ui,
+      courseDoc: m.courseDoc,
       reasoning: m.reasoning,
       trace: m.trace,
       plan: m.plan,
@@ -384,7 +394,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
   const {
     config, activeProfile, canChat, offline, status, statusError, needsLogin, login, cloud, saveConfig,
     notes, cards, conversations, memory, skills, experiences, plugins: pluginsRaw,
-    teams: teamsData, runTeam, plan, recordMastery,
+    teams: teamsData, runTeam, plan, recordMastery, runs,
     addCards, addMemory, addSkill, createNote, saveNote, addExperience, saveConversation, loadConversation,
     deleteConversation, logRunQuietly, updateRun, refreshConversations, refreshVault,
   } = useApp()
@@ -420,8 +430,16 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
   const [rememberKind, setRememberKind] = useState('Lesson')
   const [escalating, setEscalating] = useState('')
   const [toast, showToast] = useToast()
+  const chatStyle = useChatStyle()
+  const reasoningEffort = useReasoningEffort()
+  const annotations = useAnnotations()
+  const [annotationsOpen, setAnnotationsOpen] = useState(false)
+  const [previewId, setPreviewId] = useState(null)
+  const [composerFocusSignal, setComposerFocusSignal] = useState(0)
+  const [commandsOpen, setCommandsOpen] = useState(false)
 
   const abortRef = useRef(null)
+  const coursePendingRef = useRef(false)
   const threadsRef = useRef(null)
   if (!threadsRef.current) threadsRef.current = createThreadCoordinator()
   const messageStoreRef = useRef(null)
@@ -437,6 +455,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
   const sendRef = useRef(null)
   const sendingRef = useRef(null)
   const loadingRequestRef = useRef(null)
+  const handoffRef = useRef(null)
 
   const resolveConcept = (reference) => {
     const id = String(reference?.id || reference || '').trim().slice(0, 120)
@@ -447,6 +466,29 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
   }
 
   const dueCards = useMemo(() => cards.items.filter((c) => isDue(c)), [cards.items])
+  const seedNotes = useMemo(() => notes
+    .filter((note) => note && (
+      note.seed === true
+      || note.frontmatter?.seed === true
+      || String(note.frontmatter?.type || '').toLowerCase() === 'seed'
+      || (Array.isArray(note.tags) && note.tags.some((tag) => /^(seed|种子)$/i.test(String(tag))))
+      || /(^|\/)(种子|seeds?)\//i.test(String(note.path || ''))
+    ))
+    .map((note) => ({ ...note, content: note.content || note.body || note.excerpt || '' })), [notes])
+  const contextUsage = useMemo(() => {
+    const map = {}
+    for (const run of Array.isArray(runs) ? runs : []) {
+      const at = run?.endedAt || run?.startedAt
+      if (!at) continue
+      for (const step of Array.isArray(run.steps) ? run.steps : []) {
+        if (step?.type !== 'context') continue
+        for (const path of Array.isArray(step.notes) ? step.notes : []) {
+          if (path) map[path] = at
+        }
+      }
+    }
+    return map
+  }, [runs])
   const mentionItems = useMemo(() => {
     const experts = (Array.isArray(teamsData?.teams) ? teamsData.teams : []).slice(0, 40).flatMap((team) => [
       { kind: 'team', id: team.id, name: team.name, label: team.name },
@@ -462,6 +504,29 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
   }, [teamsData?.teams, conversations])
   const recentNotes = useMemo(() => [...notes].sort((a, b) => (b.mtime || 0) - (a.mtime || 0)), [notes])
   const lastMeta = useMemo(() => [...messages].reverse().find((m) => m.meta)?.meta || null, [messages])
+  const lastRetrieval = lastMeta?.retrieval || null
+  const retrievalItems = Array.isArray(lastRetrieval?.items) ? lastRetrieval.items : []
+  const retrievalCount = Number(lastRetrieval?.counts?.selected ?? retrievalItems.length) || 0
+  const retrievalTokens = Number(lastRetrieval?.tokens ?? lastRetrieval?.totalTokens ?? 0) || 0
+  const retrievalTitle = retrievalItems.slice(0, 5).map((item) => {
+    const why = item.why || {}
+    const terms = Array.isArray(why.matchedTerms) && why.matchedTerms.length ? ` · 命中 ${why.matchedTerms.slice(0, 3).join('、')}` : ''
+    const graph = why.graphDistance ? ` · 图距 ${why.graphDistance}` : ''
+    const recency = Number.isFinite(Number(why.recencyDays)) ? ` · ${why.recencyDays} 天前` : ''
+    return `${item.title || item.id}（${item.type} · ${item.tokens || 0} tokens）${terms}${graph}${recency}`
+  }).join('\n')
+  const composerContext = useMemo(() => [
+    { id: 'page', label: '页面', value: '对话' },
+    { id: 'notes', label: '笔记', value: String(notes.length), title: '当前可检索的笔记数量' },
+    { id: 'due', label: '待复习', value: String(dueCards.length), title: '今天到期的闪卡' },
+    { id: 'memory', label: '记忆', value: String(memory.length), title: '允许引用的记忆条数' },
+    ...(retrievalCount ? [{
+      id: 'retrieval',
+      label: '上下文',
+      value: `${retrievalCount} 条 · ${retrievalTokens >= 1000 ? `${(retrievalTokens / 1000).toFixed(1)}k` : retrievalTokens} tokens`,
+      title: retrievalTitle || '本轮由上下文引擎选中的片段',
+    }] : []),
+  ], [notes.length, dueCards.length, memory.length, retrievalCount, retrievalTokens, retrievalTitle])
   const lastAssistantId = useMemo(() => [...messages].reverse().find((m) => m.role === 'assistant')?.id || null, [messages])
 
   useEffect(() => {
@@ -667,7 +732,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     }
   }, [canChat, offline, activeProfile, memory, skills, updateMessage, persistSnapshot])
 
-  const runAssistant = useCallback(async (prior, { convId, title, question, searchQuery, planOverride, token, createdAt: runCreatedAt, concept, hasLecture = false, modeOverride = '', depth = null, webData = null }) => {
+  const runAssistant = useCallback(async (prior, { convId, title, question, searchQuery, planOverride, token, createdAt: runCreatedAt, concept, hasLecture = false, modeOverride = '', depth = null, webData = null, globalSource = false }) => {
     if (!activeProfile || !threadsRef.current.isCurrent(token)) return
     const effectiveMode = modeOverride || mode
     const learningConcept = concept || currentConcept
@@ -693,6 +758,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     logEvent({ type: 'stance.taken', payload: { stance: directorStance.stance, reason: directorStance.reason } })
     if (directorDecision.move) logEvent({ type: 'move.selected', payload: { move: directorDecision.move, reason: directorDecision.reason } })
 
+    const threadHistory = summarizeThread(prior, { maxTurns: 4, budget: 1200 })
     const bounded = buildSystemBounded({
       mode: effectiveMode,
       style: config?.prefs?.style || 'balanced',
@@ -700,6 +766,13 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
       hasLecture,
       memories: usedMemory,
       notes: contextNotes,
+      notePool: notes,
+      cards: cards.items,
+      seeds: seedNotes,
+      events: eventQueue.peek(),
+      usage: contextUsage,
+      retrievalBudget: { totalTokens: 4000, maxItemTokens: 500, maxItems: 8 },
+      threadSummary: threadHistory.summary,
       skills,
       plugins,
       directives,
@@ -713,12 +786,15 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
       depth,
     })
     const contextManifest = bounded.manifest
+    const retrievalManifest = contextManifest?.context || null
     const system = [bounded.system, personaPrompt(buildPersona(loadProfileSettings())), studyMethodPrompt(config?.prefs), directionPrompt].filter(Boolean).join('\n\n')
-    const apiMessages = prior
-      .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content && !m.error)
-      .map((m) => ({ role: m.role, content: m.content }))
+    const apiMessages = threadHistory.keptMessages
+      .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content)
 
-    const contextDetail = `${contextNotes.length} 篇笔记${contextExperiences.length ? ` · ${contextExperiences.length} 张经验卡` : ''} · ${usedMemory.length} 条记忆 · 约 ${contextManifest.totalTokens || contextManifest.tokens || 0} tokens`
+    const engineCounts = retrievalManifest?.counts || null
+    const contextDetail = engineCounts
+      ? `${engineCounts.selected || 0} 条上下文（笔记 ${engineCounts.note || 0} · 种子 ${engineCounts.seed || 0} · 卡片 ${engineCounts.card || 0} · 记忆 ${engineCounts.memory || 0}） · 约 ${retrievalManifest.tokens || contextManifest.totalTokens || 0} tokens`
+      : `${contextNotes.length} 篇笔记${contextExperiences.length ? ` · ${contextExperiences.length} 张经验卡` : ''} · ${usedMemory.length} 条记忆 · 约 ${contextManifest.totalTokens || contextManifest.tokens || 0} tokens`
     const toolNames = [...enabledSkills.map((s) => `技能 ${s.name}`), ...enabledPlugins.map((p) => `插件 ${p.name}`), ...manualChips.map((c) => `本轮 ${c.name}`)]
     const traceSteps = [
       { id: 'direction', label: '本轮姿态', detail: `${STANCE_LABELS[directorStance.stance] || directorStance.stance}${directorDecision.move ? ` · ${MOVE_LABELS[directorDecision.move] || directorDecision.move}` : ''}`, status: 'done' },
@@ -798,6 +874,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
           profileId: activeProfile.id,
           temperature: config?.prefs?.temperature,
           maxTokens: config?.prefs?.maxTokens,
+          reasoningEffort: readReasoningEffort(),
         }, streamHandlers)
       } catch (streamError) {
         // 部分上游会把长系统提示或工具说明误判为风险内容；在还没有输出时用精简上下文重试一次。
@@ -850,6 +927,9 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
         profile: activeProfile.name,
         agent: agent?.name || '通用助手',
         contextNotes: contextNotes.map((n) => ({ path: n.path, title: n.title })),
+        retrieval: retrievalManifest,
+        contextTokens: Number(retrievalManifest?.tokens ?? contextManifest?.totalTokens ?? 0) || 0,
+        threadHistory: threadHistory.manifest,
         experiencesUsed: contextExperiences.map((c) => ({ id: c.id, title: c.title, reason: c.reason })),
         memoryUsed: usedMemory.length,
         skillsInjected: enabledSkills.map((s) => s.name),
@@ -859,6 +939,8 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
         links,
         webSources: webData?.results || [],
         depth,
+        reasoningEffort: readReasoningEffort(),
+        source: globalSource ? 'global' : '',
         ms: elapsed,
       }
       const finalMsg = {
@@ -1008,7 +1090,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
         if (liveRef.current?.token === token) liveRef.current = null
       }
     }
-  }, [activeProfile, config, mode, notes, memory, skills, plugins, toolChips, planMode, experiences, agent, strict, createdAt, currentConcept, saveConversation, logRunQuietly, refreshConversations, showToast, commitMessages, updateMessage, runLiteratureTool, runTimerTool, runSediment, teamsData])
+  }, [activeProfile, config, mode, notes, seedNotes, contextUsage, cards.items, memory, skills, plugins, toolChips, planMode, experiences, agent, strict, createdAt, currentConcept, saveConversation, logRunQuietly, refreshConversations, showToast, commitMessages, updateMessage, runLiteratureTool, runTimerTool, runSediment, teamsData])
 
   const applyAutoTools = useCallback((text, userMsgId, token) => {
     let intents = detectToolIntents(text)
@@ -1026,6 +1108,10 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     const rawText = String(textArg ?? input).trim()
     const files = filesArg ?? attachments
     if ((!rawText && !files.length) || streaming || sendingRef.current) return
+    if (coursePendingRef.current) {
+      showToast('完整课程正在生成，请稍候；生成完会自动出现在对话里。', 'info')
+      return
+    }
     if (!canChat) {
       setShowSetup(true)
       showToast('先在设置里接入一个模型 API', 'warn')
@@ -1035,6 +1121,17 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     sendingRef.current = token
     loadingRequestRef.current = null
     setLoadingConv(false)
+    // 全局 AI 跳转过来时携带的上下文（sessionStorage 侧信道，兼容只传 {prompt} 的 Shell）。
+    const handoff = handoffRef.current
+    const handoffBlock = handoff
+      ? [
+          handoff.contextSummary ? `【来自全局 AI 的上下文】\n${String(handoff.contextSummary).slice(0, 2600)}` : '',
+          Array.isArray(handoff.recent) && handoff.recent.length
+            ? `【最近两轮对话】\n${handoff.recent.map((item) => `${item.role === 'user' ? '用户' : '助手'}：${String(item.text || '').slice(0, 700)}`).join('\n\n')}`
+            : '',
+        ].filter(Boolean).join('\n\n')
+      : ''
+    const fromGlobal = Boolean(handoff)
     const attachmentBlock = files.length
       ? files.map((file) => `> 附件：${file.name}\n\n\`\`\`\n${file.content}\n\`\`\``).join('\n\n')
       : ''
@@ -1062,6 +1159,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
       role: 'user',
       content: composed,
       display: rawText || files.map((f) => f.name).join('、'),
+      source: fromGlobal ? 'global' : '',
       conceptId: learningConcept?.id || '',
       conceptName: learningConcept?.name || '',
       createdAt: new Date().toISOString(),
@@ -1083,6 +1181,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
       setTimeout(() => setAskFx(false), 900)
     }
     commitMessages(prior, token)
+    handoffRef.current = null
     setInput('')
     setAttachments([])
     setShowSetup(false)
@@ -1122,9 +1221,84 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
       applyAutoTools(rawText, userMsg.id, token)
       if (toolChips.length) setToolChips([])
 
+      const isOffline = typeof offline !== 'undefined' && offline
+
+      // 完整课程接口：教学类问题优先走 /api/teach/lesson；不存在 / 失败 / 离线时静默回退到普通对话流。
+      const wantsFullLesson = !files.length
+        && !planMode
+        && route.kind === 'model'
+        && !route.parsed.mentions.length
+        && /讲讲|讲一下|教我|我不懂|没听懂|看不懂|怎么理解|什么是|原理|定理|推导|证明|解释一下|带我学/.test(rawText)
+      if (wantsFullLesson && !isOffline && activeProfile) {
+        // 课程生成最长约 100 秒：先落一条可见进度，期间不允许再发新消息，
+        // 避免用户以为卡住而重复发送。失败时这条占位会被移除并回退普通聊天。
+        coursePendingRef.current = true
+        const coursePendingId = uid()
+        commitMessages((current) => [...current, {
+          id: coursePendingId,
+          role: 'assistant',
+          content: '正在准备完整课程：讲解 → 公式 → 实验 → 例题 → 导图 → 小测…\n\n这可能需要十几秒；如果模型不可用，会自动用内置课程兜底。',
+          streaming: true,
+          meta: { profile: activeProfile.name, model: activeProfile.model, agent: agent?.name || '通用助手', coursePending: true },
+          conceptId: learningConcept?.id || '',
+          conceptName: learningConcept?.name || '',
+          createdAt: new Date().toISOString(),
+        }], token)
+        const dropPending = () => commitMessages((current) => current.filter((m) => m.id !== coursePendingId), token)
+        try {
+          const lesson = await api('/api/teach/lesson', {
+            method: 'POST',
+            body: {
+              concept: learningConcept?.name || '',
+              question: rawText,
+              context: [route.context, handoffBlock].filter(Boolean).join('\n\n').slice(0, 4000),
+              profileId: activeProfile.id,
+              reasoningEffort: readReasoningEffort(),
+            },
+          })
+          if (lesson?.text && threadsRef.current.isCurrent(token)) {
+            // /api/teach/lesson 返回单个 coisle.ui/v1 文档（长课程可能超过 6 块），
+            // 直接交给 <UiDocument doc={ui} />，不做 parseUiDocument / 截断。
+            const courseDoc = lesson.ui && !Array.isArray(lesson.ui)
+              ? lesson.ui
+              : (Array.isArray(lesson.ui) ? lesson.ui[0] : null)
+            const lessonMsg = {
+              id: coursePendingId,
+              role: 'assistant',
+              content: String(lesson.text),
+              ui: [],
+              courseDoc,
+              meta: {
+                model: activeProfile.model,
+                profile: activeProfile.name,
+                agent: agent?.name || '通用助手',
+                fullCourse: true,
+                courseMeta: lesson.meta || null,
+                source: fromGlobal ? 'global' : '',
+                reasoningEffort: readReasoningEffort(),
+              },
+              conceptId: learningConcept?.id || '',
+              conceptName: learningConcept?.name || '',
+              createdAt: new Date().toISOString(),
+            }
+            const finalMessages = commitMessages((current) => current.map((m) => (m.id === coursePendingId ? lessonMsg : m)), token)
+            await saveConversation({ id: convId, title, createdAt: convCreatedAt, messages: toSaved(finalMessages) }).catch(() => {})
+            if (!threadsRef.current.isCurrent(token)) return
+            refreshConversations()
+            showToast('完整课程已生成 · 包含讲解与交互块', 'success')
+            return
+          }
+          if (threadsRef.current.isCurrent(token)) dropPending()
+        } catch {
+          // 接口尚不存在、离线或不支持：移除进度占位，继续走原有聊天流。
+          if (threadsRef.current.isCurrent(token)) dropPending()
+        } finally {
+          coursePendingRef.current = false
+        }
+      }
+
       // 「帮我找工具 / 加个 skill」：先走真实 GitHub 检索，候选由用户决定是否安装。
       const canDiscoverSkills = typeof wantsSkillDiscovery === 'function' && typeof discoverSkillsApi === 'function'
-      const isOffline = typeof offline !== 'undefined' && offline
       if (canDiscoverSkills && wantsSkillDiscovery(rawText) && !isOffline && !files.length) {
         try {
           const data = await discoverSkillsApi({ query: webQueryOf(rawText) })
@@ -1198,7 +1372,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
           maxChars: Math.max(200, contextBudget), maxRecords: 3, maxMessages: 12, maxMessageChars: 800,
         })
         const teamFiles = attachmentBlock.slice(0, Math.max(0, remaining - teamContext.length - 2))
-        const task = [taskBase, webBlock, teamContext, teamFiles].filter(Boolean).join('\n\n').slice(0, 3000)
+        const task = [taskBase, webBlock, teamContext, handoffBlock, teamFiles].filter(Boolean).join('\n\n').slice(0, 3000)
         try {
           const run = await runTeam({ ...target, task })
           if (!threadsRef.current.isCurrent(token)) return
@@ -1206,7 +1380,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
           if (run.status === 'error') throw new Error(run.agentOutputs?.find((output) => output?.error)?.error || '专家团执行失败')
           const runMsg = {
             id: uid(), role: 'assistant', content: run.synthesis || '专家团已完成协作。', teamRun: run,
-            meta: { model: '专家团', profile: run.teamName || '专家协作', teamRun: true },
+            meta: { model: '专家团', profile: run.teamName || '专家协作', teamRun: true, source: fromGlobal ? 'global' : '' },
             conceptId: learningConcept?.id || '', conceptName: learningConcept?.name || '', createdAt: new Date().toISOString(),
           }
           const finalMessages = commitMessages((current) => [...current, runMsg], token)
@@ -1225,9 +1399,9 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
           if (!threadsRef.current.isCurrent(token)) return
           showToast(`${message}；已改用普通助手`, 'warn')
           const fallback = context
-            ? [baseTask || '请结合引用对话继续。', context, attachmentBlock].filter(Boolean).join('\n\n')
-            : baseTask ? [baseTask, attachmentBlock].filter(Boolean).join('\n\n') : composed
-          await runAssistant(withError, { convId, title, createdAt: convCreatedAt, question: fallback, searchQuery: baseTask || rawText || files[0]?.name || '', planOverride: opts.planMode, concept: learningConcept, token, hasLecture: files.length > 0, modeOverride, depth: depthIntent, webData })
+            ? [baseTask || '请结合引用对话继续。', context, handoffBlock, attachmentBlock].filter(Boolean).join('\n\n')
+            : baseTask ? [baseTask, handoffBlock, attachmentBlock].filter(Boolean).join('\n\n') : composed
+          await runAssistant(withError, { convId, title, createdAt: convCreatedAt, question: fallback, searchQuery: baseTask || rawText || files[0]?.name || '', planOverride: opts.planMode, concept: learningConcept, token, hasLecture: files.length > 0, modeOverride, depth: depthIntent, webData, globalSource: fromGlobal })
           if (!threadsRef.current.isCurrent(token)) return
         }
         return
@@ -1235,11 +1409,12 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
       const question = [
         context ? (baseTask || '请结合以上引用对话继续。') : (parsed.mentions.length ? baseTask : ''),
         context,
+        handoffBlock,
         attachmentBlock,
         webBlock,
       ].filter(Boolean).join('\n\n') || composed
       await runAssistant(prior, {
-        convId, title, createdAt: convCreatedAt, question, searchQuery: baseTask || rawText || files[0]?.name || '', planOverride: opts.planMode, concept: learningConcept, token, hasLecture: files.length > 0, modeOverride, depth: depthIntent, webData,
+        convId, title, createdAt: convCreatedAt, question, searchQuery: baseTask || rawText || files[0]?.name || '', planOverride: opts.planMode, concept: learningConcept, token, hasLecture: files.length > 0, modeOverride, depth: depthIntent, webData, globalSource: fromGlobal,
       })
       if (!threadsRef.current.isCurrent(token)) return
     } catch (err) {
@@ -1354,6 +1529,86 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     })
   }
 
+  const commands = useMemo(() => ([
+    {
+      id: 'new',
+      label: '新对话',
+      hint: '清空当前对话，开始一段新的（⌘K）',
+      icon: Plus,
+      run: resetThread,
+    },
+    {
+      id: 'timer',
+      label: '专注计时',
+      hint: '开始一段 25 分钟专注',
+      icon: Timer,
+      run: () => window.dispatchEvent(new CustomEvent('coisle:focus-open')),
+    },
+    {
+      id: 'quiz',
+      label: '考考我',
+      hint: '针对当前回答出一道最小验证题',
+      icon: Lightbulb,
+      run: () => send('请针对上面这段回答出一道最小验证题：只考一个关键步骤或一个容易混淆的点，先不要给答案。'),
+    },
+    {
+      id: 'mindmap',
+      label: '思维导图',
+      hint: '把当前主题整理成导图',
+      icon: Brain,
+      run: () => onNavigate?.('mindmap'),
+    },
+    {
+      id: 'browser',
+      label: '内置浏览器',
+      hint: '在内置浏览器打开网页',
+      icon: Compass,
+      run: () => onNavigate?.('browser'),
+    },
+    {
+      id: 'dream',
+      label: '梦境',
+      hint: '打开梦境视图',
+      icon: MoonStar,
+      run: () => onNavigate?.('dream'),
+    },
+    {
+      id: 'settings',
+      label: '设置',
+      hint: '打开设置与模型配置',
+      icon: Settings,
+      run: () => onNavigate?.('settings'),
+    },
+    {
+      id: 'style',
+      label: chatStyle === 'flat' ? '切换为气泡样式' : '切换为平铺样式',
+      hint: '只影响本机显示，主对话与全局 AI 同时生效',
+      icon: MessageSquare,
+      run: () => {
+        const next = chatStyle === 'flat' ? 'bubble' : 'flat'
+        writeChatStyle(next)
+        showToast(`已切换为${next === 'flat' ? '平铺' : '气泡'}样式`, 'success')
+      },
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  ]), [chatStyle, resetThread, send, onNavigate, showToast])
+
+  useEffect(() => {
+    const onKey = (event) => {
+      if ((event.metaKey || event.ctrlKey) && (event.key === '/' || event.key === '?')) {
+        event.preventDefault()
+        setCommandsOpen((value) => !value)
+      }
+    }
+    const onOpen = () => setCommandsOpen(true)
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('coisle:commands', onOpen)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('coisle:commands', onOpen)
+    }
+  }, [])
+
   const openConversation = async (id) => {
     if (id === convMetaRef.current.id && !loadingRequestRef.current) { setHistoryOpen(false); return }
     abortRef.current?.abort()
@@ -1427,6 +1682,18 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
       pendingPromptRef.current = pendingPrompt.id
       const text = String(pendingPrompt.text || '').trim()
       if (!text) { onPromptConsumed?.(); return }
+      // 全局 AI 的上下文交接：Shell 只透传 prompt，这里用 sessionStorage 读取同一条请求的摘要。
+      try {
+        const raw = sessionStorage.getItem('coisle.globalHandoff')
+        if (raw) {
+          const handoff = JSON.parse(raw)
+          const fresh = Date.now() - Number(handoff?.at || 0) < 5 * 60 * 1000
+          if (fresh && String(handoff?.prompt || '').trim() === text) {
+            handoffRef.current = handoff
+            sessionStorage.removeItem('coisle.globalHandoff')
+          }
+        }
+      } catch { /* ignore */ }
       setInput(text)
       const learningConcept = resolveConcept(pendingPrompt.conceptId
         ? { id: pendingPrompt.conceptId, name: pendingPrompt.conceptName }
@@ -1462,6 +1729,27 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
       await navigator.clipboard.writeText(text)
       showToast('已复制', 'success')
     } catch { showToast('浏览器不允许访问剪贴板', 'warn') }
+  }
+
+  const quoteSelection = (text) => {
+    const quoted = String(text || '').split('\n').map((line) => `> ${line}`).join('\n')
+    setInput((prev) => `${prev ? `${String(prev).replace(/\s+$/, '')}\n\n` : ''}${quoted}\n\n`)
+    setComposerFocusSignal((value) => value + 1)
+    showToast('已引用到输入框', 'info')
+  }
+
+  const askSelection = (text) => {
+    if (streaming || sendingRef.current) {
+      showToast('正在生成上一条回答，稍后再追问', 'info')
+      return
+    }
+    const quoted = String(text || '').split('\n').map((line) => `> ${line}`).join('\n')
+    send(`请围绕我选中的这段内容继续：\n\n${quoted}\n\n请解释它的含义、指出关键假设，并给我一个能验证理解的问题。`)
+  }
+
+  const annotateSelection = (text) => {
+    const item = addAnnotation({ text, source: conversationTitle || '对话' })
+    if (item) showToast('已保存到本机批注 · 可在顶栏查看或删除', 'success')
   }
 
   const checkLinks = async (msg) => {
@@ -1916,11 +2204,26 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
           transition={reduceMotion ? { duration: 0 } : { duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
         >
           <div className="msg-user-bubble">{msg.display || msg.content}</div>
+          {msg.source === 'global' ? <span className="ai-msg-source">来自全局 AI</span> : null}
           {hasTools && renderToolCards(msg)}
+          <div className="ai-msg-actions is-user">
+            <MessageActions
+              role="user"
+              onCopy={() => copyText(msg.display || msg.content || '')}
+            />
+          </div>
         </motion.div>
       )
     }
     const ev = evidence[msg.id]
+    const traceSteps = buildTraceSteps(msg, { evidence: ev })
+    const courseBlocks = Array.isArray(msg.courseDoc?.blocks) ? msg.courseDoc.blocks : []
+    const courseQuizItems = courseBlocks
+      .filter((block) => block?.type === 'quiz')
+      .flatMap((block) => (Array.isArray(block.items) ? block.items : []))
+    const courseDocForRender = courseQuizItems.length
+      ? { ...msg.courseDoc, blocks: courseBlocks.filter((block) => block?.type !== 'quiz') }
+      : msg.courseDoc
     return (
       <motion.div
         key={msg.id}
@@ -1932,15 +2235,29 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
         <div className="msg-ai-head">
           <span className="msg-ai-dot" />
           <span className="msg-ai-name">{msg.meta?.profile || activeProfile?.name || 'COISLE'} · {msg.meta?.model || activeProfile?.model || '未配置'}</span>
+          {msg.meta?.fullCourse ? <Tag tone="accent">完整课程 · 公式 / 实验 / 例题 / 导图 / 小测</Tag> : null}
+          {msg.meta?.source === 'global' || msg.source === 'global' ? <Tag tone="outline">来自全局 AI</Tag> : null}
           {msg.stopped && <Tag tone="outline">已停止</Tag>}
         </div>
+
+        <Reasoning
+          steps={traceSteps}
+          reasoning={msg.reasoning}
+          streaming={Boolean(msg.streaming)}
+          model={msg.meta?.model || ''}
+          durationMs={!msg.streaming && msg.meta?.ms ? msg.meta.ms : 0}
+        />
 
         {msg.error ? (
           <div className="msg-error">
             <div className="ui-row" style={{ marginBottom: 6, fontWeight: 600 }}><AlertCircle size={14} /> 调用失败</div>
             <div>{msg.error}</div>
-            <div className="ui-row" style={{ marginTop: 8 }}>
-              <Btn size="sm" variant="ghost" onClick={() => regenerate(msg)} icon={<RotateCcw size={12} />}>重试</Btn>
+            <div className="ai-msg-foot">
+              <MessageActions
+                role="assistant"
+                onCopy={() => copyText(msg.error || '')}
+                onRetry={() => regenerate(msg)}
+              />
               <Btn size="sm" variant="text" onClick={() => onNavigate?.('settings')}>检查模型配置</Btn>
             </div>
           </div>
@@ -1949,45 +2266,31 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
             {msg.teamRun ? (
               <div className="chat-team-run"><RunCard run={msg.teamRun} onNavigate={onNavigate} /></div>
             ) : null}
-            {msg.trace?.length > 0 ? (
-              <AiSteps
-                steps={msg.trace.map((step, index) => ({
-                  id: step.id || `step-${index}`,
-                  label: step.label || '步骤',
-                  status: step.status || 'done',
-                  logs: step.detail ? [step.detail] : [],
-                  duration: step.id === 'model' && !msg.streaming && msg.meta?.ms ? msg.meta.ms / 1000 : undefined,
-                }))}
-                elapsed={!msg.streaming && msg.meta?.ms ? msg.meta.ms / 1000 : undefined}
-                title="思考过程"
-              />
-            ) : null}
-            {msg.reasoning ? (
-              <details className="msg-reasoning-box">
-                <summary>模型推理 · 上游真实返回</summary>
-                <pre>{msg.reasoning}</pre>
-              </details>
-            ) : null}
-
-            {!msg.teamRun && (msg.streaming && !msg.content ? (
-              <div className="msg-goo" role="status" aria-live="polite">
-                <GooThinking thinking />
-              </div>
-            ) : null)}
             {!msg.teamRun && (
-              <div className={msg.streaming ? 'msg-cursor' : undefined}>
-                <Markdown
-                  text={msg.content}
-                  onWikilink={(target) => {
-                    const note = notes.find((n) => n.title === target || n.path === `${target}.md` || n.name === target)
-                    if (note) onNavigate?.('vault', { path: note.path })
-                    else {
-                      onNavigate?.('vault', { create: target })
-                      showToast(`笔记里还没有「${target}」，已为你打开创建入口`, 'info')
-                    }
-                  }}
-                />
-              </div>
+              msg.courseDoc ? (
+                <details className="ai-course-text">
+                  <summary>文字版全文 · 可复制</summary>
+                  <pre className="ai-md-source">{msg.content}</pre>
+                </details>
+              ) : (
+                <div className={msg.streaming ? 'msg-cursor' : undefined}>
+                  {previewId === msg.id ? (
+                    <pre className="ai-md-source">{msg.content}</pre>
+                  ) : (
+                    <Markdown
+                      text={msg.content}
+                      onWikilink={(target) => {
+                        const note = notes.find((n) => n.title === target || n.path === `${target}.md` || n.name === target)
+                        if (note) onNavigate?.('vault', { path: note.path })
+                        else {
+                          onNavigate?.('vault', { create: target })
+                          showToast(`笔记里还没有「${target}」，已为你打开创建入口`, 'info')
+                        }
+                      }}
+                    />
+                  )}
+                </div>
+              )
             )}
             {renderToolCards(msg)}
             {msg.plan && (
@@ -2000,7 +2303,25 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
               />
             )}
             {renderInlineLabs(msg)}
-            {msg.ui?.length ? (
+            {msg.courseDoc ? (
+              <>
+                <UiDocument
+                  doc={courseDocForRender}
+                  onQuiz={() => showToast('答案已提交，等待服务端判分', 'info')}
+                  onEvent={(kind, payload) => logEvent({ type: 'artifact.emitted', payload: { kind: `course:${kind}`, ...(payload?.engine ? { engine: payload.engine } : {}) } })}
+                />
+                {courseQuizItems.length ? (
+                  <Questionnaire
+                    items={courseQuizItems}
+                    title="课程检查理解"
+                    onComplete={({ answers }) => logEvent({
+                      type: 'questionnaire.completed',
+                      payload: { messageId: msg.id, count: answers.length },
+                    })}
+                  />
+                ) : null}
+              </>
+            ) : msg.ui?.length ? (
               <UiDocument
                 doc={msg.ui[0]}
                 onQuiz={() => showToast('答案已提交，等待服务端判分', 'info')}
@@ -2099,45 +2420,56 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
               </div>
             )}
 
-            {!msg.teamRun && msg.content && !msg.streaming && (
-              <div className="msg-actions">
-                <button type="button" className="msg-action" onClick={() => copyText(msg.content)}><Copy size={12} /> 复制</button>
-                {msg.id === lastAssistantId && <button type="button" className="msg-action" onClick={() => regenerate(msg)}><RotateCcw size={12} /> 重试</button>}
-                <button type="button" className="msg-action" onClick={() => openRemember(msg)}><Bookmark size={12} /> 记住</button>
-                <button type="button" className="msg-action" onClick={() => saveAsNote(msg)}><StickyNote size={12} /> 存为笔记</button>
-                {msg.id === lastAssistantId && (
-                  <button type="button" className="msg-action" onClick={() => extractExperience(msg)} disabled={extracting === msg.id}>
-                    {extracting === msg.id ? <Spinner size={11} /> : <Sprout size={12} />} 沉淀经验
-                  </button>
-                )}
-                {msg.id === lastAssistantId && msg.content && (
-                  <button type="button" className="msg-action" onClick={() => runDiagnosis(msg)} disabled={diagnosing === msg.id}>
-                    {diagnosing === msg.id ? <Spinner size={11} /> : <Stethoscope size={12} />} 诊断卡点
-                  </button>
-                )}
-                {msg.meta?.links?.length > 0 && (
-                  <button type="button" className="msg-action" onClick={() => checkLinks(msg)} title={extractEvidenceClaims(msg.content, msg.meta.links).length ? '从回答中提取关键结论，并到公开网页中核对文本证据' : '检查这些链接是否可达'}>
-                    {ev?.loading ? <Spinner size={11} /> : <Link2 size={12} />} 核验 {msg.meta.links.length} 个链接
-                  </button>
-                )}
-                {msg.meta?.contextNotes?.length > 0 && (
-                  <span className="ui-mono" style={{ marginLeft: 4 }}>引用了 {msg.meta.contextNotes.length} 篇笔记</span>
-                )}
-                {REWRITE_TASKS.map((task) => (
-                  <button
-                    key={task.id}
-                    type="button"
-                    className="msg-action"
-                    onClick={() => rewriteAnswer(task)}
-                    disabled={streaming}
-                    title={`让模型${task.label}地重写这条回答（保留事实与来源）`}
-                  >
-                    {task.label}
-                  </button>
-                ))}
-                <button type="button" className="msg-action" onClick={() => saveAsSeed(msg)} disabled={msg.seedSaved}>
-                  {msg.seedSaved ? <Check size={12} /> : <Sprout size={12} />} {msg.seedSaved ? '已存种子' : '存为种子'}
-                </button>
+            {msg.content && !msg.streaming && (
+              <div className="ai-msg-foot">
+                <MessageActions
+                  role="assistant"
+                  onCopy={() => copyText(msg.content)}
+                  preview={previewId === msg.id}
+                  onTogglePreview={() => setPreviewId((current) => (current === msg.id ? null : msg.id))}
+                  onRetry={() => regenerate(msg)}
+                  busy={streaming}
+                />
+                <details className="ai-msg-more">
+                  <summary>更多</summary>
+                  <div className="ai-msg-more-body">
+                    <button type="button" className="msg-action" onClick={() => openRemember(msg)}><Bookmark size={12} /> 记住</button>
+                    <button type="button" className="msg-action" onClick={() => saveAsNote(msg)}><StickyNote size={12} /> 存为笔记</button>
+                    {msg.id === lastAssistantId && (
+                      <button type="button" className="msg-action" onClick={() => extractExperience(msg)} disabled={extracting === msg.id}>
+                        {extracting === msg.id ? <Spinner size={11} /> : <Sprout size={12} />} 沉淀经验
+                      </button>
+                    )}
+                    {msg.id === lastAssistantId && msg.content && (
+                      <button type="button" className="msg-action" onClick={() => runDiagnosis(msg)} disabled={diagnosing === msg.id}>
+                        {diagnosing === msg.id ? <Spinner size={11} /> : <Stethoscope size={12} />} 诊断卡点
+                      </button>
+                    )}
+                    {msg.meta?.links?.length > 0 && (
+                      <button type="button" className="msg-action" onClick={() => checkLinks(msg)} title={extractEvidenceClaims(msg.content, msg.meta.links).length ? '从回答中提取关键结论，并到公开网页中核对文本证据' : '检查这些链接是否可达'}>
+                        {ev?.loading ? <Spinner size={11} /> : <Link2 size={12} />} 核验 {msg.meta.links.length} 个链接
+                      </button>
+                    )}
+                    {msg.meta?.contextNotes?.length > 0 && (
+                      <span className="ui-mono" style={{ marginLeft: 4 }}>引用了 {msg.meta.contextNotes.length} 篇笔记</span>
+                    )}
+                    {REWRITE_TASKS.map((task) => (
+                      <button
+                        key={task.id}
+                        type="button"
+                        className="msg-action"
+                        onClick={() => rewriteAnswer(task)}
+                        disabled={streaming}
+                        title={`让模型${task.label}地重写这条回答（保留事实与来源）`}
+                      >
+                        {task.label}
+                      </button>
+                    ))}
+                    <button type="button" className="msg-action" onClick={() => saveAsSeed(msg)} disabled={msg.seedSaved}>
+                      {msg.seedSaved ? <Check size={12} /> : <Sprout size={12} />} {msg.seedSaved ? '已存种子' : '存为种子'}
+                    </button>
+                  </div>
+                </details>
               </div>
             )}
             {diagnosing === msg.id && !msg.diagnosis && (
@@ -2187,6 +2519,10 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
           <span className="chat-title">{showHome ? '新对话' : (conversationTitle || '对话')}</span>
           <span className="ui-spacer" />
           {loadingConv && <Spinner size={14} />}
+          <IconBtn label={`本机批注${annotations.length ? `（${annotations.length}）` : ''}`} onClick={() => setAnnotationsOpen(true)}>
+            <Highlighter size={16} />
+            {annotations.length ? <span className="ai-count-badge">{annotations.length > 99 ? '99+' : annotations.length}</span> : null}
+          </IconBtn>
           <IconBtn label="新对话（⌘K）" onClick={resetThread}><Plus size={16} /></IconBtn>
         </div>
 
@@ -2240,9 +2576,16 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
         ) : (
           <>
             <div className="chat-scroll" ref={scrollRef}>
-              <div className="chat-thread">
+              <div className={`chat-thread is-${chatStyle}`}>
                 {messages.map(renderMessage)}
               </div>
+              <SelectionToolbar
+                containerRef={scrollRef}
+                onQuote={quoteSelection}
+                onAsk={askSelection}
+                onAnnotate={annotateSelection}
+                disabled={showHome}
+              />
             </div>
             <div style={{ flex: 'none', width: '100%', maxWidth: 840, margin: '0 auto', paddingTop: 8 }}>
               {!canChat && (
@@ -2282,6 +2625,9 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
                 sttPreferServer={Boolean(config?.prefs?.sttProfileId)}
                 offline={offline}
                 onNavigate={onNavigate}
+                contextItems={composerContext}
+                reasoningEffort={reasoningEffort}
+                focusSignal={composerFocusSignal}
                 hint={quotaNotice || 'Enter 发送 · Shift + Enter 换行 · ⌘K 新对话'}
                 hintTone={quotaNotice ? 'warn' : undefined}
                 strict={strict}
@@ -2362,7 +2708,37 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
 
           <section className="side-section">
             <div className="ui-section-label">上下文</div>
-            {lastMeta?.contextNotes?.length ? (
+            {lastMeta?.retrieval?.items?.length ? (
+              <div className="ui-stack" style={{ gap: 6 }}>
+                <div className="side-kv">
+                  <span>检索</span>
+                  <span>{lastMeta.retrieval.counts?.selected || lastMeta.retrieval.items.length} 条 · {lastMeta.retrieval.tokens || lastMeta.contextTokens || 0} tokens</span>
+                </div>
+                {lastMeta.retrieval.items.slice(0, 6).map((item) => {
+                  const why = item.why || {}
+                  const metaLine = [
+                    item.type,
+                    `${item.tokens || 0} tokens`,
+                    Array.isArray(why.matchedTerms) && why.matchedTerms.length ? `命中 ${why.matchedTerms.slice(0, 3).join('、')}` : '',
+                    why.graphDistance ? `图距 ${why.graphDistance}` : '',
+                    Number.isFinite(Number(why.recencyDays)) ? `${why.recencyDays} 天前` : '',
+                  ].filter(Boolean).join(' · ')
+                  const content = (
+                    <>
+                      <b>{item.title || item.id}</b><br /><span className="ui-mono">{metaLine}</span>
+                    </>
+                  )
+                  return item.path ? (
+                    <button key={item.id} type="button" className="context-note" style={{ textAlign: 'left' }} onClick={() => onNavigate?.('vault', { path: item.path })}>
+                      {content}
+                    </button>
+                  ) : (
+                    <div key={item.id} className="context-note">{content}</div>
+                  )
+                })}
+              </div>
+            ) : null}
+            {!lastMeta?.retrieval?.items?.length && lastMeta?.contextNotes?.length ? (
               <div className="ui-stack" style={{ gap: 6 }}>
                 {lastMeta.contextNotes.map((n) => (
                   <button key={n.path} type="button" className="context-note" style={{ textAlign: 'left' }} onClick={() => onNavigate?.('vault', { path: n.path })}>
@@ -2370,9 +2746,10 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
                   </button>
                 ))}
               </div>
-            ) : (
+            ) : null}
+            {!lastMeta?.retrieval?.items?.length && !lastMeta?.contextNotes?.length ? (
               <div className="ui-muted">本轮没有命中相关笔记。你可以在输入框里贴材料，或先写一篇笔记。</div>
-            )}
+            ) : null}
             {lastMeta?.experiencesUsed?.length ? (
               <div className="ui-stack" style={{ gap: 6 }}>
                 {lastMeta.experiencesUsed.map((c) => (
@@ -2382,7 +2759,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
                 ))}
               </div>
             ) : null}
-            <div className="side-kv"><span>记忆</span><span>{lastMeta ? `${lastMeta.memoryUsed} 条允许引用的记忆` : '—'}</span></div>
+            <div className="side-kv"><span>记忆</span><span>{lastMeta ? `${lastMeta.memoryUsed ?? 0} 条允许引用的记忆` : '—'}</span></div>
           </section>
 
           <section className="side-section">
@@ -2460,6 +2837,9 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
           send(`请做我的文献伴读。先建立一张证据表（主张 / 方法 / 数据 / 局限 / 证据等级），再指出这些文献之间的分歧与缺口，最后给我 3 个最值得读的点。不要编造全文结论。\n\n${block}`)
         }}
       />
+
+      <CommandPalette open={commandsOpen} onClose={() => setCommandsOpen(false)} commands={commands} />
+      <AnnotationsDialog open={annotationsOpen} onClose={() => setAnnotationsOpen(false)} />
 
       <SwipeToast toast={toast} />
     </div>

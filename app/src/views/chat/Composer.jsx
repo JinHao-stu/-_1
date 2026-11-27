@@ -1,15 +1,21 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { ArrowUp, FileText, ListTree, MessageSquare, Puzzle, Sparkles, Square, Users, X } from 'lucide-react'
+import { ArrowUp, FileText, ListTree, MessageSquare, Paperclip, Puzzle, Sparkles, Square, Users, X } from 'lucide-react'
 import Modal from '../../components/ui/Modal.jsx'
-import ToolDock from '../../components/chat/ToolDock.jsx'
 import { extractFileApi } from '../../lib/api.js'
 import { parseDocumentFile } from '../../lib/parse-file.js'
 import { filterMentionItems, findMentionQuery, insertMention } from '../../lib/mentions.js'
-import VoicePill from '../../components/bits/micro/VoicePill.jsx'
-import ModelPill from '../ModelPill.jsx'
+import { appendTranscript } from '../../lib/speech.js'
+import { useApp } from '../../lib/app-context.jsx'
+import PlusMenu from '../../components/ai/PlusMenu.jsx'
+import ModelSelector from '../../components/ai/ModelSelector.jsx'
+import ContextChips from '../../components/ai/ContextChips.jsx'
+import SpeechButton from '../../components/ai/SpeechButton.jsx'
+import AiVoiceFallback from '../../components/ai/AiVoiceFallback.jsx'
+import { useReasoningEffort, writeReasoningEffort } from '../../components/ai/chat-prefs.js'
 import '../../styles/chat-tools.css'
 
 // 统一入口输入框：首页 hero 与对话底部 dock 共用。
+// 底栏排布：+ 菜单 / 附件 / 语音 …… 模型与思考强度 / 发送；上下文 chips 在下方一行。
 export default function Composer({
   value,
   onChange,
@@ -51,7 +57,14 @@ export default function Composer({
   strict = false,
   onToggleStrict,
   onNavigate,
+  contextItems = [],
+  reasoningEffort,
+  onReasoningEffortChange,
+  focusSignal = 0,
 }) {
+  const chatEffort = useReasoningEffort()
+  const effortValue = reasoningEffort || chatEffort
+  const app = useApp()
   const ref = useRef(null)
   const fileRef = useRef(null)
   const mentionListRef = useRef(null)
@@ -65,6 +78,9 @@ export default function Composer({
   const [sending, setSending] = useState(false)
   const [mentionQuery, setMentionQuery] = useState(null)
   const [activeMention, setActiveMention] = useState(0)
+  const [speechNotice, setSpeechNotice] = useState('')
+  const [speechFallback, setSpeechFallback] = useState(false)
+  const [voiceFallbackOpen, setVoiceFallbackOpen] = useState(false)
   const mentionItemsSafe = Array.isArray(mentionItems) ? mentionItems : []
   const mentionMatches = useMemo(
     () => filterMentionItems(mentionItemsSafe, mentionQuery?.query || '', 8),
@@ -83,6 +99,10 @@ export default function Composer({
   useEffect(() => {
     if (autoFocus) ref.current?.focus()
   }, [autoFocus])
+
+  useEffect(() => {
+    if (focusSignal) ref.current?.focus()
+  }, [focusSignal])
 
   useEffect(() => () => importControllerRef.current?.abort(), [])
 
@@ -240,9 +260,31 @@ export default function Composer({
   }
 
   const chips = Array.isArray(toolChips) ? toolChips : []
+  const referenceCount = useMemo(
+    () => (String(value || '').match(/(^|\s)@[^\s@]+/g) || []).length,
+    [value],
+  )
+  const contextList = useMemo(() => {
+    const base = Array.isArray(contextItems) && contextItems.length
+      ? contextItems
+      : [
+          { id: 'page', label: '页面', value: '对话' },
+          { id: 'notes', label: '笔记', value: String(app?.notes?.length || 0), title: '当前可检索的笔记数量' },
+          { id: 'due', label: '待复习', value: String(app?.cards?.stats?.due || 0), title: '今天到期的闪卡' },
+          { id: 'memory', label: '记忆', value: String(app?.memory?.length || 0), title: '允许引用的记忆条数' },
+        ]
+    const list = [...base]
+    if (attachments.length) {
+      list.push({ id: 'attachments', label: '附件', value: String(attachments.length), icon: FileText, title: attachments.map((item) => item.name).join('、') })
+    }
+    if (referenceCount) {
+      list.push({ id: 'references', label: '引用', value: String(referenceCount), icon: MessageSquare, title: '输入框里的 @ 引用数量' })
+    }
+    return list
+  }, [contextItems, attachments, referenceCount, app?.notes?.length, app?.cards?.stats?.due, app?.memory?.length])
 
   return (
-    <div className={`composer${large ? ' is-large' : ''}`}>
+    <div className={`composer ai-composer${large ? ' is-large' : ''}`}>
       {(attachments.length > 0 || planMode || chips.length > 0) && (
         <div className="composer-chips">
           {planMode && (
@@ -330,17 +372,35 @@ export default function Composer({
         aria-activedescendant={mentionOpen && activeIndex >= 0 ? `${mentionListId}-${activeIndex}` : undefined}
       />
       <div className="composer-bar">
-        <ToolDock
-          onUpload={() => fileRef.current?.click()}
+        <PlusMenu
           planMode={planMode}
           onTogglePlan={onTogglePlan}
-          onResearch={onResearch}
-          onLab={onLab}
-          onTimer={onTimer}
+          onUpload={() => fileRef.current?.click()}
+          onNavigate={onNavigate}
           skills={skills}
           plugins={plugins}
           onPickTool={onAddToolChip}
+          onResearch={onResearch}
+          onLab={onLab}
+          onTimer={onTimer}
           onMcp={() => onNavigate?.('settings', { section: 'mcp' })}
+        />
+        <button
+          type="button"
+          className="ai-bar-btn"
+          aria-label="添加附件"
+          title="添加附件（PDF / DOCX / 图片 / Markdown）"
+          onClick={() => fileRef.current?.click()}
+          disabled={reading}
+        >
+          <Paperclip size={15} />
+        </button>
+        <SpeechButton
+          value={value}
+          onChange={onChange}
+          disabled={disabled || reading}
+          onNotice={(message) => setSpeechNotice(message)}
+          onFallback={() => setSpeechFallback(true)}
         />
         {reading && (
           <span className="composer-mode" aria-live="polite" title={importProgress?.name}>
@@ -352,37 +412,21 @@ export default function Composer({
         )}
         <span className="ui-spacer" />
         {profiles.length ? (
-          <ModelPill
+          <ModelSelector
             profiles={profiles}
             activeId={activeProfileId}
             onSelect={onSelectProfile}
             onManage={onManageModels}
             onCreate={onCreateProfile}
             offline={offline}
+            effort={effortValue}
+            onEffortChange={onReasoningEffortChange || writeReasoningEffort}
           />
         ) : profileLabel ? (
           <span className="ui-mono" style={{ marginRight: 4, maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {profileLabel}
           </span>
         ) : null}
-        <VoicePill
-          size={30}
-          accentColor="var(--accent)"
-          iconColor="var(--ink-2)"
-          background="var(--bg-glass)"
-          reactive="mic"
-          profileId={sttProfileId}
-          model={sttModel}
-          preferServer={sttPreferServer}
-          onError={(message) => setError(message)}
-          onTranscript={(t) => {
-          const q = String(t || '').trim()
-          if (!q) return
-          const next = String(value || '').trim() ? `${String(value).trimEnd()} ${q}` : q
-          onChange?.(next)
-          requestAnimationFrame(() => ref.current?.focus())
-          }}
-        />
         {streaming ? (
           <button type="button" className="composer-send" onClick={onStop} aria-label="停止生成" title="停止生成">
             <Square size={13} fill="currentColor" />
@@ -393,6 +437,35 @@ export default function Composer({
           </button>
         )}
       </div>
+
+      <ContextChips items={contextList} />
+
+      {(speechNotice || speechFallback) && (
+        <div className="ai-speech-notice" role="status">
+          {speechNotice ? <span>{speechNotice}</span> : null}
+          {speechFallback ? (
+            <button
+              type="button"
+              className="ai-speech-fallback"
+              onClick={() => setVoiceFallbackOpen((open) => !open)}
+            >
+              {voiceFallbackOpen ? '收起录音转写' : '改用录音转写（备用）'}
+            </button>
+          ) : null}
+        </div>
+      )}
+      <AiVoiceFallback
+        open={voiceFallbackOpen}
+        onClose={() => setVoiceFallbackOpen(false)}
+        onInsert={(text) => {
+          onChange?.(appendTranscript(value, text))
+          requestAnimationFrame(() => ref.current?.focus())
+        }}
+        profileId={sttProfileId}
+        model={sttModel}
+        disabled={disabled || reading}
+      />
+
       <input ref={fileRef} type="file" multiple accept=".pdf,.docx,.doc,.rtf,.png,.jpg,.jpeg,.webp,.md,.markdown,.txt,.json,.csv,.tex,.bib,.xml,image/png,image/jpeg,image/webp,text/*" hidden onChange={(e) => pickFiles(e.target.files)} />
       {error && <div className="composer-hint" style={{ color: 'var(--sem-warn)', textAlign: 'left' }}>{error}</div>}
       <Modal open={Boolean(preview)} onClose={() => setPreview(null)} title={preview?.name || '文件预览'} subtitle={preview ? `${Math.round((preview.size || 0) / 1024)} KB${preview.truncated ? ' · 已截断' : ''}` : ''} width={760}>

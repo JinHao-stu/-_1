@@ -11,6 +11,7 @@ import { exportDoc, exportMarkdown, exportPdf } from '../../lib/exporters.js'
 import AgentAvatar from '../../components/AgentAvatar.jsx'
 import BloubAvatar from '../../components/BloubAvatar.jsx'
 import { relativeTime } from './team-board.js'
+import { ArtifactBlock } from './team-files.jsx'
 import './teams.css'
 
 const STATUS_META = {
@@ -34,6 +35,7 @@ function ClampBlock({ text, limit = 760 }) {
           {open ? '收起' : `展开全文 · ${value.length} 字`}
         </button>
       ) : null}
+      <ArtifactBlock text={value} max={5} />
     </div>
   )
 }
@@ -162,11 +164,24 @@ export function RunCard({ run, onNavigate }) {
           <span>{run.synthesis || '所有专家调用都失败了。检查模型配置后重试。'}</span>
         </div>
       ) : (
-        <div className="tg-run-synth">
-          {String(run.synthesis || '').trim()
-            ? <ClampBlock text={run.synthesis} limit={620} />
-            : <div className="tg-output-empty">主 agent 没有返回合并结果，成员产出仍保留在下方。</div>}
-        </div>
+        <>
+          {run.status === 'partial' || (failed && ok) ? (
+            <div className="tg-run-partial" role="status">
+              <Bot size={12} />
+              <span>
+                部分完成：{failed
+                  ? `${outputs.filter((output) => output.error).slice(0, 3).map((output) => output.name || '成员').join('、')}${failed > 3 ? ` 等 ${failed} 位` : ''}调用失败`
+                  : '有成员没有产出'}
+                ，其余产出与合并结论已保留。
+              </span>
+            </div>
+          ) : null}
+          <div className="tg-run-synth">
+            {String(run.synthesis || '').trim()
+              ? <ClampBlock text={run.synthesis} limit={620} />
+              : <div className="tg-output-empty">主 agent 没有返回合并结果，成员产出仍保留在下方。</div>}
+          </div>
+        </>
       )}
 
       <OutputActions title={`${run.teamName || '专家团'}：${run.task || '协作结果'}`} markdown={markdown} onNavigate={onNavigate} />

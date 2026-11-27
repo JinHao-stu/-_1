@@ -206,6 +206,7 @@ export async function runAgentTurn(profile, {
   docs = {},
   temperature = 0.6,
   maxTokens = 700,
+  reasoningEffort = '',
   signal,
   allowTools = true,
   maxToolRounds = 1,
@@ -225,6 +226,7 @@ export async function runAgentTurn(profile, {
     system,
     temperature,
     maxTokens,
+    reasoningEffort,
   }, signal) || '')
   const toolCalls = []
   const sources = []
@@ -315,6 +317,7 @@ export async function runAgentTurn(profile, {
       system,
       temperature: Math.max(0.2, temperature - 0.1),
       maxTokens,
+      reasoningEffort,
     }, signal) || '')
   }
 

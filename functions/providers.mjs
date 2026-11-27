@@ -53,10 +53,11 @@ function mergeAlternating(msgs) {
   return out
 }
 
-function buildRequest(profile, { messages, system, temperature, maxTokens, stream }) {
+function buildRequest(profile, { messages, system, temperature, maxTokens, stream, reasoningEffort }) {
   const msgs = normalizeMessages(messages)
   const temp = Number.isFinite(Number(temperature)) ? Number(temperature) : 0.7
   const max = Number.isFinite(Number(maxTokens)) ? Number(maxTokens) : 2048
+  const effort = ['low', 'medium', 'high'].includes(reasoningEffort) ? reasoningEffort : ''
 
   if (profile.type === 'anthropic') {
     const body = {
@@ -97,6 +98,12 @@ function buildRequest(profile, { messages, system, temperature, maxTokens, strea
     temperature: temp,
     max_tokens: max,
     stream: Boolean(stream),
+  }
+  // 推理强度：只在明确支持的端点上发送，避免未知字段被上游 400。
+  if (effort) {
+    const host = String(profile.baseUrl || '')
+    if (/openrouter\.ai/i.test(host)) body.reasoning = { effort }
+    else if (/^(?:o[1-9](?:-|$)|gpt-5|gpt-6)/i.test(String(profile.model || ''))) body.reasoning_effort = effort
   }
   return { url: endpoint(profile, 'chat'), headers: headersFor(profile), body }
 }
