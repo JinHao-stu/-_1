@@ -40,7 +40,7 @@ export const DOC_KEYS = {
 }
 
 
-export const VERSION = '5.77.0'
+export const VERSION = '5.77.1'
 
 const DEFAULT_CONFIG = {
   version: 4,
@@ -409,9 +409,18 @@ export async function writeDocIfUnchanged(db, ownerId, key, content, expectedUpd
   let now = new Date().toISOString()
   if (!expectedUpdatedAt) {
     const row = { owner_id: ownerId, doc_key: key, content, updated_at: now }
-    const { data, error } = await db.from('coisle_docs').insertIfAbsent(row).select('owner_id')
-    if (error) throw new Error('cloud_write_failed')
-    return Array.isArray(data) && data.length > 0
+    let error = null
+    try {
+      const result = await db.from('coisle_docs').insert(row)
+      error = result?.error || null
+    } catch (thrown) {
+      error = thrown || new Error('cloud_write_failed')
+    }
+    if (!error) return true
+    // 并发写入可能已抢先创建文档；确认存在后交给调用方重读重试。
+    const existing = await readDocMeta(db, ownerId, key).catch(() => null)
+    if (existing) return false
+    throw new Error('cloud_write_failed')
   }
   const expectedMs = Date.parse(expectedUpdatedAt)
   // CAS 令牌必须每次变化；同一毫秒内的并发写否则可能都匹配旧 updated_at。

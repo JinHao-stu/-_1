@@ -9,6 +9,7 @@ import SideRail from '../components/SideRail.jsx'
 import MobileDock from '../components/MobileDock.jsx'
 import ScrollAxis from '../components/ScrollAxis.jsx'
 import CoisleMark from '../components/CoisleMark.jsx'
+import RuntimeBoundary from '../components/RuntimeBoundary.js'
 import NotificationBell from '../components/NotificationBell.jsx'
 import GlobalAssistant from '../components/GlobalAssistant.jsx'
 import '../styles/global-focus.css'
@@ -602,13 +603,15 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
         >
           {/* 对话常驻挂载：切换设置/笔记时不再卸载 ChatView，避免恢复对话与发送请求竞态。 */}
           <div className="chat-persist-pane" style={{ display: view === 'chat' ? 'block' : 'none', height: '100%' }}>
-            <ChatView
-              key={chatKey}
-              onNavigate={navigate}
-              agent={selectedAgent}
-              pendingPrompt={chatPrompt || pendingPrompt}
-              onPromptConsumed={() => { setChatPrompt(null); onPromptConsumed?.() }}
-            />
+            <RuntimeBoundary label="对话" variant="view" resetKey={`chat-${chatKey}`}>
+              <ChatView
+                key={chatKey}
+                onNavigate={navigate}
+                agent={selectedAgent}
+                pendingPrompt={chatPrompt || pendingPrompt}
+                onPromptConsumed={() => { setChatPrompt(null); onPromptConsumed?.() }}
+              />
+            </RuntimeBoundary>
           </div>
           <motion.div
             key={view}
@@ -617,7 +620,11 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
             transition={{ duration: 0.4, ease: out }}
             style={{ height: '100%', display: view === 'chat' ? 'none' : 'block', overflowY: 'auto' }}
           >
-            <Suspense fallback={<div className="ui-muted" style={{ padding: 32, textAlign: 'center' }}>正在打开…</div>}>{renderView()}</Suspense>
+            <Suspense fallback={<div className="ui-muted" style={{ padding: 32, textAlign: 'center' }}>正在打开…</div>}>
+              <RuntimeBoundary label={VIEW_LABELS[view] || '页面'} variant="view" resetKey={view}>
+                {renderView()}
+              </RuntimeBoundary>
+            </Suspense>
           </motion.div>
         </motion.main>
 
@@ -662,11 +669,15 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
         </div>
       )}
 
-      <StudyLock wakeSignal={lockWake} onNavigate={navigate} />
+      <RuntimeBoundary label="专注锁" variant="card">
+        <StudyLock wakeSignal={lockWake} onNavigate={navigate} />
+      </RuntimeBoundary>
 
       <SwipeToast toast={toast} />
 
-      <GlobalAssistant view={view} onNavigate={navigate} openSignal={assistantSignal} />
+      <RuntimeBoundary label="全局助手" variant="card">
+        <GlobalAssistant view={view} onNavigate={navigate} openSignal={assistantSignal} />
+      </RuntimeBoundary>
     </div>
   )
 }

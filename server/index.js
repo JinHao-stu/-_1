@@ -1874,6 +1874,7 @@ async function handleEvents(req, res, url) {
   const allowed = new Set([
     'artifact.emitted', 'diagnosis.hypothesized', 'lesson.phase', 'lesson.completed',
     'ui.unknown', 'committee.applied', 'stance.taken', 'move.selected', 'seed.captured',
+    'client.render_error',
   ])
   const filtered = incoming.filter((event) => allowed.has(String(event?.type || '')))
   if (!filtered.length) return json(res, 200, { appended: 0, skipped: incoming.length, lastSeq: 0 })

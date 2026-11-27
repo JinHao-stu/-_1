@@ -217,7 +217,8 @@ await test('API documents normalize nested arrays used directly by views', async
   assert.deepEqual(plan.todos, [])
   assert.deepEqual(plan.today, { courses: [], assignments: [], overdue: [] })
   assert.deepEqual(runtime.normalizeTeams({ teams: [null], runs: {}, presets: 'bad', chats: [null, { teamId: 't1', count: '2' }] }), {
-    teams: [], runs: [], presets: [], chats: [{ teamId: 't1', count: 0 }],
+    teams: [], runs: [], presets: [], sources: [], tasks: [],
+    chats: [{ teamId: 't1', count: 0, scope: 'group', pinned: false, archived: false }],
   })
   const canvas = runtime.normalizeCanvas({ nodes: [null, { id: 'n1', title: '节点', x: 'bad' }], edges: 'bad', view: null })
   assert.equal(canvas.version, 2)

@@ -15,17 +15,26 @@ function fakeDb() {
       select() { return api },
       eq(column, value) { filters.push([column, value]); return api },
       limit(value) { limit = value; return api },
-      insertIfAbsent(row) {
+      insert(row) {
         operation = 'insert'
+        inserted = row
+        return api
+      },
+      insertIfAbsent(row) {
+        operation = 'insertIfAbsent'
         inserted = row
         return api
       },
       update(next) { operation = 'update'; patch = next; return api },
       then(resolve, reject) {
         try {
-          if (operation === 'insert') {
+          if (operation === 'insert' || operation === 'insertIfAbsent') {
             const id = key(inserted.owner_id, inserted.period)
-            if (rows.has(id)) return resolve({ data: [], error: null })
+            if (rows.has(id)) {
+              return resolve(operation === 'insert'
+                ? { data: null, error: { code: 'duplicate' } }
+                : { data: [], error: null })
+            }
             rows.set(id, { ...inserted })
             return resolve({ data: [{ owner_id: inserted.owner_id }], error: null })
           }

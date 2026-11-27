@@ -428,6 +428,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
   const CLIENT_EVENT_TYPES = new Set([
     'artifact.emitted', 'diagnosis.hypothesized', 'lesson.phase', 'lesson.completed',
     'ui.unknown', 'committee.applied', 'stance.taken', 'move.selected', 'seed.captured',
+    'client.render_error',
   ])
 
   async function guardSiteAccess(ownerId, profile) {

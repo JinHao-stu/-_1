@@ -132,8 +132,8 @@ async function bump(db, ownerId, period, delta) {
         updated_at: now,
       }
       try {
-        const { data, error } = await db.from(TABLE).insertIfAbsent(row, { onConflict: 'owner_id,period' }).select('owner_id')
-        if (!error && Array.isArray(data) && data.length) return
+        const { error } = await db.from(TABLE).insert(row)
+        if (!error) return
       } catch { /* fall through to CAS retry */ }
       continue
     }
