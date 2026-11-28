@@ -171,6 +171,14 @@ export const createSkillApi = (item) => api('/api/skills', { method: 'POST', bod
 export const updateSkillApi = (id, patch) => api(`/api/skills/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch })
 export const deleteSkillApi = (id) => api(`/api/skills/${encodeURIComponent(id)}`, { method: 'DELETE' })
 
+// 技能 / 插件市场（云端与本地同构）
+export const getMarketCatalog = (refresh = false) => api(`/api/market/catalog${refresh ? '?refresh=1' : ''}`)
+export const searchMarket = (kind, q = '') => api(`/api/market/${kind === 'plugin' ? 'plugins' : 'skills'}?q=${encodeURIComponent(q)}`)
+export const installMarket = (kind, item) => api(`/api/market/${kind === 'plugin' ? 'plugins' : 'skills'}/install`, {
+  method: 'POST',
+  body: { url: item?.url || '', repo: item?.repo || '' },
+})
+
 export const listPlugins = () => api('/api/plugins')
 export const createPlugin = (item) => api('/api/plugins', { method: 'POST', body: item })
 export const updatePlugin = (id, patch) => api(`/api/plugins/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch })

@@ -40,7 +40,7 @@ export const DOC_KEYS = {
 }
 
 
-export const VERSION = '5.77.2'
+export const VERSION = '5.77.3'
 
 const DEFAULT_CONFIG = {
   version: 4,

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   AlertCircle, Archive, ArchiveRestore, Bot, CheckCircle2, ChevronDown, Clock3, ExternalLink, Github, Inbox,
-  LayoutGrid, Map as MapIcon, MessageCircle, PanelRight, Pause, Pin, Play, Plug, Plus, RefreshCw, RotateCcw, Search,
+  LayoutGrid, Map as MapIcon, MessageCircle, PanelRight, Pause, Package, Pin, Play, Plug, Plus, RefreshCw, RotateCcw, Search,
   Settings2, Sparkles, Square, Star, Trash2, Users, Wand2, X, Zap,
 } from 'lucide-react'
 import Modal from '../../components/ui/Modal.jsx'
@@ -13,6 +13,7 @@ import { useApp } from '../../lib/app-context.jsx'
 import { getJson, learnGithub, patchTeamChatMeta } from '../../lib/api.js'
 import { RunCard } from './team-cards.jsx'
 import TeamChat from './TeamChat.jsx'
+import TeamMarket from './TeamMarket.jsx'
 import AgentAvatar from '../../components/AgentAvatar.jsx'
 import BloubAvatar from '../../components/BloubAvatar.jsx'
 import {
@@ -130,6 +131,7 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
   const [mobileCenter, setMobileCenter] = useState(false)
   const [inspectorOpen, setInspectorOpen] = useState(false)
   const [rightTab, setRightTab] = useState('detail')
+  const [marketOpen, setMarketOpen] = useState(false)
   const [runFilter, setRunFilter] = useState('all')
   const [chatRuntime, setChatRuntime] = useState(null)
   const [promptSignal, setPromptSignal] = useState(null)
@@ -978,6 +980,14 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
     return (
       <>
         <section className="tg10-card">
+          <header><span className="tg10-card-title">技能 / 插件市场</span><span className="tg10-card-hint">公开仓库</span></header>
+          <div className="tg10-app-row">
+            <span className="tg10-app-glyph is-on"><Package size={12} /></span>
+            <span><b>发现并安装</b><small>按关键词检索或粘贴链接安装；只读 README，不执行仓库代码。</small></span>
+            <button type="button" className="tg10-link-btn" onClick={() => setMarketOpen(true)}>打开市场</button>
+          </div>
+        </section>
+        <section className="tg10-card">
           <header><span className="tg10-card-title">团队技能</span><span className="tg10-card-hint">{teamSkills.length} 已挂载</span></header>
           {teamSkills.map((skill) => (
             <div key={skill.id} className="tg10-app-row">
@@ -1577,6 +1587,8 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
           </div>
         </div>
       </Modal>
+
+      <TeamMarket open={marketOpen} onClose={() => setMarketOpen(false)} onToast={showToast} />
 
       <Modal open={Boolean(deleteTarget)} onClose={() => setDeleteTarget(null)} title="删除这个专家团？" subtitle="只会删除团队定义，历史协作记录会保留。" footer={(
         <>

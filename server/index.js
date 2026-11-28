@@ -23,7 +23,7 @@ const { createLocalAssetStore } = require('./assets')
 const PORT = Number(process.env.PORT || 8787)
 const HOST = '127.0.0.1'
 const DIST = path.join(store.ROOT, 'app', 'dist')
-const VERSION = '5.77.2'
+const VERSION = '5.77.3'
 const LOCAL_RESEARCH_OWNER = 'local-user'
 
 // ---------------------------------------------------------------------------
@@ -2261,6 +2261,48 @@ async function handleDream(req, res) {
   })
 }
 
+async function handleMarket(req, res, url) {
+  const pathname = url.pathname
+  const kind = pathname.includes('/plugins') ? 'plugin' : 'skill'
+  try {
+    const mod = await import('../functions/markets.mjs')
+    if (pathname.endsWith('/install')) {
+      if (req.method !== 'POST') return fail(res, 405, '方法不允许')
+      const body = await readBody(req)
+      const item = await mod.installMarketItem(kind, body)
+      const created = kind === 'plugin' ? pluginsStore.create(item) : skillsStore.create(item)
+      await appendLocalEvents([{
+        type: kind === 'plugin' ? 'plugin.installed' : 'skill.installed',
+        at: new Date().toISOString(), actor: 'user',
+        payload: { id: created.id, source: 'market', repo: item.repo },
+      }])
+      return json(res, 200, created)
+    }
+    if (req.method !== 'GET') return fail(res, 405, '方法不允许')
+    const q = String(url.searchParams.get('q') || '').slice(0, 120)
+    if (pathname === '/api/market/catalog') {
+      const refresh = url.searchParams.get('refresh') === '1'
+      const [skillsMarket, pluginsMarket] = await Promise.all([
+        mod.marketCandidates('skill', '', refresh ? {} : { skip: true }),
+        mod.marketCandidates('plugin', '', refresh ? {} : { skip: true }),
+      ])
+      return json(res, 200, {
+        version: 1,
+        syncedAt: new Date().toISOString(),
+        candidates: { skills: skillsMarket.candidates, plugins: pluginsMarket.candidates },
+        workspace: {
+          skills: skillsStore.load().map((skill) => ({ id: skill.id, name: skill.name, source: skill.source, enabled: skill.enabled !== false })),
+          plugins: pluginsStore.list().map((plugin) => ({ id: plugin.id, name: plugin.name, source: plugin.source, enabled: plugin.enabled !== false })),
+          mcp: (store.readJSON('mcp.json', { servers: [] }).servers || []).map((server) => ({ id: server.id, name: server.name, transport: server.transport, enabled: server.enabled !== false })),
+        },
+      })
+    }
+    return json(res, 200, await mod.marketCandidates(kind, q))
+  } catch (err) {
+    return fail(res, err.statusCode || 502, err.message || '市场操作失败', err.code)
+  }
+}
+
 async function handleSkills(req, res, match) {
   try {
     const id = match?.[1]
@@ -3513,6 +3555,11 @@ async function route(req, res) {
     if (pathname === '/api/web/read') return await handleWebRead(req, res)
     if (pathname === '/api/wiki') return await handleWiki(req, res, url)
     if (pathname === '/api/skills/discover') return await handleSkillDiscover(req, res, url)
+    if (pathname === '/api/market/catalog') return await handleMarket(req, res, url)
+    if (pathname === '/api/market/skills' || pathname === '/api/market/plugins'
+      || pathname === '/api/market/skills/install' || pathname === '/api/market/plugins/install') {
+      return await handleMarket(req, res, url)
+    }
     if (pathname === '/api/dream') return await handleDream(req, res)
     if (pathname === '/api/teach/lesson') return await handleTeachLesson(req, res)
     if (pathname === '/api/skills') {

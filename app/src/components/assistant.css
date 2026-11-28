@@ -503,3 +503,20 @@
 .assistant-voice { padding: 10px 16px 0; border-top: 1px solid var(--line); }
 .assistant-voice-status { display: block; padding: 6px 4px 0; font-size: 11px; color: var(--ink-2); }
 .assistant-panel.is-siri .assistant-voice { position: relative; }
+
+/* 全局 AI：清空按钮与来源动作（点击后可直接进内置浏览器） */
+.assistant-clear { margin-left: 2px; }
+.assistant-source-actions {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 6px;
+}
+.assistant-source-actions button {
+  border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--line));
+  background: var(--accent-soft); color: var(--accent);
+  border-radius: 8px; padding: 4px 9px; font-size: 11px; cursor: pointer;
+}
+.assistant-source-actions a {
+  max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 10.5px; color: var(--ink-3); text-decoration: none;
+  border-bottom: 1px dashed var(--line-strong);
+}
+.assistant-source-actions a:hover { color: var(--accent); }

@@ -433,6 +433,12 @@ export function AppProvider({ children }) {
     setPlugins(normalizeCollectionPayload(data, 'plugins').map(normalizePlugin))
   }, [])
 
+  const refreshSkills = useCallback(async () => {
+    if (offlineRef.current) return
+    const data = await api.getSkills()
+    setSkills(normalizeCollectionPayload(data, 'skills').map(normalizeSkill).filter(Boolean))
+  }, [])
+
   // 配置保存串行化：模型切换、设置页保存与新增配置并发时，后到的旧快照不会覆盖新的 activeProfileId。
   const saveConfig = useCallback((patch) => {
     const run = async () => {
@@ -1245,6 +1251,7 @@ export function AppProvider({ children }) {
     refreshMemory,
     refreshRuns,
     refreshPlugins,
+    refreshSkills,
     saveConfig,
     saveNote,
     createNote,

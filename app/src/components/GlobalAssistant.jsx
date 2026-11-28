@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { CalendarDays, CornerDownLeft, GraduationCap, Highlighter, Layers, ListTodo, X } from 'lucide-react'
+import { CalendarDays, CornerDownLeft, GraduationCap, Highlighter, Layers, ListTodo, SquarePen, Trash2, X } from 'lucide-react'
 import Markdown from '../lib/markdown.jsx'
 import { api, getJson, runTeamApi, webSearchApi, discoverSkillsApi, createSeedApi } from '../lib/api.js'
 import { buildWebContextBlock, needsWebLookup, webQueryOf, wantsSkillDiscovery, suggestionPrompt } from '../lib/ai.js'
@@ -51,7 +51,12 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
   const [voiceOpen, setVoiceOpen] = useState(false)
   const [voiceFallback, setVoiceFallback] = useState(false)
   const [voiceNotice, setVoiceNotice] = useState('')
-  const [thread, setThread] = useState([])
+  const [thread, setThread] = useState(() => {
+    try {
+      const list = JSON.parse(localStorage.getItem('coisle.global.thread.v1') || '[]')
+      return Array.isArray(list) ? list.slice(-60) : []
+    } catch { return [] }
+  })
   const [previewId, setPreviewId] = useState(null)
   const [annotationsOpen, setAnnotationsOpen] = useState(false)
   const chatStyle = useChatStyle()
@@ -94,6 +99,17 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
   useEffect(() => {
     if (bodyRef.current) bodyRef.current.scrollTop = bodyRef.current.scrollHeight
   }, [thread, busy])
+
+  // 全局 AI 对话持久化：关闭面板/刷新后仍能查看；只存本机，可一键清空。
+  useEffect(() => {
+    try { localStorage.setItem('coisle.global.thread.v1', JSON.stringify(thread.slice(-60))) } catch { /* ignore */ }
+  }, [thread])
+
+  const clearThread = () => {
+    setThread([])
+    setPreviewId(null)
+    try { localStorage.removeItem('coisle.global.thread.v1') } catch { /* ignore */ }
+  }
 
   const context = useMemo(() => {
     const lines = [
@@ -408,7 +424,13 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
       let reply = String(replyText || '').trim() || '模型返回了空内容。'
       const action = serverAction?.type === 'run_team' ? null : parseAction(reply)
       if (action) {
-        const done = runIntentKey(action.key, action.arg)
+        let done = runIntentKey(action.key, action.arg)
+        // 模型有时只写「内置浏览器」而不带链接：从参数或上一条回复里抽第一个 URL 再执行。
+        if (!done && (action.key === 'open_browser' || action.key === 'play_video')) {
+          const pool = `${action.arg || ''}\n${lastAssistantText()}\n${reply}`
+          const url = pool.match(/https?:\/\/[^\s)\]"'<>]+/i)?.[0]
+          if (url) done = runIntentKey(action.key, url)
+        }
         if (done) {
           navigateWithHandoff(done.target, done.payload)
           reply = `${action.rest ? `${action.rest}\n\n` : ''}> 已执行：${done.label}`
@@ -483,7 +505,7 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
             <div className="assistant-head">
               <LiquidOrb size={46} hue={0.12} className="assistant-orb" />
               <div className="assistant-head-copy">
-                <div className="ui-mono assistant-kicker">COISLE INTELLIGENCE · ⌘J</div>
+                <div className="ui-mono assistant-kicker">COISLE SUPER AGENT · ⌘J</div>
                 <div className="assistant-title">我在，想做什么？<span className="assistant-wave" aria-hidden="true"><i /><i /><i /><i /><i /></span></div>
                 <div className="assistant-persona" title={persona.teachingStyle}>
                   <StatusMark icon={profile.statusIcon} size={12} />
@@ -492,6 +514,15 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
                 </div>
               </div>
               <span className="ui-mono assistant-page">{PAGE_LABEL[view] || view}</span>
+              <button
+                type="button"
+                className="assistant-close assistant-clear"
+                onClick={clearThread}
+                aria-label="清空全局 AI 对话"
+                title="清空全局 AI 对话（只清本机记录）"
+              >
+                <Trash2 size={13} />
+              </button>
               <button type="button" className="assistant-close" onClick={dismiss} aria-label="关闭"><X size={14} /></button>
             </div>
 
@@ -586,6 +617,26 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
                     onRetry={m.role === 'assistant' ? () => (m.retry ? send(m.retry) : retryMessage(m)) : undefined}
                     busy={busy}
                   />
+                  {m.role === 'assistant' && m.sources?.some((source) => source.url) ? (
+                    <div className="assistant-source-actions">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const url = m.sources.find((source) => source.url)?.url
+                          if (!url) return
+                          navigateWithHandoff('browser', { url })
+                          dismiss()
+                        }}
+                      >
+                        在内置浏览器打开
+                      </button>
+                      {m.sources.slice(0, 3).map((source) => source.url ? (
+                        <a key={source.url} href={source.url} target="_blank" rel="noreferrer noopener">
+                          {String(source.title || source.url).slice(0, 36)}
+                        </a>
+                      ) : null)}
+                    </div>
+                  ) : null}
                 </div>
               ))}
               {busy && (

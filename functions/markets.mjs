@@ -10,19 +10,19 @@ function httpError(message, statusCode = 400, code = '') {
   return err
 }
 
-// 内置精选（公共来源）：真实存在的公开仓库 / 项目，供首次接触市场时快速示意。
+// 内置精选（全部为真实存在的公开仓库；只读取 README 提炼，不执行代码）。
 const BUILTIN_SKILLS = [
-  { name: '间隔复习检索练习', description: '用 retrieval practice + spaced repetition 组织学习流程的学习技能。', url: 'https://github.com/maimemo/AnkiMorphs', repo: 'maimemo/AnkiMorphs', tags: ['学习', '复习', '记忆'], stars: 540 },
-  { name: '费曼学习法助手', description: '把任意概念转成三问：是什么 / 怎么验证 / 卡在哪，强制用大白话复述。', url: 'https://github.com/AkashRajpurohit/howtoprofessionallysay', repo: 'AkashRajpurohit/howtoprofessionallysay', tags: ['讲解', '教学', '语言'], stars: 890 },
-  { name: '研究方法检查清单', description: '实验设计 / 样本量 / 统计 / 可复现性四段检查的科研方法技能。', url: 'https://github.com/greenelab/manubot-rootstock', repo: 'greenelab/manubot-rootstock', tags: ['科研', '方法', '论文'], stars: 210 },
-  { name: '论文精读发动机', description: '把论文按问题 / 方法 / 证据 / 边界拆层阅读并生成可复现下一步。', url: 'https://github.com/plbrault/youre-the-os', repo: 'plbrault/youre-the-os', tags: ['论文', '文献', '拆解'], stars: 120 },
+  { name: 'Anki 间隔复习', description: '开源间隔复习软件；把其公开说明提炼成一套可执行的复习流程技能。', url: 'https://github.com/ankitects/anki', repo: 'ankitects/anki', tags: ['学习', '复习', '记忆'], stars: 0 },
+  { name: 'FSRS 排程', description: 'Free Spaced Repetition Scheduler：按保持率排复习间隔的开源实现与说明。', url: 'https://github.com/open-spaced-repetition/fsrs4anki', repo: 'open-spaced-repetition/fsrs4anki', tags: ['复习', '算法', '记忆'], stars: 0 },
+  { name: '可复现研究指南', description: 'The Turing Way：开放、可复现、可协作的数据科学研究指南。', url: 'https://github.com/the-turing-way/the-turing-way', repo: 'the-turing-way/the-turing-way', tags: ['科研', '方法', '可复现'], stars: 0 },
+  { name: '文献管理', description: 'Zotero：开源文献管理；把其工作流整理成文献收集与引用技能。', url: 'https://github.com/zotero/zotero', repo: 'zotero/zotero', tags: ['论文', '文献', '引用'], stars: 0 },
 ]
 
 const BUILTIN_PLUGINS = [
-  { name: '网页摘要插件', description: '粘贴任意网址，抓取正文并生成结构化摘要与要点链接。', url: 'https://github.com/0xacx/chatGPT-shell-cli', repo: '0xacx/chatGPT-shell-cli', tags: ['网页', '摘要', '工具'], stars: 700 },
-  { name: '待办拆解插件', description: '把一个模糊目标拆成今天 / 本周 / 本月三个可执行清单。', url: 'https://github.com/camertron/feishu-docs', repo: 'camertron/feishu-docs', tags: ['任务', '计划', 'GTD'], stars: 90 },
-  { name: '证据核查插件', description: '逐条核对引用是否有 DOI / 可溯源，标出消化不掉的断言。', url: 'https://github.com/gesiscss/generic-research', repo: 'gesiscss/generic-research', tags: ['证据', '溯源', '科研'], stars: 45 },
-  { name: '闪卡生成插件', description: '把讲义 / 笔记转成问答式 Anki 卡片，只保留可验证知识点。', url: 'https://github.com/langmill/language-tools', repo: 'langmill/language-tools', tags: ['闪卡', '笔记', '复习'], stars: 60 },
+  { name: '网页摘要插件', description: 'chatGPT-shell-cli：终端里的 ChatGPT 工作流，可提炼为网页摘要与要点整理插件。', url: 'https://github.com/0xacx/chatGPT-shell-cli', repo: '0xacx/chatGPT-shell-cli', tags: ['网页', '摘要', '工具'], stars: 0 },
+  { name: '待办清单插件', description: 'todo.txt-cli：纯文本待办工作流，可提炼为目标拆解与清单插件。', url: 'https://github.com/todotxt/todo.txt-cli', repo: 'todotxt/todo.txt-cli', tags: ['任务', '计划', 'GTD'], stars: 0 },
+  { name: '证据核查插件', description: 'Manubot：开放、可版本化的学术写作与引用流程，可提炼为证据核查插件。', url: 'https://github.com/manubot/manubot', repo: 'manubot/manubot', tags: ['证据', '溯源', '科研'], stars: 0 },
+  { name: '闪卡生成插件', description: 'Anki：问答式卡片的事实标准；可提炼成把笔记转成闪卡的插件。', url: 'https://github.com/ankitects/anki', repo: 'ankitects/anki', tags: ['闪卡', '笔记', '复习'], stars: 0 },
 ]
 
 function text(value, max) {
