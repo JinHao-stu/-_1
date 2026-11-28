@@ -3279,3 +3279,19 @@ details.md-callout[open] > summary::after { transform: rotate(180deg); }
 @media (prefers-reduced-motion: no-preference) {
   .chat-thread.is-bubble .msg-ai { transition: border-radius var(--t-fast), background var(--t-fast); }
 }
+
+/* 移动端输入栏：语音/模型/发送必须同一行，模型名可截断，发送不换行 */
+.composer-bar { flex-wrap: nowrap; }
+.composer-bar .ai-model-trigger { min-width: 0; }
+.composer-bar .ai-model-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-bar .composer-send { flex: none; }
+@media (max-width: 480px) {
+  .composer-bar { gap: 5px; }
+  .composer-bar .ai-model-trigger { max-width: 112px; padding-left: 8px; padding-right: 8px; }
+  .composer-bar .ai-model-name { max-width: 64px; }
+  .composer-bar .ai-model-effort { display: none; }
+  .composer-bar .ai-bar-btn { flex: none; }
+  .composer-bar .ui-spacer { min-width: 2px; }
+  .composer-hint { display: none; }
+  .ai-context-row { padding-top: 4px; }
+}

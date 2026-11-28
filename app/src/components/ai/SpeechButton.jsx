@@ -79,7 +79,7 @@ export default function SpeechButton({
     baseRef.current = String(value || '')
     errorRef.current = null
     sessionRef.current = session
-    announce('')
+    announce('正在听，说完会自动转成文字…')
     setListening(true)
     session.start()
   }

@@ -65,13 +65,14 @@ import { studyMethodPrompt } from './learning-methods.mjs'
 import {
   getChat, pickSpeakers, buildMemberChatPrompt, buildMemberDmPrompt, normalizeChatMessage,
   routingKeys, leadMember, buildRoutingPrompt, parseRouting, SPEAKER_LIMIT, unreadCount,
-  mergeConcurrentChats, memberHandoffs, memoryForMember, sourcesForMember,
+  mergeConcurrentChats, memberHandoffs, memoryForMember, sourcesForMember, isResearchRequest,
 } from './teamchat.mjs'
 
 const CHANNEL_SPEAKER_LIMIT = Math.min(2, SPEAKER_LIMIT)
 import { runAgentTurn, buildAgentSystem, KNOWLEDGE_TOOL_HINT, buildTeamCatalog, buildTeamActionHint, parseGlobalTeamAction, settleAgentOutput, shouldSuggestTeam } from './agent-runtime.mjs'
 import { webSearch, webRead, wikiLookup, buildWebSearchSummary } from './web-tools.mjs'
 import { discoverSkills } from './skill-discovery.mjs'
+import { marketCandidates, installMarketItem } from './markets.mjs'
 import { runDream } from './dream.mjs'
 import { handleLessonRequest } from './lesson.mjs'
 import { SITE_SOCIAL, normalizeSocialGlobal, normalizeSocialUser, publicSocial, makeTicket } from './social.mjs'
@@ -1167,7 +1168,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         ? '你是专家团里的一位专家，正在和用户一对一私聊。延续你自己的上下文，不扮演他人，不编造事实。'
         : '你是专家团群聊里的一位专家。直接以群聊口吻发言，不扮演他人，不编造事实。',
       persona: studyMethodPrompt(cfg.prefs),
-      toolHint: mcpToolHint(mcpCatalog),
+      toolHint: [KNOWLEDGE_TOOL_HINT, mcpToolHint(mcpCatalog)].filter(Boolean).join('\n\n'),
     })
     let promptChars = message.length
     let siteUsage = Boolean(profile.site)
@@ -1218,7 +1219,8 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           temperature: 0.6,
           maxTokens: dmMember ? 1200 : 700,
           reasoningEffort: body.reasoningEffort || '',
-          signal: withTimeout(60000),
+          signal: withRequestTimeout(request, 60000),
+          maxToolRounds: isResearchRequest(message) ? 2 : 1,
           followupPrompt: ({ result }) => [{
             role: 'user',
             content: buildSpeakerPrompt(member, {
@@ -1227,6 +1229,10 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
             }),
           }],
           searchLiterature: literatureSearchTool(ownerId),
+          searchWeb: webSearchTool,
+          readWeb: webReadTool,
+          wiki: wikiTool,
+          githubSearch: githubSkillTool,
           mcpCatalog,
           callMcp,
         })
@@ -1560,6 +1566,12 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           '/api/web/read': { post: { summary: '读取白名单网页正文' } },
           '/api/wiki': { get: { summary: '维基摘要' }, post: { summary: '维基摘要' } },
           '/api/skills/discover': { get: { summary: 'GitHub 技能发现' }, post: { summary: 'GitHub 技能发现' } },
+          '/api/market/skills': { get: { summary: '技能市场候选' } },
+          '/api/market/plugins': { get: { summary: '插件市场候选' } },
+          '/api/market/catalog': { get: { summary: '同步市场与工作区目录' } },
+          '/api/market/skills/install': { post: { summary: '从公开仓库安装技能到本地技能库' } },
+          '/api/market/plugins/install': { post: { summary: '从公开仓库安装插件到本地插件库' } },
+          '/api/teams/{id}/apps': { get: { summary: '团队应用目录（技能 / MCP / 插件）' } },
           '/api/dream': { post: { summary: '梦境联想假设' } },
           '/api/textbook/ingest': { post: { summary: '课本拆章' } },
           '/api/textbook/{id}/lesson': { post: { summary: '按章节生成讲解' } },
@@ -2518,6 +2530,78 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           return json(item)
         }
         return fail(405, '方法不允许')
+      }
+
+      /* 技能 / 插件市场：候选来自内置精选 + 公开 GitHub 检索；安装写入本地技能 / 插件库。 */
+      if (path === '/api/market/skills' && method === 'GET') {
+        const query = String(new URL(request.url).searchParams.get('q') || '').slice(0, 120)
+        try {
+          return json(await marketCandidates('skill', query, webToolOptions()))
+        } catch (error) {
+          return fail(502, String(error?.message || '技能市场检索失败').slice(0, 300), error?.code || 'MARKET_FAILED')
+        }
+      }
+
+      if (path === '/api/market/plugins' && method === 'GET') {
+        const query = String(new URL(request.url).searchParams.get('q') || '').slice(0, 120)
+        try {
+          return json(await marketCandidates('plugin', query, webToolOptions()))
+        } catch (error) {
+          return fail(502, String(error?.message || '插件市场检索失败').slice(0, 300), error?.code || 'MARKET_FAILED')
+        }
+      }
+
+      if (path === '/api/market/catalog' && method === 'GET') {
+        const refresh = new URL(request.url).searchParams.get('refresh') === '1'
+        const [skillsDoc, pluginsDoc, mcpDoc] = await Promise.all([
+          ensureDoc(db, ownerId, DOC_KEYS.skills).catch(() => ({ skills: [] })),
+          ensureDoc(db, ownerId, DOC_KEYS.plugins).catch(() => ({ plugins: [] })),
+          ensureDoc(db, ownerId, DOC_KEYS.mcp).catch(() => ({})),
+        ])
+        const [skills, plugins] = await Promise.all([
+          marketCandidates('skill', '', refresh ? webToolOptions() : { skip: true, ...webToolOptions() }),
+          marketCandidates('plugin', '', refresh ? webToolOptions() : { skip: true, ...webToolOptions() }),
+        ])
+        return json({
+          version: 1,
+          syncedAt: new Date().toISOString(),
+          candidates: { skills, plugins },
+          workspace: {
+            skills: publicSkills(skillsDoc).map((skill) => ({ id: skill.id, name: skill.name, source: skill.source, enabled: skill.enabled !== false })),
+            plugins: listPlugins(pluginsDoc).map((plugin) => ({ id: plugin.id, name: plugin.name, source: plugin.source, enabled: plugin.enabled !== false })),
+            mcp: listServers(mcpDoc).map((server) => ({ id: server.id, name: server.name, transport: server.transport, enabled: server.enabled !== false })),
+          },
+        })
+      }
+
+      if (path === '/api/market/skills/install' && method === 'POST') {
+        const body = await readJson(request)
+        try {
+          const item = await installMarketItem('skill', body)
+          const doc = await ensureDoc(db, ownerId, DOC_KEYS.skills)
+          const created = createSkill(doc, item)
+          await writeDoc(db, ownerId, DOC_KEYS.skills, Array.isArray(doc) ? doc : { skills: doc.skills })
+          appendOwnerEvents(ownerId, [{
+            type: 'skill.installed', at: nowISO(), actor: 'user',
+            payload: { skillId: created.id, source: 'market', repo: item.repo },
+          }]).catch(() => {})
+          return json(created)
+        } catch (error) {
+          return fail(error.statusCode || 502, String(error?.message || '技能安装失败').slice(0, 300), error?.code || 'MARKET_INSTALL_FAILED')
+        }
+      }
+
+      if (path === '/api/market/plugins/install' && method === 'POST') {
+        const body = await readJson(request)
+        try {
+          const item = await installMarketItem('plugin', body)
+          const doc = await ensureDoc(db, ownerId, DOC_KEYS.plugins)
+          const created = createPlugin(doc, item)
+          await writeDoc(db, ownerId, DOC_KEYS.plugins, ensurePlugins(doc))
+          return json(created)
+        } catch (error) {
+          return fail(error.statusCode || 502, String(error?.message || '插件安装失败').slice(0, 300), error?.code || 'MARKET_INSTALL_FAILED')
+        }
       }
 
       const skillMatch = path.match(/^\/api\/skills\/([^/]+)$/)

@@ -17,6 +17,7 @@ export const UI_PROTOCOL = 'coisle.ui/v1'
 export const UI_BLOCK_TYPES = Object.freeze([
   'prose', 'figure', 'svg', 'icon', 'diagram', 'plot', 'image',
   'sim', 'game', 'quiz', 'steps', 'compare', 'video',
+  'video_suggestion', 'review_note', 'mistake_set', 'flashcards', 'one_page',
 ])
 
 export const UI_MODEL_PROTOCOL = [
@@ -35,9 +36,11 @@ export const UI_MODEL_PROTOCOL = [
   '- plot：函数/数据曲线。series 每条给 expr（变量 x 与参数 id），可带 params 滑块让用户调参；支持多条曲线。只画真实可计算的函数或题面数据。',
   '- image：只接受 https 图片或内联 SVG data URL；加载失败会显示 alt 与说明。',
   '- sim：交互实验。engine 取 clt/regression/bayes/projectile（内置），或 model（声明式“参数 → 模型 → 曲线”：给 params、model.var、model.range、model.series 的 x/y 表达式）。覆盖物理、统计、经济等可用公式表达的模型，例如抛体 x=v0*cos(a)*t、y=v0*sin(a)*t-0.5*g*t^2；指数增长 y=a*exp(r*t)；线性供需 y=a-b*x。',
-  '- game：可玩小游戏。game 取 memory（配对翻牌）/connect（概念连线）/rush（限时选择闯关）/matching（配对）/ordering（排序）/sorting（分类排序）；给出 items（配对项）或 questions（闯关题），纯前端计分。',
+  '- game：可玩小游戏。game 取 memory（配对翻牌）/connect（概念连线）/rush（限时选择闯关）/matching（配对）/ordering（排序）/sorting（分类排序）以及统计游戏 plinko（弹球板：小球随机下落落槽，直观展示样本均值→钟形，可改 n/小球数/重放）与 dice_heavy（重骰子：掷 n 枚骰子取平均，n 可拖，右侧直方图）；给出 items（配对项）或 questions（闯关题），纯前端计分。',
   '- quiz：主动考核（正确项会被服务端剥离），每个选项必须写 feedback。',
   '- steps：分步例题；compare：对比表；video：白名单视频（尽量不用）。',
+  '- video_suggestion：视频/百科建议。provider 取 bilibili/youtube（播放器）/baike/wiki（百科页链接），给 title、reason（“你也可以看这个：…”）与 https url；bilibili/youtube 另给 id（BV 号等）用于播放器。每节课建议 1–2 个。',
+  '- review_note 复习笔记（items:[{k,v}]）；mistake_set 错题集（items:[{wrong,right,why}]）；flashcards 闪卡（items:[{q,a}]）；one_page 一页小结（md，很短）。结尾四件套：复习笔记 + 错题集 + 闪卡 + 一页小结。',
   '### 硬规则',
   '- 能画就画：概念关系、结构、几何、函数、数据、流程，优先用 svg/diagram/plot/sim，不要只写文字。',
   '- 用户明确要求“画图 / 矢量图 / 思维导图 / 结构图 / 图表 / 函数图像 / 小游戏 / 实验 / 交互”时，必须输出对应块（svg / diagram / plot / game / sim）；只在正文里描述而没有块，视为未完成。',
@@ -78,11 +81,17 @@ export const UI_LIMITS = Object.freeze({
   text: 400,
   quizItems: 6,
   videoCheckpoints: 10,
+  mistakeRows: 10,
+  flashCards: 20,
+  plinkoBalls: 5000,
+  plinkoRows: 16,
+  diceDice: 12,
+  diceThrows: 6000,
 })
 
 const VIDEO_HOSTS = ['youtube.com', 'www.youtube.com', 'youtu.be', 'bilibili.com', 'www.bilibili.com', 'b23.tv']
 const FIGURE_SHAPES = new Set(['rect', 'circle', 'line', 'path', 'polyline', 'text'])
-const GAME_TYPES = ['ordering', 'matching', 'sorting', 'memory', 'connect', 'rush']
+const GAME_TYPES = ['ordering', 'matching', 'sorting', 'memory', 'connect', 'rush', 'plinko', 'dice_heavy']
 
 const text = (value, max = UI_LIMITS.text) => String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max)
 // Markdown 字段保留换行，只清掉除 \n 外的控制字符。
@@ -903,6 +912,25 @@ function normalizeGame(block) {
       questions,
     }, block)
   }
+  if (block.game === 'plinko') {
+    return withMeta({
+      type: 'game',
+      game: 'plinko',
+      ballCount: Math.round(num(block.ballCount ?? block.balls ?? block.drops, 50, UI_LIMITS.plinkoBalls, 600)),
+      n: Math.round(num(block.n ?? block.rows ?? block.pegs, 2, UI_LIMITS.plinkoRows, 8)),
+      distribution: block.distribution === 'skewed' ? 'skewed' : 'uniform',
+      prompt: text(block.prompt, 300),
+    }, block)
+  }
+  if (block.game === 'dice_heavy') {
+    return withMeta({
+      type: 'game',
+      game: 'dice_heavy',
+      dice: Math.round(num(block.dice ?? block.n, 1, UI_LIMITS.diceDice, 3)),
+      throws: Math.round(num(block.throws ?? block.batch ?? block.rounds, 40, UI_LIMITS.diceThrows, 800)),
+      prompt: text(block.prompt, 300),
+    }, block)
+  }
   const pairRequired = ['matching', 'connect', 'memory'].includes(block.game)
   const maxItems = block.game === 'connect' ? 6 : UI_LIMITS.gameItems
   const items = (Array.isArray(block.items) ? block.items : []).slice(0, maxItems).reduce((out, item) => {
@@ -957,7 +985,8 @@ function normalizeSteps(block) {
   const items = (Array.isArray(block.items) ? block.items : []).slice(0, UI_LIMITS.steps).map((item) => ({
     title: text(item?.title, 120),
     md: blockText(item?.md, 1200),
-  })).filter((item) => item.title || item.md)
+    action: text(item?.action ?? item?.do ?? item?.动手, 200),
+  })).filter((item) => item.title || item.md || item.action)
   return items.length ? withMeta({ type: 'steps', items }, block) : null
 }
 
@@ -982,6 +1011,80 @@ function normalizeVideo(block) {
     ask: text(point?.ask, 200),
   })).filter((point) => point.ask)
   return withMeta({ type: 'video', provider, id, url: block.url ? text(block.url, 500) : '', checkpoints }, block)
+}
+
+// ------------------------------------------------------------------
+// video_suggestion（视频/百科建议）与结尾四件套
+// ------------------------------------------------------------------
+
+const VIDEO_SUGGESTION_PROVIDERS = new Set(['bilibili', 'youtube', 'baike', 'wiki'])
+
+function normalizeVideoSuggestion(block) {
+  const provider = VIDEO_SUGGESTION_PROVIDERS.has(block.provider) ? block.provider : ''
+  const title = text(block.title || block.name || block.label, 120)
+  if (!provider || !title) return null
+  const url = String(block.url || '').trim()
+  const urlOk = /^https:\/\//i.test(url) && url.length <= 500
+  const id = text(block.id ?? block.bvid ?? block.videoId, 120)
+  // 百科/词条型必须有链接；播放器型至少有链接或视频 id 之一。
+  if (provider === 'baike' || provider === 'wiki') {
+    if (!urlOk) return null
+  } else if (!urlOk && !id) {
+    return null
+  }
+  const checkpoints = (Array.isArray(block.checkpoints) ? block.checkpoints : []).slice(0, UI_LIMITS.videoCheckpoints).map((point) => ({
+    t: num(point?.t, 0, 86400, 0),
+    ask: text(point?.ask, 200),
+  })).filter((point) => point.ask)
+  return withMeta({
+    type: 'video_suggestion',
+    provider,
+    title,
+    reason: text(block.reason || block.why, 300) || '你也可以看这个：换一种表达，可能一下就通了。',
+    url: urlOk ? url : '',
+    id,
+    checkpoints,
+  }, block)
+}
+
+function normalizeReviewNote(block) {
+  const items = (Array.isArray(block.items) ? block.items : []).slice(0, 12).map((item) => (
+    item && typeof item === 'object'
+      ? { k: text(item.k ?? item.key ?? item.q, 80), v: text(item.v ?? item.value ?? item.a, 300) }
+      : { k: '', v: text(item, 300) }
+  )).filter((item) => item.v)
+  if (!items.length) return null
+  return withMeta({ type: 'review_note', items }, block)
+}
+
+function normalizeMistakeSet(block) {
+  const items = (Array.isArray(block.items) ? block.items : []).slice(0, UI_LIMITS.mistakeRows).map((item) => (
+    item && typeof item === 'object'
+      ? {
+          wrong: text(item.wrong ?? item.mistake ?? item.q, 200),
+          right: text(item.right ?? item.correct ?? item.a, 200),
+          why: text(item.why ?? item.reason ?? item.tip, 300),
+        }
+      : null
+  )).filter((item) => item && item.wrong)
+  if (!items.length) return null
+  return withMeta({ type: 'mistake_set', items }, block)
+}
+
+function normalizeFlashcards(block) {
+  const items = (Array.isArray(block.items) ? block.items : []).slice(0, UI_LIMITS.flashCards).map((item) => (
+    item && typeof item === 'object'
+      ? { q: text(item.q ?? item.front, 300), a: text(item.a ?? item.back, 400) }
+      : null
+  )).filter((item) => item && item.q && item.a)
+  if (!items.length) return null
+  return withMeta({ type: 'flashcards', items }, block)
+}
+
+function normalizeOnePage(block) {
+  const md = blockText(block.md, UI_LIMITS.prose)
+  if (!md) return null
+  return withMeta({ type: 'one_page', md }, block)
 }
 
 // ------------------------------------------------------------------
@@ -1053,6 +1156,11 @@ export function normalizeUiDocument(input) {
       case 'steps': normalized = normalizeSteps(block); break
       case 'compare': normalized = normalizeCompare(block); break
       case 'video': normalized = normalizeVideo(block); break
+      case 'video_suggestion': normalized = normalizeVideoSuggestion(block); break
+      case 'review_note': normalized = normalizeReviewNote(block); break
+      case 'mistake_set': normalized = normalizeMistakeSet(block); break
+      case 'flashcards': normalized = normalizeFlashcards(block); break
+      case 'one_page': normalized = normalizeOnePage(block); break
       default: dropped.push({ index, type: block?.type || 'unknown', reason: 'unknown_type' })
     }
     if (normalized) blocks.push(normalized)

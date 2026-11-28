@@ -3,7 +3,7 @@ import { motion } from 'framer-motion'
 import {
   ChevronDown, ChevronLeft, Download, Eye, FileCode2, FolderTree, HelpCircle,
   LayoutTemplate, ListTree, Maximize2, Menu, MessageSquare, Minimize2, Network, Palette, PenTool, Plus,
-  Redo2, Search, Sparkles, Trash2, Undo2, X, ZoomIn, ZoomOut,
+  Redo2, RefreshCw, Search, Sparkles, Trash2, Undo2, X, ZoomIn, ZoomOut,
 } from 'lucide-react'
 import { useApp } from '../../lib/app-context.jsx'
 import { getJson } from '../../lib/api.js'
@@ -295,6 +295,8 @@ export default function MindMapView({ onNavigate }) {
   const [noteDraft, setNoteDraft] = useState('')
   const [pendingCenterId, setPendingCenterId] = useState('')
   const [fitSignal, setFitSignal] = useState(0)
+  // 手动布局：用户自由拖动节点后进入手动排布，自动布局只在关闭它时重新计算。
+  const [manualLayout, setManualLayout] = useState(() => stored.manualLayout === true)
 
   const docRef = useRef(doc)
   const lastDocJsonRef = useRef(doc ? JSON.stringify(doc) : '')
@@ -408,10 +410,11 @@ export default function MindMapView({ onNavigate }) {
         paper: mapTheme === 'academic',
         rootId,
         accent,
+        manualLayout,
         collapsed: [...collapsed].slice(0, 240),
       }))
     } catch { /* storage may be private */ }
-  }, [mode, workspace, mapTheme, rootId, collapsed, accent])
+  }, [mode, workspace, mapTheme, rootId, collapsed, accent, manualLayout])
 
   useEffect(() => {
     if (!inlineEdit) return undefined
@@ -487,7 +490,22 @@ export default function MindMapView({ onNavigate }) {
 
   const collapsedTree = useMemo(() => collapseMindTree(filteredTree, collapsed), [filteredTree, collapsed])
   const freeNodes = useMemo(() => (doc?.nodes || []).filter((node) => node.free), [doc])
-  const layout = useMemo(() => layoutMindMap(collapsedTree, { mode, ...size, freeNodes }), [collapsedTree, mode, size, freeNodes])
+  const manualPositions = useMemo(() => {
+    if (!manualLayout || !doc) return null
+    const map = new Map()
+    for (const node of doc.nodes) {
+      if (Number.isFinite(Number(node.x)) && Number.isFinite(Number(node.y))) {
+        map.set(node.id, { x: Number(node.x), y: Number(node.y) })
+      }
+    }
+    return map
+  }, [doc, manualLayout])
+  const layout = useMemo(() => layoutMindMap(collapsedTree, {
+    mode,
+    ...size,
+    freeNodes,
+    ...(manualLayout && manualPositions ? { manual: true, manualPositions } : {}),
+  }), [collapsedTree, mode, size, freeNodes, manualLayout, manualPositions])
   const visible = useMemo(() => layout.nodes.filter((node) => node.visible), [layout.nodes])
   const selected = focusId ? layout.nodes.find((node) => node.id === focusId) : null
   const readOnly = graph.readOnly
@@ -1371,6 +1389,38 @@ export default function MindMapView({ onNavigate }) {
     return node.id
   }
 
+  // 手动布局：把当前自动布局的坐标写进文档里的每个树节点，之后用户拖拽即可自由摆放。
+  const enterManualLayout = () => {
+    if (!ensureEditable() || manualLayout) return false
+    const current = docRef.current
+    if (!current || !layout.nodes.length) return false
+    const visibleIds = new Set(layout.nodes.filter((node) => node.visible).map((node) => node.id))
+    const byId = new Map(layout.nodes.map((node) => [node.id, node]))
+    const nextNodes = current.nodes.map((node) => {
+      const placed = byId.get(node.id)
+      if (!placed || !visibleIds.has(node.id) || node.free) return node
+      return { ...node, x: Math.round(placed.x), y: Math.round(placed.y) }
+    })
+    if (!applyDoc({ ...current, nodes: nextNodes }, {
+      record: true,
+      message: '已进入手动排布：拖拽节点可自由定位，节点之间不再自动让位',
+    })) return false
+    setManualLayout(true)
+    return true
+  }
+
+  // 关掉手动布局：重新交给自动布局计算干净、不重叠的位置。
+  const exitManualLayout = () => {
+    setManualLayout(false)
+    setFitSignal((value) => value + 1)
+    showToast('已恢复自动布局并重新排列', 'success')
+  }
+
+  const toggleManualLayout = () => {
+    if (manualLayout) exitManualLayout()
+    else if (enterManualLayout()) setFitSignal((value) => value + 1)
+  }
+
   const onNodeDown = (event, node) => {
     if (event.button !== 0 || node.depth === 0 || inlineEdit) return
     event.stopPropagation()
@@ -1402,19 +1452,29 @@ export default function MindMapView({ onNavigate }) {
       setDragTarget(null)
       dragTargetRef.current = null
       document.body.classList.remove('is-mind-dragging')
-      if (!drag?.moved) return
-      if (target) {
-        applyDrop(node.id, target)
-        return
+      if (drag?.moved) {
+        if (target) {
+          applyDrop(node.id, target)
+          return
+        }
+        const rect = viewportRef.current?.getBoundingClientRect()
+        if (!rect) return
+        const { zoom: currentZoom, pan: currentPan } = viewRef.current
+        const worldX = (upEvent.clientX - rect.left - currentPan.x) / currentZoom
+        const worldY = (upEvent.clientY - rect.top - currentPan.y) / currentZoom
+        const dragged = docRef.current?.nodes.find((item) => item.id === node.id)
+        if (dragged?.free) {
+          repositionFreeNode(node.id, worldX, worldY)
+        } else if (node.depth > 0) {
+          // 拖到空白处：手边没有手动布局就先快照坐标，再把这张卡片放到落点。
+          const justEntered = !manualLayout ? enterManualLayout() : false
+          commitNode(node.id, { x: Math.round(worldX), y: Math.round(worldY) }, { record: true })
+          setFocusId(node.id)
+          showToast(justEntered ? '已切换为手动排布并把节点放到落点；右键可恢复自动布局' : '已自由移动节点（手动排布），右键可恢复自动布局', 'info')
+        } else {
+          createFreeNode(worldX, worldY)
+        }
       }
-      const rect = viewportRef.current?.getBoundingClientRect()
-      if (!rect) return
-      const { zoom: currentZoom, pan: currentPan } = viewRef.current
-      const worldX = (upEvent.clientX - rect.left - currentPan.x) / currentZoom
-      const worldY = (upEvent.clientY - rect.top - currentPan.y) / currentZoom
-      const dragged = docRef.current?.nodes.find((item) => item.id === node.id)
-      if (dragged?.free) repositionFreeNode(node.id, worldX, worldY)
-      else createFreeNode(worldX, worldY)
     }
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', up, { once: true })
@@ -1617,6 +1677,108 @@ export default function MindMapView({ onNavigate }) {
       if (raw.nodes.length > 60) showToast('AI 返回超过 60 个节点，只保留了前 60 个', 'warn')
     } catch (error) {
       const message = error?.message || 'AI 生成失败：没有得到可用结果'
+      // 模型失败时用现有规则兜底：从选中节点正文 / 最近笔记的 Markdown 标题构建层级。
+      const fallbackSource = selected?.body || (notes[0] && String(notes[0].content || notes[0].body || ''))
+      let fallbackOk = false
+      try {
+        if (fallbackSource && /#{1,6}\s/iu.test(fallbackSource)) {
+          const imported = importMindmapFromMarkdown(fallbackSource, { maxNodes: 30 })
+          if (imported.nodes.length >= 2) {
+            const base = docRef.current
+              ? attachFreeNode(docRef.current, selected?.id || '')
+              : { ...emptyCanvasDoc(), rooms: Array.isArray(canvas?.rooms) ? canvas.rooms : [], activeRoomId: canvas?.activeRoomId || null, view: canvas?.view || { x: 0, y: 0, zoom: 1 } }
+            const attachTo = selected?.id && base.nodes.some((node) => node.id === selected.id)
+              ? selected.id
+              : (base.nodes.length ? (graph.tree.root?.id || base.nodes[0].id) : '')
+            const nextNodes = [...base.nodes, ...imported.nodes]
+            const nextEdges = [...base.edges, ...imported.edges]
+            if (attachTo) nextEdges.push(makeEdge(attachTo, imported.rootId || imported.nodes[0].id))
+            fallbackOk = applyDoc({ ...base, nodes: nextNodes, edges: nextEdges }, {
+              record: true,
+              message: `AI 不可用，已用规则从笔记/正文兜底生成 ${imported.nodes.length} 个层级节点`,
+            })
+            if (fallbackOk) {
+              if (!base.nodes.length) {
+                setRootId(imported.rootId || imported.nodes[0].id)
+                setCollapsed(new Set())
+              }
+              setFocusId(imported.rootId || imported.nodes[0].id)
+              setFitSignal((value) => value + 1)
+              showToast(`模型暂时不可用，已按 Markdown 标题生成兜底结构（${imported.nodes.length} 节点）`, 'info', 6000)
+            }
+          }
+        }
+      } catch { /* fallback 失败就交给下面的错误提示 */ }
+      if (!fallbackOk) {
+        setAiError(message)
+        showToast(message, 'warn', 6000)
+      }
+    } finally {
+      setAiBusy(false)
+    }
+  }
+
+  // AI 整理当前节点：让模型把选中节点下的已有子节点改名/补正文，并补充少量缺口分支。
+  // 只接受模型回传的已知 id 修改与新增分支，失败时不改动画布。
+  const aiTidyNode = async () => {
+    if (!selected) { showToast('先选中一个节点，再让它整理子分支', 'info'); return }
+    if (!ensureEditable()) return
+    setAiBusy(true)
+    setAiError('')
+    try {
+      const children = (selected.children || []).slice(0, 14)
+      if (!children.length) throw new Error('选中节点还没有子节点，先加几个分支再整理，或使用「AI 子树」生成。')
+      const seed = [
+        `选中节点：${selected.title}`,
+        selected.body ? `节点说明：${String(selected.body).slice(0, 400)}` : '',
+        '现有子节点（id 必须原样保留）：',
+        ...children.map((child) => `- [${child.id}] ${child.title}${child.body ? `：${String(child.body).slice(0, 80)}` : ''}`),
+      ].filter((line) => line !== '').join('\n')
+      const data = await getJson({
+        system: [
+          '你是严谨的知识结构整理助手，只输出 JSON，不要 Markdown。',
+          '任务：整理选中节点下的子分支——修正标题表述、补充简短 body 说明、并补充缺失的关键兄弟分支。',
+          '硬性要求：',
+          '1. refines 只允许引用输入中给出的 id，title 不能与输入相同但意思相近、更具体；每个 refines 必须带 10-40 字的 body 解释。',
+          '2. additions 是新分支，3-6 个，具体名词或可执行动作，禁止空话；每个带一句话 body。',
+          '3. 总数不超过 18 个分支。',
+          '输出格式：{"refines":[{"id":"<原id>","title":"...","body":"..."}],"additions":[{"title":"...","body":"..."}]}',
+        ].join('\n'),
+        messages: [{ role: 'user', content: seed }],
+        temperature: 0.35,
+        maxTokens: 1800,
+      })
+      const raw = data?.json
+      if (!raw || typeof raw !== 'object') throw new Error('AI 返回的内容不是有效 JSON，请重试。')
+      const knownIds = new Set(children.map((child) => child.id))
+      const refines = (Array.isArray(raw.refines) ? raw.refines : [])
+        .map((item) => ({
+          id: String(item?.id || ''),
+          title: String(item?.title || '').trim().slice(0, 160),
+          body: String(item?.body || '').slice(0, 1200),
+        }))
+        .filter((item) => knownIds.has(item.id) && item.title && item.title !== selected.id)
+      const additions = (Array.isArray(raw.additions) ? raw.additions : [])
+        .map((item) => makeNode(String(item?.title || '').trim().slice(0, 160) || '新分支'))
+        .map((node, index) => ({ ...node, id: uniqueId('tidy'), body: String(raw.additions[index]?.body || '').slice(0, 1200) }))
+        .slice(0, 6)
+      if (!refines.length && !additions.length) throw new Error('AI 没有给出可应用的修改，画布未改变。')
+      const current = docRef.current
+      if (!current) return
+      const refinedById = new Map(refines.map((item) => [item.id, item]))
+      const nodes = [...current.nodes.map((node) => {
+        const refined = refinedById.get(node.id)
+        return refined ? { ...node, title: refined.title, body: refined.body } : node
+      }), ...additions]
+      const edges = [...current.edges, ...additions.map((node) => makeEdge(selected.id, node.id))]
+      const ok = applyDoc({ ...current, nodes, edges }, {
+        record: true,
+        message: `AI 已整理：改写 ${refines.length} 个分支、新增 ${additions.length} 个分支`,
+      })
+      if (!ok) throw new Error('节点数量超出上限，本次整理没有写入。')
+      setFitSignal((value) => value + 1)
+    } catch (error) {
+      const message = error?.message || 'AI 整理失败：没有得到可用结果'
       setAiError(message)
       showToast(message, 'warn', 6000)
     } finally {
@@ -1624,7 +1786,7 @@ export default function MindMapView({ onNavigate }) {
     }
   }
 
-  const importMermaid = async (source = mermaidText) => {
+const importMermaid = async (source = mermaidText) => {
     setMermaidBusy(true)
     try {
       const imported = importMindmapFromMermaid(source, { maxNodes: MAX_CANVAS_NODES })
@@ -1723,6 +1885,56 @@ export default function MindMapView({ onNavigate }) {
     if (!win) { showToast('浏览器拦截了打印窗口', 'warn'); return }
     win.document.write(`<!doctype html><title>思维导图</title><body style="margin:0">${svg}<script>window.onload=()=>setTimeout(()=>window.print(),200)<\/script></body>`)
     win.document.close()
+  }
+
+  // 导出选中分支：MD / SVG / PNG，其它布局参数沿用当前结构。
+  const exportBranch = async (kind) => {
+    if (!selected) return
+    const branch = restrictTreeToBranch(graph.tree, selected.id)
+    if (!branch?.root) return
+    const tree = collapseMindTree(branch, collapsed)
+    const title = selected.title || '分支'
+    const safeTitle = title.replace(/[^\p{L}\p{N}_-]+/gu, '_').slice(0, 60) || 'branch'
+    const branchLayout = layoutMindMap(tree, { mode: mode === 'radial' || mode === 'balanced' ? 'balanced' : mode, width: 900, height: 560 })
+    if (kind === 'md') {
+      download(`${safeTitle}.md`, mindmapToMarkdown(tree), 'text/markdown;charset=utf-8')
+      showToast('分支 Markdown 已导出', 'success')
+      return
+    }
+    const svgText = mindmapToSvg(branchLayout, { theme: svgTheme, accent, numbers: paper ? numberMindTree(tree) : null })
+    if (kind === 'svg') {
+      download(`${safeTitle}.svg`, svgText, 'image/svg+xml;charset=utf-8')
+      showToast('分支 SVG 已导出', 'success')
+      return
+    }
+    try {
+      const url = URL.createObjectURL(new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' }))
+      const image = new Image()
+      await new Promise((resolve, reject) => {
+        image.onload = resolve
+        image.onerror = () => reject(new Error('无法渲染分支导图'))
+        image.src = url
+      })
+      const canvas = document.createElement('canvas')
+      const scale = 2
+      canvas.width = Math.min(6000, Math.max(1, image.naturalWidth || branchLayout.width) * scale)
+      canvas.height = Math.min(6000, Math.max(1, image.naturalHeight || branchLayout.height) * scale)
+      const context = canvas.getContext('2d')
+      context.drawImage(image, 0, 0, canvas.width, canvas.height)
+      URL.revokeObjectURL(url)
+      canvas.toBlob((blob) => {
+        if (!blob) { showToast('分支 PNG 导出失败'); return }
+        const href = URL.createObjectURL(blob)
+        const anchor = document.createElement('a')
+        anchor.href = href
+        anchor.download = `${safeTitle}.png`
+        anchor.click()
+        URL.revokeObjectURL(href)
+        showToast('分支 PNG 已导出', 'success')
+      }, 'image/png')
+    } catch (error) {
+      showToast(error.message || '分支 PNG 导出失败', 'warn')
+    }
   }
 
   const exportPayload = (kind) => {
@@ -2003,6 +2215,14 @@ export default function MindMapView({ onNavigate }) {
                 >{menuModeLabel}<ChevronDown size={11} /></Btn>
               </div>
 
+              <button
+                type="button"
+                className={`mindmap-layout-toggle${manualLayout ? ' is-on' : ''}`}
+                onClick={toggleManualLayout}
+                title={manualLayout ? '当前为手动排布，点击恢复自动布局' : '手动排布：节点可自由拖动定位'}
+                aria-pressed={manualLayout}
+              ><PenTool size={13} /><span>{manualLayout ? '手动' : '排布'}</span></button>
+
               <div className="mindmap-zoom" role="group" aria-label="缩放">
                 <IconBtn label="缩小" onClick={() => zoomBy(0.86)}><ZoomOut size={14} /></IconBtn>
                 <button type="button" className="mindmap-zoom-value" onClick={resetView} title="点击恢复 100%">{Math.round(zoom * 100)}%</button>
@@ -2108,6 +2328,15 @@ export default function MindMapView({ onNavigate }) {
             onClick={() => { setMode(item.id); setMenu('') }}
           ><span>{item.label}</span><span className="mindmap-menu-check">{mode === item.id ? '✓' : ''}</span></button>
         ))}
+        {MODES.length ? <div className="mindmap-menu-sep" /> : null}
+        <button
+          type="button"
+          className={manualLayout ? 'is-on' : ''}
+          onClick={() => { toggleManualLayout(); setMenu('') }}
+        ><PenTool size={12} /><span>手动排布（自由拖拽）</span><span className="mindmap-menu-check">{manualLayout ? '✓' : ''}</span></button>
+        {manualLayout ? (
+          <button type="button" onClick={() => { exitManualLayout(); setMenu('') }}><RefreshCw size={12} /><span>恢复自动布局</span></button>
+        ) : null}
       </PortalMenu>
 
       <PortalMenu
@@ -2117,6 +2346,7 @@ export default function MindMapView({ onNavigate }) {
         ariaLabel="更多操作"
       >
         {showMap ? <button type="button" className={focusMode ? 'is-on' : ''} onClick={() => { toggleFocusMode(); setMenu('') }}><Eye size={12} /><span>专注模式</span></button> : null}
+        {showMap ? <button type="button" disabled={!selected || readOnly} onClick={() => { setMenu(''); aiTidyNode() }}><Sparkles size={12} /><span>AI 整理当前节点</span></button> : null}
         {showMap ? <button type="button" onClick={() => { setMenu(''); toggleFullscreen() }}>{fullscreen ? <Minimize2 size={12} /> : <Maximize2 size={12} />}<span>{fullscreen ? '退出全屏' : '全屏'}</span></button> : null}
         <div className="mindmap-menu-label"><Palette size={11} /><span>脑图主题</span></div>
         {MAP_THEMES.map((theme) => (
@@ -2482,6 +2712,11 @@ export default function MindMapView({ onNavigate }) {
                   ))}
                 </div>
                 <div className="mindmap-menu-sep" />
+                <div className="mindmap-context-label">导出分支</div>
+                <button type="button" role="menuitem" onClick={() => { setContextMenu(null); exportBranch('md') }}>Markdown</button>
+                <button type="button" role="menuitem" onClick={() => { setContextMenu(null); exportBranch('svg') }}>SVG</button>
+                <button type="button" role="menuitem" onClick={() => { setContextMenu(null); exportBranch('png') }}>PNG</button>
+                <div className="mindmap-menu-sep" />
                 <button type="button" role="menuitem" onClick={() => { setContextMenu(null); setAsCenter() }}>设为中心</button>
                 <button type="button" role="menuitem" onClick={() => { setContextMenu(null); onNavigate?.('canvas', { nodeId: contextMenu.id }) }}>在画布中定位</button>
                 <button type="button" role="menuitem" className="is-danger" onClick={() => { setContextMenu(null); deleteNode(contextMenu.id) }} disabled={readOnly || contextMenu.id === graph.tree.root?.id}>删除节点</button>
@@ -2492,6 +2727,7 @@ export default function MindMapView({ onNavigate }) {
                 <button type="button" role="menuitem" onClick={() => { const point = contextMenu; setContextMenu(null); createFreeNode(point.worldX, point.worldY) }} disabled={readOnly}>在此新建浮动主题</button>
                 <button type="button" role="menuitem" onClick={() => { setContextMenu(null); fitView({ resetTree: true }) }}>适配视图</button>
                 <button type="button" role="menuitem" onClick={() => { setContextMenu(null); resetView() }}>恢复 100%</button>
+                <button type="button" role="menuitem" onClick={() => { setContextMenu(null); toggleManualLayout() }}>{manualLayout ? '恢复自动布局' : '切换为手动排布'}</button>
                 <div className="mindmap-menu-sep" />
                 <button type="button" role="menuitem" onClick={() => { setContextMenu(null); expandAll() }}>展开全部分支</button>
                 <button type="button" role="menuitem" onClick={() => { setContextMenu(null); collapseAll() }}>折叠全部分支</button>

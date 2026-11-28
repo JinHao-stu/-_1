@@ -32,6 +32,42 @@
   50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 6%, transparent); }
 }
 
+/* 底栏里的语音按钮：随其他工具按钮排布，自身上下对齐，不另成浮层 */
+.ai-speech {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  line-height: 0;
+}
+.ai-speech .ai-speech-btn {
+  position: relative;
+  overflow: visible;
+}
+.is-listening .ai-speech-wave {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 1.5px;
+  height: 9px;
+  margin-left: 4px;
+}
+.ai-speech-wave i {
+  width: 2px;
+  border-radius: 2px;
+  background: currentColor;
+  animation: ai-mic-bar 0.8s ease-in-out infinite;
+}
+.ai-speech-wave i:nth-child(1) { height: 4px; }
+.ai-speech-wave i:nth-child(2) { height: 9px; animation-delay: 0.12s; }
+.ai-speech-wave i:nth-child(3) { height: 6px; animation-delay: 0.24s; }
+@keyframes ai-mic-bar {
+  0%, 100% { opacity: 0.35; transform: scaleY(0.7); }
+  50% { opacity: 1; transform: scaleY(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ai-speech-wave i { animation: none !important; }
+}
+
 .ai-plus-glyph { position: relative; width: 14px; height: 14px; display: block; }
 .ai-plus-glyph span {
   position: absolute;
@@ -209,19 +245,77 @@
 .ai-model-item svg { flex: none; color: var(--accent); }
 .ai-model-empty { padding: 12px 10px; font-size: 11.5px; line-height: 1.6; color: var(--ink-3); }
 .ai-model-divider { height: 1px; margin: 5px 4px; background: var(--line); }
-.ai-effort-row { display: flex; gap: 4px; padding: 0 4px; }
-.ai-effort-btn {
-  flex: 1;
-  height: 28px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: transparent;
-  color: var(--ink-2);
-  font-size: 11.5px;
+/* 思考强度：0–2 三档横向滑块，拖动即时显示档位名，松手写 localStorage */
+.ai-effort-slider-block { padding: 2px 8px 7px; }
+.ai-effort-slider-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 3px 2px 5px;
+}
+.ai-effort-slider-value {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+}
+.ai-effort-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 4px;
+  margin: 0;
+  border-radius: 99px;
+  background: linear-gradient(90deg, var(--accent) var(--ai-effort-fill, 50%), var(--line) var(--ai-effort-fill, 50%));
+  outline: none;
   cursor: pointer;
 }
-.ai-effort-btn:hover { border-color: var(--line-strong); color: var(--ink-0); }
-.ai-effort-btn.is-on { border-color: color-mix(in srgb, var(--accent) 46%, var(--line)); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.ai-effort-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid var(--bg-1);
+  background: var(--accent);
+  box-shadow: 0 1px 4px rgba(40, 26, 40, 0.3);
+  transition: transform 0.14s var(--ease-out);
+}
+.ai-effort-slider::-webkit-slider-thumb:hover { transform: scale(1.12); }
+.ai-effort-slider::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid var(--bg-1);
+  background: var(--accent);
+  box-shadow: 0 1px 4px rgba(40, 26, 40, 0.3);
+  cursor: pointer;
+}
+.ai-effort-slider::-moz-range-track { background: transparent; }
+.ai-effort-slider:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.ai-effort-stops {
+  display: flex;
+  justify-content: space-between;
+  padding: 4px 2px 0;
+  font-size: 9px;
+  color: var(--ink-3);
+}
+.ai-effort-stops em {
+  font-style: normal;
+}
+.ai-effort-stops em.is-on {
+  color: var(--accent);
+  font-weight: 600;
+}
 .ai-model-hint { padding: 6px 9px 4px; font-size: 9.5px; line-height: 1.5; color: var(--ink-3); }
 .ai-model-link {
   width: 100%;
@@ -925,4 +1019,28 @@
   .ai-plus-panel,
   .ai-model-panel,
   .ai-selection-toolbar { animation: none !important; }
+}
+
+/* ==========================================================================
+   点击焦点：去掉浏览器默认蓝/彩描边，键盘导航（:focus-visible）保留细焦点环。
+   只在鼠标/触控聚焦时隐藏，Tab 聚焦仍然可见，保证可访问性。
+   ========================================================================== */
+:focus:not(:focus-visible) { outline: none !important; }
+button:focus-visible,
+[role='button']:focus-visible,
+summary:focus-visible {
+  outline: 1.5px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 10px;
+}
+
+/* 语音提示条：不挤压输入框、不覆盖模型选择器；窄屏自动换行 */
+.ai-speech-notice {
+  max-width: 100%;
+  min-height: 0;
+}
+
+@media (max-width: 640px) {
+  .ai-composer .composer-bar { gap: 5px; }
+  .ai-speech-notice { font-size: 9.5px; }
 }

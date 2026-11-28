@@ -1,20 +1,24 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ArrowUpRight, Circle, Diamond, Hand, Maximize2, MousePointer2, Redo2, Square,
-  StickyNote, Trash2, Type, Undo2, ZoomIn, ZoomOut,
+  ArrowUpRight, Circle, Copy, Diamond, Download, FileText, Hand, Image as ImageIcon, LayoutGrid, Maximize2,
+  MousePointer2, Redo2, Square, StickyNote, Trash2, Type, Undo2, Upload, ZoomIn, ZoomOut,
 } from 'lucide-react'
 import { uniqueId } from '../../lib/mindmap.js'
+import { markdownToSafeHtml } from '../../lib/exporters.js'
 import { ownerScopedKey } from '../../lib/owner-scope.js'
 
 const FREE_KEY = 'coisle.mindmap.free.v1'
 const MIN_SIZE = 24
-const SHAPE_TYPES = ['rect', 'ellipse', 'diamond', 'arrow', 'text', 'sticky']
+const SNAP = 16
+const SHAPE_TYPES = ['rect', 'ellipse', 'diamond', 'arrow', 'text', 'sticky', 'image', 'md']
 const DEFAULT_SIZE = {
   rect: { w: 168, h: 96 },
   ellipse: { w: 150, h: 104 },
   diamond: { w: 156, h: 104 },
   text: { w: 190, h: 46 },
   sticky: { w: 176, h: 138 },
+  image: { w: 240, h: 160 },
+  md: { w: 240, h: 180 },
 }
 const SHAPE_COLORS = ['#a8446a', '#4a7ba7', '#6d8a5b', '#b07a3f', '#8b6aa7', '#3b8c8a']
 const STICKY_FILL = '#f6e5b4'
@@ -27,11 +31,20 @@ const TOOLS = [
   { id: 'arrow', label: '箭头', key: 'A', icon: ArrowUpRight },
   { id: 'text', label: '文本', key: 'T', icon: Type },
   { id: 'sticky', label: '便签', key: 'S', icon: StickyNote },
+  { id: 'image', label: '图片', key: 'I', icon: ImageIcon },
+  { id: 'md', label: 'Markdown', key: 'M', icon: FileText },
   { id: 'hand', label: '平移', key: 'H', icon: Hand },
 ]
 
 const isFiniteNumber = (value) => Number.isFinite(Number(value))
 const clampNumber = (min, max, value) => Math.max(min, Math.min(max, Number(value) || 0))
+const snapNumber = (value, snap) => (snap ? Math.round(Number(value) / SNAP) * SNAP : Math.round(Number(value)))
+const snapBox = (value, snap) => ({
+  x: snapNumber(value.x, snap),
+  y: snapNumber(value.y, snap),
+  w: Math.max(MIN_SIZE, snapNumber(value.w, snap)),
+  h: Math.max(MIN_SIZE, snapNumber(value.h, snap)),
+})
 
 function normalizeShape(raw) {
   if (!raw || typeof raw !== 'object') return null
@@ -116,6 +129,7 @@ function splitLines(text, width, fontSize) {
 function shapeFill(shape, selected) {
   if (shape.type === 'sticky') return shape.color ? `${shape.color}22` : STICKY_FILL
   if (shape.type === 'text') return 'transparent'
+  if (shape.type === 'image') return 'var(--bg-1)'
   return shape.color ? `${shape.color}1f` : 'var(--bg-1)'
 }
 
@@ -136,6 +150,11 @@ export default function FreeCanvas({ showToast }) {
   const [marquee, setMarquee] = useState(null)
   const [history, setHistory] = useState([])
   const [future, setFuture] = useState([])
+  const [snap, setSnap] = useState(true)
+  const [ctxMenu, setCtxMenu] = useState(null)
+  const [exportOpen, setExportOpen] = useState(false)
+  const imageInputRef = useRef(null)
+  const clipboardRef = useRef(null)
 
   const stageRef = useRef(null)
   const shapesRef = useRef(shapes)
@@ -385,13 +404,14 @@ export default function FreeCanvas({ showToast }) {
     const h = draggedH > 8 ? draggedH : defaults.h
     const x = draggedW > 8 ? Math.min(start.x, end.x) : start.x - w / 2
     const y = draggedH > 8 ? Math.min(start.y, end.y) : start.y - h / 2
+    const box = snapBox({ x, y, w, h }, snap)
     const shape = {
       id: uniqueId(type),
       type,
-      x: Math.round(x),
-      y: Math.round(y),
-      w: Math.round(w),
-      h: Math.round(h),
+      x: box.x,
+      y: box.y,
+      w: box.w,
+      h: box.h,
       text: '',
       color: '',
     }
@@ -427,7 +447,9 @@ export default function FreeCanvas({ showToast }) {
       const dy = current.y - start.y
       setShapes((currentShapes) => currentShapes.map((item) => {
         const original = originals.get(item.id)
-        return original ? { ...item, x: Math.round(original.x + dx), y: Math.round(original.y + dy) } : item
+        return original
+          ? { ...item, x: snapNumber(original.x + dx, snap), y: snapNumber(original.y + dy, snap) }
+          : item
       }))
     }, () => { gestureRef.current = null })
   }
@@ -447,8 +469,9 @@ export default function FreeCanvas({ showToast }) {
       if (corner.includes('s')) h = Math.max(MIN_SIZE, original.h + dy)
       if (corner.includes('w')) { w = Math.max(MIN_SIZE, original.w - dx); x = original.x + (original.w - w) }
       if (corner.includes('n')) { h = Math.max(MIN_SIZE, original.h - dy); y = original.y + (original.h - h) }
+      const box = snapBox({ x, y, w, h }, snap)
       setShapes((currentShapes) => currentShapes.map((item) => (item.id === shape.id
-        ? { ...item, x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) }
+        ? { ...item, x: box.x, y: box.y, w: box.w, h: box.h }
         : item)))
     }, () => { gestureRef.current = null })
   }
@@ -509,6 +532,11 @@ export default function FreeCanvas({ showToast }) {
       beginResize(event, shape, handle.dataset.handle)
       return
     }
+    if (toolRef.current === 'image') {
+      event.preventDefault()
+      imageInputRef.current?.click()
+      return
+    }
     if (toolRef.current === 'arrow') {
       event.preventDefault()
       beginLink(event, world)
@@ -554,6 +582,206 @@ export default function FreeCanvas({ showToast }) {
     setLinks((current) => current.filter((link) => !linkIds.has(link.id) && !ids.has(link.fromId) && !ids.has(link.toId)))
     setSelected(new Set())
     setLinkSelected(new Set())
+  }
+
+  // 复制 / 粘贴 / 复制一份：跨画布会话也保留在本组件内，⌘D 直接生成重叠副本。
+  const copySelection = () => {
+    const ids = selectedRef.current
+    if (!ids.size) return false
+    const items = shapesRef.current.filter((shape) => ids.has(shape.id)).map((shape) => ({ ...shape })).slice(0, 60)
+    clipboardRef.current = {
+      shapes: items,
+      links: linksRef.current
+        .filter((link) => ids.has(link.fromId) && ids.has(link.toId))
+        .map((link) => ({ ...link }))
+        .slice(0, 60),
+    }
+    return true
+  }
+
+  const pasteClipboard = (offset = 26) => {
+    const content = clipboardRef.current
+    if (!content?.shapes?.length) return
+    record()
+    const idMap = new Map()
+    const added = content.shapes.map((shape) => {
+      const id = uniqueId(shape.type)
+      idMap.set(shape.id, id)
+      return { ...shape, id, x: shape.x + offset, y: shape.y + offset }
+    })
+    const addedLinks = (content.links || []).map((link) => (
+      idMap.has(link.fromId) && idMap.has(link.toId)
+        ? { ...link, id: uniqueId('link'), fromId: idMap.get(link.fromId), toId: idMap.get(link.toId), x1: 0, y1: 0, x2: 0, y2: 0 }
+        : null
+    )).filter(Boolean)
+    setShapes((current) => [...current, ...added])
+    setLinks((current) => [...current, ...addedLinks])
+    setSelected(new Set(added.map((shape) => shape.id)))
+    setLinkSelected(new Set())
+  }
+
+  const duplicateSelected = () => {
+    if (!copySelection()) return
+    pasteClipboard(26)
+  }
+
+  const worldCenter = () => {
+    const rect = stageRef.current?.getBoundingClientRect()
+    return toWorld((rect?.left || 0) + (rect?.width || 800) / 2, (rect?.top || 0) + (rect?.height || 600) / 2)
+  }
+
+  const insertImageNode = (url) => {
+    const center = worldCenter()
+    const box = snapBox({ x: center.x - 120, y: center.y - 80, w: DEFAULT_SIZE.image.w, h: DEFAULT_SIZE.image.h }, snap)
+    const shape = {
+      id: uniqueId('image'),
+      type: 'image',
+      x: box.x,
+      y: box.y,
+      w: box.w,
+      h: box.h,
+      text: url,
+      color: '',
+    }
+    record()
+    setShapes((current) => [...current, shape])
+    setSelected(new Set([shape.id]))
+    setLinkSelected(new Set())
+  }
+
+  const onImageUpload = (event) => {
+    const file = event.target.files?.[0]
+    if (event.target) event.target.value = ''
+    if (file) insertImageFile(file)
+  }
+
+  const insertImageFile = (file) => {
+    if (!file) return
+    if (!String(file.type || '').startsWith('image/')) { showToast?.('请选择图片文件', 'warn'); return }
+    const reader = new FileReader()
+    reader.onload = () => insertImageNode(String(reader.result || ''))
+    reader.onerror = () => showToast?.('读取图片失败', 'warn')
+    reader.readAsDataURL(file)
+  }
+
+  const setZIndex = (ids, mode) => {
+    if (!ids.size) return
+    const rest = shapesRef.current.filter((shape) => !ids.has(shape.id))
+    const picked = shapesRef.current.filter((shape) => ids.has(shape.id))
+    record()
+    setShapes([...(mode === 'front' ? rest : picked), ...(mode === 'front' ? picked : rest)])
+  }
+
+  const openCtxMenu = (event, shapeId) => {
+    event.preventDefault()
+    event.stopPropagation()
+    setExportOpen(false)
+    setCtxMenu({ x: event.clientX, y: event.clientY, shapeId, isShape: Boolean(shapeId) })
+  }
+
+  const closeCtxMenu = () => setCtxMenu(null)
+
+  // ---------- 导出：PNG / SVG / Markdown ----------
+  const shapeSvg = (shape) => {
+    const fill = shapeFill(shape, false)
+    const stroke = shape.color || '#8a919c'
+    const x = shape.x
+    const y = shape.y
+    const w = shape.w
+    const h = shape.h
+    const text = String(shape.text || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+    const label = text && shape.type !== 'image'
+      ? `<text x="${x + (shape.type === 'text' ? 6 : w / 2)}" y="${y + 14}" font-size="12" fill="#30363f" text-anchor="${shape.type === 'text' ? 'start' : 'middle'}">${text.slice(0, 80)}</text>`
+      : ''
+    if (shape.type === 'image') {
+      return `<image href="${text}" x="${x}" y="${y}" width="${w}" height="${h}" preserveAspectRatio="xMidYMid meet"/><rect x="${x}" y="${y}" width="${w}" height="${h}" fill="none" stroke="${stroke}" stroke-width="1"/>`
+    }
+    if (shape.type === 'ellipse') {
+      return `<ellipse cx="${x + w / 2}" cy="${y + h / 2}" rx="${w / 2}" ry="${h / 2}" fill="${fill}" stroke="${stroke}" stroke-width="1.4"/>${label}`
+    }
+    if (shape.type === 'diamond') {
+      return `<polygon points="${x + w / 2},${y} ${x + w},${y + h / 2} ${x + w / 2},${y + h} ${x},${y + h / 2}" fill="${fill}" stroke="${stroke}" stroke-width="1.4"/>${label}`
+    }
+    return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${shape.type === 'sticky' ? 8 : 14}" fill="${fill}" stroke="${stroke}" stroke-width="1.4"/>${label}`
+  }
+
+  const buildExportSvg = () => {
+    const all = shapesRef.current
+    if (!all.length) return null
+    let minX = Infinity; let minY = Infinity; let maxX = -Infinity; let maxY = -Infinity
+    for (const shape of all) {
+      minX = Math.min(minX, shape.x); minY = Math.min(minY, shape.y)
+      maxX = Math.max(maxX, shape.x + shape.w); maxY = Math.max(maxY, shape.y + shape.h)
+    }
+    const pad = 40
+    const content = [
+      ...linksRef.current.map((link) => {
+        const a = link.fromId ? shapesRef.current.find((item) => item.id === link.fromId) : null
+        const b = link.toId ? shapesRef.current.find((item) => item.id === link.toId) : null
+        if (!a && !b) return `<line x1="${link.x1}" y1="${link.y1}" x2="${link.x2}" y2="${link.y2}" stroke="#8a919c" stroke-width="1.5"/>`
+        const { start, end } = linkGeometry(link, shapesById)
+        return `<line x1="${start.x}" y1="${start.y}" x2="${end.x}" y2="${end.y}" stroke="#8a919c" stroke-width="1.5"/>`
+      }),
+      ...all.map(shapeSvg),
+    ].join('')
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${Math.ceil(maxX - minX + pad * 2)}" height="${Math.ceil(maxY - minY + pad * 2)}" viewBox="${Math.floor(minX - pad)} ${Math.floor(minY - pad)} ${Math.ceil(maxX - minX + pad * 2)} ${Math.ceil(maxY - minY + pad * 2)}"><rect x="${minX - pad}" y="${minY - pad}" width="${maxX - minX + pad * 2}" height="${maxY - minY + pad * 2}" fill="#ffffff"/><g font-family="'PingFang SC', system-ui, sans-serif">${content}</g></svg>`
+  }
+
+  const downloadText = (name, content, type) => {
+    const blob = new Blob([content], { type })
+    const url = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = name
+    anchor.click()
+    URL.revokeObjectURL(url)
+  }
+
+  const exportSvg = () => {
+    const svg = buildExportSvg()
+    if (!svg) { showToast?.('还没有可导出的图形', 'info'); return }
+    downloadText('free-canvas.svg', svg, 'image/svg+xml;charset=utf-8')
+    showToast?.('已导出 SVG', 'success')
+  }
+
+  const exportPng = () => {
+    const svg = buildExportSvg()
+    if (!svg) { showToast?.('还没有可导出的图形', 'info'); return }
+    const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }))
+    const image = new Image()
+    image.onload = () => {
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.min(6000, image.naturalWidth || 800)
+      canvas.height = Math.min(6000, image.naturalHeight || 600)
+      const context = canvas.getContext('2d')
+      context.drawImage(image, 0, 0, canvas.width, canvas.height)
+      URL.revokeObjectURL(url)
+      canvas.toBlob((blob) => {
+        if (!blob) { showToast?.('PNG 导出失败', 'warn'); return }
+        const href = URL.createObjectURL(blob)
+        const anchor = document.createElement('a')
+        anchor.href = href
+        anchor.download = 'free-canvas.png'
+        anchor.click()
+        URL.revokeObjectURL(href)
+        showToast?.('已导出 PNG', 'success')
+      }, 'image/png')
+    }
+    image.onerror = () => { URL.revokeObjectURL(url); showToast?.('PNG 导出失败（浏览器限制 SVG→PNG）', 'warn') }
+    image.src = url
+  }
+
+  const exportMarkdown = () => {
+    const all = shapesRef.current
+    if (!all.length) { showToast?.('还没有可导出的图形', 'info'); return }
+    const lines = ['# 自由画布', '', ...all.map((shape, index) => {
+      const text = String(shape.text || '').trim()
+      const kind = shape.type === 'rect' ? '矩形' : shape.type === 'ellipse' ? '圆形' : shape.type === 'diamond' ? '菱形'
+        : shape.type === 'text' ? '文本' : shape.type === 'sticky' ? '便签' : shape.type === 'image' ? '图片' : shape.type === 'md' ? 'Markdown 卡片' : '图形'
+      return text ? `- ${kind}「${text.slice(0, 60)}」` : `- ${kind}`
+    })].filter((line) => line !== '').join('\n')
+    downloadText('free-canvas.md', `${lines}\n`, 'text/markdown;charset=utf-8')
+    showToast?.('已导出 Markdown 大纲', 'success')
   }
 
   const fitView = () => {
@@ -615,13 +843,16 @@ export default function FreeCanvas({ showToast }) {
         return
       }
       if (mod && event.key.toLowerCase() === 'y') { event.preventDefault(); redo(); return }
+      if (mod && event.key.toLowerCase() === 'c') { event.preventDefault(); copySelection(); return }
+      if (mod && event.key.toLowerCase() === 'v') { event.preventDefault(); pasteClipboard(); return }
+      if (mod && event.key.toLowerCase() === 'd') { event.preventDefault(); duplicateSelected(); return }
       if (event.code === 'Space') {
         if (target instanceof HTMLElement && target.closest('button, a, [role="button"]')) return
         spaceRef.current = true
         event.preventDefault()
         return
       }
-      if (event.key === 'Escape') { setSelected(new Set()); setLinkSelected(new Set()); setTool('select'); toolRef.current = 'select'; setEditing(null); return }
+      if (event.key === 'Escape') { setSelected(new Set()); setLinkSelected(new Set()); setTool('select'); toolRef.current = 'select'; setEditing(null); setCtxMenu(null); setExportOpen(false); return }
       if (event.key === 'Delete' || event.key === 'Backspace') { event.preventDefault(); deleteSelected(); return }
       const match = TOOLS.find((item) => item.key.toLowerCase() === event.key.toLowerCase() && !mod)
       if (match) {
@@ -630,11 +861,27 @@ export default function FreeCanvas({ showToast }) {
       }
     }
     const onKeyUp = (event) => { if (event.code === 'Space') spaceRef.current = false }
+    const onPaste = (event) => {
+      const items = Array.from(event.clipboardData?.items || [])
+      const imageItem = items.find((item) => item.kind === 'file' && item.type.startsWith('image/'))
+      if (!imageItem) return
+      event.preventDefault()
+      insertImageFile(imageItem.getAsFile())
+    }
+    const onDownAway = (event) => {
+      if (event.target.closest?.('.mmfree-context, .mmfree-export-menu, .mmfree-stage')) return
+      setCtxMenu(null)
+      setExportOpen(false)
+    }
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('paste', onPaste)
+    document.addEventListener('pointerdown', onDownAway)
     return () => {
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('paste', onPaste)
+      document.removeEventListener('pointerdown', onDownAway)
     }
   })
 

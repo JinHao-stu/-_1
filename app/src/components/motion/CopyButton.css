@@ -16,6 +16,7 @@
   overflow: hidden;
   white-space: nowrap;
   transition:
+    width 0.28s var(--ease-out),
     color var(--t-fast),
     background var(--t-fast),
     border-color var(--t-fast);
@@ -42,12 +43,6 @@
 .cb-check { opacity: 0; transform: rotate(-40deg) scale(0.5); }
 .copy-btn.is-copied .cb-copy { opacity: 0; transform: rotate(40deg) scale(0.5); }
 .copy-btn.is-copied .cb-check { opacity: 1; transform: rotate(0deg) scale(1); }
-.copy-btn.is-copied .cb-check path {
-  stroke-dasharray: 22;
-  stroke-dashoffset: 22;
-  animation: cb-tick 0.32s 0.04s var(--ease-out) forwards;
-}
-@keyframes cb-tick { to { stroke-dashoffset: 0; } }
 
 .cb-label-roll {
   display: block;
@@ -82,5 +77,4 @@
 
 @media (prefers-reduced-motion: reduce) {
   .copy-btn, .cb-icon svg, .cb-label-roll { transition: none; }
-  .copy-btn.is-copied .cb-check path { animation: none; stroke-dashoffset: 0; }
 }

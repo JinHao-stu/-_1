@@ -297,24 +297,6 @@ function FlashcardsPack({ list, notePath, onAdd }) {
   )
 }
 
-function ThinkingLine() {
-  return (
-    <div className="ui-row" style={{ gap: 8, color: 'var(--ink-2)', fontSize: 12.5 }}>
-      <span style={{ display: 'inline-flex', gap: 3 }}>
-        {[0, 1, 2].map((i) => (
-          <motion.span
-            key={i}
-            animate={{ y: [0, -3, 0], opacity: [0.4, 1, 0.4] }}
-            transition={{ duration: 1, repeat: Infinity, delay: i * 0.15 }}
-            style={{ width: 5, height: 5, borderRadius: '50%', background: 'var(--accent)' }}
-          />
-        ))}
-      </span>
-      正在生成…
-    </div>
-  )
-}
-
 function ChatQuizCard({ quiz, onPassed, onTeachMe, onOutcome }) {
   const [probe, setProbe] = useState(null)
   const [error, setError] = useState('')

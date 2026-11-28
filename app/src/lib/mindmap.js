@@ -129,19 +129,20 @@ function allTreeNodes(node, out = []) {
 const visibleChildren = (node) => node.children.filter((child) => child.visible)
 
 // 渲染、fitView、导出共用同一套节点尺寸估算，避免三套尺寸互相打架。
+// 层级尺寸固定而不是按标题长度扩展：卡片整齐、分支不因一个长标题把整列撑开。
 export function estimateMindNodeBox(node) {
   const depth = Math.max(0, Number(node?.depth) || 0)
   const title = String(node?.title ?? '')
   const charWidth = depth === 0 ? 15 : depth === 1 ? 13 : 12
   const width = depth === 0
-    ? clampNumber(176, 300, title.length * charWidth + 64)
+    ? clampNumber(168, 224, title.length * charWidth + 64)
     : depth === 1
-      ? clampNumber(120, 240, title.length * charWidth + 48)
-      : clampNumber(96, 224, title.length * charWidth + 32)
+      ? 176
+      : 148
   return {
     w: Math.round(width / 8) * 8,
-    h: depth === 0 ? 56 : depth === 1 ? 44 : 36,
-    r: depth === 0 ? 12 : depth === 1 ? 10 : 9,
+    h: depth === 0 ? 56 : depth === 1 ? 46 : 40,
+    r: depth === 0 ? 14 : depth === 1 ? 12 : 10,
     charWidth,
   }
 }
@@ -204,10 +205,11 @@ function layoutBalanced(rootCopy, nodes, width, height) {
     let acc = 0
     for (const leaf of leaves) {
       leaf._row = acc + leaf.box.h / 2
-      acc += leaf.box.h + 16
+      acc += leaf.box.h + 24
     }
-    const total = Math.max(0, acc - 16)
-    const scaleY = total > height - 48 ? (height - 48) / total : 1
+    const total = Math.max(0, acc - 24)
+    // 压缩有下限：纵向卡片间距 24px，留有呼吸空间，禁止互相叠加。
+    const scaleY = total > height - 48 ? Math.max(0.6, (height - 48) / total) : 1
     const base = centerY - (total * scaleY) / 2
     for (const leaf of leaves) leaf._y = base + leaf._row * scaleY
     const setY = (node) => {
@@ -241,7 +243,7 @@ function layoutTree(rootCopy, nodes, width, height, mode) {
   }
   assignLeafX(rootCopy)
 
-  const gap = 32
+  const gap = 44
   let cursor = 0
   for (const leaf of leaves) {
     leaf._x = cursor + leaf.box.w / 2
@@ -250,7 +252,7 @@ function layoutTree(rootCopy, nodes, width, height, mode) {
   const span = Math.max(1, cursor - gap)
   const margin = 24
   const available = Math.max(1, width - margin * 2)
-  const scaleX = span > available ? available / span : 1
+  const scaleX = span > available ? Math.max(0.55, available / span) : 1
   const maxHalf = Math.max(rootCopy.box.w / 2, ...leaves.map((leaf) => leaf.box.w / 2))
   const offset = margin + maxHalf * (1 - scaleX)
   for (const leaf of leaves) leaf._x = offset + leaf._x * scaleX
@@ -268,13 +270,14 @@ function layoutTree(rootCopy, nodes, width, height, mode) {
   for (const node of visibleNodes) rowHeight[node.depth] = Math.max(rowHeight[node.depth], node.box.h)
   const rowY = [24 + (rowHeight[0] || 0) / 2]
   for (let depth = 1; depth <= maxDepth; depth += 1) {
-    rowY[depth] = rowY[depth - 1] + (rowHeight[depth - 1] || 40) / 2 + 40 + (rowHeight[depth] || 40) / 2
+    rowY[depth] = rowY[depth - 1] + (rowHeight[depth - 1] || 40) / 2 + 52 + (rowHeight[depth] || 40) / 2
   }
   const first = rowY[0]
   const last = rowY[maxDepth] || first
   const targetFirst = 24 + (rowHeight[0] || 0) / 2
   const targetLast = height - 24 - (rowHeight[maxDepth] || 0) / 2
-  const scaleY = last > first ? Math.min(1, Math.max(0.2, (targetLast - targetFirst) / (last - first))) : 1
+  // 纵向压缩同样有下限：行间距 52px，最差保留 ~30px，避免相邻层卡片叠加。
+  const scaleY = last > first ? Math.min(1, Math.max(0.55, (targetLast - targetFirst) / (last - first))) : 1
   const yFor = (depth) => Math.round(targetFirst + (rowY[depth] - first) * scaleY)
 
   if (mode === 'org') {
@@ -282,7 +285,7 @@ function layoutTree(rootCopy, nodes, width, height, mode) {
     const min = Math.min(...xs)
     const max = Math.max(...xs)
     const contentSpan = Math.max(1, max - min)
-    const fit = Math.min(1, (width - 48) / contentSpan)
+    const fit = Math.min(1, Math.max(0.55, (width - 48) / contentSpan))
     const left = 24 + ((width - 48) - contentSpan * fit) / 2
     for (const node of visibleNodes) node.x = Math.round(left + (node._x - min) * fit)
   } else {
@@ -295,15 +298,15 @@ function layoutTree(rootCopy, nodes, width, height, mode) {
 
 // 右向逻辑图：中心主题在左，分支向右生长。
 // 参数参考 Minder「colorless」主题：parentChildrenMargin 90 / childrenMargin 16 / lineRadius 10，
-// 这里按 13px 字号等比缩小为水平 54px、纵向 14px，保证 500 节点也不会横向爆炸。
+// 这里按 13px 字号等比缩小为水平 66px、纵向 22px，保证卡片两两不贴边；压缩只做降级，禁止把卡片压到重叠。
 function layoutLogic(rootCopy, nodes, width, height) {
   const visibleNodes = nodes.filter((node) => node.visible)
   const maxDepth = Math.max(0, ...visibleNodes.map((node) => node.depth))
   const colWidth = new Array(maxDepth + 1).fill(0)
   for (const node of visibleNodes) colWidth[node.depth] = Math.max(colWidth[node.depth], node.box.w)
 
-  const gapX = 54
-  const gapY = 14
+  const gapX = 66
+  const gapY = 22
   const centerX = [colWidth[0] / 2]
   for (let depth = 1; depth <= maxDepth; depth += 1) {
     centerX[depth] = centerX[depth - 1] + colWidth[depth - 1] / 2 + gapX + colWidth[depth] / 2
@@ -324,7 +327,8 @@ function layoutLogic(rootCopy, nodes, width, height) {
   const total = Math.max(0, cursor - gapY)
   const marginY = 28
   const available = Math.max(1, height - marginY * 2)
-  const scaleY = total > available ? available / total : 1
+  // 压缩有下限：卡片间距 22px，缩到 0.55 仍有约 12px 空隙，不会互相叠加。
+  const scaleY = total > available ? Math.max(0.55, available / total) : 1
   const baseY = marginY + (available - total * scaleY) / 2
   for (const leaf of leaves) leaf._y = baseY + leaf._row * scaleY
 
@@ -339,7 +343,7 @@ function layoutLogic(rootCopy, nodes, width, height) {
 
   const contentWidth = centerX[maxDepth] + colWidth[maxDepth] / 2
   const marginX = 28
-  const scaleX = contentWidth > width - marginX * 2 ? (width - marginX * 2) / contentWidth : 1
+  const scaleX = contentWidth > width - marginX * 2 ? Math.max(0.6, (width - marginX * 2) / contentWidth) : 1
   const place = (node) => {
     node.x = Math.round(marginX + centerX[node.depth] * scaleX)
     node.y = Math.round(node._y ?? height / 2)
@@ -408,32 +412,92 @@ function layoutRadial(rootCopy, nodes, width, height) {
   for (const node of visibleNodes) ringWidth[node.depth] = Math.max(ringWidth[node.depth], node.box.w)
   const radiusFor = [0]
   let radius = 0
+  // 环间距放大：卡片宽 148px，环与环之间至少留 72px，避免相邻环卡片叠在一起。
   for (let depth = 1; depth <= maxDepth; depth += 1) {
-    radius += ringWidth[depth - 1] / 2 + ringWidth[depth] / 2 + 56
+    radius += Math.max(72, ringWidth[depth - 1] / 2) + Math.max(72, ringWidth[depth] / 2)
     radiusFor[depth] = radius
   }
-  const available = Math.min(width, height) / 2 - 24
-  const scale = radius > available ? available / radius : 1
+  // 放射图用较长边做半径预算，留出更多角给外围卡片。
+  const available = Math.max(width, height) / 2 - 30
+  const scale = radius > available ? Math.max(0.5, available / radius) : 1
 
-  const place = (node, start, sweep) => {
-    const angle = start + sweep / 2
+  const minSweep = 0.22
+  // 子树权重决定扇区占比：叶子多的分支角更宽，避免密集分支互相挤占。
+  const subtreeCount = (node) => {
+    let count = 1
+    for (const child of visibleChildren(node)) count += subtreeCount(child)
+    return count
+  }
+  // 卡片放在当前环半径上，占用角宽按实际弦长估算（atan 修正），保证相邻卡片留出 12px 空隙。
+  const accountFor = (node) => {
+    const ring = Math.max(90, radiusFor[Math.min(node.depth, maxDepth)] * scale)
+    return Math.max(minSweep, 2 * Math.atan((node.box.w / 2 + 12) / ring))
+  }
+
+  const place = (node, a0, a1, leafWeight) => {
+    const angle = (a0 + a1) / 2
     node.x = Math.round(centerX + Math.cos(angle) * radiusFor[node.depth] * scale)
     node.y = Math.round(centerY + Math.sin(angle) * radiusFor[node.depth] * scale)
     const children = visibleChildren(node)
     if (!children.length) return
-    let cursor = start
-    for (const child of children) {
-      const childSweep = sweep / children.length
-      place(child, cursor, childSweep)
-      cursor += childSweep
-    }
+    const weight = children.map((child) => Math.max(1, subtreeCount(child)))
+    const weightSum = weight.reduce((sum, value) => sum + value, 0)
+    const totals = children.map((child, index) => Math.max(accountFor(child), (a1 - a0) * (weight[index] / weightSum)))
+    const totalSweep = totals.reduce((sum, value) => sum + value, 0)
+    const fit = totalSweep > a1 - a0 ? (a1 - a0) / (totalSweep * 1.08) : 1
+    let childAt = a0
+    children.forEach((child, index) => {
+      const span = totals[index] * fit
+      place(child, childAt, childAt + span, leafWeight)
+      childAt += span
+    })
   }
   const branches = visibleChildren(rootCopy)
   const sweep = (Math.PI * 2) / Math.max(1, branches.length)
   let cursor = -Math.PI / 2
   for (const child of branches) {
-    place(child, cursor, sweep)
+    place(child, cursor, cursor + sweep, 0)
     cursor += sweep
+  }
+}
+
+// 布局后的同层防重叠兜底：仅在同深度的卡片矩形相交时把二者沿交叠最短轴推开。
+// 轴向（logic/balanced）本身不会叠，真正会叠的是放射/鱼骨这类角度分布，这里做最后一层保障。
+function resolveMindOverlaps(nodes) {
+  const visible = nodes.filter((node) => node.visible)
+  if (visible.length < 2) return
+  let moved = true
+  let pass = 0
+  while (moved && pass++ < 6) {
+    moved = false
+    for (let i = 0; i < visible.length; i += 1) {
+      const a = visible[i]
+      for (let j = i + 1; j < visible.length; j += 1) {
+        const b = visible[j]
+        if (a.depth === 0 || a.depth !== b.depth) continue
+        const ax0 = a.x - a.box.w / 2
+        const ax1 = a.x + a.box.w / 2
+        const ay0 = a.y - a.box.h / 2
+        const ay1 = a.y + a.box.h / 2
+        const bx0 = b.x - b.box.w / 2
+        const bx1 = b.x + b.box.w / 2
+        const by0 = b.y - b.box.h / 2
+        const by1 = b.y + b.box.h / 2
+        if (ax1 <= bx0 || bx1 <= ax0 || ay1 <= by0 || by1 <= ay0) continue
+        const dx = Math.min(ax1 - bx0, bx1 - ax0)
+        const dy = Math.min(ay1 - by0, by1 - ay0)
+        if (dx < dy) {
+          const half = dx / 2 + 6
+          a.x -= half
+          b.x += half
+        } else {
+          const half = dy / 2 + 6
+          a.y -= half
+          b.y += half
+        }
+        moved = true
+      }
+    }
   }
 }
 
@@ -441,6 +505,9 @@ export function layoutMindMap(tree, options = {}) {
   const mode = LAYOUT_MODES.includes(options.mode) ? options.mode : 'tree'
   const width = Math.max(320, Number(options.width) || 1200)
   const height = Math.max(240, Number(options.height) || 800)
+  // manual：建图后不再重排，每个节点用调用方保存的坐标；manualPositions 优先，缺省回退自动布局。
+  const manual = options.manual === true
+  const manualPositions = manual && options.manualPositions instanceof Map ? options.manualPositions : null
   const copyNode = (node) => ({ ...node, x: 0, y: 0, children: node.children.map(copyNode) })
   const rootCopy = tree?.root ? copyNode(tree.root) : null
   const nodes = allTreeNodes(rootCopy)
@@ -471,6 +538,20 @@ export function layoutMindMap(tree, options = {}) {
   }
   rootCopy.branch = 0
   rootCopy.children.forEach((child, index) => paintBranch(child, index + 1))
+
+  if (manualPositions) {
+    for (const node of nodes) {
+      if (!node.visible || node.depth === 0) continue
+      const stored = manualPositions.get(node.id)
+      if (stored && (stored.x !== 0 || stored.y !== 0)) {
+        node.x = stored.x
+        node.y = stored.y
+      }
+    }
+    // 手动模式只重排被拖动过的节点，其余保留自动布局当前位置。
+  } else {
+    resolveMindOverlaps(nodes)
+  }
 
   const fillHiddenCoordinates = (source, fallback) => {
     for (const child of source.children) {

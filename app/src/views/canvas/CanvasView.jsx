@@ -1,13 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Download, DoorOpen, Frame, Layers, Link2, Map as MapIcon, Maximize2, MousePointer2, Network, Plus, Search, StickyNote,
-  Trash2, Type, Wand2, X, ZoomIn, ZoomOut,
+  Download, DoorOpen, FileText, Frame, Layers, Link2, Map as MapIcon, Maximize2, MousePointer2, Network, Plus, Search, Sparkles, StickyNote,
+  Trash2, Type, Upload, Wand2, X, ZoomIn, ZoomOut,
 } from 'lucide-react'
 import Modal from '../../components/ui/Modal.jsx'
 import { Btn, EmptyState, IconBtn } from '../../components/ui/ui.jsx'
 import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
 import StaggeredMenu from '../../components/bits/comp/StaggeredMenu.jsx'
 import Dock from '../../components/bits/comp/Dock.jsx'
+import Markdown from '../../lib/markdown.jsx'
 import { useToast } from '../shared.js'
 import { useApp } from '../../lib/app-context.jsx'
 import {
@@ -16,6 +17,8 @@ import {
   removeCanvasNode, syncBidirectionalEdges, syncCanvasNotes, updateCanvasEdge,
 } from '../../lib/canvas-graph.js'
 import { exportDoc, exportMarkdown, exportPdf } from '../../lib/exporters.js'
+import { parseDocumentFile } from '../../lib/parse-file.js'
+import { extractFileApi, getJson } from '../../lib/api.js'
 import { createSaveQueue } from '../../lib/save-queue.js'
 import './canvas.css'
 
@@ -38,6 +41,37 @@ const toneOf = (key) => TONES[[...String(key)].reduce((n, ch) => n + ch.charCode
 const noteTitle = (note) => String(note?.name || note?.path || '未命名').replace(/\.md$/, '')
 
 const uid = (prefix) => `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+
+const NODE_HEIGHT = 96
+
+// 两条卡片之间按最近边出线：从“对方的中心指向自己边界的交点”取锚点。
+function canvasBorderPoint(node, target) {
+  const cx = node.x + (node.w || NODE_W) / 2
+  const cy = node.y + NODE_HEIGHT / 2
+  const dx = target.x - cx
+  const dy = target.y - cy
+  if (!dx && !dy) return { x: cx, y: cy }
+  const halfW = (node.w || NODE_W) / 2
+  const halfH = NODE_HEIGHT / 2
+  const scale = Math.min(dx ? halfW / Math.abs(dx) : Infinity, dy ? halfH / Math.abs(dy) : Infinity)
+  return { x: cx + dx * scale, y: cy + dy * scale }
+}
+
+// 智能连线：最近边 + 垂直偏移避让，避免两条平行连线的中点全挤在圆心。
+function smartCanvasEdgePath(a, b) {
+  const ac = { x: a.x + (a.w || NODE_W) / 2, y: a.y + NODE_HEIGHT / 2 }
+  const bc = { x: b.x + (b.w || NODE_W) / 2, y: b.y + NODE_HEIGHT / 2 }
+  const start = canvasBorderPoint(a, bc)
+  const end = canvasBorderPoint(b, ac)
+  const dist = Math.hypot(end.x - start.x, end.y - start.y) || 1
+  const mx = (start.x + end.x) / 2
+  const my = (start.y + end.y) / 2
+  const bend = Math.min(42, dist * 0.22)
+  const nx = -(end.y - start.y) / dist
+  const ny = (end.x - start.x) / dist
+  const path = `M ${start.x} ${start.y} C ${mx - nx * bend} ${my - ny * bend}, ${mx + nx * bend} ${my + ny * bend}, ${end.x} ${end.y}`
+  return { path, x1: start.x, y1: start.y, x2: end.x, y2: end.y, mx, my }
+}
 
 function canvasMarkdown(doc, onlyNode = null) {
   const nodes = onlyNode ? [onlyNode] : doc.nodes
@@ -90,6 +124,16 @@ export default function CanvasView({ payload, onConsumePayload, onNavigate }) {
   const [proposals, setProposals] = useState([])
   const [selectedProposals, setSelectedProposals] = useState(() => new Set())
   const [textDraft, setTextDraft] = useState({ title: '', body: '' })
+  const [mdOpen, setMdOpen] = useState(false)
+  const [mdDraft, setMdDraft] = useState({ title: '', body: '' })
+  const [mdTab, setMdTab] = useState('write')
+  const [mdPreview, setMdPreview] = useState(null)
+  const [fileBusy, setFileBusy] = useState(false)
+  const [fileLabel, setFileLabel] = useState('')
+  const [aiBusy, setAiBusy] = useState(false)
+  const [aiError, setAiError] = useState('')
+  const pdfInputRef = useRef(null)
+  const docInputRef = useRef(null)
   const [roomOpen, setRoomOpen] = useState(false)
   const [roomName, setRoomName] = useState('')
   const [palaceOpen, setPalaceOpen] = useState(false)
@@ -404,6 +448,118 @@ export default function CanvasView({ payload, onConsumePayload, onNavigate }) {
     setActiveId(node.id)
   }
 
+  const canAddNode = () => {
+    const current = docRef.current
+    if (current.nodes.length >= 600 || (current.activeRoomId && current.nodes.filter((node) => node.roomId === current.activeRoomId).length >= CANVAS_ROOM_NODE_LIMIT)) {
+      showToast('当前画布或房间已达到节点上限', 'warn')
+      return false
+    }
+    return true
+  }
+
+  // 往画布中心放一张可渲染 Markdown/表格/图片的卡片。
+  const insertMarkdownNode = (title, body, { kind = 'markdown', w = 320 } = {}) => {
+    if (!canAddNode()) return null
+    const pos = centerWorld()
+    const node = {
+      id: uid('node'), kind, title: String(title || 'Markdown 卡片').slice(0, 160), body: String(body || ''),
+      x: Math.round(pos.x + (Math.random() * 40 - 20)), y: Math.round(pos.y + (Math.random() * 40 - 20)), w, tone: 'cool',
+      roomId: docRef.current.activeRoomId, createdAt: new Date().toISOString(),
+    }
+    const current = docRef.current
+    apply({ ...current, nodes: [...current.nodes, node] })
+    setActiveId(node.id)
+    return node
+  }
+
+  const openMdInsert = () => {
+    setMdDraft({ title: '', body: '' })
+    setMdTab('write')
+    setMdOpen(true)
+  }
+
+  const commitMdInsert = () => {
+    const title = mdDraft.title.trim()
+    const body = mdDraft.body
+    if (!title && !body.trim()) { showToast('写一点标题或 Markdown 正文再添加', 'warn'); return }
+    const node = insertMarkdownNode(title || 'Markdown 卡片', body)
+    if (node) {
+      setMdOpen(false)
+      showToast('已插入 Markdown 卡片，双击打开完整渲染', 'success')
+    }
+  }
+
+  const pickAndInsertMarkdown = (note) => {
+    const node = insertMarkdownNode(noteTitle(note), String(note.body || note.content || ''))
+    if (node) {
+      setMdOpen(false)
+      showToast(`已从「${noteTitle(note)}」插入 Markdown 卡片`, 'success')
+    }
+  }
+
+  // 读取前把 tab/制表符转换成 Markdown 表格，让剪贴板内容在画布上真正渲染成表格。
+  const textToMarkdownTable = (text) => {
+    const lines = String(text || '').split('\n').filter((line) => line.trim() !== '')
+    if (lines.length < 2 || !lines[0].includes('\t')) return text
+    const cells = (line) => line.split('\t').map((cell) => cell.trim()).filter((_, index, all) => index < 40 || all.length <= 40)
+    const header = cells(lines[0])
+    if (header.length < 2) return text
+    const body = lines.slice(1, 60).map(cells).filter((row) => row.length)
+    if (!body.length) return text
+    const table = [
+      `| ${header.join(' | ')} |`,
+      `| ${header.map(() => '---').join(' | ')} |`,
+      ...body.map((row) => `| ${row.join(' | ')} |`),
+    ].join('\n')
+    return `${table}\n`
+  }
+
+  const insertParsedFile = async (file) => {
+    if (!canAddNode()) return
+    const isPdf = /\.pdf$/i.test(file.name) || file.type === 'application/pdf'
+    setFileBusy(true)
+    setFileLabel(file.name)
+    try {
+      let parsed = null
+      try { parsed = await parseDocumentFile(file, {}) } catch (_) { parsed = null }
+      if (!parsed?.text) {
+        // 老版 .doc / 无法本地解码的二进制交给云端 /api/extract 兜底。
+        const bytes = new Uint8Array(await file.arrayBuffer())
+        let binary = ''
+        const chunk = 0x8000
+        for (let i = 0; i < bytes.length; i += chunk) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk))
+        const res = await extractFileApi({ name: file.name, mime: file.type, data: btoa(binary) })
+        if (res?.text) parsed = { text: res.text, kind: res.kind || 'doc' }
+      }
+      if (!parsed?.text || !String(parsed.text).trim()) throw new Error(`没有从 ${file.name} 提取到正文`)
+      const title = String(file.name).replace(/\.[^.]+$/, '')
+      const rawBody = String(parsed.text)
+      // 表格文件（xlsx/tsv）尽量转成 Markdown 表格；其余保留原文让 Markdown 渲染。
+      const body = /xlsx|spreadsheet|\.csv$/i.test(file.name)
+        ? textToMarkdownTable(rawBody)
+        : rawBody
+      const node = insertMarkdownNode(title, body.slice(0, 300000), { kind: 'markdown', w: isPdf ? 320 : 320 })
+      if (node) showToast(`已插入「${title}」：${rawBody.length} 字符${parsed.warnings?.length ? '，部分内容受限' : ''}，双击卡片可阅读渲染后的全文`, 'success')
+    } catch (error) {
+      showToast(error?.message || `读取 ${file.name} 失败，请换一个文件重试`, 'warn')
+    } finally {
+      setFileBusy(false)
+      setFileLabel('')
+    }
+  }
+
+  const onPdfFile = (event) => {
+    const file = event.target.files?.[0]
+    if (event.target) event.target.value = ''
+    if (file) insertParsedFile(file)
+  }
+
+  const onDocFile = (event) => {
+    const file = event.target.files?.[0]
+    if (event.target) event.target.value = ''
+    if (file) insertParsedFile(file)
+  }
+
   const selectNode = (node) => {
     if (!connectFrom) return
     if (connectFrom === node.id) { setConnectFrom(null); return }
@@ -486,6 +642,104 @@ export default function CanvasView({ payload, onConsumePayload, onNavigate }) {
     setIntelligenceOpen(false)
     setProposals([])
     setSelectedProposals(new Set())
+  }
+
+  const openMdPreview = (node) => setMdPreview(node)
+
+  // AI 整理：让模型给出连线与分组建议，逐条校验后落地；模型不可用就退回文本规则，绝不假装成功。
+  const aiOrganize = async () => {
+    const current = docRef.current
+    const roomNodes = canvasRoomNodes(current)
+    if (roomNodes.length < 3) { showToast('至少需要 3 个节点才能整理，先添加一些节点', 'info'); return }
+    setAiBusy(true)
+    setAiError('')
+    try {
+      const summary = roomNodes.slice(0, 40).map((node) => ({
+        id: node.id,
+        title: node.title,
+        body: String(node.body || '').slice(0, 180),
+        kind: node.kind,
+        room: doc.rooms.find((room) => room.id === node.roomId)?.name || '未分组',
+      }))
+      const data = await getJson({
+        system: [
+          '你是画布整理助手，只输出 JSON，不要 Markdown。',
+          '任务：为给定节点给出更合理的关系连线与分组建议。',
+          '连线：connections 里的 from/to 必须逐字来自给定的 node id；label 用两个字的语义关系词（如 补充/前提/对比/支撑/示例）；reason 一句话说明依据。',
+          '分组：groups 是 2-6 个简短分组名；grouping 把每个节点 id 映射到其中一个分组名。',
+          '输出格式：{"connections":[{"from":"id","to":"id","label":"关系","reason":"一句话"}],"groups":["分组一","分组二"],"grouping":{"节点id":"分组名"}}',
+        ].join('\n'),
+        messages: [{ role: 'user', content: `当前画布节点（前 40 个）：\n${JSON.stringify(summary)}` }],
+        temperature: 0.3,
+        maxTokens: 1600,
+      })
+      const raw = data?.json
+      if (!raw || typeof raw !== 'object') throw new Error('AI 返回的内容不是有效 JSON，请重试')
+      const currentNode = docRef.current
+      const nodeById = new Map(canvasRoomNodes(currentNode).map((node) => [node.id, node]))
+      const occupied = new Set(currentNode.edges.map((edge) => `${edge.from}>${edge.to}`))
+      let nextEdges = currentNode.edges
+      let newEdges = 0
+      for (const item of Array.isArray(raw.connections) ? raw.connections.slice(0, 20) : []) {
+        const from = String(item?.from || '')
+        const to = String(item?.to || '')
+        if (!from || !to || !nodeById.has(from) || !nodeById.has(to) || from === to) continue
+        if (occupied.has(`${from}>${to}`) || occupied.has(`${to}>${from}`)) continue
+        nextEdges = [...nextEdges, {
+          id: uid('edge'), from, to,
+          label: String(item?.label || '相关').slice(0, 40),
+          type: 'related',
+          note: String(item?.reason || '').slice(0, 300),
+          manual: true, auto: false, bidirectional: true,
+        }]
+        occupied.add(`${from}>${to}`)
+        newEdges += 1
+      }
+      // 分组：按建议新建房间并移动节点（保留 activeRoom 不变）。
+      let doc2 = { ...currentNode, edges: nextEdges }
+      let addedRooms = 0
+      for (const rawName of Array.isArray(raw.groups) ? raw.groups.slice(0, 6) : []) {
+        const clean = String(rawName || '').trim().slice(0, 24)
+        if (!clean || doc2.rooms.some((room) => room.name.toLocaleLowerCase() === clean.toLocaleLowerCase())) continue
+        if (doc2.rooms.length >= CANVAS_ROOM_LIMIT) break
+        doc2 = normalizeCanvasDocument({
+          ...doc2,
+          rooms: [...doc2.rooms, { id: uid('room'), name: clean, view: { x: 0, y: 0, zoom: 1 }, createdAt: new Date().toISOString() }],
+        })
+        addedRooms += 1
+      }
+      const grouping = raw.grouping && typeof raw.grouping === 'object' ? raw.grouping : {}
+      let roomCountMoved = 0
+      const movedNodes = doc2.nodes.map((node) => {
+        const target = String(grouping[node.id] || '').trim().slice(0, 24)
+        if (!target) return node
+        const room = doc2.rooms.find((item) => item.name.toLocaleLowerCase() === target.toLocaleLowerCase())
+        if (!room || node.roomId === room.id) return node
+        roomCountMoved += 1
+        return { ...node, roomId: room.id }
+      })
+      doc2 = { ...doc2, nodes: movedNodes }
+      if (!newEdges && !addedRooms && !roomCountMoved) {
+        showToast('AI 没有给出可应用的整理建议，画布未改变', 'info')
+        return
+      }
+      apply(doc2)
+      showToast(`AI 已整理：新增 ${newEdges} 条连线，划分 ${addedRooms || '已有'} 个分组并移动 ${roomCountMoved} 个节点`, 'success')
+    } catch (error) {
+      const message = error?.message || 'AI 整理失败'
+      const fallback = proposeCanvasConnections(docRef.current.nodes, docRef.current.edges)
+      if (fallback.length) {
+        setProposals(fallback)
+        setSelectedProposals(new Set())
+        setIntelligenceOpen(true)
+        showToast(`AI 暂时不可用，已退回文本规则给出 ${fallback.length} 条连线建议`, 'warn', 6000)
+      } else {
+        setAiError(message)
+        showToast(message, 'warn', 6000)
+      }
+    } finally {
+      setAiBusy(false)
+    }
   }
 
   const toggleProposal = (id) => {
@@ -703,6 +957,11 @@ export default function CanvasView({ payload, onConsumePayload, onNavigate }) {
       showToast(roomName ? `已进入「${roomName}」，可用返回传送门回到来源房间` : '已回到未分组总览', 'success')
       return
     }
+    if (node.kind === 'markdown') {
+      setActiveId(node.id)
+      setMdPreview(node)
+      return
+    }
     if (node.kind === 'note' && node.path) { onNavigate?.('vault', { path: node.path }); return }
     if (node.kind === 'card') { onNavigate?.('cards', { review: true }); return }
     setActiveId(node.id)
@@ -772,13 +1031,17 @@ export default function CanvasView({ payload, onConsumePayload, onNavigate }) {
           <Btn size="sm" variant="ghost" onClick={importAllNotes} icon={<StickyNote size={12} />}>导入全部笔记</Btn>
           <Btn size="sm" variant="ghost" onClick={() => setPalaceOpen(true)} icon={<MapIcon size={12} />}>宫殿图</Btn>
           <Btn size="sm" variant="ghost" onClick={() => { setQuery(''); setAddOpen(true) }} icon={<Plus size={12} />}>添加节点</Btn>
-          <Btn size="sm" variant="ghost" onClick={() => exportCanvas('md')} icon={<Download size={12} />}>Markdown</Btn>
-          <Btn size="sm" variant="ghost" onClick={() => exportCanvas('doc')}>DOCX</Btn>
-          <Btn size="sm" variant="ghost" onClick={() => exportCanvas('pdf')}>PDF</Btn>
-          <Btn size="sm" variant="ghost" onClick={openIntelligence} icon={<Network size={12} />}>智能连线</Btn>
+          <Btn size="sm" variant="ghost" onClick={openMdInsert} icon={<FileText size={12} />} title="新建 Markdown 卡片">MD</Btn>
+          <Btn size="sm" variant="ghost" onClick={() => pdfInputRef.current?.click()} disabled={fileBusy} icon={fileBusy && /\.pdf/i.test(fileLabel) ? <span className="canvas-btn-spin" /> : <Upload size={12} />} title="导入 PDF 文件（本地解析为文本卡片）">PDF</Btn>
+          <Btn size="sm" variant="ghost" onClick={() => docInputRef.current?.click()} disabled={fileBusy} icon={fileBusy && !/\.pdf/i.test(fileLabel) ? <span className="canvas-btn-spin" /> : <Upload size={12} />} title="导入 Word/Markdown 文件（本地解析为文本卡片）">DOC</Btn>
+          <Btn size="sm" variant="ghost" onClick={aiOrganize} disabled={aiBusy} icon={aiBusy ? <span className="canvas-btn-spin" /> : <Sparkles size={12} />} title="AI 整理连线与分组，失败会退回文本规则建议">AI 整理</Btn>
+          <Btn size="sm" variant="ghost" onClick={openIntelligence} icon={<Network size={12} />} title="按正文双链与共享实义词给连线建议">智能连线</Btn>
           <Btn size="sm" variant="primary" onClick={arrange} icon={<Wand2 size={12} />}>自动排列</Btn>
         </div>
       </header>
+
+      <input ref={pdfInputRef} type="file" accept=".pdf,application/pdf" hidden onChange={onPdfFile} disabled={fileBusy} />
+      <input ref={docInputRef} type="file" accept=".doc,.docx,.md,.markdown,.txt,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/markdown,text/plain" hidden onChange={onDocFile} disabled={fileBusy} />
 
       <div
         ref={boardRef}
@@ -845,18 +1108,13 @@ export default function CanvasView({ payload, onConsumePayload, onNavigate }) {
               const a = doc.nodes.find((n) => n.id === edge.from)
               const b = doc.nodes.find((n) => n.id === edge.to)
               if (!a || !b) return null
-              const x1 = a.x + (a.w || NODE_W) / 2
-              const y1 = a.y + 52
-              const x2 = b.x + (b.w || NODE_W) / 2
-              const y2 = b.y + 52
-              const mx = (x1 + x2) / 2
-              const my = (y1 + y2) / 2
-              const path = `M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`
+              const geo = smartCanvasEdgePath(a, b)
               const edgeLabel = `${a.title} 到 ${b.title}：${edge.label || edge.type || '未命名关系'}`
+              const typeClass = edge.portal ? ' is-portal' : edge.type === 'reference' ? ' is-reference' : edge.type === 'prerequisite' ? ' is-prerequisite' : ' is-related'
               return (
                 <g key={edge.id} className={activeEdgeId === edge.id ? 'is-active' : ''}>
                   <path
-                    d={path}
+                    d={geo.path}
                     className="canvas-edge-hit"
                     role="button"
                     tabIndex={0}
@@ -866,8 +1124,8 @@ export default function CanvasView({ payload, onConsumePayload, onNavigate }) {
                     onFocus={() => { setActiveId(null); setActiveEdgeId(edge.id) }}
                     onKeyDown={(event) => onEdgeKeyDown(event, edge)}
                   />
-                  <path d={path} className={`canvas-edge${edge.auto ? ' is-auto' : ''}`} aria-hidden="true" />
-                  {(edge.label || activeEdgeId === edge.id) && <text x={mx} y={my - 7} textAnchor="middle" className="canvas-edge-label" aria-hidden="true">{edge.label || '未命名关系'}</text>}
+                  <path d={geo.path} className={`canvas-edge${typeClass}${edge.auto ? ' is-auto' : ''}`} aria-hidden="true" />
+                  {(edge.label || activeEdgeId === edge.id) && <text x={geo.mx} y={geo.my - 7} textAnchor="middle" className="canvas-edge-label" aria-hidden="true">{edge.label || '未命名关系'}</text>}
                 </g>
               )
             })}
@@ -909,7 +1167,11 @@ export default function CanvasView({ payload, onConsumePayload, onNavigate }) {
                 </div>
               </div>
               <div className="canvas-node-title">{node.title}</div>
-              {node.body ? <div className="canvas-node-body">{node.body.slice(0, 140)}</div> : null}
+              {node.body ? (
+                node.kind === 'markdown'
+                  ? <div className="canvas-node-body is-md"><Markdown text={node.body.slice(0, 2400)} /></div>
+                  : <div className="canvas-node-body">{node.body.slice(0, 140)}</div>
+              ) : null}
               <div className="canvas-node-foot ui-mono">{node.kind === 'portal' ? `→ ${doc.rooms.find((room) => room.id === node.targetRoomId)?.name || '未分组总览'} · 双击进入` : folderOf(node)}</div>
             </article>
           ))}
@@ -946,15 +1208,23 @@ export default function CanvasView({ payload, onConsumePayload, onNavigate }) {
             label="画布操作"
             items={[
               { id: 'add', label: '添加节点', icon: <Plus size={14} />, onClick: () => { setQuery(''); setAddOpen(true) } },
+              { id: 'md', label: '插入 Markdown 卡片', icon: <FileText size={14} />, onClick: openMdInsert },
+              { id: 'pdf', label: '导入 PDF 文件', icon: <Upload size={14} />, onClick: () => pdfInputRef.current?.click(), disabled: fileBusy },
+              { id: 'doc', label: '导入 Word / Markdown', icon: <Upload size={14} />, onClick: () => docInputRef.current?.click(), disabled: fileBusy },
               { id: 'portal', label: '创建传送门', icon: <DoorOpen size={14} />, onClick: openPortalDialog, disabled: !doc.rooms.some((room) => room.id !== doc.activeRoomId) },
               { id: 'palace', label: palaceOpen ? '收起宫殿图' : '打开宫殿图', icon: <MapIcon size={14} />, onClick: () => setPalaceOpen((open) => !open) },
               { id: 'import', label: '导入全部笔记', icon: <StickyNote size={14} />, onClick: importAllNotes },
+              { id: 'ai-tidy', label: aiBusy ? 'AI 整理中…' : 'AI 整理', icon: <Sparkles size={14} />, onClick: aiOrganize, disabled: aiBusy },
               { id: 'intelligence', label: '智能连线', icon: <Network size={14} />, onClick: openIntelligence },
               { id: 'arrange', label: '自动排列', icon: <Wand2 size={14} />, onClick: arrange },
               { id: 'fit', label: '适应画布', icon: <Maximize2 size={14} />, onClick: fit, hint: `${Math.round(view.zoom * 100)}%` },
               { id: 'zoom-in', label: '放大', icon: <ZoomIn size={14} />, onClick: () => zoomBy(1.2) },
               { id: 'zoom-out', label: '缩小', icon: <ZoomOut size={14} />, onClick: () => zoomBy(1 / 1.2) },
               { id: 'layers', label: layersOpen ? '收起图层' : '展开图层', icon: <Layers size={14} />, onClick: () => setLayersOpen((v) => !v) },
+              { separator: true },
+              { id: 'export-md', label: '导出 Markdown', icon: <Download size={14} />, onClick: () => exportCanvas('md') },
+              { id: 'export-doc', label: '导出 Word (.docx)', icon: <Download size={14} />, onClick: () => exportCanvas('doc') },
+              { id: 'export-pdf', label: '导出 PDF', icon: <Download size={14} />, onClick: () => exportCanvas('pdf') },
               { id: 'clear', label: '清空画布', icon: <Trash2 size={14} />, danger: true, disabled: !doc.nodes.length && !doc.rooms.length, onClick: () => setClearOpen(true) },
             ]}
           />
@@ -964,6 +1234,7 @@ export default function CanvasView({ payload, onConsumePayload, onNavigate }) {
           <Dock
             items={[
               { id: 'add', label: '添加节点', icon: <Plus size={18} />, onClick: () => { setQuery(''); setAddOpen(true) } },
+              { id: 'md', label: 'Markdown', icon: <FileText size={18} />, onClick: openMdInsert },
               { id: 'portal', label: '创建传送门', icon: <DoorOpen size={18} />, onClick: openPortalDialog, disabled: !doc.rooms.some((room) => room.id !== doc.activeRoomId) },
               { id: 'import', label: '导入全部笔记', icon: <StickyNote size={18} />, onClick: importAllNotes },
               { separator: true },
@@ -971,6 +1242,7 @@ export default function CanvasView({ payload, onConsumePayload, onNavigate }) {
               { id: 'zoom-out', label: '缩小', icon: <ZoomOut size={18} />, onClick: () => zoomBy(1 / 1.2) },
               { id: 'fit', label: '适应画布', icon: <Maximize2 size={18} />, onClick: fit },
               { separator: true },
+              { id: 'ai-tidy', label: aiBusy ? '整理中' : 'AI 整理', icon: <Sparkles size={18} />, onClick: aiOrganize, disabled: aiBusy },
               { id: 'arrange', label: '自动排列', icon: <Wand2 size={18} />, onClick: arrange },
               { id: 'clear', label: '清空画布', icon: <Trash2 size={18} />, danger: true, disabled: !doc.nodes.length && !doc.rooms.length, onClick: () => setClearOpen(true) },
             ]}
@@ -1011,6 +1283,7 @@ export default function CanvasView({ payload, onConsumePayload, onNavigate }) {
             )}
             <div className="canvas-inspector-actions">
               <Btn size="sm" variant="primary" onClick={() => openNode(activeNode)}>{activeNode.kind === 'portal' ? '进入房间' : activeNode.kind === 'text' ? '聚焦' : '打开'}</Btn>
+              {activeNode.kind === 'markdown' && <Btn size="sm" variant="ghost" onClick={() => setMdPreview(activeNode)} icon={<FileText size={11} />}>预览渲染</Btn>}
               {activeNode.kind !== 'portal' && <Btn size="sm" variant="ghost" onClick={() => { setConnectFrom(activeNode.id); setActiveId(null) }} icon={<Link2 size={11} />}>连线</Btn>}
               {activeNode.kind !== 'portal' && <Btn size="sm" variant="ghost" onClick={openPortalDialog} icon={<DoorOpen size={11} />}>传送门</Btn>}
               <Btn size="sm" variant="ghost" onClick={() => exportCanvas('md', activeNode)}>MD</Btn>
@@ -1241,6 +1514,62 @@ export default function CanvasView({ payload, onConsumePayload, onNavigate }) {
               desc="至少需要两个含正文的节点，并有明确双链或共享实义词。无关文本、仅标题相同和通用词不会生成建议。"
             />
           )}
+        </div>
+      </Modal>
+
+      <Modal
+        open={mdOpen}
+        onClose={() => setMdOpen(false)}
+        title="插入 Markdown 卡片"
+        subtitle="正文按 Markdown 渲染：标题 / 列表 / 表格 / 图片都可以直接显示。"
+        width={640}
+        footer={(
+          <>
+            <Btn variant="ghost" onClick={() => setMdOpen(false)}>取消</Btn>
+            <Btn variant="primary" disabled={!mdDraft.title.trim() && !mdDraft.body.trim()} onClick={commitMdInsert}>插入卡片</Btn>
+          </>
+        )}
+      >
+        <div className="canvas-md">
+          <div className="canvas-add-tabs">
+            <button type="button" className={`canvas-add-tab${mdTab === 'write' ? ' is-on' : ''}`} onClick={() => setMdTab('write')}><FileText size={12} /> 新建</button>
+            <button type="button" className={`canvas-add-tab${mdTab === 'notes' ? ' is-on' : ''}`} onClick={() => setMdTab('notes')}><StickyNote size={12} /> 从笔记选择</button>
+          </div>
+          {mdTab === 'write' ? (
+            <div className="canvas-md-write">
+              <input className="ui-input" value={mdDraft.title} onChange={(event) => setMdDraft((draft) => ({ ...draft, title: event.target.value }))} placeholder="卡片标题（可选）" autoFocus />
+              <textarea className="ui-input" rows={12} value={mdDraft.body} onChange={(event) => setMdDraft((draft) => ({ ...draft, body: event.target.value }))} placeholder={'写 Markdown，例如：\n# 标题\n\n- 列表项\n- 列表项\n\n| 列A | 列B |\n| --- | --- |\n| 1 | 2 |\n\n![图片说明](https://…)'} />
+              <p className="canvas-md-hint">标题分级、列表、表格与图片都会在卡片上和预览里渲染；回车前先按 ⌘Z 可撤销。</p>
+            </div>
+          ) : (
+            <div className="canvas-add-list canvas-md-list">
+              {filteredNotes.length ? filteredNotes.map((note) => (
+                <button key={note.path} type="button" className="canvas-add-row" onClick={() => pickAndInsertMarkdown(note)}>
+                  <span className="canvas-add-title">{noteTitle(note)}</span>
+                  <span className="canvas-add-sub ui-mono">{note.folder || '根目录'}</span>
+                  <FileText size={13} />
+                </button>
+              )) : <div className="canvas-add-empty">先在上方搜索，或到笔记库里写一篇笔记。</div>}
+            </div>
+          )}
+        </div>
+      </Modal>
+
+      <Modal
+        open={Boolean(mdPreview)}
+        onClose={() => setMdPreview(null)}
+        title={mdPreview?.title || 'Markdown 预览'}
+        subtitle="完整渲染 · 双击卡片 / 「预览渲染」打开"
+        width={860}
+      >
+        <div className="canvas-md-preview" onPointerDown={(event) => event.stopPropagation()}>
+          {mdPreview ? <Markdown text={mdPreview.body || ''} /> : null}
+        </div>
+        <div className="canvas-md-preview-actions">
+          <Btn size="sm" variant="ghost" onClick={() => exportCanvas('md', mdPreview)}>导出此卡片 MD</Btn>
+          <Btn size="sm" variant="ghost" onClick={() => exportCanvas('doc', mdPreview)}>DOCX</Btn>
+          <Btn size="sm" variant="ghost" onClick={() => exportCanvas('pdf', mdPreview)}>PDF</Btn>
+          {mdPreview && <Btn size="sm" variant="danger" onClick={() => { removeNode(mdPreview.id); setMdPreview(null) }} icon={<Trash2 size={11} />}>移除卡片</Btn>}
         </div>
       </Modal>
 

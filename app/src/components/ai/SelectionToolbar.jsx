@@ -1,11 +1,12 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Highlighter, MessageCircleQuestion, Quote } from 'lucide-react'
 import './ai.css'
 
 /**
  * 划词工具条：在消息区域内选中文字后出现「引用 / 追问 / 批注」。
- * 只监听指定容器内的选区，不会干扰输入框自身的文本选择。
+ * 只监听指定容器内的选区，不会干扰输入框自身的文本选择；
+ * 空选区、跨消息（不属于同一 .msg-ai/.msg-user）不弹。
  */
 export default function SelectionToolbar({
   containerRef,
@@ -15,6 +16,9 @@ export default function SelectionToolbar({
   disabled = false,
 }) {
   const [state, setState] = useState(null)
+  const toolbarRef = useRef(null)
+  // 点击按钮时先 hide（state→null）可能让旧闭包读到空文本，这里用 ref 兜底。
+  const textRef = useRef('')
 
   useEffect(() => {
     if (disabled) { setState(null); return undefined }
@@ -22,6 +26,12 @@ export default function SelectionToolbar({
     if (!container) return undefined
 
     const hide = () => setState(null)
+
+    const inMessage = (element) => {
+      const target = element?.nodeType === 1 ? element : element?.parentElement
+      const block = target?.closest?.('.msg-ai, .msg-user')
+      return Boolean(block && container.contains(block))
+    }
 
     const read = () => {
       const selection = window.getSelection?.()
@@ -33,16 +43,21 @@ export default function SelectionToolbar({
       const element = anchor?.nodeType === 1 ? anchor : anchor?.parentElement
       if (!element || !container.contains(element)) { hide(); return }
       if (element.closest?.('input, textarea, [contenteditable="true"]')) { hide(); return }
+      // 选区跨越多条消息（共同祖先在消息块之外）时不弹
+      if (!inMessage(element)) { hide(); return }
       let rect
       try { rect = range.getBoundingClientRect() } catch { hide(); return }
       if (!rect || (!rect.width && !rect.height)) { hide(); return }
       const width = 236
       const left = Math.max(8, Math.min(rect.left + rect.width / 2 - width / 2, window.innerWidth - width - 8))
       const top = rect.top > 54 ? rect.top - 44 : rect.bottom + 8
+      textRef.current = text
       setState({ text, left, top, width })
     }
 
     const onPointerUp = (event) => {
+      // 点击工具条本身（portal 在 container 外）不隐藏，保证按钮可点。
+      if (toolbarRef.current?.contains(event.target)) return
       if (!container.contains(event.target)) { hide(); return }
       // 等浏览器完成选区更新
       setTimeout(read, 0)
@@ -51,12 +66,19 @@ export default function SelectionToolbar({
       if (event.key === 'Escape') { hide(); return }
       setTimeout(read, 0)
     }
+    const onPointerDown = (event) => {
+      if (!toolbarRef.current?.contains(event.target) && !container.contains(event.target)) {
+        hide()
+      }
+    }
     const onScroll = () => hide()
 
+    document.addEventListener('pointerdown', onPointerDown)
     document.addEventListener('pointerup', onPointerUp)
     document.addEventListener('keyup', onKeyUp)
     container.addEventListener('scroll', onScroll, true)
     return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
       document.removeEventListener('pointerup', onPointerUp)
       document.removeEventListener('keyup', onKeyUp)
       container.removeEventListener('scroll', onScroll, true)
@@ -64,8 +86,9 @@ export default function SelectionToolbar({
   }, [containerRef, disabled])
 
   const act = (handler) => {
-    const text = state?.text
+    const text = textRef.current
     setState(null)
+    textRef.current = ''
     try { window.getSelection()?.removeAllRanges() } catch { /* ignore */ }
     if (text) handler?.(text)
   }
@@ -74,6 +97,7 @@ export default function SelectionToolbar({
 
   return createPortal(
     <div
+      ref={toolbarRef}
       className="ai-selection-toolbar"
       role="toolbar"
       aria-label="选中文字的操作"

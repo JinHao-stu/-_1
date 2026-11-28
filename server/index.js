@@ -1433,6 +1433,8 @@ async function handleTeamChat(req, res, teamId, { emit = null } = {}) {
   const ar = await import('../functions/agent-runtime.mjs')
   const broker = await import('../functions/mcp-broker.mjs')
   const learningMethods = await import('../functions/learning-methods.mjs')
+  const webMod = await import('../functions/web-tools.mjs')
+  const skillMod = await import('../functions/skill-discovery.mjs')
   const docs = loadAgentDocs(cfg)
   const useMemory = body.useMemory !== false
   const useLocalSearch = body.useLocalSearch !== false
@@ -1519,7 +1521,7 @@ async function handleTeamChat(req, res, teamId, { emit = null } = {}) {
       ? '你是专家团里的一位专家，正在和用户一对一私聊。延续你自己的上下文，不扮演他人，不编造事实。'
       : '你是专家团群聊里的一位专家。直接以群聊口吻发言，不扮演他人，不编造事实。',
     persona: learningMethods.studyMethodPrompt(cfg.prefs),
-    toolHint: broker.mcpToolHint(mcpCatalog),
+    toolHint: [ar.KNOWLEDGE_TOOL_HINT, broker.mcpToolHint(mcpCatalog)].filter(Boolean).join('\n\n'),
   })
 
   const memberHistoryFor = (member) => (dmMember
@@ -1563,11 +1565,53 @@ async function handleTeamChat(req, res, teamId, { emit = null } = {}) {
         maxTokens: dmMember ? 1200 : 700,
         reasoningEffort: body.reasoningEffort || '',
         signal: withTimeout(60000),
+        maxToolRounds: tc.isResearchRequest(message) ? 2 : 1,
         followupPrompt: ({ result }) => [{
           role: 'user',
           content: buildSpeakerPrompt(member, { history: transcript, toolResult: result.summary }),
         }],
         searchLiterature: literatureSearchTool(),
+        searchWeb: async (query) => {
+          const data = await webMod.webSearch(query, { limit: 5 })
+          return {
+            hits: data.results?.length || 0,
+            summary: webMod.buildWebSearchSummary(data),
+            sources: data.results || [],
+            engine: data.engine,
+          }
+        },
+        readWeb: async (url) => {
+          const data = await webMod.webRead(url)
+          if (!data.ok) return { hits: 0, summary: `网页读取失败：${data.error || '未知原因'}。不得据此编造正文内容。`, sources: [] }
+          return {
+            hits: 1,
+            summary: [`网页：${data.title || data.siteName || data.finalUrl}`, `链接：${data.finalUrl}`, '正文前 6000 字：', data.text || '（没有可读正文）'].join('\n'),
+            sources: [{ title: data.title || data.siteName || data.finalUrl, url: data.finalUrl, domain: data.siteName, snippet: String(data.text || '').slice(0, 240) }],
+          }
+        },
+        wiki: async (query) => {
+          const data = await webMod.wikiLookup(query)
+          if (!data.ok) return { hits: 0, summary: `维基百科没有查到「${query}」：${data.error || '没有结果'}。` }
+          return {
+            hits: 1,
+            summary: `维基百科「${data.title}」：\n${data.summary}\n链接：${data.url}`,
+            sources: [{ title: `维基百科 · ${data.title}`, url: data.url, domain: `${data.lang}.wikipedia.org`, snippet: String(data.summary || '').slice(0, 240) }],
+          }
+        },
+        githubSearch: async (query) => {
+          try {
+            const data = await skillMod.discoverSkills(query, { limit: 3 })
+            return {
+              hits: data.candidates.length,
+              summary: data.candidates.length
+                ? ['GitHub 候选技能（公开仓库，不代表已审计）：', ...data.candidates.map((item, index) => `${index + 1}. ${item.fullName}（★${item.stars}）\n${item.description || '无描述'}\n${item.url}`), '安装必须经过用户确认；不要在回答里假装已经安装。'].join('\n')
+                : data.note,
+              sources: data.candidates.map((item) => ({ title: item.fullName, url: item.url, domain: 'github.com', snippet: item.description || '' })),
+            }
+          } catch (error) {
+            return { hits: 0, summary: `GitHub 检索失败：${String(error?.message || error).slice(0, 200)}。` }
+          }
+        },
         mcpCatalog,
         callMcp,
       })

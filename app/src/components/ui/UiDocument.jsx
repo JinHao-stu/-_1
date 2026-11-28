@@ -29,6 +29,8 @@ const GAME_TITLES = {
   matching: '配对',
   ordering: '排序',
   sorting: '分类排序',
+  plinko: '弹球板',
+  dice_heavy: '重骰子',
 }
 
 /** 单块错误边界：一个块崩溃不影响整条消息。 */
@@ -229,6 +231,110 @@ function VideoBlock({ block }) {
   )
 }
 
+function VideoSuggestionBlock({ block }) {
+  const [playing, setPlaying] = useState(false)
+  const isPlayer = block.provider === 'bilibili' || block.provider === 'youtube'
+  const playerUrl = isPlayer && block.id
+    ? (block.provider === 'youtube'
+      ? `https://www.youtube-nocookie.com/embed/${encodeURIComponent(block.id)}`
+      : `https://player.bilibili.com/player.html?bvid=${encodeURIComponent(block.id)}&autoplay=0`)
+    : ''
+  const href = block.url || block.id || ''
+  return (
+    <BlockFrame type="video_suggestion" title={block.title} caption={block.reason} evidence={block.evidence}>
+      <p className="ui-muted" style={{ marginBottom: 8 }}>你也可以看这个：{block.reason}</p>
+      {isPlayer && playerUrl ? (
+        !playing ? (
+          <Btn size="sm" onClick={() => setPlaying(true)}>加载播放器（{block.provider === 'bilibili' ? 'B 站' : 'YouTube'}）</Btn>
+        ) : (
+          <iframe
+            title={block.title}
+            src={playerUrl}
+            style={{ width: '100%', aspectRatio: '16 / 9', border: 0, borderRadius: 10 }}
+            sandbox="allow-scripts allow-same-origin allow-presentation"
+            allow="accelerometer; encrypted-media; gyroscope; picture-in-picture"
+            referrerPolicy="no-referrer"
+          />
+        )
+      ) : null}
+      {href ? (
+        <p style={{ marginTop: 8 }}>
+          <Btn size="sm" variant="ghost" onClick={() => window.open(href, '_blank', 'noopener')}>
+            打开（{block.provider === 'wiki' ? '维基百科' : block.provider === 'baike' ? '百科' : '链接'}）
+          </Btn>
+        </p>
+      ) : null}
+    </BlockFrame>
+  )
+}
+
+function ReviewNoteBlock({ block }) {
+  return (
+    <BlockFrame type="review_note" title={block.title || '复习笔记'} caption={block.caption} evidence={block.evidence}>
+      <ul className="ui-review-note">
+        {(block.items || []).map((item, index) => (
+          <li key={index}><b>{item.k}</b>：{item.v}</li>
+        ))}
+      </ul>
+    </BlockFrame>
+  )
+}
+
+function MistakeSetBlock({ block }) {
+  return (
+    <BlockFrame type="mistake_set" title={block.title || '错题集'} caption={block.caption} evidence={block.evidence}>
+      <div className="ui-mistake-set">
+        {(block.items || []).map((item, index) => (
+          <div className="ui-mistake-row" key={index}>
+            <div className="ui-mistake-wrong">错答：{item.wrong}</div>
+            <div className="ui-mistake-right">改正：{item.right}</div>
+            <div className="ui-mistake-why">为什么：{item.why}</div>
+          </div>
+        ))}
+      </div>
+    </BlockFrame>
+  )
+}
+
+function FlashcardsBlock({ block }) {
+  const [revealed, setRevealed] = useState(() => new Set())
+  return (
+    <BlockFrame type="flashcards" title={block.title || '闪卡'} caption={block.caption} evidence={block.evidence}>
+      <div className="ui-flashcards">
+        {(block.items || []).map((item, index) => {
+          const open = revealed.has(index)
+          return (
+            <button
+              key={index}
+              type="button"
+              className={`ui-flashcard${open ? ' is-open' : ''}`}
+              onClick={() => {
+                const next = new Set(revealed)
+                if (open) next.delete(index)
+                else next.add(index)
+                setRevealed(next)
+              }}
+              aria-expanded={open}
+            >
+              <span className="ui-flashcard-q">{index + 1}. {item.q}</span>
+              <span className="ui-flashcard-a">{open ? item.a : '点一下看答案'}</span>
+            </button>
+          )
+        })}
+      </div>
+      <p className="ui-muted">先默读正面，点开对答案；能合上再答对的卡，才是真的记住了。</p>
+    </BlockFrame>
+  )
+}
+
+function OnePageBlock({ block }) {
+  return (
+    <BlockFrame type="one_page" title={block.title || '一页小结'} caption={block.caption} evidence={block.evidence}>
+      <Markdown text={block.md} />
+    </BlockFrame>
+  )
+}
+
 function UnknownBlock({ block, fallback }) {
   const body = block.md || block.fallbackText || block.text || fallback || `不支持的展示块：${block.type || 'unknown'}`
   return (
@@ -255,6 +361,11 @@ function renderBlock(block, { onQuiz, onEvent }) {
     case 'steps': return <StepsBlock block={block} />
     case 'compare': return <CompareBlock block={block} />
     case 'video': return <VideoBlock block={block} />
+    case 'video_suggestion': return <VideoSuggestionBlock block={block} />
+    case 'review_note': return <ReviewNoteBlock block={block} />
+    case 'mistake_set': return <MistakeSetBlock block={block} />
+    case 'flashcards': return <FlashcardsBlock block={block} />
+    case 'one_page': return <OnePageBlock block={block} />
     default: return <UnknownBlock block={block} />
   }
 }

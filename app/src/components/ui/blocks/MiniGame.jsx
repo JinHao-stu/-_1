@@ -1,26 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { MathText } from '../../../lib/math.jsx'
 import { Btn } from '../ui.jsx'
-
-function hashSeed(value) {
-  let hash = 2166136261
-  const source = String(value ?? '')
-  for (let index = 0; index < source.length; index += 1) {
-    hash = Math.imul(hash ^ source.charCodeAt(index), 16777619)
-  }
-  return hash >>> 0
-}
-
-function mulberry32(seed) {
-  let state = seed >>> 0
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0
-    let t = state
-    t = Math.imul(t ^ (t >>> 15), t | 1)
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
-  }
-}
+import { plinkoTrial, diceMeanTrial, mulberry32, hashSeed, DICE_THEORY } from '../../../lib/stat-games.js'
 
 function shuffle(list, seed) {
   const random = mulberry32(hashSeed(seed))
@@ -515,10 +496,159 @@ function RushGame({ block }) {
   )
 }
 
+// ------------------------------------------------------------------
+// 6. 弹球板（plinko）：小球随机下落，叠加成钟形（直观中心极限定理）
+// ------------------------------------------------------------------
+function PlinkoGame({ block }) {
+  const [n, setN] = useState(Math.max(2, Math.min(16, Number(block.n) || 8)))
+  const [ballCount, setBallCount] = useState(Math.max(50, Math.min(2000, Number(block.ballCount) || 600)))
+  const [distribution, setDistribution] = useState(block.distribution === 'skewed' ? 'skewed' : 'uniform')
+  const [nonce, setNonce] = useState(0)
+
+  const trial = useMemo(() => {
+    const random = mulberry32(hashSeed(`plinko:${JSON.stringify({ n, ballCount, distribution })}:${nonce}`))
+    return plinkoTrial({ ballCount, n, distribution, random })
+  }, [n, ballCount, distribution, nonce])
+
+  const { slots } = trial
+  const rows = n
+  const slotW = 40
+  const boardW = Math.max(240, (rows + 1) * slotW)
+  const pegArea = 150
+  const barArea = 110
+  const boardH = pegArea + barArea
+  const top = 26
+  const maxCount = Math.max(1, ...slots)
+  const maxBar = barArea - 30
+  const centerX = boardW / 2
+
+  const pegs = []
+  for (let r = 0; r < rows; r += 1) {
+    for (let c = 0; c <= r; c += 1) {
+      pegs.push({
+        x: centerX - (r * slotW) / 2 + c * slotW,
+        y: top + (r * (pegArea - top - 18)) / Math.max(1, rows - 1 || 1),
+      })
+    }
+  }
+
+  return (
+    <div className="ui-game">
+      <GameBar stats={[
+        { label: '小球', value: trial.total },
+        { label: '钉层 n', value: rows },
+        { label: '单层偏度', value: distribution === 'skewed' ? '偏右 62%' : '公平 50%' },
+      ]} />
+      <svg viewBox={`0 0 ${boardW} ${boardH}`} role="img" aria-label="弹球板：小球随机下落，底部槽位堆成钟形" className="ui-plinko-board">
+        {pegs.map((peg, index) => (
+          <circle key={`peg-${index}`} cx={peg.x} cy={peg.y} r={3} fill="var(--ink-3)" />
+        ))}
+        {slots.map((count, index) => {
+          const x = centerX + (index - rows / 2) * slotW
+          const h = (count / maxCount) * maxBar
+          return (
+            <g key={`slot-${index}`}>
+              <rect
+                x={x - slotW / 2 + 5}
+                y={pegArea + (maxBar - h)}
+                width={slotW - 10}
+                height={h}
+                rx={4}
+                fill="var(--accent)"
+                opacity={0.85}
+              />
+              <text x={x} y={pegArea + maxBar + 14} textAnchor="middle" fontSize={10} fill="var(--ink-2)">{count}</text>
+            </g>
+          )
+        })}
+        <line x1={8} y1={pegArea + maxBar + 22} x2={boardW - 8} y2={pegArea + maxBar + 22} stroke="var(--line-strong)" strokeWidth={1} />
+      </svg>
+      <div className="ui-game-sliders">
+        <label>钉子层数 n
+          <input type="range" min={2} max={16} step={1} value={n} onChange={(event) => setN(Number(event.target.value))} />
+          <b>{n}</b>
+        </label>
+        <label>小球数
+          <input type="range" min={100} max={2000} step={50} value={ballCount} onChange={(event) => setBallCount(Number(event.target.value))} />
+          <b>{ballCount}</b>
+        </label>
+      </div>
+      <div className="ui-game-actions">
+        <Btn size="sm" variant={distribution === 'uniform' ? 'primary' : 'ghost'} onClick={() => setDistribution('uniform')}>公平钉子</Btn>
+        <Btn size="sm" variant={distribution === 'skewed' ? 'primary' : 'ghost'} onClick={() => setDistribution('skewed')}>偏右钉子</Btn>
+        <Btn size="sm" onClick={() => setNonce((value) => value + 1)}>换一批小球</Btn>
+      </div>
+      <p className="ui-muted">
+        单层偏一点没关系（偏右钉子更明显）：层数 n 越多、小球越多，底部的堆形就越像一座钟——这就是中心极限定理用肉眼看的样子。
+      </p>
+      <div className="ui-game-result">中心大约在 {Math.round(rows * (distribution === 'skewed' ? 0.62 : 0.5))} / {rows} 的位置。拖大 n，看看钟形是不是出来了。</div>
+    </div>
+  )
+}
+
+// ------------------------------------------------------------------
+// 7. 重骰子（dice_heavy）：一次掷 n 枚骰子取平均，右侧直方图收窄
+// ------------------------------------------------------------------
+function DiceHeavyGame({ block }) {
+  const [dice, setDice] = useState(Math.max(1, Math.min(12, Number(block.dice) || 3)))
+  const throws = Math.max(200, Math.min(2000, Number(block.throws) || 800))
+  const [nonce, setNonce] = useState(0)
+
+  const result = useMemo(() => {
+    const random = mulberry32(hashSeed(`dice:${dice}:${throws}:${nonce}`))
+    return diceMeanTrial({ dice, throws, random })
+  }, [dice, throws, nonce])
+
+  const { counts, bins } = result
+  const maxCount = Math.max(1, ...counts)
+  const totalW = 300
+  const barH = 120
+  const slotW = totalW / bins
+
+  return (
+    <div className="ui-game ui-dice-heavy" style={{ display: 'grid', gridTemplateColumns: 'minmax(220px, 1fr) minmax(260px, 1.2fr)', gap: 14, alignItems: 'start' }}>
+      <div>
+        <p className="ui-muted" style={{ marginBottom: 6 }}>一次掷 <b>{dice}</b> 枚骰子，取平均；拖大 n，右边的直方图会越来越窄。</p>
+        <GameBar stats={[
+          { label: '平均', value: result.mean },
+          { label: '标准差', value: result.sd },
+        ]} />
+        <div className="ui-game-sliders">
+          <label>一次掷几枚 n
+            <input type="range" min={1} max={12} step={1} value={dice} onChange={(event) => setDice(Number(event.target.value))} />
+            <b>{dice}</b>
+          </label>
+        </div>
+        <div className="ui-game-actions">
+          <Btn size="sm" variant="primary" onClick={() => setNonce((value) => value + 1)}>再掷一轮</Btn>
+        </div>
+        <p className="ui-muted">理论值：平均 3.5，标准差 √(35/12) ≈ {DICE_THEORY.sd}。n 越大，标准差越小（σ/√n 的感觉就出来了）。</p>
+      </div>
+      <svg viewBox={`0 0 ${totalW} ${barH + 34}`} role="img" aria-label="重骰子直方图" className="ui-dice-histogram">
+        {counts.map((count, index) => {
+          const h = (count / maxCount) * barH
+          const x = index * slotW
+          return (
+            <g key={`bar-${index}`}>
+              <rect x={x + 1} y={barH - h} width={slotW - 2} height={h} rx={2} fill="var(--accent)" opacity={0.8} />
+            </g>
+          )
+        })}
+        <line x1={0} y1={barH + 1} x2={totalW} y2={barH + 1} stroke="var(--line-strong)" strokeWidth={1} />
+        <text x={0} y={barH + 16} fontSize={9} fill="var(--ink-3)">1</text>
+        <text x={totalW / 2 - 4} y={barH + 16} fontSize={9} fill="var(--ink-3)" textAnchor="middle">3.5</text>
+        <text x={totalW - 10} y={barH + 16} fontSize={9} fill="var(--ink-3)" textAnchor="end">6</text>
+      </svg>
+    </div>
+  )
+}
+
 export default function MiniGame({ block }) {
   if (block.game === 'memory') return <MemoryGame block={block} />
   if (block.game === 'connect') return <ConnectGame block={block} />
   if (block.game === 'rush') return <RushGame block={block} />
   if (block.game === 'matching') return <MatchingGame block={block} />
+  if (block.game === 'plinko') return <PlinkoGame block={block} />
+  if (block.game === 'dice_heavy') return <DiceHeavyGame block={block} />
   return <OrderingGame block={block} />
 }

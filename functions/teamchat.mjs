@@ -4,6 +4,31 @@ const MAX_MESSAGE_CHARS = 4000
 const EVERYONE = /@(everyone|all|所有人|大家)/i
 const CONTINUE = /^\s*(继续|接着|还有|再说说|补充|resume|also)\b/i
 
+// 研究 / 文献 / 综述类请求：命中时成员必须先用外部检索，再给候选，禁止“缺 DOI / 不代找”拒答。
+const RESEARCH_INTENT = /(找|推荐|有没有|查一下|帮我找|综述|研究|论文|文献|报告|来源|引用|doi)/i
+
+export function isResearchRequest(text) {
+  return RESEARCH_INTENT.test(String(text || ''))
+}
+
+const RESEARCH_DIRECTIVE = `研究类请求（含关键词：找 / 推荐 / 综述 / 研究 / 论文 / 文献 / 查一下 / 帮我找）必须遵守检索先行协议：
+- 第一步先输出一行工具调用，不要直接下结论：
+  TOOL_CALL: search_literature | 检索词      （论文 / 文献 / DOI / 学术综述）
+  TOOL_CALL: search_web | 检索词             （网页 / 新闻 / 政策 / 工具 / 公开资料）
+  TOOL_CALL: wiki | 概念名                   （需要稳定词条摘要时）
+- 后端返回检索结果后，发言必须给出候选清单：论文标题 / 作者 / 年份 / 期刊或会议 / DOI（有就写 / 没有标“无 DOI”）/ 一句话结论 / 证据等级（L1=仅元数据，L2=含摘要）。
+- 禁止用「材料未提供 / 无法代找 / 缺 DOI / 你自己查」拒答而不检索；也不得编造检索结果里没有的文献或 DOI。
+- 检索到的条目按真实结果引用；检索失败时明确写「未能检索到真实来源」，并给出可验证的下一步。
+
+few-shot 范例：
+例1 用户：「帮我找一篇中国PM2.5人口暴露度的论文并拆解」
+✓ 正确：先输出 TOOL_CALL: search_literature | China PM2.5 population exposure，拿到结果后给出候选（标题 / 作者 / 年份 / 期刊 / DOI / 一句话结论 / 证据等级 L1 或 L2），再拆解数据与方法精度。
+✗ 错误：直接回答「我不具备实时文献库，建议你到 PubMed 检索」而不调用检索，或编造不存在于结果里的 DOI。
+
+例2 用户：「查一下最近的官方英语试题来源」
+✓ 正确：先输出 TOOL_CALL: search_web | 高考英语真题 官方来源，再给链接与真实来源说明。
+✗ 错误：凭记忆给出可能过期或编造的链接而不检索。`
+
 function str(value, max = 200) {
   return String(value == null ? '' : value).replace(/\u0000/g, '').trim().slice(0, max)
 }
@@ -188,7 +213,8 @@ export function buildRoutingPrompt(team, { history, message, keys }) {
     '- 用户点名全体（@everyone / 大家都…）时，选出全部相关成员。',
     '- 用户说「继续 / 补充」时，优先选上一轮正在推进的那位成员。',
     '- 最多选 4 位；只能使用上面的代号；不要编造代号。',
-  ].join('\n')
+    isResearchRequest(message) ? '- 用户是研究 / 找文献 / 综述类请求：必须至少选 1 位成员去检索并核实来源，不要回答 {"idle":true}。' : '',
+  ].filter(Boolean).join('\n')
 }
 
 export function parseRouting(text, team, keys) {
@@ -264,12 +290,15 @@ export function buildMemberChatPrompt(team, member, { history, message, memory, 
     '',
     '群聊规则：',
     '- 先判断问题属于概念、方法、证据还是执行；区分「事实 / 推断 / 假设 / 缺少依据」。',
+    '- 研究 / 找文献 / 综述类任务必须先检索真实来源再发言，禁止不检索就「缺依据 / 不代找」拒答。',
+    '- 检索需要真实外部来源时，先输出一行 TOOL_CALL: search_literature | 关键词（学术文献）或 search_web | 关键词（网页），后端返回结果后你才能给出最终回答。',
+    isResearchRequest(message) ? RESEARCH_DIRECTIVE : '',
     '- 文献、数据与链接必须可追溯；没有来源就写「缺乏依据」，禁止编造。',
     '- 学习任务先诊断缺口，再讲解，再给最小验证题；研究任务先给方法与证据边界。',
     '- 像在群里说话，直接回应上一条消息；可以点名引用其他成员的观点，但不要扮演他们。',
     '- 只讲你职责范围内的内容；不确定就写「缺乏依据」，禁止编造文献、数字或事实。',
     '- 中文，Markdown，不超过 220 字；不要写「作为AI」之类的套话。',
-    '- 如果需要检索用户自己的经验库/记忆/卡片/笔记，单独输出一行：TOOL_CALL: search_knowledge | 关键词。后端会返回检索结果，你再给出最终回答。每轮最多检索一次。',
+    '- 如需核对你自己的经验库/记忆/卡片/笔记，单独输出一行：TOOL_CALL: search_knowledge | 关键词。后端会返回检索结果，你再给出最终回答。每轮最多检索一次。',
     '',
     `团队目标：${team.goal || '（未填写）'}`,
     team.instructions ? `团队约定（所有成员共同遵守）：\n${team.instructions}` : '',
@@ -302,6 +331,8 @@ export function buildMemberDmPrompt(team, member, { history, message, memory, so
     '私聊规则：',
     '- 这是一条独立线程：只有你和用户。不要提及其他专家在群聊里说过的话，除非用户主动引用。',
     '- 延续这条私聊的上文，不要每轮重新自我介绍。',
+    '- 研究 / 找文献 / 综述类任务必须先检索真实来源再回答，禁止不检索就「缺依据 / 不代找」拒答。',
+    isResearchRequest(message) ? RESEARCH_DIRECTIVE : '',
     '- 先判断问题属于概念、方法、证据还是执行；区分「事实 / 推断 / 假设 / 缺少依据」。',
     '- 文献、数据与链接必须可追溯；没有来源就写「缺乏依据」，禁止编造。',
     '- 学习任务先诊断缺口，再讲解，再给一道最小验证题；研究任务先给方法与证据边界。',

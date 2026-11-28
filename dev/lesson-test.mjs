@@ -10,6 +10,7 @@ import {
   validateLesson,
 } from '../functions/lesson.mjs'
 import { UI_PROTOCOL } from '../functions/ui-protocol.mjs'
+import { plinkoTrial, diceMeanTrial, mulberry32 } from '../functions/stat-games.mjs'
 
 const typesOf = (lesson) => lesson.ui.blocks.map((block) => block.type)
 const blockOf = (lesson, type) => lesson.ui.blocks.find((block) => block.type === type)
@@ -216,10 +217,13 @@ test('CLT fallback 的公式、实验、导图、题目符合硬要求', () => {
   assert.ok(sim.predict?.prompt)
   assert.ok(sim.task)
 
-  // 例题：至少 3 步，每步说明为什么。
-  const steps = blockOf(lesson, 'steps')
-  assert.ok(steps.items.length >= 3)
-  assert.ok(steps.items.every((item) => /为什么/.test(item.md)))
+  // 例题（分步讲解）：总步数 ≥3，每块 ≤2 步，每步说明为什么、带一个动作。
+  const stepsBlocks = lesson.ui.blocks.filter((block) => block.type === 'steps')
+  const stepsItems = stepsBlocks.flatMap((block) => block.items || [])
+  assert.ok(stepsItems.length >= 3, `总步数只有 ${stepsItems.length}`)
+  assert.ok(stepsBlocks.every((block) => (block.items || []).length <= 2), 'steps 每块应 ≤2 步')
+  assert.ok(stepsItems.every((item) => /为什么/.test(item.md)), '每步要说明为什么')
+  assert.ok(stepsItems.every((item) => item.action && item.action.length >= 4), '每步要带 action（一个有手就能做的动作）')
 
   // 思维导图：12–24 个节点、3–5 个一级分支。
   const diagram = blockOf(lesson, 'diagram')
@@ -301,7 +305,7 @@ test('normalizeLesson 用确定性模板补齐所有缺失模态', () => {
     assert.ok(types.includes(type), `缺少 ${type}`)
   }
   assert.equal(types.filter((type) => type === 'quiz').length, 1)
-  assert.equal(types.filter((type) => type === 'steps').length, 1)
+  assert.ok(types.filter((type) => type === 'steps').length >= 1)
   assert.equal(types.filter((type) => type === 'diagram').length, 1)
 })
 
@@ -398,7 +402,7 @@ test('质量门：正文太短时重写一次', async () => {
   const lesson = await buildLesson({ concept: '中心极限定理', question: '讲一下', callModel })
   assert.equal(validateLesson(lesson).ok, true)
   assert.equal(lesson.meta.stages.rewrite, true)
-  assert.ok(calls.some((call) => call.includes('像给一个数学基础一般的学生讲')))
+  assert.ok(calls.some((call) => call.includes('请重写一份完整课程')))
 })
 
 test('模型连续失败时回落到 CLT fallback', async () => {
@@ -499,9 +503,153 @@ test('所有课程块具备 UiDocument 渲染所需字段', () => {
       assert.ok(block.tree?.id)
       assert.ok((block.tree.children || []).length >= 3)
     }
-    if (block.type === 'game') assert.ok(Array.isArray(block.items) && block.items.length >= 3)
+    if (block.type === 'game') {
+      if (block.game === 'plinko') {
+        assert.ok(Number.isInteger(block.n) && block.n >= 2, 'plinko.n 必须是整数层数')
+        assert.ok(Number.isInteger(block.ballCount) && block.ballCount >= 1, 'plinko.ballCount 必须是整数')
+        assert.ok(['uniform', 'skewed'].includes(block.distribution), `plinko.distribution=${block.distribution}`)
+        assert.ok(block.title)
+      } else if (block.game === 'dice_heavy') {
+        assert.ok(Number.isInteger(block.dice) && block.dice >= 1, 'dice_heavy.dice')
+        assert.ok(Number.isInteger(block.throws) && block.throws >= 1, 'dice_heavy.throws')
+      } else {
+        assert.ok(Array.isArray(block.items) && block.items.length >= 3)
+      }
+    }
+    if (block.type === 'video_suggestion') {
+      assert.ok(['bilibili', 'youtube', 'baike', 'wiki'].includes(block.provider))
+      assert.ok(block.title && block.reason)
+      assert.ok(!block.url || block.url.startsWith('https://'))
+    }
+    if (block.type === 'review_note') assert.ok(Array.isArray(block.items) && block.items.length >= 1)
+    if (block.type === 'mistake_set') assert.ok(Array.isArray(block.items) && block.items.every((item) => item.wrong && item.right && item.why))
+    if (block.type === 'flashcards') assert.ok(Array.isArray(block.items) && block.items.every((item) => item.q && item.a))
+    if (block.type === 'one_page') assert.ok(String(block.md || '').length > 20)
   }
-  for (const needed of ['prose', 'svg', 'sim', 'steps', 'quiz', 'diagram', 'game']) {
+  for (const needed of ['prose', 'svg', 'sim', 'steps', 'quiz', 'diagram', 'game', 'video_suggestion', 'review_note', 'mistake_set', 'flashcards', 'one_page']) {
     assert.ok(types.has(needed), `缺块：${needed}`)
   }
+})
+
+// ------------------------------------------------------------------
+// v10.2 新节奏：plinko / video_suggestion / 分步动作 / 结尾四件套 / 学习档案
+// ------------------------------------------------------------------
+
+test('CLT fallback 含 plinko 弹球板块，结构与纯函数模拟都符合要求', () => {
+  const lesson = buildLessonFallback('中心极限定理')
+  const plinko = lesson.ui.blocks.find((block) => block.type === 'game' && block.game === 'plinko')
+  assert.ok(plinko, '必须有 plinko 游戏块')
+  assert.equal(plinko.type, 'game')
+  assert.equal(plinko.game, 'plinko')
+  assert.ok(Number.isInteger(plinko.n) && plinko.n >= 2 && plinko.n <= 16, `plinko.n=${plinko.n}`)
+  assert.ok(Number.isInteger(plinko.ballCount) && plinko.ballCount >= 1, `plinko.ballCount=${plinko.ballCount}`)
+  assert.ok(['uniform', 'skewed'].includes(plinko.distribution), `distribution=${plinko.distribution}`)
+  assert.ok(plinko.title && plinko.prompt)
+  assert.equal(blockOf(lesson, 'sim').engine, 'clt')
+
+  // 纯函数模拟（确定性种子）：叠加后中间槽位明显占优 → 钟形。
+  const random = mulberry32(1234)
+  const trial = plinkoTrial({ ballCount: 4000, n: 10, distribution: 'uniform', random })
+  assert.equal(trial.slots.length, 11)
+  assert.equal(trial.slots.reduce((sum, count) => sum + count, 0), trial.total)
+  const peak = Math.max(...trial.slots)
+  assert.ok(peak / trial.total > 0.2, `中心槽位占比 ${(peak / trial.total).toFixed(3)} 太低`)
+  assert.ok(trial.slots[0] < peak && trial.slots[trial.slots.length - 1] < peak, '两端应低于中心')
+})
+
+test('video_suggestion 块断言：provider/title/reason/url 齐全', () => {
+  const lesson = buildLessonFallback('中心极限定理')
+  const video = blockOf(lesson, 'video_suggestion')
+  assert.ok(video, '必须有 video_suggestion 块')
+  assert.ok(['bilibili', 'youtube', 'baike', 'wiki'].includes(video.provider), `provider=${video.provider}`)
+  assert.ok(video.title && video.title.length >= 4)
+  assert.match(video.reason, /你也可以看这个/)
+  assert.ok(/^https:\/\//.test(video.url), `url=${video.url}`)
+  // 模型路径：repair 之后也要有（REPAIR_BLOCKS 不带视频时由确定性补）。
+  const repaired = normalizeLesson({
+    text: '',
+    ui: { protocol: UI_PROTOCOL, blocks: [{ type: 'prose', md: '一段很短的话。' }] },
+  }, { concept: '贝叶斯定理' })
+  assert.equal(validateLesson(repaired).ok, true)
+  assert.ok(typesOf(repaired).includes('video_suggestion'))
+})
+
+test('分步讲解：每块 ≤2 步、每步带动作、总步数 ≥3（CLT 内置课程）', () => {
+  const lesson = buildLessonFallback('中心极限定理')
+  const stepsBlocks = lesson.ui.blocks.filter((block) => block.type === 'steps')
+  assert.ok(stepsBlocks.length >= 2, '分步讲解应拆成多个小 steps 块')
+  for (const block of stepsBlocks) {
+    assert.ok(block.items.length <= 2, `steps 块「${block.title}」含 ${block.items.length} 步`)
+    for (const item of block.items) {
+      assert.ok(typeof item.action === 'string' && item.action.length >= 4, `步骤「${item.title}」缺 action`)
+      assert.ok(String(item.md || '').length >= 10, `步骤「${item.title}」正文太短`)
+    }
+  }
+  const total = stepsBlocks.reduce((sum, block) => sum + block.items.length, 0)
+  assert.ok(total >= 3, `总步数 ${total}`)
+  assert.ok(lesson.text.includes('分步讲解'))
+})
+
+test('结尾小结/卡：复习笔记 + 错题集 + 闪卡 + 一页小结 + 视频建议齐全', () => {
+  const lesson = buildLessonFallback('中心极限定理')
+  const typeSet = new Set(typesOf(lesson))
+  for (const type of ['review_note', 'mistake_set', 'flashcards', 'one_page', 'video_suggestion']) {
+    assert.ok(typeSet.has(type), `缺 ${type}`)
+  }
+  const onePage = blockOf(lesson, 'one_page')
+  assert.ok(String(onePage.md || '').length > 40, '一页小结太短')
+  const cards = blockOf(lesson, 'flashcards')
+  assert.ok(cards.items.length >= 4, `闪卡只有 ${cards.items.length} 张`)
+  assert.ok(cards.items.every((item) => item.q && item.a))
+  const notes = blockOf(lesson, 'review_note')
+  assert.ok(notes.items.length >= 2)
+  const mistakes = blockOf(lesson, 'mistake_set')
+  assert.ok(mistakes.items.length >= 1 && mistakes.items.every((item) => item.wrong && item.right && item.why))
+  // 结尾四件套应排在全篇末尾（最后一个块类别）。
+  const lastTypes = new Set(lesson.ui.blocks.slice(-4).map((block) => block.type))
+  assert.ok(lastTypes.has('one_page'), '一页小结应位于结尾')
+})
+
+test('learnerProfile 与 conclusion（长期项目归因）随课程返回', async () => {
+  const lesson = buildLessonFallback('中心极限定理')
+  const profile = lesson.meta.learnerProfile
+  assert.ok(profile, '缺 learnerProfile')
+  assert.ok(Array.isArray(profile.stickingPoints) && profile.stickingPoints.length >= 1, '缺卡点')
+  assert.ok(Array.isArray(profile.representationPreference) && profile.representationPreference.length >= 1, '缺表征偏好')
+  assert.ok(Array.isArray(profile.pastMistakes) && profile.pastMistakes.length >= 1, '缺往期易错项')
+  assert.equal(profile.who.includes('怕数字'), true)
+  assert.match(lesson.meta.conclusion, /如果你老是在/)
+  assert.match(lesson.meta.conclusion, /项目/)
+  // 模型路径返回也要带。
+  const { callModel } = fakeModel({ sections: [[{ type: 'prose', md: '很短的介绍。' }], [stepsBlock(2)], [plotBlock]] })
+  const viaModel = await buildLesson({ concept: '中心极限定理', question: '讲一下', callModel })
+  assert.ok(viaModel.meta.learnerProfile, '模型路径缺 learnerProfile')
+  assert.ok(viaModel.meta.conclusion, '模型路径缺 conclusion')
+})
+
+test('贝叶斯定理 fallback：分步 + 小狗题 + plinko + 结尾 + 档案一应俱全', () => {
+  const lesson = buildLessonFallback('贝叶斯定理')
+  const report = validateLesson(lesson)
+  assert.equal(report.ok, true)
+  const types = typesOf(lesson)
+  for (const type of ['prose', 'svg', 'steps', 'quiz', 'game', 'diagram', 'video_suggestion', 'review_note', 'mistake_set', 'flashcards', 'one_page']) {
+    assert.ok(types.includes(type), `缺块 ${type}`)
+  }
+  // 概率类概念优先 plinko 弹球板。
+  const game = lesson.ui.blocks.find((block) => block.type === 'game')
+  assert.equal(game.game, 'plinko', `game=${game.game}`)
+  // 小狗题：quiz 标题要表达“先答题后反馈”。
+  const quiz = lesson.ui.blocks.find((block) => block.type === 'quiz')
+  assert.match(quiz.title, /小狗题/)
+  assert.ok(lesson.meta.learnerProfile && lesson.meta.conclusion)
+})
+
+test('dice_heavy 模拟：n 越大，样本均值标准差越小，且均值≈3.5', () => {
+  const random = mulberry32(42)
+  const single = diceMeanTrial({ dice: 1, throws: 6000, random })
+  const heavy = diceMeanTrial({ dice: 8, throws: 6000, random })
+  assert.ok(Math.abs(single.mean - 3.5) < 0.2, `单枚均值 ${single.mean}`)
+  assert.ok(Math.abs(heavy.mean - 3.5) < 0.1, `8 枚均值 ${heavy.mean}`)
+  assert.ok(heavy.sd < single.sd, `σ 应随 n 变小（${single.sd} vs ${heavy.sd}）`)
+  assert.equal(heavy.counts.reduce((sum, count) => sum + count, 0), 6000)
 })

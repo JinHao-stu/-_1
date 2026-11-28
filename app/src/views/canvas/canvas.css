@@ -571,3 +571,76 @@
   .canvas-node, .canvas-edge, .canvas-inspector, .canvas-edge.is-auto { animation: none; transition: none; }
   .canvas-node:hover { transform: none; }
 }
+
+/* ===== 连线按类型着色（智能连线部分） ===== */
+.canvas-edge.is-related { stroke: var(--accent); }
+.canvas-edge.is-reference { stroke: var(--sem-learning, #4a7ba7); }
+.canvas-edge.is-prerequisite { stroke: var(--sem-warn, #b35a35); }
+.canvas-edge.is-portal { stroke: var(--accent); stroke-dasharray: 4 4; }
+
+/* ===== Markdown 卡片正文 ===== */
+.canvas-node-body.is-md {
+  display: block;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--ink-2);
+  max-height: 132px;
+  overflow: hidden;
+  position: relative;
+}
+.canvas-node-body.is-md::after {
+  content: '';
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  height: 26px;
+  background: linear-gradient(transparent, var(--bg-1));
+  pointer-events: none;
+}
+.canvas-node-body.is-md .md { margin: 0; font-size: 11px; line-height: 1.55; }
+.canvas-node-body.is-md .md p, .canvas-node-body.is-md .md li { font-size: 11px; line-height: 1.55; }
+.canvas-node-body.is-md .md h1, .canvas-node-body.is-md .md h2, .canvas-node-body.is-md .md h3,
+.canvas-node-body.is-md .md h4, .canvas-node-body.is-md .md h5, .canvas-node-body.is-md .md h6 { margin: 5px 0 4px; font-size: 12px; }
+.canvas-node-body.is-md .md-table-wrap { margin: 4px 0; overflow: hidden; }
+.canvas-node-body.is-md .md-table { font-size: 10px; display: block; overflow: hidden; }
+
+.canvas-btn-spin {
+  display: inline-block;
+  width: 12px; height: 12px;
+  border: 2px solid var(--ink-3);
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: canvasSpin 0.8s linear infinite;
+}
+@keyframes canvasSpin { to { transform: rotate(360deg); } }
+
+/* ===== 插入 Markdown 模态与完整预览 ===== */
+.canvas-md { display: grid; gap: 12px; }
+.canvas-md-write { display: grid; gap: 9px; }
+.canvas-md-write textarea { resize: vertical; min-height: 220px; font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace); font-size: 12px; line-height: 1.7; }
+.canvas-md-hint { margin: 0; color: var(--ink-3); font-size: 10.5px; line-height: 1.6; }
+.canvas-md-list { max-height: 300px; }
+.canvas-md-preview {
+  border: 1px solid var(--line); border-radius: 14px; background: var(--bg-1);
+  padding: 16px 20px; max-height: 62vh; overflow: auto;
+}
+.canvas-md-preview .md { line-height: 1.8; font-size: 13.5px; }
+.canvas-md-preview-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 12px; }
+
+/* ===== 点击/选中不出现蓝色描边：普通焦点去掉，仅键盘焦点保留细线 ===== */
+.canvas-view button:focus,
+.canvas-view input:focus,
+.canvas-view select:focus,
+.canvas-view textarea:focus,
+.canvas-view a:focus,
+.canvas-view [tabindex]:focus,
+.canvas-node:focus,
+.canvas-edge-hit:focus { outline: none; }
+.canvas-view :focus-visible {
+  outline: 1px solid color-mix(in srgb, var(--accent) 70%, transparent);
+  outline-offset: 2px;
+}
+.canvas-node:focus-visible, .canvas-edge-hit:focus-visible {
+  outline: 1px solid color-mix(in srgb, var(--accent) 70%, transparent);
+  outline-offset: 2px;
+}
+.canvas-edge-hit:focus-visible { outline-offset: 0; }

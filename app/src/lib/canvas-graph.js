@@ -527,7 +527,7 @@ export function normalizeCanvasDocument(input) {
     nodes.push({
       ...item,
       id,
-      kind: ['note', 'card', 'text', 'portal'].includes(item.kind) ? item.kind : 'note',
+      kind: ['note', 'card', 'text', 'markdown', 'image', 'portal'].includes(item.kind) ? item.kind : 'note',
       title,
       body: String(item.body ?? item.content ?? '').slice(0, 300000),
       x: finite(item.x, 0, -8000, 8000),

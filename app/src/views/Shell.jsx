@@ -12,6 +12,7 @@ import CoisleMark from '../components/CoisleMark.jsx'
 import RuntimeBoundary from '../components/RuntimeBoundary.js'
 import NotificationBell from '../components/NotificationBell.jsx'
 import GlobalAssistant from '../components/GlobalAssistant.jsx'
+import EnvironmentPlayer from '../components/sound/EnvironmentPlayer.jsx'
 import '../styles/global-focus.css'
 import SwipeToast from '../components/bits/micro/SwipeToast.jsx'
 import IslandBar, { DEFAULT_AGENTS } from './IslandBar.jsx'
@@ -675,9 +676,14 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
 
       <SwipeToast toast={toast} />
 
-      <RuntimeBoundary label="全局助手" variant="card">
+<RuntimeBoundary label="全局助手" variant="card">
         <GlobalAssistant view={view} onNavigate={navigate} openSignal={assistantSignal} />
       </RuntimeBoundary>
+
+      <EnvironmentPlayer
+        onOpenNetease={(url) => navigate('browser', { url })}
+        onOpenBrowser={(url) => navigate('browser', { url })}
+      />
     </div>
   )
 }

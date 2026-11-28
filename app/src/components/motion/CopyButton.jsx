@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Check, Copy } from 'lucide-react'
-import { SPRINGS, createSpring, tickSpring, usePrefersReducedMotion, useTicker } from './spring.js'
+import { usePrefersReducedMotion } from './spring.js'
 import './CopyButton.css'
 
 function fallbackCopy(value) {
@@ -20,7 +20,10 @@ function fallbackCopy(value) {
 }
 
 /**
- * CopyButton — 复制图标变对勾、Copy→Copied 滚动、宽度弹簧变化。
+ * CopyButton — 复制图标变对勾、Copy→Copied 滚动、宽度随文案稳定过渡。
+ *
+ * 宽度用 CSS transition（由 JS 设置精确目标 px），避免 rAF 弹簧与
+ * 文案切换不同步造成动画中途卡住；定时器在卸载与重复点击时都正确清理。
  *
  * 用法：
  *   <CopyButton text={code} />
@@ -42,8 +45,7 @@ export default function CopyButton({
   const copyLabelRef = useRef(null)
   const copiedLabelRef = useRef(null)
   const timerRef = useRef(0)
-  const springsRef = useRef({ width: createSpring(compact ? 58 : 76, SPRINGS.pixel) })
-  const [ticking, setTicking] = useState(false)
+  const mountedRef = useRef(false)
 
   const copyLabel = labels?.copy ?? '复制'
   const copiedLabel = labels?.copied ?? '已复制'
@@ -62,42 +64,37 @@ export default function CopyButton({
     if (!ok) return
     setCopied(true)
     onCopied?.(value)
+    // 重复点击时重置时钟，避免提前/缺失消失；卸载时清理。
     clearTimeout(timerRef.current)
     timerRef.current = setTimeout(() => setCopied(false), 1600)
   }
 
   useEffect(() => () => clearTimeout(timerRef.current), [])
 
-  const applyWidth = () => {
-    if (btnRef.current) btnRef.current.style.width = `${Math.max(36, springsRef.current.width.value).toFixed(2)}px`
-  }
-
-  useTicker((dt) => {
-    if (tickSpring(springsRef.current.width, dt)) {
-      applyWidth()
-      setTicking(false)
-    } else {
-      applyWidth()
-    }
-  }, ticking)
-
+  // 文案/档位变化时，把按钮宽度设成对应文案的精确目标 px；
+  // 由 CSS transition 负责补间。首帧不带动画，防止出现从“自动宽度”跳过。
   useLayoutEffect(() => {
-    const activeLabel = copied ? copiedLabelRef.current : copyLabelRef.current
-    const width = activeLabel ? activeLabel.offsetWidth : 0
+    const el = btnRef.current
+    if (!el) return
+    const source = copied ? copiedLabelRef.current : copyLabelRef.current
+    const width = source ? Math.ceil(source.getBoundingClientRect().width) : 0
     const padX = compact ? 7 : 12
     const icon = compact ? 12 : 14
     const gap = compact ? 5 : 6
     const target = Math.max(compact ? 48 : 64, width + padX * 2 + icon + gap)
-    const spring = springsRef.current.width
-    spring.target = target
-    if (reduce) {
-      spring.value = target
-      spring.velocity = 0
-      applyWidth()
-      setTicking(false)
+    if (!mountedRef.current || reduce) {
+      el.style.transition = 'none'
+      el.style.width = `${target}px`
+      if (!mountedRef.current && !reduce) {
+        // 让首帧先以原始宽度落定，再恢复 transition，从“已是目标宽度”过渡到后续变化
+        void el.offsetWidth
+        requestAnimationFrame(() => { el.style.transition = '' })
+      }
     } else {
-      setTicking(true)
+      el.style.transition = ''
+      el.style.width = `${target}px`
     }
+    mountedRef.current = true
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [copied, compact, copyLabel, copiedLabel, reduce])
 

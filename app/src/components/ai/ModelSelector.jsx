@@ -6,7 +6,8 @@ import './ai.css'
 
 /**
  * 对话底栏的模型选择器。菜单挂到 body（portal），按触发器位置向上/向下展开，
- * 不会被输入框或滚动容器裁切。同时提供「思考强度」低/中/高。
+ * 不会被输入框或滚动容器裁切。思考强度用 0–2 三档横向滑块：拖动即时显示档位，
+ * 松手写入 localStorage 并广播事件。
  */
 export default function ModelSelector({
   profiles = [],
@@ -21,10 +22,20 @@ export default function ModelSelector({
 }) {
   const [open, setOpen] = useState(false)
   const [pos, setPos] = useState(null)
+  const [dragEffort, setDragEffort] = useState(null)
   const triggerRef = useRef(null)
   const panelRef = useRef(null)
   const active = profiles.find((profile) => profile.id === activeId) || profiles[0]
   const ready = Boolean(active && (active.hasKey || active.type === 'ollama' || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(active.baseUrl || '')))
+  const currentEffort = dragEffort || effort
+  const effortIndex = Math.max(0, REASONING_EFFORTS.findIndex((item) => item.value === currentEffort))
+  const effortFill = `${(effortIndex / Math.max(1, REASONING_EFFORTS.length - 1)) * 100}%`
+
+  const commitEffort = (value) => {
+    const next = value || currentEffort
+    if (next) onEffortChange?.(next)
+    setDragEffort(null)
+  }
 
   const compute = useCallback(() => {
     const trigger = triggerRef.current
@@ -96,7 +107,7 @@ export default function ModelSelector({
       >
         <span className={`ai-model-dot${ready && !offline ? '' : ' is-warn'}`} aria-hidden="true" />
         <span className="ai-model-name">{active?.model || '未配置模型'}</span>
-        <span className="ai-model-effort" title="思考强度">{effortLabel(effort)}</span>
+        <span className="ai-model-effort" title="思考强度">{effortLabel(currentEffort)}</span>
         <ChevronDown size={12} aria-hidden="true" />
       </button>
 
@@ -141,19 +152,45 @@ export default function ModelSelector({
 
               <div className="ai-model-divider" />
               <div className="ai-model-section-label"><Sparkles size={10} /> 思考强度</div>
-              <div className="ai-effort-row" role="group" aria-label="思考强度">
-                {REASONING_EFFORTS.map((item) => (
-                  <button
-                    key={item.value}
-                    type="button"
-                    className={`ai-effort-btn${item.value === effort ? ' is-on' : ''}`}
-                    aria-pressed={item.value === effort}
-                    title={item.hint}
-                    onClick={() => onEffortChange?.(item.value)}
-                  >
-                    {item.label}
-                  </button>
-                ))}
+              <div className="ai-effort-slider-block" style={{ ['--ai-effort-fill']: effortFill }}>
+                <div className="ai-effort-slider-head">
+                  <span className="ui-mono" style={{ fontSize: 9, color: 'var(--ink-3)' }}>0–2 三档</span>
+                  <span className="ai-effort-slider-value">{effortLabel(currentEffort)}</span>
+                </div>
+                <input
+                  type="range"
+                  className="ai-effort-slider"
+                  role="slider"
+                  aria-label="思考强度"
+                  aria-valuemin={0}
+                  aria-valuemax={REASONING_EFFORTS.length - 1}
+                  aria-valuenow={effortIndex}
+                  aria-valuetext={effortLabel(currentEffort)}
+                  min={0}
+                  max={REASONING_EFFORTS.length - 1}
+                  step={1}
+                  value={effortIndex}
+                  onChange={(event) => {
+                    const value = Number(event.target.value)
+                    setDragEffort(REASONING_EFFORTS[value]?.value || 'medium')
+                  }}
+                  onPointerUp={(event) => {
+                    const value = Number(event.currentTarget.value)
+                    commitEffort(REASONING_EFFORTS[value]?.value)
+                  }}
+                  onKeyUp={(event) => {
+                    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+                    commitEffort(REASONING_EFFORTS[Number(event.currentTarget.value)]?.value)
+                  }}
+                  onBlur={() => commitEffort(REASONING_EFFORTS[Math.max(0, effortIndex)]?.value)}
+                />
+                <div className="ai-effort-stops">
+                  {REASONING_EFFORTS.map((item) => (
+                    <em key={item.value} className={item.value === currentEffort ? 'is-on' : ''} title={item.hint}>
+                      {item.label}
+                    </em>
+                  ))}
+                </div>
               </div>
               <div className="ai-model-hint">思考强度会随消息发送（reasoningEffort）；模型支持时生效。</div>
 

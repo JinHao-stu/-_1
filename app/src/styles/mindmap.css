@@ -497,3 +497,36 @@ body.is-mind-dragging .mindmap-node { cursor: grabbing; }
   .mindmap-start-card { max-width: calc(100% - 20px); }
   .mindmap-dock button { width: 50px; }
 }
+
+/* ===== 手动排布切换按钮 ===== */
+.mindmap-layout-toggle {
+  display: inline-flex; align-items: center; gap: 5px; height: 34px; padding: 0 11px;
+  border: 1px solid var(--line); border-radius: 999px;
+  background: var(--bg-2); color: var(--ink-2);
+  font: inherit; font-size: 11px; cursor: pointer;
+  transition: color .15s ease, border-color .15s ease, background .15s ease;
+}
+.mindmap-layout-toggle:hover { color: var(--accent); border-color: var(--accent); }
+.mindmap-layout-toggle.is-on {
+  color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+  background: var(--accent-soft);
+}
+.mindmap-context-label {
+  padding: 5px 9px 3px; color: var(--ink-3); font-size: 9px;
+  letter-spacing: .08em; text-transform: uppercase;
+}
+
+/* ===== 点击/选中不出现蓝色描边：普通焦点去掉，仅键盘焦点保留细线 ===== */
+.mindmap-view button:focus,
+.mindmap-view input:focus,
+.mindmap-view select:focus,
+.mindmap-view textarea:focus,
+.mindmap-view a:focus,
+.mindmap-view [tabindex]:focus,
+.mindmap-view .mindmap-node:focus { outline: none; }
+.mindmap-view :focus-visible {
+  outline: 1px solid color-mix(in srgb, var(--accent) 75%, transparent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.mindmap-node:focus-visible { outline: 1px solid color-mix(in srgb, var(--branch, var(--accent)) 70%, transparent); outline-offset: 2px; }

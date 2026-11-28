@@ -10,7 +10,35 @@ function inlineMarkdown(value) {
     .replace(/`([^`]+)`/g, '<code>$1</code>')
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/\*([^*]+)\*/g, '<em>$1</em>')
+    .replace(/!\[([^\]]*)\]\((data:image\/[^)]+|https?:\/\/[^\s)]+)\)/g, '<img src="$2" alt="$1" loading="lazy" />')
     .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" rel="noopener noreferrer">$1</a>')
+}
+
+// Markdown 表格：以 | 开头的连续行、第二行为分隔行时转成 <table>。
+function markdownTable(raw) {
+  const lines = String(raw || '').split('\n')
+  const rows = []
+  for (const line of lines) {
+    const trimmed = line.trim()
+    if (!trimmed.startsWith('|')) continue
+    rows.push(trimmed.slice(1, -1).split('|').map((cell) => cell.trim()))
+    if (rows.length >= 60) break
+  }
+  if (rows.length < 2) return null
+  const header = rows[0]
+  const separatorWidths = rows[1].map((cell) => cell.replace(/:?-{2,}:?/g, '').length === 0 ? '---' : cell)
+  const isSeparator = rows[1].length === header.length && separatorWidths.every((cell, index) => header[index] !== undefined && cell !== '')
+  if (!isSeparator) return null
+  const columnCount = Math.min(40, header.length)
+  const cell = (value) => `<td>${inlineMarkdown(String(value ?? ''))}</td>`
+  const headCell = (value) => `<th>${inlineMarkdown(String(value ?? ''))}</th>`
+  return [
+    '<table><thead><tr>',
+    header.slice(0, columnCount).map(headCell).join(''),
+    '</tr></thead><tbody>',
+    rows.slice(2).slice(0, 50).map((row) => `<tr>${row.slice(0, columnCount).map(cell).join('')}</tr>`).join(''),
+    '</tbody></table>',
+  ].join('')
 }
 
 export function markdownToSafeHtml(markdown) {
@@ -18,6 +46,7 @@ export function markdownToSafeHtml(markdown) {
   const html = []
   let paragraph = []
   let list = ''
+  let tableBuffer = []
   const flushParagraph = () => {
     if (paragraph.length) html.push(`<p>${inlineMarkdown(paragraph.join(' '))}</p>`)
     paragraph = []
@@ -26,10 +55,22 @@ export function markdownToSafeHtml(markdown) {
     if (list) html.push(`</${list}>`)
     list = ''
   }
+  const flushTable = () => {
+    if (!tableBuffer.length) return
+    const table = markdownTable(tableBuffer.join('\n'))
+    html.push(table || `<p>${inlineMarkdown(tableBuffer[0])}</p>`)
+    tableBuffer = []
+  }
   for (const line of lines) {
     const heading = line.match(/^(#{1,6})\s+(.+)$/)
     const bullet = line.match(/^\s*[-*+]\s+(.+)$/)
     const ordered = line.match(/^\s*\d+[.)]\s+(.+)$/)
+    const isTableLine = line.trim().startsWith('|')
+    if (isTableLine) {
+      flushParagraph(); closeList(); tableBuffer.push(line)
+      continue
+    }
+    flushTable()
     if (heading) {
       flushParagraph(); closeList()
       const level = heading[1].length
@@ -49,7 +90,7 @@ export function markdownToSafeHtml(markdown) {
       paragraph.push(line)
     }
   }
-  flushParagraph(); closeList()
+  flushParagraph(); closeList(); flushTable()
   return html.join('\n')
 }
 

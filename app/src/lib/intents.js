@@ -126,6 +126,43 @@ export const INTENT_BY_KEY = {
     const target = PAGE_ALIAS[String(arg || '').trim()]
     return target ? { target, payload: undefined, label: `打开${target}` } : null
   },
+  open_browser: (arg) => {
+    const url = normalizeBrowserUrl(arg)
+    if (typeof url === 'string' && url) {
+      return { target: 'browser', payload: { url }, label: `在浏览器打开 ${hostLabel(url)}` }
+    }
+    if (typeof url === 'object' && url.error) return null
+    return null
+  },
+  play_video: (arg) => {
+    // 视频地址一键交给内置浏览器播放。
+    const url = normalizeBrowserUrl(arg)
+    if (typeof url === 'string' && url) {
+      return { target: 'browser', payload: { url }, label: `导入内置浏览器播放 ${hostLabel(url)}` }
+    }
+    return null
+  },
+  new_note_with: (arg) => {
+    const title = String(arg || '').trim().slice(0, 80)
+    return title ? { target: 'vault', payload: { create: title }, label: `新建笔记《${title}》` } : null
+  },
+}
+
+function normalizeBrowserUrl(raw) {
+  const value = String(raw || '').trim()
+  if (!value) return null
+  const candidate = /^[a-z][a-z0-9+.-]*:/i.test(value) ? value : `https://${value}`
+  try {
+    const parsed = new URL(candidate)
+    if (!/^https?:$/.test(parsed.protocol)) return null
+    return parsed.toString()
+  } catch {
+    return null
+  }
+}
+
+function hostLabel(url) {
+  try { return new URL(url).hostname.replace(/^www\./i, '') } catch { return url }
 }
 
 export function runIntentKey(key, arg) {
@@ -140,6 +177,7 @@ export const COMMAND_HELP = [
   'new_note | 标题；search_notes | 关键词；add_todo | 内容；add_assignment | 标题；',
   'review_cards；add_card；create_team；create_workflow；import_schedule；',
   'open_page | chat|vault|canvas|mindmap|workflows|cards|plan|teams|commons|community|receipt|settings|profile',
+  'open_browser | 完整网址（打开内置浏览器并加载，例如视频/B 站/YouTube/AI 找到的答案页）；play_video | 视频地址（一键交给内置浏览器播放）',
 ].join('\n')
 
 export function parseAction(reply) {
