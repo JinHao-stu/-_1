@@ -1875,3 +1875,10 @@
   .tg10-status-dot.is-live,
   .tg10-run-chip.is-live i { animation: none; }
 }
+/* 点击不出现浏览器默认蓝框；键盘导航仍保留细的主题色焦点 */
+.tg10-view :is(button, input, textarea, [contenteditable="true"]):focus:not(:focus-visible) {
+  outline: none;
+}
+.tg10-view :is(input, textarea, [contenteditable="true"]):focus {
+  outline: none;
+}
