@@ -994,7 +994,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         || (pid === 'site-default' ? getProfile(cfg, pid, env) : null)
         || profile
     }
-    const { outputs, status, synthesis, siteUsed } = await executeTeam({
+    const { outputs, status, synthesis, siteUsed, routedBy, delegatedTo, routeReason } = await executeTeam({
       profile, profileFor, team, task, callProvider, timeout: withTimeout, skills,
     })
     if (profile.site || siteUsed) {
@@ -1012,7 +1012,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         role: 'system',
         kind: 'coordinator',
         name: '主 agent',
-        content: `并行交给 ${outputs.filter((o) => !o.error).map((o) => o.name).join('、') || '（没有可用成员）'}，共 ${outputs.length} 位，合并后给出结论。`,
+        content: `${routedBy === 'router' ? '主 agent 分派' : routedBy === 'mention' ? '点名' : '全员参与'}：${outputs.filter((o) => !o.error).map((o) => o.name).join('、') || '（没有可用成员）'}，共 ${outputs.length} 位${routeReason ? ` · ${routeReason}` : ''}。`,
       }),
       ...outputs.map((o) => normalizeChatMessage(o.error
         ? { role: 'system', name: '系统', content: `「${o.name}」调用失败：${o.error}` }

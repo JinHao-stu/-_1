@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { ArrowUp, FileText, ListTree, MessageSquare, Paperclip, Puzzle, Sparkles, Square, Users, X } from 'lucide-react'
+import { ArrowUp, AtSign, Eraser, FileText, FlaskConical, ListTree, MessageSquare, Paperclip, Puzzle, Sparkles, Square, Telescope, Timer, Users, X } from 'lucide-react'
 import Modal from '../../components/ui/Modal.jsx'
 import { extractFileApi } from '../../lib/api.js'
 import { parseDocumentFile } from '../../lib/parse-file.js'
@@ -8,6 +8,8 @@ import { appendTranscript } from '../../lib/speech.js'
 import { useApp } from '../../lib/app-context.jsx'
 import PlusMenu from '../../components/ai/PlusMenu.jsx'
 import ModelSelector from '../../components/ai/ModelSelector.jsx'
+import SlashMenu from '../../motion/SlashMenu.jsx'
+import FollowUpStack from '../../motion/FollowUpStack.jsx'
 import ContextChips from '../../components/ai/ContextChips.jsx'
 import SpeechButton from '../../components/ai/SpeechButton.jsx'
 import AiVoiceFallback from '../../components/ai/AiVoiceFallback.jsx'
@@ -21,6 +23,9 @@ export default function Composer({
   onChange,
   onSend,
   onMentionSelect,
+  queued = [],
+  onSendQueued,
+  onRemoveQueued,
   mentionItems = [],
   onStop,
   streaming = false,
@@ -65,6 +70,7 @@ export default function Composer({
   const chatEffort = useReasoningEffort()
   const effortValue = reasoningEffort || chatEffort
   const app = useApp()
+  const composerRef = useRef(null)
   const ref = useRef(null)
   const fileRef = useRef(null)
   const mentionListRef = useRef(null)
@@ -231,8 +237,66 @@ export default function Composer({
     }
   }
 
+  // 斜杠命令：整段输入只有一个 / 开头的词时才弹出，避免和正文里的斜杠打架。
+  const slashMatch = /^\/([^\s/]*)$/.exec(String(value || ''))
+  const slashOpen = Boolean(slashMatch)
+  const slashQuery = slashMatch ? slashMatch[1] : ''
+  const [slashActive, setSlashActive] = useState(0)
+  const slashCommands = useMemo(() => {
+    const list = [
+      { id: 'lab', label: '打开实验', hint: '可交互', icon: FlaskConical, keywords: 'shiyan lab 模拟', run: () => onLab?.() },
+      { id: 'timer', label: '专注计时', hint: '25 分钟', icon: Timer, keywords: 'jishi focus 番茄', run: () => onTimer?.() },
+      { id: 'research', label: '检索文献', hint: '带证据', icon: Telescope, keywords: 'wenxian paper 检索', run: () => onResearch?.() },
+      { id: 'plan', label: planMode ? '退出计划模式' : '进入计划模式', hint: '先规划再执行', icon: ListTree, keywords: 'jihua plan', run: () => onTogglePlan?.() },
+      { id: 'mention', label: '引用专家或对话', hint: '@', icon: AtSign, keywords: 'yinyong expert ai', run: () => onChange?.('@') },
+      { id: 'clear', label: '清空输入', hint: 'Esc', icon: Eraser, keywords: 'qingkong clear', run: () => onChange?.('') },
+    ]
+    for (const sk of (skills || [])) {
+      list.push({
+        id: `skill:${sk.id}`,
+        label: `技能 · ${sk.name}`,
+        hint: '本轮启用',
+        icon: Sparkles,
+        keywords: `skill jineng ${sk.desc || ''}`,
+        run: () => onAddToolChip?.({ type: 'skill', id: sk.id, name: sk.name }),
+      })
+    }
+    for (const pl of (plugins || [])) {
+      list.push({
+        id: `plugin:${pl.id}`,
+        label: `插件 · ${pl.name}`,
+        hint: '本轮启用',
+        icon: Puzzle,
+        keywords: `plugin chajian ${pl.desc || ''}`,
+        run: () => onAddToolChip?.({ type: 'plugin', id: pl.id, name: pl.name }),
+      })
+    }
+    return list
+  }, [onAddToolChip, onLab, onChange, onResearch, onTimer, onTogglePlan, planMode, plugins, skills])
+
+  useEffect(() => { setSlashActive(0) }, [slashQuery])
+
+  const runSlash = (cmd) => {
+    if (!cmd) return
+    onChange?.('')
+    setMentionQuery(null)
+    cmd.run?.()
+    requestAnimationFrame(() => ref.current?.focus())
+  }
+
   const onKeyDown = (e) => {
     if (e.nativeEvent.isComposing) return
+    if (slashOpen) {
+      const list = slashCommands.filter((c) => {
+        const q = slashQuery.toLowerCase()
+        if (!q) return true
+        return `${c.label} ${c.keywords || ''}`.toLowerCase().includes(q)
+      })
+      if (e.key === 'ArrowDown') { e.preventDefault(); setSlashActive((i) => (list.length ? (i + 1) % list.length : 0)); return }
+      if (e.key === 'ArrowUp') { e.preventDefault(); setSlashActive((i) => (list.length ? (i - 1 + list.length) % list.length : 0)); return }
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); runSlash(list[Math.min(slashActive, list.length - 1)]); return }
+      if (e.key === 'Escape') { e.preventDefault(); onChange?.(''); return }
+    }
     if (mentionOpen) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault()
@@ -284,7 +348,24 @@ export default function Composer({
   }, [contextItems, attachments, referenceCount, app?.notes?.length, app?.cards?.stats?.due, app?.memory?.length])
 
   return (
-    <div className={`composer ai-composer${large ? ' is-large' : ''}`}>
+    <div className={`composer ai-composer${large ? ' is-large' : ''}`} ref={composerRef}>
+      <FollowUpStack
+        anchorRef={composerRef}
+        items={queued}
+        onSend={onSendQueued}
+        onRemove={onRemoveQueued}
+        disabled={streaming}
+      />
+      <SlashMenu
+        anchorRef={composerRef}
+        open={slashOpen}
+        query={slashQuery}
+        commands={slashCommands}
+        active={slashActive}
+        onActiveChange={setSlashActive}
+        onRun={runSlash}
+        onClose={() => onChange?.('')}
+      />
       {(attachments.length > 0 || planMode || chips.length > 0) && (
         <div className="composer-chips">
           {planMode && (

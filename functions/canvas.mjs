@@ -44,6 +44,8 @@ function normalizeNode(raw, index, roomIds, roomCounts) {
     kind,
     title,
     body: String(raw.body ?? raw.content ?? '').slice(0, 300000),
+    // 节点里可以挂一张图（dataURL）。限制长度，避免一张图把整份画布撑爆。
+    image: String(raw.image ?? '').slice(0, 400000),
     links: (Array.isArray(raw.links) ? raw.links : []).slice(0, 500).map((link, linkIndex) => ({
       target: String(link?.target || '').slice(0, 400),
       resolvedPath: String(link?.resolvedPath || '').slice(0, 400),

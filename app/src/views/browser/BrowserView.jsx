@@ -9,7 +9,7 @@ import { readUrlApi } from '../../lib/api.js'
 import { collectImportedVideos } from '../../lib/plan-import.js'
 import {
   MAX_TABS, classifyUrl, embedUrlFor, highlightQuote, hostOf, isLikelyBlocked,
-  loadFavorites, matchVideoNote, normalizeUrl, sameVideoUrl, saveFavorites,
+  loadFavorites, matchVideoNote, normalizeUrl, resolveBrowserInput, sameVideoUrl, saveFavorites,
   secondsLabel, selectionInside, watchUrlFor,
 } from '../../lib/browser.js'
 import { useToast } from '../shared.js'
@@ -275,8 +275,10 @@ export default function BrowserView({ payload, onConsumePayload, onNavigate }) {
   }, [])
 
   const openUrl = useCallback((tabId, raw, { push = true, hidx = null } = {}) => {
-    const url = normalizeUrl(raw)
-    if (!url) { showToast('只支持 http(s) 链接，请检查地址', 'warn'); return }
+    // 地址栏是"网址或搜索词"：不像网址的输入直接走搜索，不再逼用户拼完整链接。
+    const resolved = resolveBrowserInput(raw)
+    if (!resolved) { showToast('请输入网址或搜索关键词', 'warn'); return }
+    const url = resolved.url
     const info = classifyUrl(url)
     const host = hostOf(url)
     const shortlink = info.kind === 'shortlink'
@@ -538,6 +540,36 @@ export default function BrowserView({ payload, onConsumePayload, onNavigate }) {
   }, [payload])
 
   const importedVideos = useMemo(() => collectImportedVideos(notes), [notes])
+
+  // 「让 AI 一起看」：把这一页的正文 / 视频字幕读出来送进对话。
+  // 之前浏览器里没有任何 AI 入口，字幕读到了也没人用。
+  const [watchBusy, setWatchBusy] = useState(false)
+  const askAiAboutPage = useCallback(async () => {
+    const tab = tabs.find((item) => item.id === activeId)
+    const url = tab?.url || ''
+    if (!url) { showToast('先打开一个页面', 'warn'); return }
+    if (watchBusy) return
+    setWatchBusy(true)
+    try {
+      const data = await readUrlApi(url)
+      const media = data?.media || null
+      const lines = Array.isArray(media?.transcriptLines) ? media.transcriptLines : []
+      const body = String(data?.source?.text || '').trim()
+      const transcript = lines.map((line) => `[${line.start}s] ${line.text}`).join('\n').slice(0, 12000)
+      const payloadText = [
+        `这是我在看的页面：${data?.source?.title || tab?.title || url}`,
+        `链接：${url}`,
+        transcript ? `字幕（带时间戳）：\n${transcript}` : (body ? `正文摘录：\n${body.slice(0, 12000)}` : ''),
+        transcript || body ? '请先概括它讲了什么，再给出 3 个关键点，最后提 1 个我可以立刻验证的问题。' : '我没能读到正文或字幕，请告诉我这个页面可能讲了什么，并给我一份需要我补充的清单。',
+      ].filter(Boolean).join('\n\n')
+      onNavigate?.('chat', { prompt: payloadText })
+      if (!transcript && !body) showToast('没读到正文/字幕，已让 AI 先给出补充清单', 'warn')
+    } catch (err) {
+      showToast(err?.message || '读取失败，稍后再试', 'warn')
+    } finally {
+      setWatchBusy(false)
+    }
+  }, [activeId, onNavigate, showToast, tabs, watchBusy])
   const videoNote = useMemo(() => (
     active?.video ? matchVideoNote(importedVideos, active.url, active.video) : null
   ), [importedVideos, active?.url, active?.video])
@@ -618,7 +650,7 @@ export default function BrowserView({ payload, onConsumePayload, onNavigate }) {
               ref={addressRef}
               value={address}
               onChange={(event) => setAddress(event.target.value)}
-              placeholder="输入网址，例如 bilibili.com/video/BV…"
+              placeholder="输入网址或直接搜关键词，例如「贝叶斯 后验直观解释」"
               aria-label="地址栏"
               inputMode="url"
               autoCapitalize="off"
@@ -633,6 +665,16 @@ export default function BrowserView({ payload, onConsumePayload, onNavigate }) {
           </form>
 
           <div className="browser-actions">
+            <button
+              type="button"
+              className="browser-icon-btn browser-ai-btn"
+              onClick={askAiAboutPage}
+              disabled={!active?.url || watchBusy}
+              title="让 AI 一起看这一页（会自动读取正文或视频字幕）"
+              aria-label="让 AI 一起看这一页"
+            >
+              {watchBusy ? <span className="browser-addr-pulse" /> : <Sparkles size={14} />}
+            </button>
             <button
               type="button"
               className={`browser-icon-btn${isFavorite ? ' is-on' : ''}`}

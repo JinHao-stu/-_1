@@ -16,7 +16,7 @@ function secondsLabel(value) {
   return `${m}:${String(s).padStart(2, '0')}`
 }
 
-export default function EnvironmentPlayer({ onOpenNetease, onOpenBrowser }) {
+export default function EnvironmentPlayer({ onOpenNetease, onOpenBrowser, hideLauncher = false }) {
   const engineRef = useRef(null)
   const audioRef = useRef(null)
   const playIndexRef = useRef(-1)
@@ -31,6 +31,17 @@ export default function EnvironmentPlayer({ onOpenNetease, onOpenBrowser }) {
   const [duration, setDuration] = useState(0)
   const [musicVolume, setMusicVolume] = useState(0.8)
   const [musicLoaded, setMusicLoaded] = useState(false)
+  // 链接源：不止网易云。
+  //  · 网易云歌曲 → 走官方 /outchain/player（整站禁止内嵌，出链接口允许）
+  //  · 直链音频（mp3/m4a/ogg…）→ 原生 <audio>，音量与进度都能控
+  //  · 其他网页 → 尝试内嵌，被站点拒绝时明确告诉我们为什么
+  const [linkInput, setLinkInput] = useState('')
+  const [linkUrl, setLinkUrl] = useState('')
+  const [linkKind, setLinkKind] = useState('')   // netease | audio | frame
+  const [linkNote, setLinkNote] = useState('')
+  // 环境声 / 本地音乐 / 网易云 三个来源统一到同一条播放栏里，
+  // 之前的做法是把三块从上到下堆着，看起来像三个互不相干的模块。
+  const [tab, setTab] = useState('ambient')
   const fileRef = useRef(null)
 
   const engine = () => {
@@ -42,6 +53,27 @@ export default function EnvironmentPlayer({ onOpenNetease, onOpenBrowser }) {
     try { engineRef.current?.close() } catch { /* ignore */ }
     try { audioRef.current?.pause() } catch { /* ignore */ }
   }, [])
+
+  // 灵动岛接管入口后，悬浮球不再出现；由岛上的音乐按钮通过事件把面板叫出来。
+  useEffect(() => {
+    const onOpen = () => setOpen(true)
+    window.addEventListener('coisle:player-open', onOpen)
+    return () => window.removeEventListener('coisle:player-open', onOpen)
+  }, [])
+
+  // 把播放状态广播出去，岛的迷你播放条据此显示波形与曲名。
+  useEffect(() => {
+    const track = tracks[index]
+    try {
+      window.dispatchEvent(new CustomEvent('coisle:player-state', {
+        detail: {
+          playing,
+          ambientCount: activeSounds.length,
+          trackName: playing && track ? track.name : (activeSounds.length ? '环境声' : ''),
+        },
+      }))
+    } catch { /* ignore */ }
+  }, [playing, activeSounds.length, tracks, index])
 
   useEffect(() => {
     engine()?.setVolume(ambientVolume)
@@ -199,9 +231,10 @@ export default function EnvironmentPlayer({ onOpenNetease, onOpenBrowser }) {
   }
 
   return (
-    <div className={`env-player${open ? ' is-open' : ''}${activeSounds.length ? ' has-sound' : ''}`}>
+    <div className={`env-player${open ? ' is-open' : ''}${activeSounds.length ? ' has-sound' : ''}${hideLauncher ? ' is-island' : ''}`}>
       <audio ref={audioRef} preload="metadata" />
 
+      {hideLauncher ? null : (
       <button
         type="button"
         className="env-player-fab"
@@ -214,17 +247,49 @@ export default function EnvironmentPlayer({ onOpenNetease, onOpenBrowser }) {
         {open ? <X size={16} /> : <Music size={16} />}
         {!open && activeSounds.length ? <span className="env-player-count">{activeSounds.length}</span> : null}
       </button>
+      )}
 
       {open && (
         <section className="env-player-card glass" aria-label="环境声与音乐">
           <header className="env-player-head">
             <div>
-              <div className="ui-mono env-player-kicker">AMBIENT · 环境声</div>
-              <b className="env-player-title">{track ? `正在播：${track.name}` : (activeSounds.length ? '环境声已开启' : '挑一种声音陪你学习')}</b>
+              <div className="ui-mono env-player-kicker">
+                {tab === 'ambient' ? 'AMBIENT · 环境声' : tab === 'music' ? 'LIBRARY · 本地音乐' : 'SOURCE · 链接'}
+              </div>
+              <b className="env-player-title">
+                {track && playing
+                  ? `正在播：${track.name}`
+                  : tab === 'ambient'
+                    ? (activeSounds.length ? `已开 ${activeSounds.length} 种环境声` : '挑一种声音陪你学习')
+                    : tab === 'music'
+                      ? (tracks.length ? `本地 ${tracks.length} 首` : '导入本地音频（不会上传）')
+                      : '粘贴链接就能在岛里播'}
+              </b>
             </div>
             <button type="button" className="env-player-close" onClick={() => setOpen(false)} aria-label="关闭"><ChevronDown size={14} /></button>
           </header>
 
+          <div className="env-tabs" role="tablist" aria-label="声音来源">
+            {[
+              { id: 'ambient', label: '环境声', badge: activeSounds.length },
+              { id: 'music', label: '本地音乐', badge: tracks.length },
+              { id: 'link', label: '链接', badge: 0 },
+            ].map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                aria-selected={tab === item.id}
+                className={cx('env-tab', tab === item.id && 'is-on')}
+                onClick={() => setTab(item.id)}
+              >
+                {item.label}
+                {item.badge ? <em>{item.badge}</em> : null}
+              </button>
+            ))}
+          </div>
+
+          <div className="env-tab-pane" style={{ display: tab === 'ambient' ? undefined : 'none' }}>
           <div className="env-sound-grid">
             {AMBIENT_SOUNDS.map((sound) => {
               const on = activeSounds.includes(sound.id)
@@ -254,6 +319,9 @@ export default function EnvironmentPlayer({ onOpenNetease, onOpenBrowser }) {
             <button type="button" className="env-text-btn" onClick={stopAllAmbient} disabled={!activeSounds.length}><RotateCcw size={11} /> 全部停止</button>
           </div>
 
+          </div>
+
+          <div className="env-tab-pane" style={{ display: tab === 'music' ? undefined : 'none' }}>
           <div className="env-music-block">
             <div className="env-music-title-row">
               <span className="ui-mono env-music-kicker"><ListVideo size={11} /> 本地音乐</span>
@@ -341,6 +409,81 @@ export default function EnvironmentPlayer({ onOpenNetease, onOpenBrowser }) {
               </div>
             ) : null}
           </div>
+          </div>
+
+          <div className="env-tab-pane" style={{ display: tab === 'link' ? undefined : 'none' }}>
+          <div className="env-link">
+            <form
+              className="env-link-form"
+              onSubmit={(e) => {
+                e.preventDefault()
+                const raw = String(linkInput || '').trim()
+                if (!raw) return
+                setLinkNote('')
+                const neteaseIdMatch = raw.match(/(?:music\.163\.com.*?(?:id=))(\d{4,})/) || raw.match(/^(\d{4,})$/)
+                if (neteaseIdMatch) {
+                  setLinkKind('netease'); setLinkUrl(neteaseIdMatch[1])
+                  return
+                }
+                if (/^https?:\/\//i.test(raw) && /\.(mp3|m4a|aac|ogg|wav|flac|opus)(\?|$)/i.test(raw)) {
+                  setLinkKind('audio'); setLinkUrl(raw)
+                  return
+                }
+                if (/^https?:\/\//i.test(raw)) {
+                  setLinkKind('frame'); setLinkUrl(raw)
+                  setLinkNote('不是直链也不是网易云：会尝试内嵌，很多站点会拒绝（它们的 X-Frame-Options 不允许被别的网站框住）。')
+                  return
+                }
+                setLinkKind(''); setLinkUrl('')
+                setLinkNote('看不懂这个输入：请粘贴完整链接，或网易云歌曲 ID。')
+              }}
+            >
+              <input
+                value={linkInput}
+                onChange={(e) => setLinkInput(e.target.value)}
+                placeholder="粘贴链接：网易云歌曲 / mp3 直链 / 任意网页"
+                aria-label="音乐或网页链接"
+              />
+              <button type="submit">载入</button>
+            </form>
+            <div className="env-link-chips">
+              <span>网易云 ID</span><span>mp3 直链</span><span>B 站 / 任意网页</span>
+            </div>
+            {linkNote ? <p className="env-link-note">{linkNote}</p> : null}
+
+            {linkKind === 'netease' && linkUrl ? (
+              <iframe
+                key={linkUrl}
+                title="网易云官方播放器"
+                src={`https://music.163.com/outchain/player?type=2&id=${linkUrl}&auto=0&height=66`}
+                className="env-link-frame"
+                allow="autoplay; encrypted-media"
+              />
+            ) : null}
+
+            {linkKind === 'audio' && linkUrl ? (
+              <audio className="env-link-audio" src={linkUrl} controls autoPlay preload="metadata" />
+            ) : null}
+
+            {linkKind === 'frame' && linkUrl ? (
+              <iframe
+                key={linkUrl}
+                title="网页播放器"
+                src={linkUrl}
+                className="env-link-frame is-web"
+                allow="autoplay; encrypted-media; picture-in-picture"
+                sandbox="allow-scripts allow-same-origin allow-presentation"
+              />
+            ) : null}
+
+            {!linkUrl ? (
+              <p className="env-link-tip">
+                岛里能放的不只网易云：直链音频、官方播放器、能内嵌的网页都行。打不开的站点是它自己禁止内嵌，不是这里坏了。
+              </p>
+            ) : null}
+          </div>
+          </div>
+
           <p className="env-player-foot">
             <FileMusic size={11} /> 环境声用 Web Audio 合成；音乐文件只在本机解码，不会上传。
           </p>

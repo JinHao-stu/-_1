@@ -11,6 +11,7 @@ import { MathText } from '../lib/math.jsx'
 import { buildPersona, loadProfileSettings, personaPrompt } from './personalization.js'
 import { Btn, IconBtn, Spinner, Tag } from './ui/ui.jsx'
 import StudyMethodPicker, { StudyMethodFlow } from './StudyMethodPicker.jsx'
+import MarkerText from '../motion/MarkerText.jsx'
 import { STUDY_METHODS, normalizeStudyMethods, studyMethodPrompt } from '../lib/learning-methods.js'
 
 const STORAGE_BASE = 'coisle.lesson-session.v1'
@@ -45,16 +46,25 @@ export default function LessonSession({ conceptId = null, dismissedSessionId = n
   const [answer, setAnswer] = useState('')
   const [revealed, setRevealed] = useState(false)
   const [reviewScheduled, setReviewScheduled] = useState(false)
+  // 「我已理解」不再算数：必须自己复述一句，才算过了这一点。
+  const [recap, setRecap] = useState('')
   const controllerRef = useRef(null)
   const visible = shouldShowLessonSession(conceptId, initialStored, dismissedSessionId)
 
+  // 概念可能来自对话而不是伴学计划；此时 buildMasteryLessonContext 会抛错。
+  // 这里兜住，避免整个对话页被一个不存在于计划里的概念炸掉。
   const context = useMemo(() => {
     if (!conceptId) return initialStored?.context || null
-    return buildMasteryLessonContext(plan?.mastery, conceptId, {
-      notes,
-      cards: cards.items,
-      courses: plan?.courses || [],
-    })
+    try {
+      return buildMasteryLessonContext(plan?.mastery, conceptId, {
+        notes,
+        cards: cards.items,
+        courses: plan?.courses || [],
+      })
+    } catch {
+      return null
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conceptId])
   const profileId = config?.profiles?.find((profile) => profile.id === config.activeProfileId)?.id || config?.profiles?.[0]?.id
   const configRef = useRef(config)
@@ -67,6 +77,8 @@ export default function LessonSession({ conceptId = null, dismissedSessionId = n
   }), [profileId])
 
   const controller = useMemo(() => {
+    // 概念不在计划里（例如直接在对话里点「掌握检查」）时没有上下文，就不起会话。
+    if (conceptId && !context) return null
     if (!conceptId && !initialStored) return null
     try {
       return createLessonSession({
@@ -101,6 +113,7 @@ export default function LessonSession({ conceptId = null, dismissedSessionId = n
     setAnswer('')
     setRevealed(false)
   }, [controller, snapshot?.questionIndex, snapshot?.cardIndex])
+  useEffect(() => { setRecap('') }, [snapshot?.pointIndex])
   useEffect(() => {
     if (!visible || !controller || !snapshot || snapshot.phase !== 'idle' || !canChat) return
     controller.start()
@@ -235,8 +248,34 @@ export default function LessonSession({ conceptId = null, dismissedSessionId = n
           <span className="ui-mono"><BookOpen size={12} /> 概念讲解 · 第 {snapshot.pointIndex + 1}/{snapshot.lessonPoints.length} 点 · 依据本地来源</span>
           <h3>{point.title}</h3>
           <Markdown text={point.body} />
-          <p className="ui-muted"><b>理解检查：</b>{point.understandingCheck}</p>
-          {snapshot.phase === 'teaching' ? <Btn variant="primary" disabled={!canChat} onClick={() => controller.acknowledgePoint()}>{snapshot.pointIndex + 1 >= snapshot.lessonPoints.length ? '我已理解全部要点，开始练习' : '我已理解这一点，继续下一点'}<ArrowRight size={12} /></Btn> : null}
+          <p className="ui-muted"><MarkerText>理解检查</MarkerText>：{point.understandingCheck}</p>
+          {snapshot.phase === 'teaching' ? (
+            <div className="lesson-recap">
+              <label className="lesson-recap-label" htmlFor="lesson-recap-input">先别翻回去，用一句话复述这一点：</label>
+              <textarea
+                id="lesson-recap-input"
+                className="ui-textarea"
+                rows={2}
+                maxLength={200}
+                value={recap}
+                onChange={(event) => setRecap(event.target.value)}
+                placeholder={point.understandingCheck || '写下你记住的那一句'}
+              />
+              <div className="lesson-recap-foot">
+                <span className="ui-muted">
+                  {recap.trim().length ? `${recap.trim().length} 字` : '不写不能继续 · 这是检索练习，不是形式'}
+                </span>
+                <Btn
+                  variant="primary"
+                  disabled={!canChat || recap.trim().length < 6}
+                  onClick={() => { setRecap(''); controller.acknowledgePoint() }}
+                >
+                  {snapshot.pointIndex + 1 >= snapshot.lessonPoints.length ? '复述完了，开始练习' : '复述完了，继续下一点'}
+                  <ArrowRight size={12} />
+                </Btn>
+              </div>
+            </div>
+          ) : null}
         </article>
       ) : null}
 

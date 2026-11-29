@@ -7,6 +7,8 @@ import Modal from '../../components/ui/Modal.jsx'
 import { Btn, EmptyState, IconBtn, Spinner, Tag } from '../../components/ui/ui.jsx'
 import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
 import SpringCheck from '../../components/bits/micro/SpringCheck.jsx'
+import CheckboxList from '../../motion/CheckboxList.jsx'
+import LoadingSuccess from '../../motion/LoadingSuccess.jsx'
 import { useToast } from '../shared.js'
 import { useApp } from '../../lib/app-context.jsx'
 import LoopStrip from '../../components/LoopStrip.jsx'
@@ -630,27 +632,23 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
             onKeyDown={(e) => { if (e.key === 'Enter') addTodo() }}
             placeholder="记一件小事，回车添加"
           />
-          <Btn size="sm" variant="ghost" onClick={addTodo} icon={<Plus size={12} />}>添加</Btn>
+          <LoadingSuccess
+            idleLabel="添加"
+            loadingLabel="添加中"
+            successLabel="已添加"
+            onRun={addTodo}
+            icon={<Plus size={12} />}
+          />
         </div>
         <div className="plan-todo-list">
-          {openTodos.slice(0, 10).map((t) => (
-            <div key={t.id} className="plan-todo-row">
-              <SpringCheck
-                checked={false}
-                onChange={() => toggleTodo(t.id)}
-                label={t.text}
-                boxSize={20}
-                boxRadius={7}
-                fontSize={13.5}
-                color="var(--ink-1)"
-                fillColor="var(--accent)"
-                checkColor="#fff"
-              />
-              <IconBtn label="删除" onClick={() => removeTodo(t.id)}><X size={12} /></IconBtn>
-            </div>
-          ))}
+          <CheckboxList
+            items={[...openTodos, ...doneTodos].slice(0, 12)}
+            onToggle={toggleTodo}
+            onRemove={removeTodo}
+            renderMeta={(t) => (t.due ? String(t.due).slice(5) : '')}
+            emptyHint="还没有待办。今天只需要记三件真正重要的事。"
+          />
           {doneTodos.length ? <div className="plan-todo-done">已完成 {doneTodos.length} 项</div> : null}
-          {!todos.length && <div className="ui-muted">还没有待办。今天只需要记三件真正重要的事。</div>}
         </div>
       </section>
     </div>

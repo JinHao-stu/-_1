@@ -10,9 +10,12 @@ import Counter from './bits/comp/Counter.jsx'
 import PillNav from './bits/comp/PillNav.jsx'
 import GradedProbeCard from './GradedProbeCard.jsx'
 import AudioVisualizer from './AudioVisualizer.jsx'
+import WheelPicker from '../motion/WheelPicker.jsx'
+import { playAlarm } from '../lib/alarm.js'
 
 const AUTO_KEY = 'coisle.focus-autoquiz.v1'
 const PRESETS = [15, 25, 45]
+const MINUTE_VALUES = Array.from({ length: 24 }, (_, i) => (i + 1) * 5) // 5…120 分钟
 const QUIZ_RECENT_KEY = 'coisle.quiz.recent.v1'
 const QUIZ_ANGLES = ['定义边界', '一个反例', '带数字的计算', '真实场景应用', '常见误解', '两个容易混的概念对比']
 const recentQuizStems = () => {
@@ -93,6 +96,8 @@ export default function IslandFocus() {
       }).catch(() => {})
       setPulse(true)
       setOpen(true)
+      // 到点必须响：这是"沉浸式平台"最容易漏掉的一环。
+      playAlarm({ times: 3, gap: 1.2 })
       const timeout = setTimeout(() => setPulse(false), 4200)
       if (canChat) setTimeout(() => { askQuiz() }, 350)
       return timeout
@@ -211,6 +216,18 @@ export default function IslandFocus() {
                 layout="joined"
                 ariaLabel="专注时长"
               />
+            </div>
+            <div className="island-focus-wheel">
+              <WheelPicker
+                values={MINUTE_VALUES}
+                value={state.minutes}
+                unit="m"
+                height={106}
+                itemHeight={30}
+                label="专注时长（滚轮）"
+                onChange={(value) => focusTimer.start(value)}
+              />
+              <span className="ui-muted" style={{ fontSize: 11 }}>滚轮选时长</span>
             </div>
             <div className="island-focus-actions">
               {state.running ? (

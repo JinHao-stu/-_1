@@ -1257,12 +1257,12 @@ async function executeLocalTeamRun(profile, body, cfg = null) {
     if (!pid) return profile
     return profiles.find((entry) => entry.id === pid) || profile
   }
-  const { outputs, status, synthesis } = await executeTeam({
+  const { outputs, status, synthesis, routedBy, routeReason, delegatedTo } = await executeTeam({
     profile, profileFor, team, task, callProvider: providers.callProvider, timeout: withTimeout, skills: localTeamSkills(team),
   })
   const runMsgs = [
     tc.normalizeChatMessage({ role: 'user', name: '你', content: `【并行协作】${task}` }),
-    tc.normalizeChatMessage({ role: 'system', kind: 'coordinator', name: '主 agent', content: `并行交给 ${outputs.filter((output) => !output.error).map((output) => output.name).join('、') || '（没有可用成员）'}，共 ${outputs.length} 位，合并后给出结论。` }),
+    tc.normalizeChatMessage({ role: 'system', kind: 'coordinator', name: '主 agent', content: `${routedBy === 'router' ? '主 agent 分派' : routedBy === 'mention' ? '点名' : '全员参与'}：${outputs.filter((output) => !output.error).map((output) => output.name).join('、') || '（没有可用成员）'}，共 ${outputs.length} 位${routeReason ? ` · ${routeReason}` : ''}。` }),
     ...outputs.map((output) => (output.error
       ? tc.normalizeChatMessage({ role: 'system', name: '系统', content: `「${output.name}」调用失败：${output.error}` })
       : tc.normalizeChatMessage({ role: 'member', memberId: output.memberId, name: output.name, roleLabel: output.role, content: output.output.slice(0, 4000) }))),
@@ -1272,7 +1272,7 @@ async function executeLocalTeamRun(profile, body, cfg = null) {
   await mutateTeamsDoc((latest) => {
     const appended = mod.appendRun(latest, {
       teamId: team.id, teamName: team.name, task, status,
-      agentOutputs: outputs.map(({ prompt, ...output }) => output), synthesis,
+      agentOutputs: outputs.map(({ prompt, ...output }) => output), synthesis, routedBy, routeReason, delegatedTo,
     })
     run = appended.run
     appended.doc.chats = tc.mergeConcurrentChats(doc.chats, appended.doc.chats, runMsgs, team.id)

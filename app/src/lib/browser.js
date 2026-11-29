@@ -26,6 +26,34 @@ const BLOCKED_SUFFIXES = [
   'openai.com', 'claude.ai', 'anthropic.com',
 ]
 
+// 地址栏既能输入网址，也能输入一句话直接搜索。
+// 之前的实现把任何输入都拼成 https://，中文会被当成域名，
+// 于是"必须输入完整网址"变成了硬性要求。
+const LOOKS_LIKE_URL = /^(https?:\/\/)?([a-z0-9-]+\.)+[a-z]{2,}(:\d+)?([/?#]|$)/i
+const SEARCH_ENDPOINTS = {
+  bing: 'https://cn.bing.com/search?q=',
+  baidu: 'https://www.baidu.com/s?wd=',
+  google: 'https://www.google.com/search?q=',
+}
+
+export function looksLikeUrl(input) {
+  const raw = String(input || '').trim()
+  if (!raw || /\s/.test(raw)) return false
+  return LOOKS_LIKE_URL.test(raw)
+}
+
+// 返回 { url, kind: 'url' | 'search', query }
+export function resolveBrowserInput(input, engine = 'bing') {
+  const raw = String(input || '').trim()
+  if (!raw) return null
+  if (looksLikeUrl(raw)) {
+    const url = normalizeUrl(raw)
+    return url ? { url, kind: 'url', query: '' } : null
+  }
+  const base = SEARCH_ENDPOINTS[engine] || SEARCH_ENDPOINTS.bing
+  return { url: `${base}${encodeURIComponent(raw)}`, kind: 'search', query: raw }
+}
+
 export function normalizeUrl(input) {
   let raw = String(input || '').trim()
   if (!raw) return ''

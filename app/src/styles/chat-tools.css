@@ -804,3 +804,14 @@
 .msg-ai,
 .msg-user,
 .ai-selection-toolbar { -webkit-tap-highlight-color: transparent; }
+
+/* ---------- 输入框：聚焦时的弹簧手感 ---------- */
+.composer { transition: transform .28s cubic-bezier(.2,1.15,.35,1), box-shadow .28s cubic-bezier(.2,1.15,.35,1); }
+.composer:focus-within {
+  transform: translateY(-1px);
+  box-shadow: 0 10px 26px -18px rgba(46, 40, 54, .45), 0 0 0 1px color-mix(in oklab, var(--accent) 26%, transparent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .composer { transition: box-shadow .2s ease; }
+  .composer:focus-within { transform: none; }
+}

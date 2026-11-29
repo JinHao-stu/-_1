@@ -8,6 +8,8 @@ import {
 } from '../lib/api.js'
 import { useApp } from '../lib/app-context.jsx'
 import Modal from './ui/Modal.jsx'
+import AdminOverview from './admin/AdminOverview.jsx'
+import PasswordStrength from '../motion/PasswordStrength.jsx'
 import { Btn, Spinner, Switch, Tag } from './ui/ui.jsx'
 
 const CONFIG_EXPORT_PROTOCOL = 'coisle.config-export/v1'
@@ -332,11 +334,12 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
     }
   }
 
-  const savePolicy = async () => {
+  const savePolicy = async (override) => {
+    const body = override && typeof override === 'object' ? override : policyForm
     setPolicyBusy(true)
     setPolicyErr('')
     try {
-      const payload = await saveAdminSitePolicy(policyForm)
+      const payload = await saveAdminSitePolicy(body)
       setSite((s) => ({
         ...(s || {}),
         enabled: payload?.policy?.enabled !== false,
@@ -564,6 +567,7 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
             autoComplete={setupMode ? 'new-password' : 'current-password'}
             placeholder={setupMode ? '至少 8 个字符' : '输入管理密码'}
           />
+          {setupMode ? <PasswordStrength value={password} /> : null}
           {password.length > 0 && password.length < 8 ? (
             <span className="ui-field-hint">至少 8 个字符，当前 {password.length} 个；达标后才能创建或登录。</span>
           ) : null}
@@ -620,6 +624,16 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
         </div>
         <Tag tone="outline"><ShieldAlert size={10} /> 服务端权限校验</Tag>
       </div>
+
+      <AdminOverview
+        owners={owners}
+        logs={logs}
+        limits={policyForm?.limits || {}}
+        site={site || null}
+        cloud={cloud}
+        users={users}
+        onSaveLimits={(next) => savePolicy({ ...policyForm, limits: { ...policyForm.limits, ...next } })}
+      />
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: 12 }}>
         <div className="ui-card" style={{ padding: 14 }}>

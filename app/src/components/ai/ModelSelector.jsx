@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import { createPortal } from 'react-dom'
 import { Check, ChevronDown, Plus, Settings2, Sparkles } from 'lucide-react'
 import { REASONING_EFFORTS, effortLabel } from './chat-prefs.js'
+import ThinkingIntensity from '../../motion/ThinkingIntensity.jsx'
 import './ai.css'
 
 /**
@@ -28,8 +29,6 @@ export default function ModelSelector({
   const active = profiles.find((profile) => profile.id === activeId) || profiles[0]
   const ready = Boolean(active && (active.hasKey || active.type === 'ollama' || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(active.baseUrl || '')))
   const currentEffort = dragEffort || effort
-  const effortIndex = Math.max(0, REASONING_EFFORTS.findIndex((item) => item.value === currentEffort))
-  const effortFill = `${(effortIndex / Math.max(1, REASONING_EFFORTS.length - 1)) * 100}%`
 
   const commitEffort = (value) => {
     const next = value || currentEffort
@@ -152,45 +151,14 @@ export default function ModelSelector({
 
               <div className="ai-model-divider" />
               <div className="ai-model-section-label"><Sparkles size={10} /> 思考强度</div>
-              <div className="ai-effort-slider-block" style={{ ['--ai-effort-fill']: effortFill }}>
+              <div className="ai-effort-quantum">
                 <div className="ai-effort-slider-head">
-                  <span className="ui-mono" style={{ fontSize: 9, color: 'var(--ink-3)' }}>0–2 三档</span>
+                  <span className="ui-mono" style={{ fontSize: 9, color: 'var(--ink-3)' }}>0–2 三档 · 量子噪点</span>
                   <span className="ai-effort-slider-value">{effortLabel(currentEffort)}</span>
                 </div>
-                <input
-                  type="range"
-                  className="ai-effort-slider"
-                  role="slider"
-                  aria-label="思考强度"
-                  aria-valuemin={0}
-                  aria-valuemax={REASONING_EFFORTS.length - 1}
-                  aria-valuenow={effortIndex}
-                  aria-valuetext={effortLabel(currentEffort)}
-                  min={0}
-                  max={REASONING_EFFORTS.length - 1}
-                  step={1}
-                  value={effortIndex}
-                  onChange={(event) => {
-                    const value = Number(event.target.value)
-                    setDragEffort(REASONING_EFFORTS[value]?.value || 'medium')
-                  }}
-                  onPointerUp={(event) => {
-                    const value = Number(event.currentTarget.value)
-                    commitEffort(REASONING_EFFORTS[value]?.value)
-                  }}
-                  onKeyUp={(event) => {
-                    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
-                    commitEffort(REASONING_EFFORTS[Number(event.currentTarget.value)]?.value)
-                  }}
-                  onBlur={() => commitEffort(REASONING_EFFORTS[Math.max(0, effortIndex)]?.value)}
-                />
-                <div className="ai-effort-stops">
-                  {REASONING_EFFORTS.map((item) => (
-                    <em key={item.value} className={item.value === currentEffort ? 'is-on' : ''} title={item.hint}>
-                      {item.label}
-                    </em>
-                  ))}
-                </div>
+                {/* 视觉与手感来自 Duoasa/antigravity-quantum-pixel-picker（MIT）：
+                    WebGL2 量子噪点 + 磁吸三档。数值语义仍是 low/medium/high。 */}
+                <ThinkingIntensity value={currentEffort} onChange={commitEffort} />
               </div>
               <div className="ai-model-hint">思考强度会随消息发送（reasoningEffort）；模型支持时生效。</div>
 

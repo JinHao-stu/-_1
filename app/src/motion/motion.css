@@ -1,0 +1,813 @@
+/* COISLE Motion Kit
+   由 designbookmark / Kokonut UI / SmoothUI 的动效参数移植而来。
+   配色、字体、圆角全部换成本站 token（--accent / --ink-* / --bg-glass）。
+   弹簧数值见 motion/springs.js，与上游 tokens.css 一致。 */
+
+/* ---------- 全局命令面板 ---------- */
+.coisle-cmd-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 420;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 12vh;
+  background: rgba(28, 22, 32, 0.28);
+  backdrop-filter: blur(10px) saturate(1.05);
+  -webkit-backdrop-filter: blur(10px) saturate(1.05);
+}
+
+.coisle-cmd {
+  width: min(620px, calc(100vw - 40px));
+  max-height: min(70vh, 620px);
+  display: flex;
+  flex-direction: column;
+  border-radius: 22px;
+  background: var(--bg-glass-strong);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-window);
+  overflow: hidden;
+  will-change: transform, opacity;
+}
+
+.coisle-cmd-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 54px;
+  padding: 0 16px;
+  color: var(--ink-2);
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+
+.coisle-cmd-head input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--ink-0);
+  font: inherit;
+  font-size: 15.5px;
+  letter-spacing: 0.01em;
+}
+
+.coisle-cmd-head input::placeholder { color: var(--ink-3); }
+
+.coisle-cmd-head kbd,
+.coisle-cmd-foot kbd {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-3);
+  background: color-mix(in oklab, var(--ink-0) 6%, transparent);
+  border-radius: 7px;
+  padding: 2px 6px;
+  line-height: 1.5;
+}
+
+.coisle-cmd-body {
+  position: relative;
+  overflow-y: auto;
+  padding: 8px 8px 10px;
+  flex: 1;
+  overscroll-behavior: contain;
+}
+
+.coisle-cmd-hl {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  top: 0;
+  height: 38px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  pointer-events: none;
+  will-change: transform;
+}
+
+.coisle-cmd-group { position: relative; }
+
+.coisle-cmd-group-title {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+  padding: 10px 12px 4px;
+}
+
+.coisle-cmd-row {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 38px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--ink-1);
+  font: inherit;
+  font-size: 13.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+
+.coisle-cmd-row.is-active { color: var(--ink-0); }
+
+.coisle-cmd-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  color: var(--ink-2);
+  flex: none;
+}
+
+.coisle-cmd-row.is-active .coisle-cmd-icon { color: var(--accent); }
+
+.coisle-cmd-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.coisle-cmd-hint {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-3);
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.coisle-cmd-enter { color: var(--accent); flex: none; }
+
+.coisle-cmd-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 26px 16px 20px;
+  color: var(--ink-2);
+  font-size: 13px;
+}
+
+.coisle-cmd-empty button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg-glass);
+  color: var(--ink-1);
+  border-radius: 99px;
+  padding: 7px 14px;
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.coisle-cmd-empty button:hover { color: var(--ink-0); border-color: var(--accent); }
+
+.coisle-cmd-foot {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 9px 16px;
+  border-top: 1px solid var(--line);
+  font-size: 11px;
+  color: var(--ink-3);
+  flex: none;
+}
+
+.coisle-cmd-foot span { display: inline-flex; align-items: center; gap: 5px; }
+/* ---------- 斜杠命令菜单 ---------- */
+.coisle-slash {
+  /* 位置由 anchored.js 用 fixed 内联给出（portal 到 body，避免被卡片裁切） */
+  z-index: 300;
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: 16px;
+  /* 面板会盖住背后的大标题，必须完全不透明：哪怕 6% 透明，
+     深色大字的轮廓也会透上来。 */
+  background: var(--bg-1);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-float);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  transform-origin: bottom center;
+}
+
+.coisle-slash-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px 8px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+
+.coisle-slash-keys { letter-spacing: 0; text-transform: none; font-family: var(--font-sans); }
+
+.coisle-slash-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink-1);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.coisle-slash-row.is-active { background: var(--accent-soft); color: var(--ink-0); }
+.coisle-slash-icon { display: inline-grid; place-items: center; width: 18px; color: var(--ink-2); flex: none; }
+.coisle-slash-row.is-active .coisle-slash-icon { color: var(--accent); }
+.coisle-slash-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.coisle-slash-hint { font-family: var(--font-mono); font-size: 10.5px; color: var(--ink-3); flex: none; }
+
+/* ---------- 追问气泡栈 ---------- */
+.coisle-followup {
+  z-index: 295;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  padding: 0 4px;
+  pointer-events: none;
+}
+
+.coisle-followup-bubble {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  max-width: min(78%, 520px);
+  border-radius: 16px 16px 6px 16px;
+  background: var(--bg-glass-strong);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-sm);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  overflow: hidden;
+}
+
+.coisle-followup-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-1);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.5;
+  padding: 7px 4px 7px 12px;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.coisle-followup-text span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.coisle-followup-text svg { color: var(--accent); flex: none; }
+
+.coisle-followup-text:disabled { cursor: progress; color: var(--ink-2); }
+.coisle-followup-text:disabled svg { color: var(--ink-3); }
+
+.coisle-followup-x {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 28px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+  flex: none;
+}
+
+.coisle-followup-x:hover { color: var(--sem-warn); }
+
+.coisle-followup-note {
+  pointer-events: none;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: var(--ink-3);
+  padding-right: 6px;
+}
+
+/* ---------- 思考强度（量子噪点三档，来自 antigravity-quantum-pixel-picker） ----------
+   之前的版本把噪点铺满整条、并且没有遮罩，蓝色噪声盖住了低/中/高三个字，
+   在浅色主题下对比度几乎为零。这里重做：
+   · 噪点只作为低强度底层氛围（透明度 + 上下渐隐遮罩）
+   · 档位文字放在最上层，实色 + 描边，任何主题下都读得清
+   · 旋钮改成明确的圆形滑块，选中态用强调色描边 */
+.coisle-think { display: inline-flex; align-items: center; flex: none; }
+.coisle-think.is-disabled { opacity: 0.45; pointer-events: none; }
+
+.coisle-think-track {
+  position: relative;
+  width: 168px;
+  height: 30px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg-2);
+  box-shadow: inset 0 1px 2px rgba(36, 31, 43, 0.06);
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  outline: none;
+}
+
+.coisle-think-track:focus-visible { box-shadow: 0 0 0 2px var(--accent-soft), inset 0 1px 2px rgba(36,31,43,.06); }
+.coisle-think-track.is-dragging { cursor: grabbing; }
+
+.coisle-think-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+  /* 噪点只做氛围：压低透明度，并且上下渐隐，不参与阅读 */
+  opacity: 0.34;
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 12%, #000 88%, transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0%, #000 12%, #000 88%, transparent 100%);
+}
+[data-theme='dark'] .coisle-think-canvas { opacity: 0.5; }
+
+.coisle-think-ticks {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 15px;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.coisle-think-tick {
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--ink-2);
+  /* 噪点是彩色的，只用底色描边会脏；用主题底色 + 轻微强调色才干净 */
+  text-shadow: 0 0 3px var(--bg-2), 0 0 6px var(--bg-2);
+  transition: color .18s ease, font-weight .18s ease;
+}
+
+.coisle-think-tick.is-on { color: var(--ink-0); font-weight: 700; }
+
+.coisle-think-knob {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--bg-1);
+  border: 1.5px solid var(--accent);
+  box-shadow: 0 2px 6px -1px rgba(74, 38, 60, 0.28), 0 0 0 3px var(--accent-soft);
+  display: grid;
+  place-items: center;
+  z-index: 3;
+  will-change: transform;
+}
+
+.coisle-think-knob span {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+[data-theme='dark'] .coisle-think-knob { background: var(--bg-2); }
+
+/* 模型弹层里：把标签和轨道排成一行，读起来是一句话而不是一堆控件 */
+.ai-effort-quantum { display: flex; flex-direction: column; gap: 9px; }
+.ai-effort-quantum .coisle-think { width: 100%; }
+.ai-effort-quantum .coisle-think-track { width: 100%; height: 34px; }
+.ai-effort-quantum .coisle-think-ticks { padding: 0 17px; }
+.ai-effort-quantum .coisle-think-knob { width: 24px; height: 24px; top: 4px; }
+
+/* ---------- 闪卡展示栏（swipe deck） ---------- */
+.coisle-deck { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.coisle-deck-stack { position: relative; width: min(320px, 100%); height: 260px; }
+.coisle-deck-card {
+  position: absolute; inset: 0;
+  border-radius: var(--r-card, 18px);
+  background: var(--bg-1);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-md);
+  padding: 18px;
+  display: flex; flex-direction: column; gap: 10px;
+  will-change: transform;
+  touch-action: pan-y;
+  user-select: none;
+}
+.coisle-deck-card.is-top { cursor: grab; }
+.coisle-deck-card.is-behind { filter: saturate(0.9); }
+.coisle-deck-front { flex: 1; display: flex; align-items: center; justify-content: center; text-align: center; font-size: 15px; line-height: 1.65; color: var(--ink-0); }
+.coisle-deck-meta { display: flex; align-items: center; justify-content: space-between; font-family: var(--font-mono); font-size: 10px; color: var(--ink-3); }
+
+.coisle-deck-stamp {
+  position: absolute; top: 16px; padding: 4px 12px; border-radius: 999px;
+  font-size: 12px; font-weight: 700; letter-spacing: 0.08em; pointer-events: none;
+}
+.coisle-deck-stamp.is-save { left: 16px; transform: rotate(-8deg); background: var(--sem-mastered-soft); color: var(--sem-mastered); border: 1px solid var(--sem-mastered); }
+.coisle-deck-stamp.is-skip { right: 16px; transform: rotate(8deg); background: var(--sem-warn-soft); color: var(--sem-warn); border: 1px solid var(--sem-warn); }
+
+.coisle-deck-foot { display: flex; align-items: center; gap: 14px; }
+.coisle-deck-count { font-family: var(--font-mono); font-size: 11px; color: var(--ink-3); min-width: 56px; text-align: center; }
+.coisle-deck-btn {
+  height: 32px; padding: 0 18px; border-radius: 999px; cursor: pointer;
+  border: 1px solid var(--line-strong); background: var(--bg-glass); color: var(--ink-1);
+  font: inherit; font-size: 12.5px; transition: transform .15s ease, color .15s ease, border-color .15s ease;
+}
+.coisle-deck-btn:hover { transform: translateY(-1px); }
+.coisle-deck-btn.is-save:hover { color: var(--sem-mastered); border-color: var(--sem-mastered); }
+.coisle-deck-btn.is-skip:hover { color: var(--sem-warn); border-color: var(--sem-warn); }
+.coisle-deck-hint { font-size: 11px; color: var(--ink-3); }
+.coisle-deck-empty { padding: 28px; text-align: center; color: var(--ink-2); font-size: 13px; }
+
+/* ---------- Mermaid 图 ---------- */
+.coisle-mermaid { margin: 10px 0; border: 1px solid var(--line); border-radius: 14px; background: var(--bg-1); overflow: hidden; }
+.coisle-mermaid-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 6px 10px; border-bottom: 1px solid var(--line);
+  font-family: var(--font-mono); font-size: 10px; color: var(--ink-3); letter-spacing: .08em;
+}
+.coisle-mermaid-tools { display: inline-flex; gap: 2px; }
+.coisle-mermaid-tools button {
+  display: inline-grid; place-items: center; width: 24px; height: 24px;
+  border: 0; border-radius: 7px; background: transparent; color: var(--ink-2); cursor: pointer;
+}
+.coisle-mermaid-tools button:hover { background: var(--accent-soft); color: var(--accent); }
+.coisle-mermaid-stage {
+  position: relative; overflow: hidden; min-height: 120px; max-height: 460px;
+  cursor: grab; touch-action: none; padding: 12px;
+  display: flex; align-items: center; justify-content: center;
+}
+.coisle-mermaid-stage:active { cursor: grabbing; }
+.coisle-mermaid-canvas { transform-origin: center center; transition: transform .08s linear; }
+.coisle-mermaid-canvas svg { max-width: 100%; height: auto; display: block; }
+.coisle-mermaid-error { padding: 12px; font-size: 12px; color: var(--sem-warn); display: grid; gap: 6px; }
+.coisle-mermaid-error pre { margin: 0; font-family: var(--font-mono); font-size: 11px; white-space: pre-wrap; color: var(--ink-2); }
+
+/* ---------- Mermaid：可缩放 / 可拖动 ---------- */
+.md-mermaid { position: relative; }
+.md-mermaid-tools {
+  position: absolute; top: 6px; right: 8px; z-index: 2;
+  display: inline-flex; gap: 2px; padding: 3px; border-radius: 9px;
+  background: var(--bg-glass-strong); border: 1px solid var(--line);
+}
+.md-mermaid-tools button {
+  display: inline-grid; place-items: center; width: 22px; height: 22px;
+  border: 0; border-radius: 6px; background: transparent; color: var(--ink-2); cursor: pointer;
+}
+.md-mermaid-tools button:hover { background: var(--accent-soft); color: var(--accent); }
+.md-mermaid-stage { overflow: hidden; cursor: grab; touch-action: none; max-height: 420px; }
+.md-mermaid-stage:active { cursor: grabbing; }
+.md-mermaid-canvas { transform-origin: center center; }
+
+/* ---------- Stat card ---------- */
+.coisle-stat {
+  position: relative;
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 14px 16px 10px;
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  background: linear-gradient(180deg, var(--bg-1), var(--bg-2));
+  overflow: hidden;
+}
+.coisle-stat-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.coisle-stat-label { font-size: 11.5px; color: var(--ink-2); letter-spacing: .02em; }
+.coisle-stat-delta {
+  display: inline-flex; align-items: center; gap: 2px;
+  font-family: var(--font-mono); font-size: 10.5px; padding: 2px 6px; border-radius: 999px;
+}
+.coisle-stat-delta.is-up { color: var(--sem-mastered); background: var(--sem-mastered-soft); }
+.coisle-stat-delta.is-down { color: var(--sem-warn); background: var(--sem-warn-soft); }
+.coisle-stat-value {
+  font-family: var(--font-serif); font-size: 26px; line-height: 1.1; color: var(--ink-0);
+  font-variant-numeric: tabular-nums;
+}
+.coisle-stat-value em { font-style: normal; font-family: var(--font-sans); font-size: 12px; color: var(--ink-3); margin-left: 4px; }
+.coisle-stat-chart { width: 100%; height: 34px; display: block; }
+.coisle-stat-line { fill: none; stroke: var(--accent); stroke-width: 1.6; vector-effect: non-scaling-stroke; }
+.coisle-stat-area { fill: var(--accent-soft); stroke: none; }
+.coisle-stat.is-info .coisle-stat-line { stroke: var(--sem-info); }
+.coisle-stat.is-info .coisle-stat-area { fill: var(--sem-info-soft); }
+.coisle-stat.is-warn .coisle-stat-line { stroke: var(--sem-warn); }
+.coisle-stat.is-warn .coisle-stat-area { fill: var(--sem-warn-soft); }
+.coisle-stat.is-ok .coisle-stat-line { stroke: var(--sem-mastered); }
+.coisle-stat.is-ok .coisle-stat-area { fill: var(--sem-mastered-soft); }
+.coisle-stat-hint { font-size: 11px; color: var(--ink-3); }
+
+/* ---------- Storage meter ---------- */
+.coisle-meter { display: flex; flex-direction: column; gap: 8px; }
+.coisle-meter-head { display: flex; align-items: baseline; justify-content: space-between; font-size: 12px; color: var(--ink-2); }
+.coisle-meter-head b { font-family: var(--font-mono); font-size: 12.5px; color: var(--ink-0); font-weight: 600; }
+.coisle-meter-bar {
+  display: flex; gap: 3px; height: 14px; border-radius: 999px; overflow: hidden;
+  background: var(--bg-2); padding: 2px;
+}
+.coisle-meter-seg {
+  border: 0; padding: 0; border-radius: 999px; cursor: pointer;
+  transition: filter .18s ease, transform .18s ease, opacity .18s ease;
+  opacity: .82; min-width: 4px;
+}
+.coisle-meter-seg:hover, .coisle-meter-seg.is-active { opacity: 1; transform: scaleY(1.18); filter: brightness(1.05); }
+.coisle-meter-empty { flex: 1; border-radius: 999px; background: var(--line); }
+.coisle-meter-legend { display: flex; flex-wrap: wrap; gap: 6px 12px; }
+.coisle-meter-chip { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--ink-2); }
+.coisle-meter-chip i { width: 7px; height: 7px; border-radius: 2px; display: inline-block; }
+.coisle-meter-chip em { font-style: normal; font-family: var(--font-mono); font-size: 10.5px; color: var(--ink-3); }
+.coisle-meter-chip.is-active { color: var(--ink-0); }
+.coisle-meter-cap, .coisle-meter-hint { font-size: 11px; color: var(--ink-3); }
+
+/* ---------- 闪卡卡面（成就解锁） ---------- */
+.coisle-deck-card.is-skin-ink {
+  background: linear-gradient(160deg, #2b2430, #1e1a24);
+  border-color: rgba(255,255,255,.10);
+  color: #f1eef5;
+}
+.coisle-deck-card.is-skin-ink .coisle-deck-front { color: #f1eef5; }
+.coisle-deck-card.is-skin-ink .coisle-deck-meta { color: rgba(241,238,245,.55); }
+
+.coisle-deck-card.is-skin-grid {
+  background-color: var(--bg-1);
+  background-image:
+    linear-gradient(var(--line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--line) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+
+.coisle-deck-card.is-skin-aurora {
+  background:
+    radial-gradient(120% 90% at 10% 0%, rgba(77,127,181,.22), transparent 60%),
+    radial-gradient(120% 90% at 90% 100%, rgba(168,68,106,.20), transparent 60%),
+    var(--bg-1);
+}
+
+.coisle-deck-card.is-skin-ember {
+  background:
+    radial-gradient(110% 80% at 20% 10%, rgba(193,75,99,.18), transparent 62%),
+    radial-gradient(110% 80% at 90% 90%, rgba(183,134,76,.22), transparent 62%),
+    var(--bg-1);
+}
+
+.coisle-deck-card.is-skin-memory {
+  background:
+    radial-gradient(120% 100% at 50% 0%, rgba(133,126,160,.20), transparent 65%),
+    var(--bg-1);
+}
+
+/* 卡面选择条 */
+.card-skin-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 10px; }
+.card-skin-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 28px; padding: 0 10px; border-radius: 999px; cursor: pointer;
+  border: 1px solid var(--line); background: var(--bg-1); color: var(--ink-2);
+  font: inherit; font-size: 11.5px; transition: border-color .16s ease, color .16s ease, transform .16s ease;
+}
+.card-skin-chip:hover:not(:disabled) { transform: translateY(-1px); color: var(--ink-0); }
+.card-skin-chip.is-on { border-color: var(--accent); color: var(--ink-0); box-shadow: 0 0 0 2px var(--accent-soft); }
+.card-skin-chip.is-locked { opacity: .55; cursor: not-allowed; }
+.card-skin-chip em { font-style: normal; font-family: var(--font-mono); font-size: 9.5px; color: var(--ink-3); }
+.card-skin-chip i { width: 10px; height: 10px; border-radius: 3px; border: 1px solid var(--line-strong); }
+.card-skin-chip.is-skin-paper i { background: var(--bg-2); }
+.card-skin-chip.is-skin-ink i { background: #2b2430; }
+.card-skin-chip.is-skin-grid i { background: repeating-linear-gradient(var(--line) 0 1px, transparent 1px 3px), var(--bg-1); }
+.card-skin-chip.is-skin-aurora i { background: linear-gradient(135deg, rgba(77,127,181,.7), rgba(168,68,106,.7)); }
+.card-skin-chip.is-skin-ember i { background: linear-gradient(135deg, rgba(193,75,99,.7), rgba(183,134,76,.7)); }
+.card-skin-chip.is-skin-memory i { background: linear-gradient(135deg, rgba(133,126,160,.7), transparent); }
+
+/* ---------- 滚轮选择器 ---------- */
+.coisle-wheel {
+  position: relative; width: 104px; overflow: hidden;
+  border-radius: 14px; border: 1px solid var(--line); background: var(--bg-1);
+}
+.coisle-wheel-band {
+  position: absolute; left: 6px; right: 6px; top: 50%; transform: translateY(-50%);
+  border-radius: 10px; background: var(--accent-soft);
+  border: 1px solid color-mix(in oklab, var(--accent) 30%, transparent);
+  pointer-events: none; z-index: 1;
+}
+.coisle-wheel-scroll {
+  position: relative; height: 100%; overflow-y: auto; z-index: 2;
+  scrollbar-width: none; -ms-overflow-style: none;
+  mask-image: linear-gradient(180deg, transparent 0, #000 22%, #000 78%, transparent 100%);
+  -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 22%, #000 78%, transparent 100%);
+}
+.coisle-wheel-scroll::-webkit-scrollbar { display: none; }
+.coisle-wheel-item {
+  display: block; width: 100%; border: 0; background: transparent;
+  color: var(--ink-3); font: inherit; font-size: 13px; cursor: pointer;
+  font-family: var(--font-mono); font-variant-numeric: tabular-nums;
+  transition: color .15s ease, transform .15s ease;
+}
+.coisle-wheel-item:hover { color: var(--ink-1); }
+.coisle-wheel-item.is-on { color: var(--ink-0); font-weight: 700; transform: scale(1.04); }
+
+/* ---------- Dust delete ---------- */
+.dust-delete {
+  position: relative; display: inline-grid; place-items: center;
+  width: 22px; height: 22px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--ink-3); cursor: pointer;
+  transition: color .15s ease, background .15s ease;
+}
+.dust-delete:hover { color: var(--sem-warn); background: var(--sem-warn-soft); }
+.dust-delete.is-bursting { color: transparent; }
+.dust-delete-icon { display: inline-grid; place-items: center; transition: opacity .12s ease, transform .12s ease; }
+.dust-delete.is-bursting .dust-delete-icon { opacity: 0; transform: scale(.6); }
+.dust-delete-particles { position: absolute; inset: 0; pointer-events: none; }
+.dust-delete-particles i {
+  position: absolute; left: 50%; top: 50%;
+  width: var(--size); height: var(--size); border-radius: 1px;
+  background: var(--sem-warn);
+  animation: dust-fly 280ms cubic-bezier(.2,.8,.3,1) forwards;
+  animation-delay: var(--delay);
+}
+@keyframes dust-fly {
+  from { transform: translate(-50%, -50%) scale(1); opacity: .9; }
+  to { transform: translate(calc(-50% + var(--dx)), calc(-50% + var(--dy))) scale(.2); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dust-delete-particles { display: none; }
+  .dust-delete.is-bursting .dust-delete-icon { opacity: .3; }
+}
+
+/* ---------- Loading to success ---------- */
+.loading-success {
+  display: inline-flex; align-items: center; gap: 7px;
+  height: 30px; padding: 0 13px; border-radius: 999px;
+  border: 1px solid var(--line-strong); background: var(--bg-1);
+  color: var(--ink-1); font: inherit; font-size: 12px; cursor: pointer;
+  transition: border-color .18s ease, color .18s ease, background .18s ease;
+}
+.loading-success:hover:not(:disabled) { color: var(--ink-0); border-color: var(--accent); }
+.loading-success:disabled { cursor: default; }
+.loading-success.is-loading { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.loading-success.is-success { color: var(--sem-mastered); border-color: var(--sem-mastered); background: var(--sem-mastered-soft); }
+.loading-success.is-error { color: var(--sem-warn); border-color: var(--sem-warn); background: var(--sem-warn-soft); }
+.loading-success-icon { display: inline-grid; place-items: center; width: 14px; height: 14px; }
+.loading-success-ring {
+  width: 12px; height: 12px; border-radius: 50%;
+  border: 1.6px solid color-mix(in oklab, var(--accent) 30%, transparent);
+  border-top-color: var(--accent);
+  animation: ls-spin .7s linear infinite;
+}
+@keyframes ls-spin { to { transform: rotate(360deg); } }
+.loading-success.is-success .loading-success-icon { animation: ls-pop .34s cubic-bezier(.2,1.4,.4,1); }
+@keyframes ls-pop { 0% { transform: scale(.4); opacity: 0; } 100% { transform: scale(1); opacity: 1; } }
+.loading-success-bang { font-weight: 800; }
+@media (prefers-reduced-motion: reduce) { .loading-success-ring { animation-duration: 2s; } }
+
+/* ---------- Checkbox list ---------- */
+.coisle-checklist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.coisle-checkitem { display: flex; align-items: center; gap: 6px; border-radius: 10px; }
+.coisle-checkitem:hover { background: var(--hover-soft, rgba(0,0,0,.03)); }
+.coisle-checkitem-main {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 9px;
+  border: 0; background: transparent; color: inherit; font: inherit;
+  padding: 7px 8px; text-align: left; cursor: pointer;
+}
+.coisle-check { display: inline-grid; place-items: center; width: 17px; height: 17px; flex: none; }
+.coisle-check svg { width: 17px; height: 17px; fill: none; stroke: var(--ink-3); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.coisle-check svg path { stroke-dasharray: 22; stroke-dashoffset: 22; transition: stroke-dashoffset .28s ease, stroke .2s ease; }
+.coisle-check.is-on svg { stroke: var(--sem-mastered); }
+.coisle-check.is-on svg path { stroke-dashoffset: 0; }
+.coisle-checkitem-text { flex: 1; min-width: 0; font-size: 12.5px; color: var(--ink-1); transition: color .2s ease; }
+.coisle-checkitem.is-done .coisle-checkitem-text { color: var(--ink-3); text-decoration: line-through; text-decoration-color: var(--ink-3); }
+.coisle-checkitem-meta { font-size: 10.5px; color: var(--ink-3); font-family: var(--font-mono); flex: none; }
+.coisle-checkitem-x { border: 0; background: transparent; color: var(--ink-3); cursor: pointer; width: 22px; height: 22px; border-radius: 6px; }
+.coisle-checkitem-x:hover { color: var(--sem-warn); background: var(--sem-warn-soft); }
+.coisle-checklist-empty { font-size: 12px; color: var(--ink-3); padding: 10px 4px; }
+
+/* ---------- Hold button：按住才执行 ---------- */
+.hold-button {
+  position: relative; overflow: hidden;
+  display: inline-flex; align-items: center; justify-content: center;
+  height: 30px; padding: 0 14px; border-radius: 9px;
+  border: 1px solid var(--line-strong); background: var(--bg-1);
+  color: var(--ink-1); font: inherit; font-size: 12px; cursor: pointer;
+  user-select: none; touch-action: none;
+  transition: border-color .16s ease, color .16s ease;
+}
+.hold-button:hover:not(:disabled) { color: var(--ink-0); border-color: var(--sem-warn); }
+.hold-button:disabled { opacity: .5; cursor: not-allowed; }
+.hold-button.is-holding { color: var(--sem-warn); border-color: var(--sem-warn); }
+.hold-button-fill {
+  position: absolute; inset: 0; transform-origin: left center;
+  transform: scaleX(0);
+  background: var(--sem-warn-soft);
+  pointer-events: none;
+}
+.hold-button-label { position: relative; z-index: 1; display: inline-flex; align-items: center; gap: 6px; }
+
+/* ---------- Marker text ---------- */
+.coisle-marker {
+  background: none; color: inherit; padding: 0 1px;
+  background-image: linear-gradient(104deg, transparent 0.9%, var(--accent-soft) 2.4%, var(--accent-soft) 97%, transparent 98%),
+    linear-gradient(180deg, transparent 12%, color-mix(in oklab, var(--accent) 22%, transparent) 34%, color-mix(in oklab, var(--accent) 22%, transparent) 82%, transparent 88%);
+  background-size: 100% 100%, 100% 100%;
+  background-repeat: no-repeat;
+  border-radius: 3px;
+  box-decoration-break: clone; -webkit-box-decoration-break: clone;
+}
+.coisle-marker.is-warn {
+  background-image: linear-gradient(104deg, transparent 0.9%, var(--sem-warn-soft) 2.4%, var(--sem-warn-soft) 97%, transparent 98%),
+    linear-gradient(180deg, transparent 12%, color-mix(in oklab, var(--sem-warn) 20%, transparent) 34%, color-mix(in oklab, var(--sem-warn) 20%, transparent) 82%, transparent 88%);
+}
+
+/* ---------- Agent steps ---------- */
+.coisle-agentsteps { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 2px; }
+.coisle-agentstep {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 24px; padding: 0 9px; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--bg-1);
+  font-size: 11.5px; color: var(--ink-2);
+  animation: agentstep-in .3s cubic-bezier(.2,1.1,.4,1) backwards;
+  animation-delay: calc(var(--i) * 55ms);
+}
+@keyframes agentstep-in { from { opacity: 0; transform: translateY(4px) scale(.96); } to { opacity: 1; transform: none; } }
+.coisle-agentstep-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); flex: none; }
+.coisle-agentstep.is-done { color: var(--sem-mastered); border-color: color-mix(in oklab, var(--sem-mastered) 30%, transparent); }
+.coisle-agentstep.is-done .coisle-agentstep-dot { background: var(--sem-mastered); }
+.coisle-agentstep.is-running { color: var(--accent); border-color: color-mix(in oklab, var(--accent) 30%, transparent); }
+.coisle-agentstep.is-running .coisle-agentstep-dot { background: var(--accent); animation: agentstep-pulse 1.1s ease-in-out infinite; }
+@keyframes agentstep-pulse { 0%,100% { box-shadow: 0 0 0 0 var(--accent-soft); } 50% { box-shadow: 0 0 0 4px var(--accent-soft); } }
+.coisle-agentstep.is-error { color: var(--sem-warn); border-color: color-mix(in oklab, var(--sem-warn) 30%, transparent); }
+.coisle-agentstep.is-error .coisle-agentstep-dot { background: var(--sem-warn); }
+.coisle-agentstep-hint { font-family: var(--font-mono); font-size: 10px; color: var(--ink-3); }
+@media (prefers-reduced-motion: reduce) { .coisle-agentstep { animation: none; } .coisle-agentstep.is-running .coisle-agentstep-dot { animation: none; } }
+
+/* ---------- 密码强度 ---------- */
+.coisle-pass { display: flex; flex-direction: column; gap: 5px; margin-top: 6px; }
+.coisle-pass-bars { display: flex; gap: 4px; }
+.coisle-pass-bars i {
+  flex: 1; height: 4px; border-radius: 999px; background: var(--line);
+  transition: background .22s ease, transform .22s ease;
+}
+.coisle-pass[data-score="1"] .coisle-pass-bars i.is-on { background: var(--sem-warn); }
+.coisle-pass[data-score="2"] .coisle-pass-bars i.is-on { background: var(--sem-unverified); }
+.coisle-pass[data-score="3"] .coisle-pass-bars i.is-on { background: var(--sem-info); }
+.coisle-pass[data-score="4"] .coisle-pass-bars i.is-on { background: var(--sem-mastered); }
+.coisle-pass-bars i.is-on { transform: scaleY(1.4); }
+.coisle-pass-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.coisle-pass-label { font-size: 11.5px; font-weight: 600; color: var(--ink-1); }
+.coisle-pass-tip { font-size: 11px; color: var(--ink-3); }
+
+/* ---------- Parallax ticket ---------- */
+.coisle-ticket { perspective: 900px; width: 100%; max-width: 420px; }
+.coisle-ticket-inner {
+  display: grid; grid-template-columns: 1fr auto; gap: 0;
+  border-radius: 18px; overflow: hidden;
+  border: 1px solid var(--line-strong);
+  background: linear-gradient(135deg, var(--bg-1), var(--bg-2));
+  box-shadow: var(--shadow-md);
+  transform: rotateX(var(--rx)) rotateY(var(--ry));
+  transition: transform .18s cubic-bezier(.2,1.1,.4,1);
+  will-change: transform;
+}
+.coisle-ticket-main { padding: 16px 18px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.coisle-ticket-kicker { font-family: var(--font-mono); font-size: 10px; letter-spacing: .14em; text-transform: uppercase; color: var(--ink-3); }
+.coisle-ticket-title { font-family: var(--font-serif); font-size: 22px; color: var(--ink-0); line-height: 1.2; }
+.coisle-ticket-meta { font-size: 11.5px; color: var(--ink-2); }
+.coisle-ticket-url { margin-top: auto; font-family: var(--font-mono); font-size: 10.5px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.coisle-ticket-stub {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+  padding: 14px 16px; border-left: 1px dashed var(--line-strong);
+  background: color-mix(in oklab, var(--accent) 6%, transparent);
+}
+.coisle-ticket-qr { width: 74px; height: 74px; display: block; }
+.coisle-ticket-qr.is-empty { display: grid; place-items: center; color: var(--ink-3); }
+.coisle-ticket-code { font-family: var(--font-mono); font-size: 9px; color: var(--ink-3); max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (prefers-reduced-motion: reduce) { .coisle-ticket-inner { transition: none; } }

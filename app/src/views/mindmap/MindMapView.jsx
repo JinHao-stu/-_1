@@ -25,6 +25,7 @@ import {
 import OutlineView from './OutlineView.jsx'
 import FreeCanvas from './FreeCanvas.jsx'
 import MermaidStudio from './MermaidStudio.jsx'
+const ExcalidrawBoard = React.lazy(() => import('./ExcalidrawBoard.jsx'))
 import { Portal, PortalMenu } from './portal.jsx'
 import { MINDMAP_TEMPLATES, buildBlankDoc, buildTemplateDoc } from './mindmap-templates.js'
 
@@ -292,6 +293,11 @@ export default function MindMapView({ onNavigate }) {
   const [contextMenu, setContextMenu] = useState(null)
   const [colorPicker, setColorPicker] = useState(false)
   const [notePopup, setNotePopup] = useState(false)
+  // 右键「插入笔记片段」：选一篇笔记，作为子节点挂上去，备注里放正文摘录。
+  const [snippetMenu, setSnippetMenu] = useState(null)
+  // 节点配图：选一张图，等比缩到 720px 以内再存 dataURL，避免把画布撑爆。
+  const [imageTarget, setImageTarget] = useState('')
+  const imageInputRef = useRef(null)
   const [noteDraft, setNoteDraft] = useState('')
   const [pendingCenterId, setPendingCenterId] = useState('')
   const [fitSignal, setFitSignal] = useState(0)
@@ -467,6 +473,16 @@ export default function MindMapView({ onNavigate }) {
   useEffect(() => {
     if (focusMode && !focusId) setFocusMode(false)
   }, [focusMode, focusId])
+
+  // 节点的配图直接从文档里取：导图树的构建/折叠/过滤会重建节点对象，
+  // 图片这类大字段容易在中途被丢掉，绕开它们最稳。
+  const docImages = useMemo(() => {
+    const map = new Map()
+    for (const node of (doc?.nodes || [])) {
+      if (node?.id && node.image) map.set(node.id, node.image)
+    }
+    return map
+  }, [doc])
 
   const graph = useMemo(() => {
     const source = doc || buildVaultDoc(notes)
@@ -679,12 +695,15 @@ export default function MindMapView({ onNavigate }) {
     const free = patch.free !== undefined ? Boolean(patch.free) : Boolean(node.free)
     const x = patch.x !== undefined ? (Number(patch.x) || 0) : node.x
     const y = patch.y !== undefined ? (Number(patch.y) || 0) : node.y
+    // 图片也走这里：之前白名单里没有 image，插图会被静默丢掉。
+    const image = patch.image !== undefined ? String(patch.image || '').slice(0, 400000) : (node.image || '')
     if (title === node.title && body === node.body && color === (node.color || '')
-      && free === Boolean(node.free) && x === node.x && y === node.y) return false
+      && free === Boolean(node.free) && x === node.x && y === node.y
+      && image === (node.image || '')) return false
     const next = {
       ...current,
       nodes: current.nodes.map((item) => item.id === id
-        ? { ...item, title, body, color, free, x, y }
+        ? { ...item, title, body, color, free, x, y, image }
         : item),
     }
     return applyDoc(next, { record })
@@ -1424,7 +1443,9 @@ export default function MindMapView({ onNavigate }) {
   const onNodeDown = (event, node) => {
     if (event.button !== 0 || node.depth === 0 || inlineEdit) return
     event.stopPropagation()
-    setFocusId(node.id)
+    // 不在这里 setFocusId：一旦按下就选中，右侧详情面板会立刻弹出来，
+    // 拖一下也弹——这就是「拖完老是弹出一个框显示内容」。
+    // 现在只有真的"点了一下（没拖动）"才选中。
     setContextMenu(null)
     nodeDragRef.current = { id: node.id, startX: event.clientX, startY: event.clientY, moved: false }
     const move = (moveEvent) => {
@@ -1438,7 +1459,8 @@ export default function MindMapView({ onNavigate }) {
         document.body.classList.add('is-mind-dragging')
         startAutoPan()
       }
-      const target = findDropTarget(moveEvent)
+      // 默认自由拖动；只有按住 ⌥ 时才把落点当成"调整层级"的目标。
+      const target = moveEvent.altKey ? findDropTarget(moveEvent) : null
       dragTargetRef.current = target
       setDragTarget(target)
     }
@@ -1452,6 +1474,11 @@ export default function MindMapView({ onNavigate }) {
       setDragTarget(null)
       dragTargetRef.current = null
       document.body.classList.remove('is-mind-dragging')
+      if (!drag?.moved) {
+        // 没移动 = 单击：这时才选中并打开详情。
+        setFocusId(node.id)
+        return
+      }
       if (drag?.moved) {
         if (target) {
           applyDrop(node.id, target)
@@ -1469,7 +1496,8 @@ export default function MindMapView({ onNavigate }) {
           // 拖到空白处：手边没有手动布局就先快照坐标，再把这张卡片放到落点。
           const justEntered = !manualLayout ? enterManualLayout() : false
           commitNode(node.id, { x: Math.round(worldX), y: Math.round(worldY) }, { record: true })
-          setFocusId(node.id)
+          // 拖完不选中、不弹详情：用户要的是"放这儿就走"，不是拖一下就开面板。
+          if (justEntered) showToast('已切换为手动排布，之后的拖动都会自由摆放', 'info')
           showToast(justEntered ? '已切换为手动排布并把节点放到落点；右键可恢复自动布局' : '已自由移动节点（手动排布），右键可恢复自动布局', 'info')
         } else {
           createFreeNode(worldX, worldY)
@@ -2060,6 +2088,62 @@ const importMermaid = async (source = mermaidText) => {
     setColorPicker(false)
   }
 
+  // 把一篇笔记挂成子节点：标题进节点，正文摘录进备注。
+  const insertNoteSnippet = (note) => {
+    const parentId = snippetMenu?.nodeId
+    setSnippetMenu(null)
+    if (!parentId || !note) return
+    const title = String(note.title || note.name || '笔记').slice(0, 80)
+    const id = addChildTo(parentId, title, { startEdit: false })
+    if (!id) return
+    const excerpt = String(note.body || note.content || '').slice(0, 600)
+    if (excerpt) commitNode(id, { body: excerpt }, { record: true })
+    showToast(`已插入「${title}」`, 'success')
+  }
+
+  const onPickImage = async (file) => {
+    const nodeId = imageTarget
+    setImageTarget('')
+    if (!file || !nodeId) return
+    const readDataUrl = (blob) => new Promise((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(String(reader.result || ''))
+      reader.onerror = () => reject(new Error('这张图片读不出来'))
+      reader.readAsDataURL(blob)
+    })
+    // 大图才降采样；小图直接读，少一层异步就有少一个失败点。
+    const shrink = (dataUrl) => new Promise((resolve) => {
+      const img = new Image()
+      img.onload = () => {
+        try {
+          const max = 720
+          const scale = Math.min(1, max / Math.max(img.width, img.height))
+          const w = Math.max(1, Math.round(img.width * scale))
+          const h = Math.max(1, Math.round(img.height * scale))
+          const canvas = document.createElement('canvas')
+          canvas.width = w
+          canvas.height = h
+          canvas.getContext('2d')?.drawImage(img, 0, 0, w, h)
+          resolve(canvas.toDataURL('image/jpeg', 0.82))
+        } catch { resolve(dataUrl) }
+      }
+      img.onerror = () => resolve(dataUrl)
+      img.src = dataUrl
+    })
+    try {
+      let dataUrl = await readDataUrl(file)
+      if (dataUrl.length > 260000) dataUrl = await shrink(dataUrl)
+      if (!dataUrl) throw new Error('这张图片读不出来')
+      if (commitNode(nodeId, { image: dataUrl }, { record: true })) {
+        showToast('图片已插入节点', 'success')
+      } else {
+        showToast('没有改动（可能节点已不存在）', 'warn')
+      }
+    } catch (err) {
+      showToast(err?.message || '插图失败', 'warn')
+    }
+  }
+
   const openNotePopup = () => {
     if (!selected) return
     if (!ensureEditable()) return
@@ -2136,11 +2220,11 @@ const importMermaid = async (source = mermaidText) => {
   const dropHint = draggingNode
     ? dragTarget
       ? (dragTarget.zone === 'before'
-        ? '松开：插入到目标节点之前'
+        ? '松开：插入到目标节点之前（⌥ 调整层级）'
         : dragTarget.zone === 'after'
-          ? '松开：插入到目标节点之后'
-          : '松开：成为目标节点的子节点')
-      : '松开：在空白处创建浮动主题'
+          ? '松开：插入到目标节点之后（⌥ 调整层级）'
+          : '松开：成为目标节点的子节点（⌥ 调整层级）')
+      : '松开：就放在这里（自由拖动）'
     : ''
   const selectedVisible = Boolean(selected?.visible)
   const selectedBox = selected ? nodeBox(selected) : null
@@ -2431,7 +2515,9 @@ const importMermaid = async (source = mermaidText) => {
           )}
         />
       ) : workspace === 'free' ? (
-        <FreeCanvas showToast={showToast} />
+        <React.Suspense fallback={<div className="ui-muted" style={{ padding: 32, textAlign: 'center' }}>正在加载画板…</div>}>
+          <ExcalidrawBoard tree={graph.tree} onBack={() => setWorkspace('map')} showToast={showToast} />
+        </React.Suspense>
       ) : workspace === 'mermaid' ? (
         <MermaidStudio
           tree={graph.tree}
@@ -2527,6 +2613,17 @@ const importMermaid = async (source = mermaidText) => {
                     >
                       {node.id === selected?.id ? (
                         <rect className="mindmap-card-ring" x={-box.w / 2 - 4} y={-box.h / 2 - 4} width={box.w + 8} height={box.h + 8} rx={box.r + 4} />
+                      ) : null}
+                      {docImages.get(node.id) ? (
+                        <image
+                          className="mindmap-node-thumb"
+                          href={docImages.get(node.id)}
+                          x={-box.w / 2 + 6}
+                          y={-box.h / 2 + 6}
+                          width={Math.min(26, box.h - 12)}
+                          height={Math.min(26, box.h - 12)}
+                          preserveAspectRatio="xMidYMid slice"
+                        />
                       ) : null}
                       {heavyMap ? (
                         <rect x={-box.w / 2} y={-box.h / 2} width={box.w} height={box.h} rx={box.r} className="mindmap-card" />
@@ -2704,6 +2801,27 @@ const importMermaid = async (source = mermaidText) => {
                 <button type="button" role="menuitem" onClick={() => { setContextMenu(null); addChildTo(contextMenu.id) }} disabled={readOnly}>加子级</button>
                 <button type="button" role="menuitem" onClick={() => { setContextMenu(null); addSiblingTo(contextMenu.id) }} disabled={readOnly}>加同级</button>
                 <button type="button" role="menuitem" onClick={openNotePopup} disabled={readOnly}>编辑备注</button>
+                <button type="button" role="menuitem" onClick={() => { const point = contextMenu; setContextMenu(null); setSnippetMenu({ x: point.x, y: point.y, nodeId: point.id }) }} disabled={readOnly}>插入笔记片段…</button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => { const id = contextMenu.id; setContextMenu(null); setImageTarget(id); requestAnimationFrame(() => imageInputRef.current?.click()) }}
+                  disabled={readOnly}
+                >
+                  插入图片…
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const title = String(selected?.title || '').trim()
+                    try { navigator.clipboard?.writeText(title) } catch { /* ignore */ }
+                    setContextMenu(null)
+                    showToast(title ? '已复制节点文字' : '这个节点还没有文字', title ? 'success' : 'warn')
+                  }}
+                >
+                  复制文字
+                </button>
                 <button type="button" role="menuitem" onClick={() => { setContextMenu(null); toggle(contextMenu.id) }}>{collapsed.has(contextMenu.id) ? '展开分支' : '折叠分支'}</button>
                 <div className="mindmap-context-colors" aria-label="节点颜色">
                   <button type="button" className={!selected?.color ? 'is-on' : ''} onClick={() => applyNodeColor('')}>默认</button>
@@ -2735,12 +2853,47 @@ const importMermaid = async (source = mermaidText) => {
               </>
             ) : null}
           </PortalMenu>
+
+          <PortalMenu
+            open={Boolean(snippetMenu)}
+            point={snippetMenu ? { x: snippetMenu.x, y: snippetMenu.y } : null}
+            className="mindmap-context"
+            ariaLabel="选择要插入的笔记"
+            onPointerDown={(event) => event.stopPropagation()}
+          >
+            <div className="mindmap-context-title">插入笔记片段</div>
+            {(notes || []).slice(0, 18).map((note) => (
+              <button
+                key={note.path || note.title}
+                type="button"
+                role="menuitem"
+                onClick={() => insertNoteSnippet(note)}
+                title={note.path || ''}
+              >
+                {note.title || note.name || note.path}
+              </button>
+            ))}
+            {!(notes || []).length ? <div className="mindmap-context-label">还没有笔记</div> : null}
+          </PortalMenu>
+
+          <input
+            ref={imageInputRef}
+            type="file"
+            accept="image/*"
+            hidden
+            onChange={(event) => {
+              const file = event.target.files?.[0]
+              event.target.value = ''
+              onPickImage(file)
+            }}
+          />
         </div>
 
         {selected ? (
           <aside className="mindmap-inspector" aria-label="节点详情">
             <div className="ui-between"><Tag tone="accent">{selected.free ? '浮动主题' : selected.depth === 0 ? '中心主题' : `第 ${selected.depth} 层`}</Tag><IconBtn label="关闭详情" onClick={() => setFocusId('')}><X size={13} /></IconBtn></div>
             <h2 className="serif-display">{selected.title}</h2>
+            {selected.image ? <img className="mindmap-inspector-image" src={selected.image} alt={selected.title} /> : null}
             {selected.body ? <p>{selected.body.slice(0, 1200)}</p> : <div className="ui-muted">这个节点还没有正文。添加子节点或回到画布补充。</div>}
             {readOnly ? (
               <div className="mindmap-readonly">

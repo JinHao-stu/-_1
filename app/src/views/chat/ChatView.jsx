@@ -2,14 +2,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import {
   AlertCircle, Bookmark, Brain, Check, Compass, Highlighter, History, Layers, Lightbulb, Link2,
-  MessageSquare, MoonStar, PanelLeft, Plus, Settings, Sprout, Stethoscope, StickyNote, Timer, Trash2, X,
-} from 'lucide-react'
+  MessageSquare, MoonStar, PanelLeft, Plus, Settings, Sprout, Stethoscope, StickyNote, Timer, Trash2, X, GraduationCap } from 'lucide-react'
 import Composer from './Composer.jsx'
 import ChatHome from './ChatHome.jsx'
 import ResearchPanel from './ResearchPanel.jsx'
 import LabCard from '../../components/labs/LabCard.jsx'
 import { parseLabSpec } from '../../components/labs/InteractiveLab.jsx'
-import { getBuiltinLab } from '../../components/labs/registry.js'
+import { getBuiltinLab, pickBuiltinLab } from '../../components/labs/registry.js'
 import PlanCard, { parsePlanBlock } from '../../components/chat/PlanCard.jsx'
 import LiteratureCard from '../../components/chat/LiteratureCard.jsx'
 import SedimentCard from '../../components/chat/SedimentCard.jsx'
@@ -49,7 +48,8 @@ import { extractEvidenceClaims } from '../../lib/evidence-claims.js'
 import { searchResearch, buildContextBlock } from '../../lib/research.js'
 import { buildConversationContext, buildMentionTask, prepareMentionRoute } from '../../lib/mentions.js'
 import { buildFailedAssistantMessage } from '../../lib/chat-output.js'
-import { createMessageStore, createThreadCoordinator } from '../../lib/chat-concurrency.js'
+import { createMessageStore, createStreamBatcher, createThreadCoordinator } from '../../lib/chat-concurrency.js'
+import { readScoped, removeScoped, writeScoped } from '../../lib/owner-scope.js'
 import { RunCard } from '../teams/TeamsView.jsx'
 import QuizCard from './cards/QuizCard.jsx'
 import GradedProbeCard from '../../components/GradedProbeCard.jsx'
@@ -58,6 +58,9 @@ import Modal from '../../components/ui/Modal.jsx'
 import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
 import AnimatedList from '../../components/bits/comp/AnimatedList.jsx'
 import RefineFrame from '../../components/bits/micro/RefineFrame.jsx'
+import LessonSession from '../../components/LessonSession.jsx'
+import DustDelete from '../../motion/DustDelete.jsx'
+import { buildMasteryLessonContext } from '../../lib/mastery.js'
 import { useToast } from '../shared.js'
 import { dueLabel, isDue } from '../../lib/srs.js'
 import '../../styles/chat-tools.css'
@@ -376,7 +379,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
   const {
     config, activeProfile, canChat, offline, status, statusError, needsLogin, login, cloud, saveConfig,
     notes, cards, conversations, memory, skills, experiences, plugins: pluginsRaw,
-    teams: teamsData, runTeam, plan, recordMastery, runs,
+    teams: teamsData, runTeam, plan, savePlan, recordMastery, runs,
     addCards, addMemory, addSkill, createNote, saveNote, addExperience, saveConversation, loadConversation,
     deleteConversation, logRunQuietly, updateRun, refreshConversations, refreshVault,
   } = useApp()
@@ -388,10 +391,19 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
   const [conversationId, setConversationId] = useState(null)
   const [conversationTitle, setConversationTitle] = useState('')
   const [createdAt, setCreatedAt] = useState(null)
-  const [input, setInput] = useState('')
+  // 草稿持久化：切页、刷新、崩溃回来还在。
+  const [input, setInput] = useState(() => {
+    try { return readScoped('coisle.draft') || '' } catch { return '' }
+  })
   const [autoPrompt, setAutoPrompt] = useState(null)
   const [currentConcept, setCurrentConcept] = useState(null)
+  // 掌握检查：把「伴学计划」里的自动学习会话接进对话，答完才算这一步过。
+  const [lessonConcept, setLessonConcept] = useState(null)
   const [attachments, setAttachments] = useState([])
+  // 生成中的追问先排队成气泡，等这一轮结束再决定发不发。
+  const [queued, setQueued] = useState([])
+  // 配图闸门：讲解没配图时挡住继续追问，必须先补图。
+  const figureGateRef = useRef(false)
   const [mode, setMode] = useState('auto')
   const [planMode, setPlanMode] = useState(false)
   const [toolChips, setToolChips] = useState([])
@@ -523,6 +535,17 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     if (near) el.scrollTop = el.scrollHeight
   }, [messages])
 
+  // 打字停下来 400ms 再落盘，避免每敲一个字都写 localStorage。
+  useEffect(() => {
+    const t = setTimeout(() => {
+      try {
+        if (input) writeScoped('coisle.draft', input)
+        else removeScoped('coisle.draft')
+      } catch { /* storage unavailable */ }
+    }, 400)
+    return () => clearTimeout(t)
+  }, [input])
+
   const commitMessages = useCallback((next, token) => messageStoreRef.current.commit(next, token), [])
   const updateMessage = useCallback((id, update, token) => messageStoreRef.current.update(id, update, token), [])
 
@@ -583,12 +606,13 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     setCurrentConcept(null)
     sedimentCheckedRef.current = false
     pendingPromptRef.current = pendingPrompt?.id ?? pendingPromptRef.current
-    try { localStorage.removeItem('coisle.lastConv') } catch { /* ignore */ }
+    try { removeScoped('coisle.lastConv') } catch { /* ignore */ }
   }, [flushLive, pendingPrompt, commitMessages])
 
   useEffect(() => {
     const onKey = (e) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      // ⌘K 交给全局命令面板（全站搜索 + 命令）；新建对话改为 ⌘⇧O。
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'o') {
         e.preventDefault()
         resetThread()
       }
@@ -806,22 +830,31 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     let status = 'succeeded'
 
     try {
+      // 增量先入缓冲区，约 10 帧/秒刷新，避免长回答把主线程卡死。
+      const contentBatch = createStreamBatcher(() => {
+        if (!threadsRef.current.isCurrent(token)) return
+        updateMessage(assistantId, (m) => (m.content === acc ? m : { ...m, content: acc }), token)
+      })
+      const reasoningBatch = createStreamBatcher(() => {
+        if (!threadsRef.current.isCurrent(token)) return
+        updateMessage(assistantId, (m) => ({
+          ...m,
+          reasoning: reasoningAcc,
+          trace: (m.trace || []).map((s) => (s.id === 'model' ? { ...s, detail: `已返回 ${reasoningAcc.length} 字推理` } : s)),
+        }), token)
+      })
       const streamHandlers = {
         onDelta: (delta) => {
           if (!threadsRef.current.isCurrent(token)) return
           acc += delta
           if (liveRef.current?.token === token) liveRef.current.acc = acc
-          updateMessage(assistantId, (m) => ({ ...m, content: acc }), token)
+          contentBatch.push()
         },
         onReasoning: (delta) => {
           if (!threadsRef.current.isCurrent(token)) return
           reasoningAcc += delta
           if (liveRef.current?.token === token) liveRef.current.reasoning = reasoningAcc
-          updateMessage(assistantId, (m) => ({
-            ...m,
-            reasoning: reasoningAcc,
-            trace: (m.trace || []).map((s) => (s.id === 'model' ? { ...s, detail: `已返回 ${reasoningAcc.length} 字推理` } : s)),
-          }), token)
+          reasoningBatch.push()
         },
         onRetry: (info) => {
           if (!threadsRef.current.isCurrent(token)) return
@@ -872,6 +905,8 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
         }, streamHandlers)
       }
       if (!threadsRef.current.isCurrent(token)) return
+      contentBatch.flush()
+      reasoningBatch.flush()
       const aborted = Boolean(res?.aborted) || controller.signal.aborted
       if (aborted) status = 'stopped'
       if (res?.truncated) {
@@ -1066,6 +1101,8 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
         links: 0,
       })
     } finally {
+      contentBatch.stop()
+      reasoningBatch.stop()
       if (threadsRef.current.isCurrent(token)) {
         setStreaming(false)
         abortRef.current = null
@@ -1089,7 +1126,20 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
   const send = useCallback(async (textArg, filesArg, opts = {}) => {
     const rawText = String(textArg ?? input).trim()
     const files = filesArg ?? attachments
-    if ((!rawText && !files.length) || streaming || sendingRef.current) return
+    // 生成中还想追问：不打断当前回答，先排成气泡挂在输入框上方。
+    if (streaming || sendingRef.current) {
+      if (rawText) {
+        setQueued((q) => [...q, { id: `q_${Date.now().toString(36)}_${q.length}`, text: rawText }])
+        setInput('')
+      }
+      return
+    }
+    if (!rawText && !files.length) return
+    // 硬闸门：上一段讲解还没配图，就不让往下走。
+    if (figureGateRef.current) {
+      showToast('这一步还没有图：先点「补一张图」，再继续追问', 'warn')
+      return
+    }
     if (coursePendingRef.current) {
       showToast('完整课程正在生成，请稍候；生成完会自动出现在对话里。', 'info')
       return
@@ -1156,7 +1206,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
       setConversationId(convId)
       setConversationTitle(title)
       setCreatedAt(convCreatedAt)
-      try { localStorage.setItem('coisle.lastConv', convId) } catch { /* ignore */ }
+      try { writeScoped('coisle.lastConv', convId) } catch { /* ignore */ }
     }
     if (!messagesRef.current.length) {
       setAskFx(true)
@@ -1623,7 +1673,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
       setPlanMode(false)
       setToolChips([])
       setResearchQuery('')
-      try { localStorage.setItem('coisle.lastConv', rec.id) } catch { /* ignore */ }
+      try { writeScoped('coisle.lastConv', rec.id) } catch { /* ignore */ }
       setHistoryOpen(false)
       setShowSetup(false)
       requestAnimationFrame(() => {
@@ -1642,6 +1692,18 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     }
   }
 
+  // 命令面板 / 通知等处点了某段对话时，在这里真正打开它。
+  const openConversationRef = useRef(null)
+  openConversationRef.current = openConversation
+  useEffect(() => {
+    const onOpen = (e) => {
+      const id = e?.detail?.id
+      if (id) openConversationRef.current?.(id)
+    }
+    window.addEventListener('coisle:open-conversation', onOpen)
+    return () => window.removeEventListener('coisle:open-conversation', onOpen)
+  }, [])
+
   // 离开视图再回来 / 刷新页面时，恢复最近一次对话（点「新对话」会先移除记录）
   useEffect(() => {
     // 从开屏带着问题进来：开一段新对话，不恢复上一次会话。
@@ -1649,7 +1711,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     if (restoredRef.current || conversationId || !conversations.length) return
     restoredRef.current = true
     let id = null
-    try { id = localStorage.getItem('coisle.lastConv') } catch { /* ignore */ }
+    try { id = readScoped('coisle.lastConv') } catch { /* ignore */ }
     if (!id || !conversations.some((c) => c.id === id)) return
     openConversation(id)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2038,12 +2100,17 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     return recordMastery(conceptId, correct, requestId)
   }
 
-  const openLab = () => {
-    const spec = getBuiltinLab('clt')
+  // 按当前话题挑实验，而不是永远给同一个。
+  // 打开指定实验（id 可以是内置 id，也可以是一句话题）
+  const openLabSpec = (spec) => {
+    if (!spec) return
+    const firstQuestion = spec?.questions?.[0]?.prompt
     const msg = {
       id: uid(),
       role: 'assistant',
-      content: '先做一个预测：当样本量 n 变大时，样本均值的分布会怎样？然后拖动 n，看看直方图如何收敛到正态分布。',
+      content: firstQuestion
+        ? `先做一个预测，再看实验：${firstQuestion}`
+        : `${spec?.title || '交互实验'}：先在心里预测一个结果，再动手调参数验证。`,
       labs: spec ? [spec] : [],
       meta: { agent: '实验设计师', profile: '内置交互实验', model: 'COISLE Lab' },
       createdAt: new Date().toISOString(),
@@ -2056,9 +2123,96 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     }
   }
 
+  const openLab = (topic) => {
+    const signal = [topic, input, currentConcept?.name, currentConcept?.id]
+      .filter(Boolean).join(' ')
+    openLabSpec(pickBuiltinLab(signal))
+  }
+
+  // 让「命令面板 / 实验入口」能直接打开某一个内置实验
+  useEffect(() => {
+    const onOpenLab = (e) => {
+      const spec = getBuiltinLab(e?.detail?.id)
+      if (spec) openLabSpec(spec)
+    }
+    window.addEventListener('coisle:open-lab', onOpenLab)
+    return () => window.removeEventListener('coisle:open-lab', onOpenLab)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   const recordLabReveal = (msg, payload) => {
     if (typeof payload?.correct !== 'boolean' || !msg.conceptId) return
     recordQuizOutcome(msg.conceptId, payload.correct, `lab:${msg.id}:${payload.questionId}`)
+  }
+
+  const lastAssistantMsg = useMemo(
+    () => [...messages].reverse().find((m) => m.role === 'assistant' && !m.streaming && m.content),
+    [messages],
+  )
+  // 什么算"讲解"：带知识点标记，或者写成结构化长文（有小标题）。
+  const teachingShaped = Boolean(lastAssistantMsg) && (
+    Boolean(lastAssistantMsg.conceptId)
+    || /^#{2,4}\s/m.test(String(lastAssistantMsg.content || ''))
+  )
+  const needsFigure = Boolean(
+    lastAssistantMsg
+    && teachingShaped
+    && String(lastAssistantMsg.content).length > 600
+    && !(lastAssistantMsg.labs?.length)
+    && !(lastAssistantMsg.cards || []).some((c) => c?.type === 'chart')
+    && !streaming,
+  )
+  // send 在渲染函数外面，用 ref 把闸门状态带过去。
+  figureGateRef.current = needsFigure
+
+  // 学完必须留作业：把背诵和短测写进伴学计划的待办，带日期。
+  const scheduledHomework = useRef(new Set())
+  const scheduleHomework = async (name) => {
+    const safeName = String(name || '当前概念').slice(0, 40)
+    const key = safeName
+    if (scheduledHomework.current.has(key)) return
+    const todos = Array.isArray(plan?.todos) ? plan.todos : []
+    const stamp = Date.now().toString(36)
+    const mk = (dayOffset, text) => {
+      const d = new Date(Date.now() + dayOffset * 86400000)
+      return {
+        id: `todo_hw_${stamp}_${dayOffset}`,
+        text,
+        done: false,
+        due: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`,
+        createdAt: new Date().toISOString(),
+      }
+    }
+    const created = [
+      mk(1, `背诵「${safeName}」：合上材料复述一遍，再对照检查`),
+      mk(3, `短测「${safeName}」：不看材料做 5 道题，错的归类`),
+    ]
+    try {
+      await savePlan({ ...(plan || {}), todos: [...created, ...todos] })
+      scheduledHomework.current.add(key)
+      showToast(`已布置作业：背诵 +${1} 天、短测 +${3} 天`, 'success')
+    } catch (err) {
+      showToast(err?.message || '作业没能写进计划', 'warn')
+    }
+  }
+
+  // 补一张图：按话题挑一个内置可交互实验直接挂到这条回答上。
+  // 不依赖模型再调一次——"不配图"是必须满足的硬要求，不能等模型想起来。
+  const attachFigure = (msg) => {
+    const spec = pickBuiltinLab(`${msg.content} ${msg.conceptName || ''}`)
+    if (!spec) { showToast('没有匹配到可用的实验', 'warn'); return }
+    const token = threadsRef.current.capture()
+    updateMessage(msg.id, (m) => ({ ...m, labs: [...(m.labs || []), spec] }), token)
+    const meta = convMetaRef.current
+    if (meta.id) {
+      saveConversation({
+        id: meta.id,
+        title: meta.title || '交互实验',
+        createdAt: meta.createdAt || new Date().toISOString(),
+        messages: toSaved(messagesRef.current.map((m) => (m.id === msg.id ? { ...m, labs: [...(m.labs || []), spec] } : m))),
+      }).catch(() => {})
+    }
+    showToast(`已补上「${spec.title || '交互图'}」`, 'success')
   }
 
   const renderInlineLabs = (msg) => {
@@ -2422,6 +2576,27 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
                         {extracting === msg.id ? <Spinner size={11} /> : <Sprout size={12} />} 沉淀经验
                       </button>
                     )}
+                    {msg.conceptId && msg.content && msg.content.length > 240 && (
+                      <button
+                        type="button"
+                        className="msg-action"
+                        onClick={() => {
+                          try {
+                            buildMasteryLessonContext(plan?.mastery, msg.conceptId, {
+                              notes,
+                              cards: cards.items,
+                              courses: plan?.courses || [],
+                            })
+                            setLessonConcept({ id: msg.conceptId, name: msg.conceptName || '' })
+                          } catch (err) {
+                            showToast(`${err?.message || '这个概念还不在伴学计划里'}；可在「伴学计划」里加入后重试`, 'warn')
+                          }
+                        }}
+                        title="按这一段内容出题、评分、排复习；不答完不算学会"
+                      >
+                        <GraduationCap size={12} /> 掌握检查
+                      </button>
+                    )}
                     {msg.id === lastAssistantId && msg.content && (
                       <button type="button" className="msg-action" onClick={() => runDiagnosis(msg)} disabled={diagnosing === msg.id}>
                         {diagnosing === msg.id ? <Spinner size={11} /> : <Stethoscope size={12} />} 诊断卡点
@@ -2576,10 +2751,29 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
                   <Btn size="sm" variant="ghost" onClick={() => onNavigate?.('settings')}>去设置</Btn>
                 </div>
               )}
+              {needsFigure && lastAssistantMsg ? (
+                <div className="figure-gate" role="status">
+                  <span className="figure-gate-text">
+                    <Lightbulb size={12} /> 这一步还没配图。光看文字，很容易以为自己懂了。
+                  </span>
+                  <div className="figure-gate-actions">
+                    <button type="button" className="figure-gate-btn is-primary" onClick={() => attachFigure(lastAssistantMsg)}>补一张图</button>
+                    <span className="figure-gate-hint">补完才能继续追问</span>
+                  </div>
+                </div>
+              ) : null}
               <Composer
                 value={input}
                 onChange={setInput}
                 onSend={(text, files) => send(text, files)}
+                queued={queued}
+                onRemoveQueued={(id) => setQueued((q) => q.filter((x) => x.id !== id))}
+                onSendQueued={(id) => {
+                  const item = queued.find((q) => q.id === id)
+                  if (!item || streaming) return
+                  setQueued((q) => q.filter((x) => x.id !== id))
+                  send(item.text, null, {})
+                }}
                 mentionItems={mentionItems}
                 onStop={stop}
                 streaming={streaming}
@@ -2654,15 +2848,11 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
                         <span className="ui-row" style={{ gap: 8 }}>
                           <span className="hist-item-meta">{c.messageCount} 条 · {new Date(c.updatedAt).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })}</span>
                           <span className="ui-spacer" />
-                          <button
-                            type="button"
-                            className="ui-icon-btn"
-                            style={{ width: 20, height: 20 }}
-                            onClick={(e) => removeConversation(c.id, e)}
-                            aria-label="删除对话"
-                          >
-                            <Trash2 size={11} />
-                          </button>
+                          <DustDelete
+                            label="删除对话"
+                            title="删除这段对话"
+                            onConfirm={() => removeConversation(c.id, { stopPropagation() {} })}
+                          />
                         </span>
                       </div>
                     ),
@@ -2822,6 +3012,21 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
 
       <CommandPalette open={commandsOpen} onClose={() => setCommandsOpen(false)} commands={commands} />
       <AnnotationsDialog open={annotationsOpen} onClose={() => setAnnotationsOpen(false)} />
+
+      {lessonConcept ? (
+        <div className="lesson-overlay" role="dialog" aria-modal="true" aria-label="掌握检查">
+          <div className="lesson-overlay-inner">
+            <LessonSession
+              conceptId={lessonConcept.id}
+              onClose={() => {
+                scheduleHomework(lessonConcept.name || '当前概念')
+                setLessonConcept(null)
+              }}
+              onNavigate={onNavigate}
+            />
+          </div>
+        </div>
+      ) : null}
 
       <SwipeToast toast={toast} />
     </div>

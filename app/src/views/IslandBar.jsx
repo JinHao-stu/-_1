@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { BookOpen, Bot, ChartLine, ChevronDown, FlaskConical, Plus, Settings2, ShieldCheck, Sparkles, Stethoscope, Upload } from 'lucide-react'
+import { BookOpen, Bot, ChartLine, ChevronDown, FlaskConical, Music, Plus, Settings2, ShieldCheck, Sparkles, Stethoscope, Upload } from 'lucide-react'
 import CoisleMark from '../components/CoisleMark.jsx'
 import IslandFocus from '../components/IslandFocus.jsx'
 
@@ -26,6 +26,25 @@ export default function IslandBar({
   const ready = Boolean(activeModel && (activeModel.hasKey || activeModel.type === 'ollama' || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(activeModel.baseUrl || '')))
   const [previewId, setPreviewId] = useState(() => activeId || profiles[0]?.id || '')
   const [paused, setPaused] = useState(false)
+  // 音乐从灵动岛进出：悬浮球已移除，播放状态由 EnvironmentPlayer 广播。
+  const [music, setMusic] = useState({ playing: false, ambientCount: 0, trackName: '' })
+  useEffect(() => {
+    const onState = (e) => setMusic(e?.detail || { playing: false, ambientCount: 0, trackName: '' })
+    window.addEventListener('coisle:player-state', onState)
+    return () => window.removeEventListener('coisle:player-state', onState)
+  }, [])
+  const musicOn = Boolean(music.playing || music.ambientCount)
+
+  // 时钟也收进岛里，不再单独开一个东西。
+  const [now, setNow] = useState(() => new Date())
+  const [clockOpen, setClockOpen] = useState(false)
+  useEffect(() => {
+    const t = window.setInterval(() => setNow(new Date()), 1000)
+    return () => window.clearInterval(t)
+  }, [])
+  const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`
+  const ss = String(now.getSeconds()).padStart(2, '0')
+  const weekday = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][now.getDay()]
   const previewModel = profiles.find((p) => p.id === previewId) || activeModel
 
   useEffect(() => {
@@ -121,6 +140,51 @@ export default function IslandBar({
         </div>
         <span className="island-divider" />
         <IslandFocus />
+        <span className="island-divider" />
+        <div className="island-clock-wrap">
+          <button
+            type="button"
+            className={`island-clock${clockOpen ? ' is-on' : ''}`}
+            onClick={() => setClockOpen((v) => !v)}
+            title="时钟"
+            aria-label={`当前时间 ${hhmm}`}
+            aria-expanded={clockOpen}
+          >
+            {hhmm}
+          </button>
+          <AnimatePresence>
+            {clockOpen && (
+              <motion.div
+                className="island-clock-panel"
+                initial={{ opacity: 0, y: -8, scale: 0.97 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: -6, scale: 0.985 }}
+                transition={{ type: 'spring', stiffness: 380, damping: 26 }}
+              >
+                <div className="island-clock-time">
+                  {hhmm}<span>.{ss}</span>
+                </div>
+                <div className="island-clock-date">
+                  {now.getFullYear()} 年 {now.getMonth() + 1} 月 {now.getDate()} 日 · {weekday}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+        <button
+          type="button"
+          className={`island-music${musicOn ? ' is-on' : ''}`}
+          onClick={() => window.dispatchEvent(new CustomEvent('coisle:player-open'))}
+          title={musicOn ? '正在播放 · 点开声音面板' : '环境声与音乐'}
+          aria-label={musicOn ? '正在播放，打开声音面板' : '打开环境声与音乐'}
+        >
+          {musicOn ? (
+            <span className="island-eq" aria-hidden="true"><i /><i /><i /></span>
+          ) : (
+            <Music size={13} />
+          )}
+          {music.trackName ? <span className="island-music-name">{music.trackName}</span> : null}
+        </button>
         <span className="island-divider" />
         <button
           type="button"

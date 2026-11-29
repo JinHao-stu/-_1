@@ -171,7 +171,11 @@ const imports = new Set()
 for (const file of appFiles) {
   const text = fs.readFileSync(file, 'utf8')
   for (const m of text.matchAll(/from ['"]([^./'"][^'"]*)['"]/g)) {
-    imports.add(m[1].split('/')[0])
+    // 作用域包（@scope/name）要保留两段，否则 @excalidraw/excalidraw 会被截成 @excalidraw，
+    // 导致「用了未声明的依赖」误报。
+    const spec = m[1]
+    const parts = spec.split('/')
+    imports.add(spec.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0])
   }
 }
 const bareImports = [...imports].filter((i) => !i.startsWith('@') ? true : true)

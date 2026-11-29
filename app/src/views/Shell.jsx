@@ -12,6 +12,7 @@ import CoisleMark from '../components/CoisleMark.jsx'
 import RuntimeBoundary from '../components/RuntimeBoundary.js'
 import NotificationBell from '../components/NotificationBell.jsx'
 import GlobalAssistant from '../components/GlobalAssistant.jsx'
+import CommandPaletteHost from '../motion/CommandPaletteHost.jsx'
 import EnvironmentPlayer from '../components/sound/EnvironmentPlayer.jsx'
 import '../styles/global-focus.css'
 import SwipeToast from '../components/bits/micro/SwipeToast.jsx'
@@ -676,11 +677,15 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
 
       <SwipeToast toast={toast} />
 
+      {/* 全局命令面板：⌘K 搜索对话 / 笔记 / 闪卡 / 专家，并执行动作 */}
+      <CommandPaletteHost onNavigate={navigate} />
+
 <RuntimeBoundary label="全局助手" variant="card">
         <GlobalAssistant view={view} onNavigate={navigate} openSignal={assistantSignal} />
       </RuntimeBoundary>
 
       <EnvironmentPlayer
+        hideLauncher
         onOpenNetease={(url) => navigate('browser', { url })}
         onOpenBrowser={(url) => navigate('browser', { url })}
       />

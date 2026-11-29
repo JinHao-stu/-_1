@@ -40,6 +40,8 @@ function normalizeNode(raw) {
     body: cleanText(raw.body || raw.content || '', 6000),
     kind: cleanText(raw.kind, 30),
     // color/free 是向后兼容的可选字段：旧数据没有这两个字段时行为不变。
+    // 节点配图：布局层也要带上，否则画布渲染时拿不到 image
+    image: String(raw.image || '').slice(0, 400000),
     color: cleanText(raw.color, 24),
     free: Boolean(raw.free),
     children: [],

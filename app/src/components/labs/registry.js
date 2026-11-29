@@ -244,6 +244,36 @@ export function listBuiltinLabs() {
   return BUILTIN_LAB_IDS.map((id) => BUILTIN_LABS[id])
 }
 
+// 按主题挑实验。
+// 之前 ChatView.openLab 直接 getBuiltinLab('clt')，所以不管问什么学科，
+// 弹出来的永远是中心极限定理——这是用户最直接的"写死"体验。
+// 这里用关键词打分，命中越多越优先；一个都不命中才回落到默认实验。
+const LAB_MATCH_KEYWORDS = {
+  clt: ['中心极限', '样本均值', '抽样', '正态', '钟形', 'clt', 'central limit', 'sampling', 'normal distribution', '标准误'],
+  regression: ['回归', '最小二乘', '拟合', '散点', '相关性', 'ols', 'regression', 'linear fit', 'slope', '斜率'],
+  bayes: ['贝叶斯', '后验', '先验', '条件概率', '概率更新', 'bayes', 'posterior', 'prior', 'likelihood'],
+  projectile: ['抛体', '斜抛', '平抛', '抛物线', '运动学', '初速度', '加速度', 'projectile', 'kinematics', 'trajectory'],
+}
+
+export function scoreBuiltinLabs(text) {
+  const haystack = String(text || '').toLowerCase()
+  return BUILTIN_LAB_IDS
+    .map((id) => {
+      const hits = (LAB_MATCH_KEYWORDS[id] || []).filter((kw) => haystack.includes(kw.toLowerCase()))
+      // 长关键词更有区分度（"中心极限"比"正态"更具体）
+      const score = hits.reduce((sum, kw) => sum + (kw.length >= 4 ? 3 : 2), 0)
+      return { id, score, hits }
+    })
+    .sort((a, b) => b.score - a.score)
+}
+
+export function pickBuiltinLab(text, fallbackId = 'clt') {
+  const ranked = scoreBuiltinLabs(text)
+  const best = ranked[0]
+  if (best && best.score > 0) return BUILTIN_LABS[best.id]
+  return BUILTIN_LABS[fallbackId] || BUILTIN_LABS[BUILTIN_LAB_IDS[0]]
+}
+
 export function isBuiltinLabId(value) {
   return Boolean(getBuiltinLab(value))
 }

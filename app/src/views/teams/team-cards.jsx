@@ -1,4 +1,5 @@
 import React, { useState } from 'react'
+import AgentSteps from '../../motion/AgentSteps.jsx'
 import {
   AtSign, Bot, ChevronDown, ChevronUp, Download, FilePlus2, Layers3, Pencil, Play, StickyNote, Trash2,
 } from 'lucide-react'
@@ -157,6 +158,18 @@ export function RunCard({ run, onNavigate }) {
         </div>
         <span className={`tg-run-status ${status.tone}`}>{status.label}</span>
       </div>
+
+      {outputs.length ? (
+        <AgentSteps
+          title="本轮委派"
+          steps={outputs.map((output, index) => ({
+            id: output.memberId || `step-${index}`,
+            label: output.name || '成员',
+            status: output.error ? 'error' : output.output ? 'done' : 'idle',
+            hint: output.error ? '失败' : output.output ? '' : '无产出',
+          }))}
+        />
+      ) : null}
 
       {run.status === 'error' ? (
         <div className="tg-run-alert" role="alert">

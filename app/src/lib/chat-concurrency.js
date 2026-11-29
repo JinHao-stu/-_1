@@ -32,6 +32,38 @@ export function createMessageStore(setMessages, threads) {
   }
 }
 
+// 把逐 token 的增量合帧成固定节奏的渲染。
+// 之前 onDelta 每来一个 token 就 setMessages 一次，长回答（几千 token）等于几千次
+// 整页重渲染 + 全文 Markdown/KaTeX 重解析，主线程被占满，看起来就是"上游一直在返回，
+// 但下面的回答卡住不动"。这里压到约 10 帧/秒：人眼仍然连续，主线程空出来了。
+export function createStreamBatcher(apply, intervalMs = 90) {
+  let timer = null
+  let dirty = false
+  const tick = () => {
+    timer = null
+    if (!dirty) return
+    dirty = false
+    apply()
+  }
+  return {
+    push() {
+      dirty = true
+      if (timer) return
+      timer = setTimeout(tick, intervalMs)
+    },
+    flush() {
+      if (timer) { clearTimeout(timer); timer = null }
+      if (!dirty) return
+      dirty = false
+      apply()
+    },
+    stop() {
+      if (timer) { clearTimeout(timer); timer = null }
+      dirty = false
+    },
+  }
+}
+
 export function createConversationSaveQueue(save, remove) {
   const tails = new Map()
   const enqueue = (id, operation) => {

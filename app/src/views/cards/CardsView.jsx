@@ -12,6 +12,9 @@ import { MathText } from '../../lib/math.jsx'
 import Modal from '../../components/ui/Modal.jsx'
 import { Btn, EmptyState, IconBtn, Spinner, Tag } from '../../components/ui/ui.jsx'
 import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
+import SwipeDeck from '../../motion/SwipeDeck.jsx'
+import { ACHIEVEMENTS, achievementStatsFromApp } from '../../components/AchievementLayer.jsx'
+import { availableSkins, readCardSkin, writeCardSkin } from '../../lib/card-skins.js'
 import PillNav from '../../components/bits/comp/PillNav.jsx'
 import Counter from '../../components/Counter.jsx'
 import SpringCheck from '../../components/bits/micro/SpringCheck.jsx'
@@ -46,7 +49,7 @@ function levelOf(count) {
 }
 
 export default function CardsView({ onNavigate, payload, onConsumePayload }) {
-  const { cards, notes, addCards, reviewCard, updateCard, deleteCard, loadNoteContent, canChat, offline, config } = useApp()
+  const { cards, notes, vault, runs, memory, experiences, addCards, reviewCard, updateCard, deleteCard, loadNoteContent, canChat, offline, config } = useApp()
   const [tab, setTab] = useState('review')
   const [deck, setDeck] = useState({ type: 'all', value: '' })
   const [query, setQuery] = useState('')
@@ -68,6 +71,13 @@ export default function CardsView({ onNavigate, payload, onConsumePayload }) {
   const [genCards, setGenCards] = useState([])
   const [form, setForm] = useState({ front: '', back: '', tags: '', notePath: '' })
   const [toast, showToast] = useToast()
+  // 卡面：成就的实际回报，达成后解锁，随时可换。
+  const [skin, setSkin] = useState(() => readCardSkin())
+  const skins = useMemo(() => {
+    const stats = achievementStatsFromApp({ vault, notes, cards, runs, memory, experiences, config, canChat })
+    const doneIds = ACHIEVEMENTS.filter((item) => { try { return item.check(stats) } catch { return false } }).map((item) => item.id)
+    return availableSkins(doneIds)
+  }, [vault, notes, cards, runs, memory, experiences, config, canChat])
   const gradingRef = useRef(false)
 
   const noteTitle = useMemo(() => {
@@ -341,6 +351,51 @@ export default function CardsView({ onNavigate, payload, onConsumePayload }) {
               </div>
             </div>
           </div>
+          {dueCards.length ? (
+            <div className="home-card" style={{ marginTop: 16 }}>
+              <div className="home-card-head">
+                <span className="home-card-title">展示栏 · 先刷卡，再进正式复习</span>
+                <button type="button" className="home-card-link" onClick={() => startReviewFor(dueCards)}>开始正式复习</button>
+              </div>
+              <div className="card-skin-row" role="group" aria-label="卡面">
+                {skins.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`card-skin-chip is-skin-${item.id}${skin === item.id ? ' is-on' : ''}${item.locked ? ' is-locked' : ''}`}
+                    disabled={item.locked}
+                    title={item.locked ? item.hint : `${item.name} · 点击切换`}
+                    onClick={() => setSkin(writeCardSkin(item.id))}
+                  >
+                    <i aria-hidden="true" />
+                    <span>{item.name}</span>
+                    {item.locked ? <em>未解锁</em> : null}
+                  </button>
+                ))}
+              </div>
+              <div className="ui-muted" style={{ marginBottom: 10 }}>
+                右滑＝记得，左滑＝还没。两秒钟一张，先把手感找回来；点卡片可以直接开这一张。
+              </div>
+              <SwipeDeck
+                items={dueCards.slice(0, 12)}
+                skin={skin}
+                emptyHint="今天没有待复习的卡了，去卡片库挑几张？"
+                onSwipe={(card, dir) => {
+                  reviewCard(card.id, dir > 0 ? 2 : 0, card.conceptId || '').catch(() => {})
+                }}
+                onOpen={() => startReviewFor(dueCards)}
+                renderCard={(card) => (
+                  <>
+                    <div className="coisle-deck-meta">
+                      <span>{(card.tags || [])[0] || '闪卡'}</span>
+                      <span>{card.srs?.reps ? `复习 ${card.srs.reps} 次` : '新卡'}</span>
+                    </div>
+                    <div className="coisle-deck-front"><MathText text={card.front} /></div>
+                  </>
+                )}
+              />
+            </div>
+          ) : null}
           <div className="home-grid" style={{ gridTemplateColumns: '1.2fr 1fr', marginTop: 16 }}>
             {renderHeatmap()}
             <div className="home-card">

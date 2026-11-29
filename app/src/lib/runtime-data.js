@@ -253,6 +253,8 @@ function normalizeCanvasNode(raw, index, roomIds, roomCounts) {
     kind,
     title,
     body: text(raw.body ?? raw.content).slice(0, 300000),
+    // 节点配图：加载时也要保留，否则一刷新就没了（dataURL 限制长度防撑爆）
+    image: String(raw.image || '').slice(0, 400000),
     links: records(raw.links).slice(0, 500).map((link, linkIndex) => ({
       id: text(link?.id || `link_${index}_${linkIndex}`).slice(0, 120),
       target: text(link?.target).slice(0, 400),

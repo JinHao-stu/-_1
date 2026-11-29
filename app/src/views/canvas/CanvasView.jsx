@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Download, DoorOpen, FileText, Frame, Layers, Link2, Map as MapIcon, Maximize2, MousePointer2, Network, Plus, Search, Sparkles, StickyNote,
+  Brush, Download, DoorOpen, FileText, Frame, Layers, Link2, Map as MapIcon, Maximize2, MousePointer2, Network, Plus, Search, Sparkles, StickyNote,
   Trash2, Type, Upload, Wand2, X, ZoomIn, ZoomOut,
 } from 'lucide-react'
 import Modal from '../../components/ui/Modal.jsx'
@@ -1017,7 +1017,6 @@ export default function CanvasView({ payload, onConsumePayload, onNavigate }) {
     return routes
   }, [doc.nodes, doc.rooms])
   const view = doc.view
-
   return (
     <div className="canvas-view">
       <header className="canvas-head">

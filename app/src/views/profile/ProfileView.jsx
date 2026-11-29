@@ -7,6 +7,8 @@ import SpotlightCard from '../../components/bits/comp/SpotlightCard.jsx'
 import CircularText from '../../components/bits/text/CircularText.jsx'
 import Counter from '../../components/Counter.jsx'
 import HoloCard from '../../components/bits/comp/HoloCard.jsx'
+import { CARD_SKINS, writeCardSkin } from '../../lib/card-skins.js'
+import ParallaxTicket from '../../motion/ParallaxTicket.jsx'
 import CardNav from '../../components/bits/comp/CardNav.jsx'
 import { Btn, Spinner, Tag } from '../../components/ui/ui.jsx'
 import Modal from '../../components/ui/Modal.jsx'
@@ -429,6 +431,19 @@ export default function ProfileView({ onNavigate }) {
           </div>
         </section>
 
+        <section id="p-ticket" style={{ marginBottom: 18 }}>
+          <div className="ui-between" style={{ marginBottom: 10 }}>
+            <span className="serif-display" style={{ fontSize: 21, color: 'var(--ink-0)' }}>带走这张票</span>
+            <span className="ui-muted" style={{ fontSize: 12 }}>扫码即可在手机上打开 COISLE</span>
+          </div>
+          <ParallaxTicket
+            title="COISLE · 共屿"
+            subtitle="YOUR NOTES · YOUR ISLAND"
+            url={typeof window !== 'undefined' ? window.location.origin : ''}
+            meta="把问题想到底"
+          />
+        </section>
+
         <section id="p-wall" ref={(el) => { refs.current['p-wall'] = el }} style={{ scrollMarginTop: 16 }}>
           <div className="ui-between" style={{ marginBottom: 12 }}>
             <span className="serif-display" style={{ fontSize: 21, color: 'var(--ink-0)' }}>里程碑</span>
@@ -444,6 +459,23 @@ export default function ProfileView({ onNavigate }) {
                   </div>
                   <div className="serif-display" style={{ fontSize: 16, color: 'var(--ink-0)', lineHeight: 1.4 }}>{a.title}</div>
                   <div className="ui-muted" style={{ flex: 1 }}>{a.desc}</div>
+                  {(() => {
+                    const reward = CARD_SKINS.find((skin) => skin.unlock === a.id)
+                    if (!reward) return null
+                    return (
+                      <button
+                        type="button"
+                        className={`ach-reward${a.done ? ' is-ready' : ''}`}
+                        disabled={!a.done}
+                        onClick={() => writeCardSkin(reward.id)}
+                        title={a.done ? '把这张卡面设成闪卡外观' : '达成后自动解锁'}
+                      >
+                        <i className={`is-skin-${reward.id}`} aria-hidden="true" />
+                        <span>卡面 · {reward.name}</span>
+                        <em>{a.done ? '使用' : '未解锁'}</em>
+                      </button>
+                    )
+                  })()}
                 </div>
               </HoloCard>
             ))}

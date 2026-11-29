@@ -59,6 +59,12 @@ export function writeScoped(base, value) {
   try { localStorage.setItem(ownerScopedKey(base), String(value)) } catch { /* storage unavailable */ }
 }
 
+// readScoped 会回落到裸 key，所以清理时必须两个都删。
+// 否则旧版本写在裸 key 上的值会在 scoped 被删掉后"复活"——
+// 侧边栏「新对话」点了又跳回上一段对话，就是这条引起的。
 export function removeScoped(base) {
-  try { localStorage.removeItem(ownerScopedKey(base)) } catch { /* storage unavailable */ }
+  try {
+    localStorage.removeItem(ownerScopedKey(base))
+    localStorage.removeItem(base)
+  } catch { /* storage unavailable */ }
 }
