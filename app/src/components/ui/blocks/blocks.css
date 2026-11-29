@@ -352,6 +352,60 @@
   75% { transform: translateX(3px); }
 }
 
+/* v12：严格老师作业卡 / 课程分段 / 沙箱游戏 / 实验库 */
+.ui-document-segments {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin: 4px 0 10px;
+  padding: 8px 11px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--bg-2);
+}
+.ui-document-segments.is-bottom { margin: 12px 0 4px; }
+.ui-document-segment-info { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.ui-document-segment-kicker {
+  font-family: var(--font-mono); font-size: 9px; letter-spacing: .1em;
+  color: var(--ink-3); text-transform: uppercase;
+}
+.ui-document-segment-info b { font-size: 13px; color: var(--ink-0); }
+.ui-document-segment-info .ui-muted { font-size: 11px; }
+.ui-document-segment-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+
+.ui-plan-tasks { display: grid; gap: 7px; }
+.ui-plan-task {
+  display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 10px;
+  padding: 9px 11px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg-0);
+}
+.ui-plan-task.is-homework { border-color: var(--sem-unverified, #b07a35); background: var(--sem-unverified-soft, rgba(176,122,53,.08)); }
+.ui-plan-task.is-recitation { border-color: var(--accent-2, #7a63d6); }
+.ui-plan-task-when { display: flex; flex-direction: column; gap: 1px; font-family: var(--font-mono); font-size: 10px; color: var(--ink-2); }
+.ui-plan-task-when b { font-size: 12px; color: var(--ink-0); }
+.ui-plan-task-body { min-width: 0; }
+.ui-plan-task-kind { font-family: var(--font-mono); font-size: 8.5px; letter-spacing: .07em; color: var(--accent); text-transform: uppercase; }
+.ui-plan-task-title { margin-top: 2px; font-size: 13px; line-height: 1.55; color: var(--ink-0); }
+.ui-plan-task-note { margin-top: 2px; font-size: 11px; line-height: 1.5; color: var(--ink-2); }
+.ui-plan-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 9px; }
+.ui-plan-actions .ui-muted { font-size: 10.5px; }
+.ui-plan-error { color: var(--sem-warn); font-size: 12px; margin-top: 6px; }
+.ui-plan-ok { color: var(--sem-mastered); font-size: 12px; margin-top: 6px; }
+
+.ui-game-html { display: grid; gap: 8px; }
+.ui-game-html-head { display: flex; gap: 6px; flex-wrap: wrap; }
+.ui-game-challenge {
+  border: 1px dashed var(--line-strong); border-radius: 13px; padding: 9px 11px; background: var(--accent-2-soft, rgba(122,99,214,.06));
+}
+.ui-game-challenge-head { display: flex; gap: 6px 14px; flex-wrap: wrap; margin-bottom: 7px; }
+.ui-block-lab-library { margin: 0; }
+
+@media (max-width: 640px) {
+  .ui-plan-task { grid-template-columns: 74px minmax(0, 1fr); }
+  .ui-document-segments { padding: 7px 9px; }
+}
+
 /* 文档级文字版 */
 .ui-doc-fallback {
   margin-top: 10px;
@@ -381,3 +435,21 @@
   .ui-game-card { transition: none; }
   .ui-game-card.is-wrong { animation: none; }
 }
+/* v12 · 图/公式内嵌图可缩放、可拖动，避免溢出 */
+.ui-zoom { display: grid; gap: 5px; }
+.ui-zoom-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.ui-zoom-label { font-family: var(--font-mono); font-size: 9px; letter-spacing: .07em; text-transform: uppercase; color: var(--ink-3); }
+.ui-zoom-actions { display: flex; gap: 4px; flex-wrap: wrap; }
+.ui-zoom-viewport {
+  position: relative;
+  overflow: auto;
+  max-height: 72vh;
+  border-radius: 12px;
+  cursor: grab;
+  touch-action: none;
+  background: color-mix(in srgb, var(--bg-0) 55%, transparent);
+}
+.ui-zoom-viewport:active { cursor: grabbing; }
+.ui-zoom-canvas { transform-origin: 0 0; transition: transform 120ms ease; min-width: 100%; }
+.ui-zoom-viewport img, .ui-zoom-viewport svg { max-width: 100%; height: auto; }
+@media (prefers-reduced-motion: reduce) { .ui-zoom-canvas { transition: none; } }

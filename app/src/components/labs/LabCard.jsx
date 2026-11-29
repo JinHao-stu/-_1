@@ -1,8 +1,8 @@
-import React, { useCallback, useId, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useId, useMemo, useState } from 'react'
 import { ChevronDown, RotateCcw, Sparkles } from 'lucide-react'
 import './labs.css'
 import LabRenderer, { normalizeLab } from './InteractiveLab.jsx'
-import { getBuiltinLab, isBuiltinLabId } from './registry.js'
+import { getBuiltinLab, isBuiltinLabId, defaultQuestionsFor, listBuiltinLabs } from './registry.js'
 
 // ============================================================
 // LabCard · 聊天内嵌的 COISLE 实验卡
@@ -54,15 +54,39 @@ export default function LabCard({
   const [open, setOpen] = useState(defaultOpen)
   const [runKey, setRunKey] = useState(0)
   const [lastEvent, setLastEvent] = useState(null)
+  const [progress, setProgress] = useState({ predicted: false, operated: false, observed: false, challenged: false })
+  const [pickedId, setPickedId] = useState('')
   const bodyId = `lab-body-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`
 
-  const resolved = useMemo(() => resolveInput(spec), [spec])
-  const builtin = typeof spec === 'string'
-    ? isBuiltinLabId(spec.trim())
-    : Boolean(resolved && isBuiltinLabId(resolved.id) && resolved.protocolRaw === 'coisle.lab/v1')
+  const resolved = useMemo(() => resolveInput(pickedId ? getBuiltinLab(pickedId) : spec), [spec, pickedId])
+  const builtin = Boolean(resolved && isBuiltinLabId(resolved.id)
+    && (typeof spec === 'string' || Boolean(pickedId) || resolved.protocolRaw === 'coisle.lab/v1'))
+  const builtinLabs = useMemo(() => listBuiltinLabs(), [])
+
+  useEffect(() => {
+    setPickedId('')
+  }, [spec])
+  const questions = useMemo(() => (
+    resolved?.questions?.length ? resolved.questions : defaultQuestionsFor(resolved?.derive)
+  ), [resolved])
+
+  useEffect(() => {
+    setProgress({
+      predicted: questions.length === 0,
+      operated: false,
+      observed: false,
+      challenged: false,
+    })
+    setLastEvent(null)
+  }, [resolved?.id, questions.length])
 
   const handleEvent = useCallback((name, payload) => {
     setLastEvent({ name, payload })
+    if (name === 'control') setProgress((prev) => ({ ...prev, operated: true }))
+    if (name === 'quiz-reveal') setProgress((prev) => ({ ...prev, predicted: true, operated: true }))
+    if (/game-over|html:game-over|html:day|html:year/.test(String(name))) {
+      setProgress((prev) => ({ ...prev, operated: true, challenged: true }))
+    }
     onEvent?.(name, payload, resolved)
   }, [onEvent, resolved])
 
@@ -117,6 +141,20 @@ export default function LabCard({
             <span className="lab-badge is-soft">{resolved.kindLabel}</span>
             {resolved.id ? <span className="lab-badge is-mono">{resolved.id}</span> : null}
           </div>
+          <div className="lab-switcher" aria-label="换一个实验">
+            <span className="lab-switcher-label">实验库</span>
+            {builtinLabs.map((lab) => (
+              <button
+                key={lab.id}
+                type="button"
+                className={`lab-chip${resolved.id === lab.id ? ' is-on' : ''}`}
+                onClick={() => setPickedId(lab.id)}
+                aria-pressed={resolved.id === lab.id}
+              >
+                {lab.id === 'clt' ? '中心极限' : lab.id === 'regression' ? '回归' : lab.id === 'bayes' ? '贝叶斯' : '抛体'}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="lab-card-actions">
@@ -126,6 +164,12 @@ export default function LabCard({
             onClick={() => {
               setRunKey((key) => key + 1)
               setLastEvent(null)
+              setProgress({
+                predicted: questions.length === 0,
+                operated: false,
+                observed: false,
+                challenged: false,
+              })
             }}
             title="重置实验参数与数据"
             aria-label="重置实验"
@@ -155,6 +199,54 @@ export default function LabCard({
             onEvent={handleEvent}
             compact={compact}
           />
+          <div className="lab-quest" aria-label="实验闯关：预测、操作、观察、挑战">
+            <div className="lab-quest-head">
+              <span>EXPERIMENT QUEST · 四步通关</span>
+              <span className="lab-quest-count">
+                {[progress.predicted, progress.operated, progress.observed, progress.challenged].filter(Boolean).length}/4
+              </span>
+            </div>
+            <ol className="lab-quest-list">
+              <li className={progress.predicted ? 'is-done' : ''}>
+                <span className="lab-quest-index">01</span>
+                <div>
+                  <strong>预测</strong>
+                  <p>{resolved.predict || questions[0]?.prompt || '先在心里猜一个答案：拖动参数后，结果会往哪边变？'}</p>
+                </div>
+              </li>
+              <li className={progress.operated ? 'is-done' : ''}>
+                <span className="lab-quest-index">02</span>
+                <div>
+                  <strong>操作</strong>
+                  <p>{resolved.task || '拖动至少一个滑块，改变实验参数；观察图和读数有没有立刻跟着变。'}</p>
+                </div>
+              </li>
+              <li className={progress.observed ? 'is-done' : ''}>
+                <span className="lab-quest-index">03</span>
+                <div>
+                  <strong>观察</strong>
+                  <p>{resolved.observe || '说出一个你亲眼看到的变化：曲线更窄、直方图更集中，或读数变小。'}</p>
+                  {!progress.observed ? (
+                    <button type="button" className="lab-chip" onClick={() => setProgress((prev) => ({ ...prev, observed: true }))}>
+                      我观察到变化了
+                    </button>
+                  ) : <span className="lab-quest-done">已观察</span>}
+                </div>
+              </li>
+              <li className={progress.challenged ? 'is-done' : ''}>
+                <span className="lab-quest-index">04</span>
+                <div>
+                  <strong>挑战</strong>
+                  <p>{resolved.challenge || '合上解释，用一句话说出“为什么参数变了，结果会这样变”，再举一个反例。'}</p>
+                  {!progress.challenged ? (
+                    <button type="button" className="lab-chip" onClick={() => setProgress((prev) => ({ ...prev, challenged: true }))}>
+                      我完成了挑战
+                    </button>
+                  ) : <span className="lab-quest-done">已完成</span>}
+                </div>
+              </li>
+            </ol>
+          </div>
         </div>
       ) : (
         <div className="lab-card-collapsed-hint">

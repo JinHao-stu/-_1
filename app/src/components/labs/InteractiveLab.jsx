@@ -265,8 +265,13 @@ export function normalizeLab(raw) {
     deriveLabel: LAB_DERIVE_LABELS[derive] || LAB_DERIVE_LABELS.custom,
     controls,
     html,
+    mode: clean(source.mode, 20),
     questions,
     explanation,
+    predict: clean(source.predict && typeof source.predict === 'object' ? source.predict.prompt : source.predict, 300),
+    task: clean(source.task, 400),
+    observe: clean(source.observe, 300),
+    challenge: clean(source.challenge, 300),
   }
 }
 
@@ -364,7 +369,7 @@ function SliderControl({ control, value, onChange }) {
   )
 }
 
-function useLabControls(lab, defaults) {
+function useLabControls(lab, defaults, onEvent) {
   const controls = useMemo(() => {
     const overrides = new Map((lab.controls || []).map((c) => [c.id, c]))
     return defaults.map((def) => {
@@ -384,7 +389,8 @@ function useLabControls(lab, defaults) {
   ))
   const setValue = useCallback((id, value) => {
     setValues((prev) => ({ ...prev, [id]: value }))
-  }, [])
+    onEvent?.('control', { id, value })
+  }, [onEvent])
 
   return { controls, values, setValue }
 }
@@ -459,7 +465,7 @@ function normalPdf(x, mu, sigma) {
 }
 
 export function CltLab({ lab, onEvent }) {
-  const { controls, values, setValue } = useLabControls(lab, CLT_DEFAULTS)
+  const { controls, values, setValue } = useLabControls(lab, CLT_DEFAULTS, onEvent)
   const [seed, setSeed] = useState(11)
   const n = clamp(Math.round(values.n), 1, 200)
   const batch = clamp(Math.round(values.batch), 100, 1200)
@@ -827,7 +833,7 @@ function regressionWarnings(points, fit) {
 }
 
 export function RegressionLab({ lab, onEvent }) {
-  const { controls, values, setValue } = useLabControls(lab, REG_DEFAULTS)
+  const { controls, values, setValue } = useLabControls(lab, REG_DEFAULTS, onEvent)
   const [seed, setSeed] = useState(7)
   const [points, setPoints] = useState(() => generateRegressionPoints(
     values.slope, values.intercept, values.noise, values.curve, 7,
@@ -1096,7 +1102,7 @@ function posteriorOf(prior, sensitivity, falsePositive) {
 }
 
 export function BayesLab({ lab, onEvent }) {
-  const { controls, values, setValue } = useLabControls(lab, BAYES_DEFAULTS)
+  const { controls, values, setValue } = useLabControls(lab, BAYES_DEFAULTS, onEvent)
   const prior = clamp(values.prior / 100, 0.0005, 0.99)
   const sensitivity = clamp(values.sensitivity / 100, 0.001, 1)
   const falsePositive = clamp(values.falsePositive / 100, 0.0001, 1)
@@ -1233,7 +1239,7 @@ const PROJ_H = 340
 const PROJ_PAD = { l: 46, r: 18, t: 18, b: 38 }
 
 export function ProjectileLab({ lab, onEvent }) {
-  const { controls, values, setValue } = useLabControls(lab, PROJECTILE_DEFAULTS)
+  const { controls, values, setValue } = useLabControls(lab, PROJECTILE_DEFAULTS, onEvent)
   const [progress, setProgress] = useState(1)
   const rafRef = useRef(null)
 
@@ -1517,7 +1523,7 @@ const HTML_BRIDGE_SOURCE = `<script>
 })();
 </script>`
 
-function buildHtmlDocument(html) {
+export function buildHtmlDocument(html) {
   const injection = `<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${HTML_CSP}${HTML_BASE_CSS}${HTML_BRIDGE_SOURCE}`
   const source = String(html || '')
   if (/<html[\s>]/i.test(source)) {

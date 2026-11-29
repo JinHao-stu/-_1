@@ -1,8 +1,10 @@
-import React, { Component, useMemo, useState } from 'react'
+import React, { Component, useEffect, useMemo, useState } from 'react'
 import Markdown from '../../lib/markdown.jsx'
 import { MathText } from '../../lib/math.jsx'
 import LabCard from '../labs/LabCard.jsx'
+import ExperimentLibrary from '../labs/ExperimentLibrary.jsx'
 import { getBuiltinLab } from '../labs/registry.js'
+import { importPlanApi } from '../../lib/api.js'
 import { Btn } from './ui.jsx'
 import BlockFrame from './blocks/BlockFrame.jsx'
 import SvgBlock from './blocks/SvgBlock.jsx'
@@ -31,6 +33,9 @@ const GAME_TITLES = {
   sorting: '分类排序',
   plinko: '弹球板',
   dice_heavy: '重骰子',
+  market_shop: '开小店 / 当市长',
+  mayor: '当市长',
+  plinko_challenge: '弹球板挑战',
 }
 
 /** 单块错误边界：一个块崩溃不影响整条消息。 */
@@ -69,6 +74,42 @@ function ProseBlock({ block }) {
   )
 }
 
+function ZoomFrame({ children, label = '图' }) {
+  const [scale, setScale] = useState(1)
+  const [offset, setOffset] = useState({ x: 0, y: 0 })
+  const drag = React.useRef(null)
+  const change = (next) => setScale(Math.max(0.5, Math.min(3, Math.round(next * 20) / 20)))
+  return (
+    <div className="ui-zoom">
+      <div className="ui-zoom-bar">
+        <span className="ui-zoom-label">{label} · 可缩放 / 拖动</span>
+        <div className="ui-zoom-actions">
+          <Btn size="sm" onClick={() => change(scale - 0.2)} disabled={scale <= 0.5}>缩小</Btn>
+          <Btn size="sm" onClick={() => change(scale + 0.2)} disabled={scale >= 3}>放大</Btn>
+          <Btn size="sm" onClick={() => { change(1); setOffset({ x: 0, y: 0 }) }}>1:1</Btn>
+        </div>
+      </div>
+      <div
+        className="ui-zoom-viewport"
+        onPointerDown={(event) => { drag.current = { x: event.clientX - offset.x, y: event.clientY - offset.y }; event.currentTarget.setPointerCapture?.(event.pointerId) }}
+        onPointerMove={(event) => {
+          if (!drag.current) return
+          setOffset({ x: event.clientX - drag.current.x, y: event.clientY - drag.current.y })
+        }}
+        onPointerUp={() => { drag.current = null }}
+        onPointerCancel={() => { drag.current = null }}
+      >
+        <div
+          className="ui-zoom-canvas"
+          style={{ transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})` }}
+        >
+          {children}
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function FigureBlock({ block }) {
   return (
     <BlockFrame type="figure" title={block.title} caption={block.caption} evidence={block.evidence}>
@@ -97,7 +138,12 @@ function SimBlock({ block, onEvent }) {
     const overrides = new Map(block.controls.map((control) => [control.id, control]))
     return {
       ...base,
+      mode: block.mode || '',
       controls: (base.controls || []).map((control) => ({ ...control, ...(overrides.get(control.id) || {}) })),
+      predict: block.predict?.prompt || block.caption || '',
+      task: block.task || '',
+      observe: '观察曲线、直方图或读数是否立刻跟着滑块变化；说出变化的方向。',
+      challenge: '合上书，用一句话解释“为什么参数变了，结果会这样变”，再举一个反例。',
     }
   }, [block])
   if (!spec) {
@@ -335,6 +381,80 @@ function OnePageBlock({ block }) {
   )
 }
 
+function LabLibraryBlock({ block, onEvent }) {
+  return (
+    <div className="ui-block ui-block-lab-library" style={{ padding: 0, border: 0, background: 'transparent', boxShadow: 'none' }}>
+      <ExperimentLibrary
+        title={block.title || '实验库：先挑一个动手'}
+        prompt={block.prompt}
+        selected={block.selected}
+        onEvent={(name, payload) => onEvent?.('lab-library', { name, payload, block })}
+      />
+    </div>
+  )
+}
+
+const PLAN_KIND_LABELS = {
+  practice: '强制练习',
+  homework: '课后作业',
+  recitation: '背诵',
+  review: '复习',
+  todo: '任务',
+  assignment: '作业',
+}
+
+function PlanTasksBlock({ block, onEvent }) {
+  const [status, setStatus] = useState('idle')
+  const [message, setMessage] = useState('')
+  const items = block.items || []
+  const planItems = useMemo(() => items.map((item) => (item.kind === 'homework'
+    ? { kind: 'assignment', title: item.title, course: item.course, due: item.due, status: 'todo', note: `${item.start || ''} 开始 · 约 ${item.minutes} 分钟` }
+    : { kind: 'todo', text: `${item.title}${item.start ? `（${item.start} · ${item.minutes} 分钟）` : ''}`, due: item.due })), [items])
+
+  const addToPlan = async () => {
+    setStatus('loading')
+    setMessage('')
+    try {
+      const result = await importPlanApi(planItems)
+      const imported = result?.imported || {}
+      const count = Number(imported.todos || 0) + Number(imported.assignments || 0)
+      setStatus('done')
+      setMessage(`已加入计划：${count || items.length} 项；可在「计划」里按时间执行。`)
+      onEvent?.('plan-tasks', { action: 'import', count, block })
+    } catch (error) {
+      setStatus('error')
+      setMessage(error?.message || '加入计划失败；本地服务未启动时可先手动记下截止时间。')
+    }
+  }
+
+  return (
+    <BlockFrame type="plan_tasks" title={block.title || '严格老师：强制作业与日程'} caption={block.note} evidence={block.evidence}>
+      <div className="ui-plan-tasks">
+        {items.map((item, index) => (
+          <div className={`ui-plan-task is-${item.kind}`} key={index}>
+            <div className="ui-plan-task-when">
+              <span>{item.due || '今天'}</span>
+              {item.start ? <b>{item.start}</b> : null}
+            </div>
+            <div className="ui-plan-task-body">
+              <div className="ui-plan-task-kind">{PLAN_KIND_LABELS[item.kind] || '任务'} · {item.minutes} 分钟</div>
+              <div className="ui-plan-task-title">{item.title}</div>
+              {item.course || item.note ? <div className="ui-plan-task-note">{[item.course, item.note].filter(Boolean).join(' · ')}</div> : null}
+            </div>
+          </div>
+        ))}
+      </div>
+      <div className="ui-plan-actions">
+        <Btn size="sm" variant="primary" onClick={addToPlan} disabled={status === 'loading' || status === 'done'}>
+          {status === 'loading' ? '正在加入…' : status === 'done' ? '已加入计划' : '加入我的计划'}
+        </Btn>
+        <span className="ui-muted">用现有 /api/plan/import 写入，不新增路由。</span>
+      </div>
+      {message ? <p className={status === 'error' ? 'ui-plan-error' : 'ui-plan-ok'}>{message}</p> : null}
+    </BlockFrame>
+  )
+}
+
 function UnknownBlock({ block, fallback }) {
   const body = block.md || block.fallbackText || block.text || fallback || `不支持的展示块：${block.type || 'unknown'}`
   return (
@@ -347,12 +467,12 @@ function UnknownBlock({ block, fallback }) {
 function renderBlock(block, { onQuiz, onEvent }) {
   switch (block.type) {
     case 'prose': return <ProseBlock block={block} />
-    case 'figure': return <FigureBlock block={block} />
-    case 'svg': return <SvgBlock block={block} />
+    case 'figure': return <ZoomFrame label={block.title || '图表'}><FigureBlock block={block} /></ZoomFrame>
+    case 'svg': return <ZoomFrame label={block.title || '示意图'}><SvgBlock block={block} /></ZoomFrame>
     case 'icon': return <IconBlock block={block} />
     case 'diagram': return <DiagramBlock block={block} />
     case 'plot': return <PlotBlock block={block} />
-    case 'image': return <ImageBlock block={block} />
+    case 'image': return <ZoomFrame label={block.title || block.alt || '图片'}><ImageBlock block={block} /></ZoomFrame>
     case 'sim':
       if (block.engine === 'model') return <SimModelBlock block={block} />
       return <SimBlock block={block} onEvent={onEvent} />
@@ -366,25 +486,68 @@ function renderBlock(block, { onQuiz, onEvent }) {
     case 'mistake_set': return <MistakeSetBlock block={block} />
     case 'flashcards': return <FlashcardsBlock block={block} />
     case 'one_page': return <OnePageBlock block={block} />
+    case 'lab_library': return <LabLibraryBlock block={block} onEvent={onEvent} />
+    case 'plan_tasks': return <PlanTasksBlock block={block} onEvent={onEvent} />
     default: return <UnknownBlock block={block} />
   }
 }
 
 export default function UiDocument({ doc, onQuiz, onEvent }) {
+  const [segment, setSegment] = useState(0)
+  const blocks = doc && Array.isArray(doc.blocks) ? doc.blocks : []
+  const lessonMeta = doc?.meta?.lesson || {}
+  const segmentSize = Math.max(4, Math.min(12, Number(lessonMeta.segmentSize) || 8))
+  const longDoc = lessonMeta.longForm === true || blocks.length > 10
+  const totalSegments = longDoc ? Math.ceil(blocks.length / segmentSize) : 1
+  const safeSegment = Math.min(segment, Math.max(0, totalSegments - 1))
+
+  useEffect(() => {
+    setSegment(0)
+  }, [doc])
+
   if (!doc || !Array.isArray(doc.blocks)) return null
   const fallback = doc.meta?.fallbackText || ''
+  const start = longDoc ? safeSegment * segmentSize : 0
+  const shown = longDoc ? blocks.slice(start, start + segmentSize) : blocks
+  const isLast = !longDoc || safeSegment >= totalSegments - 1
+  const go = (next) => {
+    setSegment(Math.max(0, Math.min(totalSegments - 1, next)))
+  }
+
   return (
     <div className="ui-document" style={{ marginTop: 8 }}>
-      {doc.blocks.map((block, index) => (
+      {longDoc ? (
+        <div className="ui-document-segments" role="navigation" aria-label="课程分段">
+          <div className="ui-document-segment-info">
+            <span className="ui-document-segment-kicker">课程分段</span>
+            <b>第 {safeSegment + 1} / {totalSegments} 段</b>
+            <span className="ui-muted">本段 {shown.length} 块 · 共 {blocks.length} 块，避免一次性渲染卡住</span>
+          </div>
+          <div className="ui-document-segment-actions">
+            <Btn size="sm" onClick={() => go(safeSegment - 1)} disabled={safeSegment <= 0}>上一段</Btn>
+            <Btn size="sm" variant="primary" onClick={() => go(safeSegment + 1)} disabled={isLast}>下一段</Btn>
+          </div>
+        </div>
+      ) : null}
+      {shown.map((block, index) => (
         <BlockBoundary
-          key={`${index}-${block.type}-${block.title || ''}`}
+          key={`${start + index}-${block.type}-${block.title || ''}`}
           type={block.type}
           fallback={block.caption || block.title || block.md || fallback}
         >
           {renderBlock(block, { onQuiz, onEvent })}
         </BlockBoundary>
       ))}
-      {fallback ? (
+      {longDoc ? (
+        <div className="ui-document-segments is-bottom">
+          <span className="ui-muted">看完这一段再继续；当前 {safeSegment + 1} / {totalSegments}</span>
+          <div className="ui-document-segment-actions">
+            <Btn size="sm" onClick={() => go(safeSegment - 1)} disabled={safeSegment <= 0}>上一段</Btn>
+            <Btn size="sm" variant="primary" onClick={() => go(safeSegment + 1)} disabled={isLast}>下一段</Btn>
+          </div>
+        </div>
+      ) : null}
+      {fallback && isLast ? (
         <details className="ui-doc-fallback">
           <summary>文字版说明</summary>
           <Markdown text={fallback} />

@@ -278,6 +278,20 @@ export function isBuiltinLabId(value) {
   return Boolean(getBuiltinLab(value))
 }
 
+/**
+ * v12：按问题/概念选实验（与 functions/lesson.mjs 的 pickLessonExperiment 对齐）。
+ * 任何入口（快捷按钮、工具调用、课程块）都应先过这里，而不是固定 clt。
+ */
+export function pickLabForText(text, fallback = 'clt') {
+  const value = String(text || '')
+  if (/经济|供需|供给|需求|价格|定价|利润|成本|预算|税收|市长|开店/.test(value)) return fallback
+  if (/中心极限|中央极限|\bclt\b|样本均值|抽样/i.test(value)) return 'clt'
+  if (/线性回归|回归分析|regression|\bols\b|拟合|残差/i.test(value)) return 'regression'
+  if (/贝叶斯|bayes|后验|先验|阳性|基础率/i.test(value)) return 'bayes'
+  if (/抛体|平抛|斜抛|projectile|运动学|轨迹|角度/i.test(value)) return 'projectile'
+  return fallback
+}
+
 const DERIVE_QUESTIONS = {
   clt: CLT_LAB.questions,
   regression: REGRESSION_LAB.questions,

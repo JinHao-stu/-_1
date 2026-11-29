@@ -28,8 +28,23 @@ import {
 export const LESSON_MODALITIES = Object.freeze([
   'conclusion', 'example', 'visual', 'formula', 'experiment',
   'steps', 'counterexample', 'quiz', 'mindmap', 'game',
-  'video_suggestion', 'closing',
+  'homework', 'video_suggestion', 'closing',
 ])
+
+/**
+ * v12 渲染预算：课程是长文档，前端不能一次把几十块全部挂到 DOM。
+ * - maxBlocks：单份课程块数硬上限（超过按必选模态保留）；
+ * - proseChars / blockMd：单块正文上限，超长按段落切成多块；
+ * - blocksPerSegment：前端分段渲染的每段块数（后端只给建议，前端仍会兜底）。
+ */
+export const LESSON_LIMITS = Object.freeze({
+  maxBlocks: 24,
+  blocksPerSegment: 8,
+  proseChars: 2200,
+  blockMd: 2600,
+  stepMd: 900,
+  textChars: 12000,
+})
 
 const MODALITY_LABELS = {
   conclusion: '一句话结论',
@@ -42,6 +57,7 @@ const MODALITY_LABELS = {
   quiz: '小狗题检查理解',
   mindmap: '思维导图',
   game: '小游戏/动手任务',
+  homework: '强制练习/课后作业/背诵任务与日程',
   video_suggestion: '视频/百科建议',
   closing: '结尾四件套（复习笔记+错题集+闪卡+一页小结）',
 }
@@ -252,7 +268,7 @@ function trimDiagramTree(root, max = 24) {
 }
 
 function fitBlocks(blocks) {
-  return (Array.isArray(blocks) ? blocks : []).slice(0, 24).map((block) => {
+  const fitted = (Array.isArray(blocks) ? blocks : []).slice(0, 36).map((block) => {
     if (block.type === 'quiz') {
       return {
         ...block,
@@ -268,8 +284,141 @@ function fitBlocks(blocks) {
       const tree = trimDiagramTree(root, 24)
       return tree ? { ...block, tree } : block
     }
+    if (block.type === 'prose') {
+      return { ...block, md: blockText(block.md, LESSON_LIMITS.blockMd) }
+    }
+    if (block.type === 'steps') {
+      return {
+        ...block,
+        items: (block.items || []).slice(0, 8).map((item) => ({
+          ...item,
+          md: blockText(item.md, LESSON_LIMITS.stepMd),
+          action: inline(item.action, 200),
+        })),
+      }
+    }
+    if (block.type === 'plan_tasks') {
+      return { ...block, items: (block.items || []).slice(0, 20) }
+    }
     return block
   })
+  return capLessonBlocks(splitStepsBlocks(splitLongProse(fitted)))
+}
+
+/** 每块最多 2 步；更多步骤拆成多个块，不丢内容。 */
+function splitStepsBlocks(blocks) {
+  const out = []
+  for (const block of blocks) {
+    if (block.type !== 'steps' || (block.items || []).length <= 2) {
+      out.push(block)
+      continue
+    }
+    const items = block.items || []
+    for (let index = 0; index < items.length; index += 2) {
+      const part = index / 2 + 1
+      out.push({
+        ...block,
+        title: `${block.title || '分步讲解'}${part > 1 ? `（续 ${part}）` : ''}`,
+        items: items.slice(index, index + 2),
+      })
+    }
+  }
+  return out
+}
+
+/** 超长 prose 按段落切成多块，避免单个块把前端布局撑爆。 */
+function splitLongProse(blocks) {
+  const out = []
+  for (const block of blocks) {
+    if (block.type !== 'prose' || String(block.md || '').length <= LESSON_LIMITS.proseChars) {
+      out.push(block)
+      continue
+    }
+    const paragraphs = String(block.md).split(/\n{2,}/).map((part) => part.trim()).filter(Boolean)
+    const before = out.length
+    let buffer = ''
+    let part = 0
+    const flush = () => {
+      if (!buffer.trim()) return
+      part += 1
+      out.push({
+        ...block,
+        title: `${block.title || '讲解'}${part > 1 ? `（续 ${part}）` : ''}`,
+        md: buffer.trim().slice(0, LESSON_LIMITS.proseChars),
+      })
+      buffer = ''
+    }
+    for (const paragraph of paragraphs) {
+      if (buffer && buffer.length + paragraph.length + 2 > LESSON_LIMITS.proseChars) flush()
+      buffer += (buffer ? '\n\n' : '') + paragraph
+    }
+    flush()
+    if (out.length === before) out.push(block)
+  }
+  return out
+}
+
+const LESSON_REQUIRED_TYPES = new Set([
+  'prose', 'svg', 'plot', 'sim', 'steps', 'quiz', 'diagram', 'game',
+  'lab_library', 'plan_tasks', 'video_suggestion', 'review_note', 'mistake_set', 'flashcards', 'one_page',
+])
+
+/**
+ * 硬上限：先保住每种必选模态的第一个块，再按原顺序填满。
+ * 这样上游返回很多块时，不会把结尾四件套或作业块挤掉。
+ */
+function capLessonBlocks(blocks) {
+  const list = (Array.isArray(blocks) ? blocks : [])
+  if (list.length <= LESSON_LIMITS.maxBlocks) return list
+  const nonProseIndexes = []
+  const proseIndexes = []
+  list.forEach((block, index) => {
+    if (block?.type === 'prose') proseIndexes.push(index)
+    else nonProseIndexes.push(index)
+  })
+  // 常见情况：正文块太多、结构块不多。优先丢掉多余正文，保住所有实验/题目/导图/作业/结尾。
+  if (nonProseIndexes.length < LESSON_LIMITS.maxBlocks) {
+    const room = LESSON_LIMITS.maxBlocks - nonProseIndexes.length
+    const chosen = new Set()
+    for (const variant of ['summary', 'counterexample', 'example']) {
+      const index = proseIndexes.find((candidate) => list[candidate].variant === variant)
+      if (index !== undefined && chosen.size < room) chosen.add(index)
+    }
+    for (const index of proseIndexes) {
+      if (chosen.size >= room) break
+      chosen.add(index)
+    }
+    return list.filter((block, index) => block?.type !== 'prose' || chosen.has(index))
+  }
+  // 结构块也超限：每种必选模态至少留第一个，再按原顺序填满。
+  const keep = new Set()
+  const seen = new Set()
+  list.forEach((block, index) => {
+    const type = block?.type
+    if (!LESSON_REQUIRED_TYPES.has(type) || seen.has(type)) return
+    seen.add(type)
+    keep.add(index)
+  })
+  for (let index = 0; index < list.length && keep.size < LESSON_LIMITS.maxBlocks; index += 1) {
+    keep.add(index)
+  }
+  return list.filter((_, index) => keep.has(index)).slice(0, LESSON_LIMITS.maxBlocks)
+}
+
+/** 给前端/测试用的分段摘要；不复制块内容。 */
+function lessonSegments(blocks) {
+  const size = LESSON_LIMITS.blocksPerSegment
+  const segments = []
+  for (let index = 0; index < blocks.length; index += size) {
+    const chunk = blocks.slice(index, index + size)
+    segments.push({
+      index: segments.length,
+      blocks: chunk.length,
+      types: chunk.map((block) => block.type),
+      chars: chunk.reduce((sum, block) => sum + countChars(block.md || ''), 0),
+    })
+  }
+  return segments
 }
 
 function composeText(blocks, { title = '', oneLine = '' } = {}) {
@@ -320,7 +469,26 @@ function composeText(blocks, { title = '', oneLine = '' } = {}) {
       continue
     }
     if (block.type === 'game') {
-      parts.push(`## ${block.title || '小游戏'}\n\n${block.prompt || '把术语和解释配对。'}`)
+      if (block.game === 'plinko') {
+        parts.push(`## ${block.title || '弹球板'}\n\n${block.prompt || '动手玩一局，直观感受随机叠加→钟形。'}`)
+      } else if (block.game === 'dice_heavy') {
+        parts.push(`## ${block.title || '重骰子'}\n\n${block.prompt || '动手玩一局，观察样本均值的分布如何收窄。'}`)
+      } else if (block.game === 'market_shop' || block.game === 'mayor') {
+        parts.push(`## ${block.title || '开小店 / 当市长'}\n\n${block.prompt || '在沙箱小游戏里定价、进货、分配预算，用分数检验你的决策。'}`)
+      } else if (block.game === 'plinko_challenge') {
+        parts.push(`## ${block.title || '弹球板挑战'}\n\n${block.prompt || '用有限小球把球送进目标槽；观察分布，而不只看运气。'}`)
+      } else {
+        parts.push(`## ${block.title || '小游戏'}\n\n${block.prompt || '把术语和解释配对。'}`)
+      }
+      continue
+    }
+    if (block.type === 'lab_library') {
+      parts.push(`## ${block.title || '实验库：自己挑一个动手'}\n\n${block.prompt || 'clt / regression / bayes / projectile / 经济模型 / 自建模型 / HTML 小游戏，点开即可试玩。'}`)
+      continue
+    }
+    if (block.type === 'plan_tasks') {
+      const rows = (block.items || []).map((item, index) => `${index + 1}. [${item.kind || 'todo'}] ${item.title}${item.due ? `（截止 ${item.due}${item.start ? ` ${item.start}` : ''}）` : ''}`)
+      parts.push(`## ${block.title || '严格老师：今晚必须完成的作业'}\n\n${block.note || '必须完成；没交作业不进入下一课。'}\n\n${rows.join('\n')}`)
       continue
     }
     if (block.type === 'compare') {
@@ -353,12 +521,8 @@ function composeText(blocks, { title = '', oneLine = '' } = {}) {
       parts.push(`## ${block.title || '一页小结'}\n\n${block.md}`)
       continue
     }
-    if (block.type === 'game' && (block.game === 'plinko' || block.game === 'dice_heavy')) {
-      parts.push(`## ${block.title || (block.game === 'plinko' ? '弹球板' : '重骰子')}\n\n${block.prompt || '动手玩一局，直观感受随机叠加→钟形。'}`)
-      continue
-    }
   }
-  return blockText(parts.filter(Boolean).join('\n\n'), 12000)
+  return blockText(parts.filter(Boolean).join('\n\n'), LESSON_LIMITS.textChars)
 }
 
 function makeDoc(blocks, { concept = '', title = '', oneLine = '' } = {}) {
@@ -479,6 +643,10 @@ export function validateLesson(lesson) {
     return shape.nodes >= 12 && shape.nodes <= 24 && shape.branches >= 3 && shape.branches <= 5
   })
   const hasGame = blocks.some((block) => block.type === 'game') || /动手任务/.test(allText)
+  const planTasks = blocks.find((block) => block.type === 'plan_tasks' && (block.items || []).length >= 2)
+  const hasHomework = Boolean(planTasks)
+    && (planTasks.items || []).some((item) => item.kind === 'homework' || /作业/.test(item.title || ''))
+    && (planTasks.items || []).some((item) => item.kind === 'recitation' || /背/.test(item.title || ''))
   const hasVideoSuggestion = blocks.some((block) => block.type === 'video_suggestion')
   const hasClosing = ['review_note', 'mistake_set', 'flashcards', 'one_page'].every((type) => blocks.some((block) => block.type === type))
 
@@ -493,6 +661,7 @@ export function validateLesson(lesson) {
     quiz: Boolean(quizBlock),
     mindmap: Boolean(mindmap),
     game: hasGame,
+    homework: hasHomework,
     video_suggestion: hasVideoSuggestion,
     closing: hasClosing,
   }
@@ -644,24 +813,170 @@ function makeCltSimBlock() {
   }
 }
 
-function makeExampleSimBlock(concept) {
-  const engine = simEngineFor(concept)
-  if (engine === 'clt') return makeCltSimBlock()
-  if (engine && engine !== 'model') {
+const ECONOMICS_RE = /经济|供需|供给|需求|价格|定价|市场|利润|成本|收入|预算|税收|市长|开店|小店|垄断|弹性/i
+const PHYSICS_RE = /抛体|平抛|斜抛|projectile|运动学|加速度|牛顿|重力|轨道|受力|速度变化|力的分解/i
+
+/**
+ * v12：按问题/概念选择实验，而不是每节课都塞同一个固定实验。
+ * 返回 { engine, labId, title, reason, sim? }；sim 为可直接落库的 sim 块。
+ */
+export function pickLessonExperiment(concept = '', question = '') {
+  const text = `${concept} ${question}`
+  if (isCenterLimit(text)) {
     return {
-      type: 'sim',
-      engine,
-      title: `动手实验：${inline(concept, 20)}`,
-      caption: '先在心里预测，再拖动滑块；观察曲线、残差或后验怎么响应。',
-      controls: [],
-      predict: {
-        prompt: '动手前先猜：改变一个参数，结果会往哪边变？',
-        options: ['变大', '变小', '基本不变'],
-      },
-      task: '先写下预测，再调参数验证；如果和预测相反，说出为什么。',
+      engine: 'clt',
+      labId: 'clt',
+      title: '中心极限定理：让偏态长成钟形',
+      reason: '这个问题问的是“样本均值的分布怎么变”，最合适的是反复抽样实验。',
+      sim: makeCltSimBlock(),
     }
   }
-  return makeGenericPlotBlock(concept)
+  if (/线性回归|回归分析|regression|\bols\b|拟合|残差/i.test(text)) {
+    return {
+      engine: 'regression',
+      labId: 'regression',
+      title: '最小二乘回归：拖动噪声与曲率',
+      reason: '问题涉及拟合线、残差或离群点，用回归实验拖动参数最直观。',
+      sim: {
+        type: 'sim',
+        engine: 'regression',
+        title: '动手实验：线为什么会被一个点拉偏',
+        caption: '拖动噪声、曲率和离群点，观察拟合线、R² 与残差怎样响应。',
+        controls: [
+          { id: 'slope', label: '真实斜率', min: -2, max: 2, step: 0.1, value: 0.8 },
+          { id: 'noise', label: '噪声 σ', min: 0, max: 2, step: 0.05, value: 0.6 },
+          { id: 'curve', label: '曲率', min: 0, max: 1, step: 0.05, value: 0 },
+        ],
+        predict: {
+          prompt: '把一个点拖远（离群点）后，斜率会怎么变？',
+          options: ['被明显拉偏', '完全不变', 'R² 一定升高'],
+        },
+        task: '先预测，再制造一个离群点；观察斜率和 R²，最后说明“高 R² 为什么不等于模型正确”。',
+      },
+    }
+  }
+  if (/贝叶斯|bayes|后验|先验|阳性|假阳性|基础率/i.test(text)) {
+    return {
+      engine: 'bayes',
+      labId: 'bayes',
+      title: '贝叶斯更新：阳性结果有多可信',
+      reason: '问题里有先验、检测或假阳性，用贝叶斯实验能直接看到后验怎么被基础率拉动。',
+      sim: {
+        type: 'sim',
+        engine: 'bayes',
+        title: '动手实验：把基础率拖到 1%',
+        caption: '固定灵敏度与假阳性率，拖基础率，看“阳性”到底有多可信。',
+        controls: [
+          { id: 'prior', label: '基础率', min: 0.1, max: 90, step: 0.1, value: 1 },
+          { id: 'sensitivity', label: '灵敏度', min: 50, max: 100, step: 1, value: 99 },
+          { id: 'falsePositive', label: '假阳性率', min: 0.5, max: 50, step: 0.5, value: 5 },
+        ],
+        predict: {
+          prompt: '基础率 1%、检测 99% 准确、假阳性 5%，阳性者真患病概率最接近？',
+          options: ['约 95%', '约 17%', '约 1%'],
+        },
+        task: '先选一个答案，再把假阳性率从 5% 调到 1%；记录后验变化，并解释基础率谬误。',
+      },
+    }
+  }
+  if (PHYSICS_RE.test(text) || /抛体|平抛|斜抛|projectile/i.test(text)) {
+    return {
+      engine: 'projectile',
+      labId: 'projectile',
+      title: '抛体运动：角度、射程与最高点',
+      reason: '问题涉及轨迹、角度或射程，用抛体实验拖动角度和重力最直观。',
+      sim: {
+        type: 'sim',
+        engine: 'projectile',
+        title: '动手实验：45° 为什么最远',
+        caption: '固定初速度，拖动发射角和重力，观察轨迹、射程与最高点。',
+        controls: [
+          { id: 'speed', label: '初速度 v₀', min: 10, max: 60, step: 1, value: 25 },
+          { id: 'angle', label: '发射角 θ', min: 5, max: 85, step: 1, value: 45 },
+          { id: 'gravity', label: '重力 g', min: 1.6, max: 20, step: 0.1, value: 9.81 },
+        ],
+        predict: {
+          prompt: '固定初速度，把角度从 30° 改到 60°，射程会？',
+          options: ['60° 更远', '两者相同', '30° 更远'],
+        },
+        task: '先预测，再分别拖到 30°、45°、60°；记录射程，并解释为什么 45° 最大。',
+      },
+    }
+  }
+  if (ECONOMICS_RE.test(text)) {
+    return {
+      engine: 'model',
+      labId: 'economics-supply-demand',
+      title: '供需与定价：价格一动，需求怎么让',
+      reason: '问题涉及价格、成本或预算，用可拖动的供需模型比固定实验更贴题。',
+      sim: {
+        type: 'sim',
+        engine: 'model',
+        title: '动手实验：找到让利润最大的价格',
+        caption: '需求随价格下降，供给随价格上升；拖动收入与成本，观察交点与利润。',
+        controls: [
+          { id: 'income', label: '居民收入', min: 0.5, max: 2, step: 0.1, value: 1 },
+          { id: 'cost', label: '进货成本', min: 1, max: 8, step: 0.5, value: 3 },
+        ],
+        model: {
+          var: 'p',
+          range: { min: 1, max: 20, samples: 120 },
+          xLabel: '价格 p',
+          yLabel: '数量 q',
+          series: [
+            { label: '需求 D', y: 'max(0, 18*income - p)' },
+            { label: '供给 S', y: '2*p - cost' },
+          ],
+        },
+        predict: {
+          prompt: '把居民收入调高，需求曲线会往哪边移动？',
+          options: ['整体上移', '整体下移', '完全不动'],
+        },
+        task: '先预测，再拖高收入；找到供需交点，说明“均衡价格”是怎么被两边同时决定的。',
+      },
+    }
+  }
+  return {
+    engine: 'model',
+    labId: 'custom-learning-curve',
+    title: `自建实验：${inline(concept, 18) || '这个概念'}的练习曲线`,
+    reason: '没有现成实验能完全对上这个问题，就用声明式模型自建一个可调参的示意实验。',
+    sim: makeGenericModelSimBlock(concept),
+  }
+}
+
+function makeExampleSimBlock(concept, question = '') {
+  return pickLessonExperiment(concept, question).sim
+}
+
+/** 自建（model）实验：声明式参数 → 曲线，前端可直接拖动重算。 */
+function makeGenericModelSimBlock(concept) {
+  return {
+    type: 'sim',
+    engine: 'model',
+    title: '自建实验：把「练习」变成看得见的曲线',
+    caption: '这是示意模型，不是该概念的定量结论；拖动 k 看曲线陡峭程度。',
+    controls: [
+      { id: 'k', label: '掌握速度 k', min: 0.1, max: 1.5, step: 0.1, value: 0.5 },
+      { id: 'target', label: '目标熟练度', min: 0.5, max: 1, step: 0.05, value: 0.8 },
+    ],
+    model: {
+      var: 't',
+      range: { min: 0, max: 10, samples: 120 },
+      xLabel: '有效练习次数 t',
+      yLabel: '熟练度（示意）',
+      yRange: { min: 0, max: 1.15 },
+      series: [
+        { label: `「${inline(concept, 12)}」的熟练度`, y: '1-exp(-k*t)' },
+        { label: '目标线', y: 'target' },
+      ],
+    },
+    predict: {
+      prompt: '把掌握速度 k 调大，达到目标熟练度所需练习次数会？',
+      options: ['变少', '变多', '不变'],
+    },
+    task: '先预测，再拖动 k；记录曲线穿过目标线的位置，并说出这对你的复习节奏意味着什么。',
+  }
 }
 
 function makeGenericPlotBlock(concept) {
@@ -972,36 +1287,79 @@ function makeRetellBlock(concept, outline) {
 }
 
 /** 视频/百科建议（video_suggestion）。模型给过 outline.videoSuggestion 优先用，否则用稳定百科页。 */
+const VIDEO_HOST_RULES = {
+  bilibili: ['bilibili.com', 'b23.tv'],
+  youtube: ['youtube.com', 'youtu.be'],
+  baike: ['baike.baidu.com'],
+  wiki: ['wikipedia.org'],
+}
+
+function safeVideoUrl(provider, value) {
+  const raw = String(value || '').trim()
+  if (!/^https:\/\//i.test(raw)) return ''
+  try {
+    const url = new URL(raw)
+    const hosts = VIDEO_HOST_RULES[provider] || []
+    return hosts.some((host) => url.hostname === host || url.hostname.endsWith(`.${host}`)) ? raw.slice(0, 500) : ''
+  } catch {
+    return ''
+  }
+}
+
+/** 只给能点开、可核对来源的链接；不编造视频 id。 */
 function makeVideoSuggestion(concept, outline) {
   const given = outline?.videoSuggestion && typeof outline.videoSuggestion === 'object' ? outline.videoSuggestion : null
   if (given) {
     const provider = ['bilibili', 'youtube', 'baike', 'wiki'].includes(given.provider) ? given.provider : ''
     const title = inline(given.title, 120)
-    const url = /^https:\/\//i.test(String(given.url || '')) ? String(given.url).slice(0, 500) : ''
-    const id = inline(given.id, 120)
-    if (provider && title && (url || id)) {
+    const url = safeVideoUrl(provider, given.url)
+    // 没有可核对链接时宁可退回搜索页，也不接受模型编造的 id。
+    if (provider && title && url) {
       return {
         type: 'video_suggestion',
         provider,
         title,
         reason: inline(given.reason, 300) || '你也可以看这个：换一种表达，可能一下就通了。',
         url,
-        id,
+        id: '',
       }
     }
   }
   const name = inline(concept, 40) || '这个概念'
+  const query = encodeURIComponent(name)
   const known = {
-    中心极限定理: { provider: 'wiki', title: '维基百科：中心极限定理（有 Galton 板动图）', url: 'https://zh.wikipedia.org/wiki/中心极限定理', reason: '你也可以看这个：把「样本均值 vs 原始数据」用另一篇图文再顺一遍，顺便看一眼 Galton 弹球板。' },
-    贝叶斯定理: { provider: 'wiki', title: '维基百科：贝叶斯定理（先验/后验/似然）', url: 'https://zh.wikipedia.org/wiki/贝叶斯定理', reason: '你也可以看这个：用一个「检查是否患病」的例子，把先验与后验再讲一遍。' },
+    中心极限定理: {
+      provider: 'bilibili',
+      title: '在 B 站搜「中心极限定理」：找带弹球板/动画的讲解',
+      url: `https://search.bilibili.com/all?keyword=${query}`,
+      reason: '你也可以看这个：换一个会动的版本，把「样本均值 vs 原始数据」再顺一遍；看完回来拖一遍实验。',
+    },
+    贝叶斯定理: {
+      provider: 'wiki',
+      title: '维基百科：贝叶斯定理（先验/后验/似然）',
+      url: 'https://zh.wikipedia.org/wiki/贝叶斯定理',
+      reason: '你也可以看这个：用一个「检查是否患病」的例子，把先验与后验再讲一遍。',
+    },
+    线性回归: {
+      provider: 'wiki',
+      title: '维基百科：线性回归',
+      url: 'https://zh.wikipedia.org/wiki/线性回归',
+      reason: '你也可以看这个：把残差、最小二乘和 R² 用另一篇图文再对照一次。',
+    },
+    抛体运动: {
+      provider: 'baike',
+      title: '百度百科：抛体运动',
+      url: 'https://baike.baidu.com/item/抛体运动',
+      reason: '你也可以看这个：先看公式与示意图，再回实验里拖角度验证 45° 最远。',
+    },
   }
-  const hit = known[inline(concept, 40)]
+  const hit = known[name]
   if (hit) return { type: 'video_suggestion', ...hit }
   return {
     type: 'video_suggestion',
     provider: 'wiki',
     title: `维基百科：${name}`,
-    url: `https://zh.wikipedia.org/wiki/${encodeURIComponent(name)}`,
+    url: `https://zh.wikipedia.org/wiki/${query}`,
     reason: '你也可以看这个：换一篇图文，用另一种说法把概念顺一遍；读到哪一段觉得“通了”，就在哪里停一下。',
   }
 }
@@ -1078,6 +1436,132 @@ function makeOnePageBlock(concept, outline) {
   }
 }
 
+function dateKey(date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+}
+
+function addDays(date, days) {
+  const next = new Date(date.getTime())
+  next.setDate(next.getDate() + days)
+  return next
+}
+
+function minutesOfClock(value) {
+  const match = String(value || '').match(/^(\d{1,2}):(\d{2})/)
+  if (!match) return null
+  return Number(match[1]) * 60 + Number(match[2])
+}
+
+/**
+ * 严格老师：把强制练习/作业/背诵排进现有计划。
+ * 只读取 plan.courses / plan.assignments（不新增路由），避开上课时间。
+ */
+export function buildHomeworkSchedule({ concept = '', plan = null, now = new Date() } = {}) {
+  const name = inline(concept, 20) || '这一课'
+  const courses = Array.isArray(plan?.courses) ? plan.courses : []
+  const assignments = Array.isArray(plan?.assignments) ? plan.assignments : []
+  const busyByWeekday = new Map()
+  for (const course of courses) {
+    const weekday = Math.max(1, Math.min(7, Number(course?.weekday) || 1))
+    const start = minutesOfClock(course?.start)
+    const end = minutesOfClock(course?.end)
+    if (start == null || end == null) continue
+    if (!busyByWeekday.has(weekday)) busyByWeekday.set(weekday, [])
+    busyByWeekday.get(weekday).push([start, Math.max(start + 30, end)])
+  }
+  const weekdayOf = (date) => ((date.getDay() + 6) % 7) + 1
+  const isFree = (date, start, minutes) => {
+    const end = start + minutes
+    const ranges = busyByWeekday.get(weekdayOf(date)) || []
+    return ranges.every(([busyStart, busyEnd]) => end <= busyStart || start >= busyEnd)
+  }
+  const slotTimes = [12 * 60 + 30, 19 * 60, 20 * 60 + 15, 21 * 60 + 15]
+  let cursorDay = 0
+  let cursorSlot = 0
+  const nextSlot = (minutes, earliestDay = 0) => {
+    for (let day = Math.max(cursorDay, earliestDay); day < 14; day += 1) {
+      const date = addDays(now, day)
+      for (let slot = 0; slot < slotTimes.length; slot += 1) {
+        if (day === cursorDay && slot < cursorSlot) continue
+        const start = slotTimes[slot]
+        if (!isFree(date, start, minutes)) continue
+        cursorDay = day
+        cursorSlot = slot + 1
+        return { date, start: `${String(Math.floor(start / 60)).padStart(2, '0')}:${String(start % 60).padStart(2, '0')}` }
+      }
+    }
+    const fallback = addDays(now, 1)
+    return { date: fallback, start: '19:00' }
+  }
+  const upcoming = assignments
+    .filter((item) => item && item.status !== 'done' && /^\d{4}-\d{2}-\d{2}$/.test(String(item.due || '')))
+    .sort((a, b) => String(a.due).localeCompare(String(b.due)))[0] || null
+  const courseName = upcoming?.course || courses[0]?.name || ''
+
+  const specs = [
+    { kind: 'practice', title: `必做 1／3：合上书复述「${name}」的一句话结论，并自己举一个反例`, minutes: 20, day: 0 },
+    { kind: 'practice', title: `必做 2／3：不看步骤重做课上例题，每一步写出依据`, minutes: 30, day: 0 },
+    { kind: 'practice', title: `必做 3／3：换一个数字做变式题，先检查条件再计算`, minutes: 25, day: 1 },
+    { kind: 'homework', title: `课后作业 A（必交）：「${name}」练习 1–3 题，写完整步骤`, minutes: 40, day: 1 },
+    { kind: 'homework', title: `课后作业 B（必交）：整理 2 条错题，写清“错在哪一步、为什么”`, minutes: 30, day: 2 },
+    { kind: 'recitation', title: `背诵 1：背出「${name}」的核心公式，并逐个解释符号`, minutes: 15, day: 0 },
+    { kind: 'recitation', title: `背诵 2：不看笔记说出三个成立条件，再给一个反例`, minutes: 15, day: 2 },
+  ]
+  const items = specs.map((spec) => {
+    const slot = nextSlot(spec.minutes, spec.day)
+    return {
+      title: spec.title,
+      kind: spec.kind,
+      due: dateKey(slot.date),
+      start: slot.start,
+      minutes: spec.minutes,
+      course: courseName,
+      note: spec.kind === 'homework' ? '必交；不交不进入下一课。' : spec.kind === 'recitation' ? '要出声背，不能只在心里过。' : '先做完再看答案。',
+    }
+  })
+  const planItems = items.map((item) => (item.kind === 'homework'
+    ? { kind: 'assignment', title: item.title, course: item.course, due: item.due, status: 'todo', note: `${item.start} 开始 · 约 ${item.minutes} 分钟` }
+    : { kind: 'todo', text: `${item.title}（${item.start} · ${item.minutes} 分钟）`, due: item.due }))
+  const tomorrow = items.filter((item) => item.due === dateKey(addDays(now, 1))).length
+  const note = [
+    '这是强制作业，不是建议：三项练习、两项课后作业、两项背诵都必须完成，按下面时间交。',
+    '措辞可以严格，但不羞辱：卡住就回看对应小节或重玩实验，再回来做。',
+    upcoming ? `已参考现有计划：最近截止「${upcoming.title}」（${upcoming.due}），必做任务优先排在它前面。` : '',
+    courses.length ? `已读取 ${courses.length} 门课表并避开上课时段；明天有 ${tomorrow} 项任务。` : '还没有课表数据；接入计划后会按空档自动重排。',
+  ].filter(Boolean).join('\n')
+  return {
+    block: {
+      type: 'plan_tasks',
+      title: `严格老师：${name}的强制作业与日程`,
+      strict: true,
+      note,
+      items,
+    },
+    planItems,
+    summary: {
+      practice: items.filter((item) => item.kind === 'practice').length,
+      homework: items.filter((item) => item.kind === 'homework').length,
+      recitation: items.filter((item) => item.kind === 'recitation').length,
+      courses: courses.length,
+      nextDue: items[0]?.due || '',
+    },
+  }
+}
+
+/** 实验库入口卡：让新用户第一次就知道有哪些实验，并能一键试玩。 */
+function makeLabLibraryBlock(selected = '') {
+  return {
+    type: 'lab_library',
+    title: '实验库：先挑一个动手，再回去看讲解',
+    prompt: '这里不是选择题。选一个实验，先预测、再拖滑块、最后完成一个小挑战；每个都能直接试玩。',
+    labs: [
+      'clt', 'regression', 'bayes', 'projectile', 'economics-supply-demand', 'custom-learning-curve',
+      'market_shop', 'mayor', 'plinko_challenge',
+    ],
+    selected,
+  }
+}
+
 function makePlinkoGameBlock(concept) {
   return {
     type: 'game',
@@ -1101,10 +1585,40 @@ function makeDiceHeavyGameBlock(concept) {
   }
 }
 
-const PROBABILITY_RE = /概率|贝叶斯|bayes|正态|大数|统计|中心极限|回归|分布/i
+/** 真实沙箱 HTML：开小店 / 当市长（供需、定价、预算、分数反馈）。 */
+function makeMarketGameBlock(concept) {
+  const mayor = /市长|公共|预算|税收|财政|公园|道路|学校/i.test(String(concept || ''))
+  return {
+    type: 'game',
+    game: 'market_shop',
+    mode: mayor ? 'mayor' : 'shop',
+    title: mayor ? '当一年市长：把预算花在刀刃上' : '开一家小店：定价、进货、看利润',
+    prompt: mayor
+      ? '目标：三年内把市民满意度做到 75 以上。拖动教育/道路/公园预算，注意预算不能超支；每一年都会给出分数与反馈。'
+      : '目标：14 天内把现金从 100 做到 260。拖价格与进货量，需求曲线会实时移动；每天结算利润，亏了要找出原因。',
+    targetProfit: mayor ? 75 : 260,
+    rounds: mayor ? 3 : 14,
+  }
+}
 
-/** 这门课用哪个小游戏：CLT/概率类优先 plinko，其次骰子，其余用配对。 */
+/** 真实沙箱 HTML：弹球板挑战（有限小球、目标槽、得分与分布反馈）。 */
+function makePlinkoChallengeGameBlock(concept) {
+  return {
+    type: 'game',
+    game: 'plinko_challenge',
+    title: '弹球板挑战：用有限小球打进目标槽',
+    prompt: '亮起的槽是目标。每次投球前先预测落点，再投；进目标槽得分，偏得越远分越低。观察：单颗球很难猜，很多颗球的分布才稳定。',
+    ballCount: 15,
+    n: 9,
+    targetScore: 30,
+  }
+}
+
+const PROBABILITY_RE = /概率|贝叶斯|bayes|正态|大数|统计|中心极限|分布/i
+
+/** 这门课用哪个小游戏：经济类用 HTML 经营游戏，概率类用弹球板 + 挑战，其余用配对/骰子。 */
 function makeLessonGameBlock(concept, outline) {
+  if (ECONOMICS_RE.test(inline(concept, 60))) return makeMarketGameBlock(concept)
   if (isCenterLimit(concept) || PROBABILITY_RE.test(inline(concept, 40))) return makePlinkoGameBlock(concept)
   if (/平均|均值|骰子|掷|样本|抽样|数组|求和/i.test(inline(concept, 40))) return makeDiceHeavyGameBlock(concept)
   return makeGameBlock(concept, outline)
@@ -1112,9 +1626,10 @@ function makeLessonGameBlock(concept, outline) {
 
 function simEngineFor(concept) {
   if (isCenterLimit(concept)) return 'clt'
-  if (/线性回归|回归分析|regression|\bols\b/i.test(concept)) return 'regression'
-  if (/贝叶斯|bayes|后验|先验/i.test(concept)) return 'bayes'
-  if (/抛体|平抛|斜抛|projectile|运动学/i.test(concept)) return 'projectile'
+  if (/线性回归|回归分析|regression|\bols\b|拟合|残差/i.test(concept)) return 'regression'
+  if (/贝叶斯|bayes|后验|先验|阳性|基础率/i.test(concept)) return 'bayes'
+  if (PHYSICS_RE.test(concept)) return 'projectile'
+  if (ECONOMICS_RE.test(concept)) return 'model'
   return ''
 }
 
@@ -1122,17 +1637,24 @@ function simEngineFor(concept) {
 // 模态补全
 // ------------------------------------------------------------------
 
-function ensureModalities(draft, { concept = '', outline = null } = {}) {
+function ensureModalities(draft, { concept = '', outline = null, question = '', plan = null, now = new Date() } = {}) {
   let blocks = [...draft.ui.blocks]
   const meta = { ...draft.meta }
   const repaired = []
   const initial = validateLesson({ text: draft.text, ui: { ...draft.ui, blocks }, meta })
+  const experiment = pickLessonExperiment(concept, question)
 
   if (!initial.checklist.conclusion) {
     const oneLine = trimOneLine(meta.oneLine || outline?.oneLine || genericOneLine(concept))
     meta.oneLine = oneLine
     blocks.unshift(makeConclusionBlock(oneLine))
     repaired.push('conclusion')
+  }
+  // 实验库入口：新用户第一次就能看到有哪些实验可以试玩。
+  if (!blocks.some((block) => block.type === 'lab_library')) {
+    const insertAt = blocks[0]?.type === 'prose' && blocks[0].variant === 'summary' ? 1 : 0
+    blocks.splice(Math.min(insertAt, blocks.length), 0, makeLabLibraryBlock(experiment.labId))
+    repaired.push('lab_library')
   }
   if (!initial.checklist.example) {
     const insertAt = blocks[0]?.type === 'prose' && blocks[0].variant === 'summary' ? 1 : 0
@@ -1148,7 +1670,7 @@ function ensureModalities(draft, { concept = '', outline = null } = {}) {
     repaired.push('formula')
   }
   if (!initial.checklist.experiment) {
-    blocks.push(simEngineFor(concept) ? makeExampleSimBlock(concept) : makeGenericPlotBlock(concept))
+    blocks.push(experiment.sim)
     repaired.push('experiment')
   }
   if (!initial.checklist.steps) {
@@ -1171,6 +1693,14 @@ function ensureModalities(draft, { concept = '', outline = null } = {}) {
   if (!initial.checklist.game) {
     blocks.push(makeLessonGameBlock(concept, outline))
     repaired.push('game')
+  }
+  if (!initial.checklist.homework) {
+    const homework = buildHomeworkSchedule({ concept, plan, now })
+    const closingIndex = blocks.findIndex((block) => ['review_note', 'mistake_set', 'flashcards', 'one_page'].includes(block.type))
+    if (closingIndex >= 0) blocks.splice(closingIndex, 0, homework.block)
+    else blocks.push(homework.block)
+    meta.homework = { ...homework.summary, planItems: homework.planItems }
+    repaired.push('homework')
   }
   if (!initial.checklist.video_suggestion) {
     blocks.push(makeVideoSuggestion(concept, outline))
@@ -1199,6 +1729,30 @@ function ensureModalities(draft, { concept = '', outline = null } = {}) {
     blocks.push(makePlinkoGameBlock(concept))
     repaired.push('plinko_game')
   }
+  // 统计课补一个真实 HTML 弹球挑战；经济课补/保留沙箱经营游戏。
+  if (isCenterLimit(concept) || PROBABILITY_RE.test(inline(concept, 40))) {
+    if (!blocks.some((block) => block.type === 'game' && block.game === 'plinko_challenge')) {
+      const insertAt = blocks.findIndex((block) => block.type === 'game' && block.game === 'plinko')
+      const challenge = makePlinkoChallengeGameBlock(concept)
+      if (insertAt >= 0) blocks.splice(insertAt + 1, 0, challenge)
+      else blocks.push(challenge)
+      repaired.push('plinko_challenge_game')
+    }
+  }
+  if (ECONOMICS_RE.test(inline(concept, 60))
+    && !blocks.some((block) => block.type === 'game' && (block.game === 'market_shop' || block.game === 'mayor'))) {
+    blocks.push(makeMarketGameBlock(concept))
+    repaired.push('market_game')
+  }
+  // 上限/分段：块数过多时保住所有必选模态，单块正文已按段落切开。
+  blocks = capLessonBlocks(blocks)
+  meta.experiment = {
+    engine: experiment.engine,
+    labId: experiment.labId,
+    title: experiment.title,
+    reason: experiment.reason,
+  }
+  meta.segments = lessonSegments(blocks)
   return { blocks, meta, repaired }
 }
 
@@ -1231,7 +1785,13 @@ export function normalizeLesson(input, options = {}) {
       source: opts.source || input?.meta?.source || 'draft',
     })
   }
-  const ensured = ensureModalities(draft, { concept, outline })
+  const ensured = ensureModalities(draft, {
+    concept,
+    outline,
+    question: opts.question || '',
+    plan: opts.plan || null,
+    now: opts.now instanceof Date ? opts.now : new Date(opts.now || Date.now()),
+  })
   const text = composeText(ensured.blocks, { title: ensured.meta.title, oneLine: ensured.meta.oneLine })
   const ui = makeDoc(ensured.blocks, {
     concept,
@@ -1243,7 +1803,10 @@ export function normalizeLesson(input, options = {}) {
     concept,
     chars: countChars(text),
     blocks: ensured.blocks.map((block) => block.type),
-    repaired: [...(ensured.meta.repaired || []), ...ensured.repaired],
+    repaired: [
+      ...(input?.meta?.normalized === true ? [] : (ensured.meta.repaired || [])),
+      ...ensured.repaired,
+    ],
     normalized: true,
   }
   const learnerProfile = buildLearnerProfile({ concept, outline, blocks: ensured.blocks })
@@ -1255,6 +1818,10 @@ export function normalizeLesson(input, options = {}) {
   meta.missing = report.missing
   ui.meta.lesson.modalities = report.checklist
   ui.meta.lesson.blockCount = ensured.blocks.length
+  ui.meta.lesson.segments = ensured.meta.segments
+  ui.meta.lesson.segmentSize = LESSON_LIMITS.blocksPerSegment
+  ui.meta.lesson.experiment = ensured.meta.experiment
+  ui.meta.lesson.homework = ensured.meta.homework || null
   ui.meta.lesson.learnerProfile = learnerProfile
   ui.meta.lesson.conclusion = conclusion
   return { text, ui, meta }
@@ -1516,7 +2083,7 @@ function cltLessonBlocks() {
 
 function genericLessonBlocks(concept) {
   const name = inline(concept, 24) || '这个概念'
-  const experiment = simEngineFor(concept) ? makeExampleSimBlock(concept) : makeGenericPlotBlock(concept)
+  const experiment = makeExampleSimBlock(concept)
   return [
     {
       type: 'prose',
@@ -1546,7 +2113,7 @@ function genericLessonBlocks(concept) {
 /**
  * 无模型也能直接上线的完整课程。对「中心极限定理」为高质量内置课程。
  */
-export function buildLessonFallback(concept) {
+export function buildLessonFallback(concept, options = {}) {
   const topicCandidate = normalizeConcept(concept) || inline(concept, 60) || '这个概念'
   const topic = usableConcept(topicCandidate) ? topicCandidate : '这个概念'
   const clt = isCenterLimit(topic)
@@ -1557,7 +2124,15 @@ export function buildLessonFallback(concept) {
     text: '',
     ui: { protocol: UI_PROTOCOL, meta: { fallbackText: oneLine }, blocks: raw },
     meta: { concept: topic, title, oneLine },
-  }, { concept: topic, title, oneLine, source: 'fallback' })
+  }, {
+    concept: topic,
+    title,
+    oneLine,
+    source: 'fallback',
+    question: options.question || '',
+    plan: options.plan || null,
+    now: options.now instanceof Date ? options.now : new Date(options.now || Date.now()),
+  })
   lesson.meta.source = 'fallback'
   lesson.meta.reason = lesson.meta.reason || 'no_model'
   return lesson
@@ -1729,6 +2304,8 @@ export async function buildLesson({
   callModel = null,
   useModel = true,
   profile = null,
+  plan = null,
+  now = new Date(),
 } = {}) {
   const asked = inline(question, 800)
   const contextText = typeof context === 'string'
@@ -1742,7 +2319,7 @@ export async function buildLesson({
   const canModel = useModel !== false && typeof callModel === 'function'
 
   if (!canModel) {
-    const fallback = buildLessonFallback(topic)
+    const fallback = buildLessonFallback(topic, { question: asked, plan, now })
     fallback.meta.reason = typeof callModel === 'function' ? 'model_disabled' : 'no_model'
     fallback.meta.model = profileSnapshot(profile)
     return fallback
@@ -1790,6 +2367,9 @@ export async function buildLesson({
       }, {
         concept: topic,
         outline,
+        question: asked,
+        plan,
+        now,
         title: outline.title,
         oneLine: outline.oneLine,
         source: 'model',
@@ -1799,7 +2379,7 @@ export async function buildLesson({
       recovered.meta.reason = 'sections_failed_outline_recovered'
       recovered.meta.model = profileSnapshot(profile)
       if (!qualityOf(recovered).ok) {
-        const fallback = buildLessonFallback(topic)
+        const fallback = buildLessonFallback(topic, { question: asked, plan, now })
         fallback.meta.stages = stages
         fallback.meta.reason = 'outline_recovery_quality_gate'
         fallback.meta.model = profileSnapshot(profile)
@@ -1873,6 +2453,9 @@ export async function buildLesson({
     const final = normalizeLesson(draft, {
       concept: topic,
       outline,
+      question: asked,
+      plan,
+      now,
       title: draft.meta.title,
       oneLine: draft.meta.oneLine,
       source: 'model',
@@ -1883,7 +2466,7 @@ export async function buildLesson({
     final.meta.quality = qualityOf(final)
 
     if (!final.meta.quality.ok) {
-      const fallback = buildLessonFallback(topic)
+      const fallback = buildLessonFallback(topic, { question: asked, plan, now })
       fallback.meta.stages = stages
       fallback.meta.reason = 'quality_gate'
       fallback.meta.model = profileSnapshot(profile)
@@ -1896,7 +2479,7 @@ export async function buildLesson({
     delete final.meta.quality.report
     return final
   } catch (error) {
-    const fallback = buildLessonFallback(topic)
+    const fallback = buildLessonFallback(topic, { question: asked, plan, now })
     fallback.meta.stages = stages
     fallback.meta.reason = `model_failed: ${inline(error?.message || error, 160)}`
     fallback.meta.model = profileSnapshot(profile)
@@ -1919,6 +2502,8 @@ export async function handleLessonRequest({ body = {}, callModel = null, profile
     ? explicitTopic
     : (usableConcept(askedTopic) ? askedTopic : (usableConcept(explicitTopic) ? explicitTopic : ''))
   const context = source.context ?? source.notes ?? source.material ?? ''
+  const plan = source.plan && typeof source.plan === 'object' ? source.plan : null
+  const now = source.now ? new Date(source.now) : new Date()
   const wantsModel = useModel !== false && source.useModel !== false
   const result = await buildLesson({
     concept,
@@ -1927,11 +2512,14 @@ export async function handleLessonRequest({ body = {}, callModel = null, profile
     callModel,
     useModel: wantsModel,
     profile,
+    plan,
+    now,
   })
   result.meta.request = {
     concept: result.meta.concept || concept,
     question: inline(question, 200),
     useModel: wantsModel,
+    planAttached: Boolean(plan),
   }
   return result
 }

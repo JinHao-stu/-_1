@@ -18,6 +18,9 @@ export const UI_BLOCK_TYPES = Object.freeze([
   'prose', 'figure', 'svg', 'icon', 'diagram', 'plot', 'image',
   'sim', 'game', 'quiz', 'steps', 'compare', 'video',
   'video_suggestion', 'review_note', 'mistake_set', 'flashcards', 'one_page',
+  // v12 向后兼容新增：实验库入口与严格老师的作业/日程卡。
+  // 旧客户端遇到未知块会按协议丢弃，不影响正文。
+  'lab_library', 'plan_tasks',
 ])
 
 export const UI_MODEL_PROTOCOL = [
@@ -36,11 +39,13 @@ export const UI_MODEL_PROTOCOL = [
   '- plot：函数/数据曲线。series 每条给 expr（变量 x 与参数 id），可带 params 滑块让用户调参；支持多条曲线。只画真实可计算的函数或题面数据。',
   '- image：只接受 https 图片或内联 SVG data URL；加载失败会显示 alt 与说明。',
   '- sim：交互实验。engine 取 clt/regression/bayes/projectile（内置），或 model（声明式“参数 → 模型 → 曲线”：给 params、model.var、model.range、model.series 的 x/y 表达式）。覆盖物理、统计、经济等可用公式表达的模型，例如抛体 x=v0*cos(a)*t、y=v0*sin(a)*t-0.5*g*t^2；指数增长 y=a*exp(r*t)；线性供需 y=a-b*x。',
-  '- game：可玩小游戏。game 取 memory（配对翻牌）/connect（概念连线）/rush（限时选择闯关）/matching（配对）/ordering（排序）/sorting（分类排序）以及统计游戏 plinko（弹球板：小球随机下落落槽，直观展示样本均值→钟形，可改 n/小球数/重放）与 dice_heavy（重骰子：掷 n 枚骰子取平均，n 可拖，右侧直方图）；给出 items（配对项）或 questions（闯关题），纯前端计分。',
+  '- game：可玩小游戏。game 取 memory（配对翻牌）/connect（概念连线）/rush（限时选择闯关）/matching（配对）/ordering（排序）/sorting（分类排序）、统计游戏 plinko（弹球板：小球随机下落落槽，直观展示样本均值→钟形，可改 n/小球数/重放）与 dice_heavy（重骰子：掷 n 枚骰子取平均，n 可拖，右侧直方图）；以及真实沙箱 HTML 游戏 market_shop（开小店/当市长：定价、进货、供需、预算与分数）与 plinko_challenge（弹球板挑战：有限小球、目标槽、得分与反馈）。给出 items（配对项）或 questions（闯关题），纯前端计分。',
   '- quiz：主动考核（正确项会被服务端剥离），每个选项必须写 feedback。',
   '- steps：分步例题；compare：对比表；video：白名单视频（尽量不用）。',
   '- video_suggestion：视频/百科建议。provider 取 bilibili/youtube（播放器）/baike/wiki（百科页链接），给 title、reason（“你也可以看这个：…”）与 https url；bilibili/youtube 另给 id（BV 号等）用于播放器。每节课建议 1–2 个。',
   '- review_note 复习笔记（items:[{k,v}]）；mistake_set 错题集（items:[{wrong,right,why}]）；flashcards 闪卡（items:[{q,a}]）；one_page 一页小结（md，很短）。结尾四件套：复习笔记 + 错题集 + 闪卡 + 一页小结。',
+  '- lab_library：实验库入口卡（标题 + 可选 labs id 列表），让新用户看到 clt/regression/bayes/projectile/经济学模型/自建模型与 HTML 小游戏，一键试玩；不需要正文解释。',
+  '- plan_tasks：严格老师的强制练习 / 课后作业 / 背诵任务与日程（items:[{title,kind,due,start,minutes,course,note}]）。只展示与加入现有计划，不新增后端路由。',
   '### 硬规则',
   '- 能画就画：概念关系、结构、几何、函数、数据、流程，优先用 svg/diagram/plot/sim，不要只写文字。',
   '- 用户明确要求“画图 / 矢量图 / 思维导图 / 结构图 / 图表 / 函数图像 / 小游戏 / 实验 / 交互”时，必须输出对应块（svg / diagram / plot / game / sim）；只在正文里描述而没有块，视为未完成。',
@@ -87,11 +92,16 @@ export const UI_LIMITS = Object.freeze({
   plinkoRows: 16,
   diceDice: 12,
   diceThrows: 6000,
+  planTasks: 20,
+  labLibrary: 16,
 })
 
 const VIDEO_HOSTS = ['youtube.com', 'www.youtube.com', 'youtu.be', 'bilibili.com', 'www.bilibili.com', 'b23.tv']
 const FIGURE_SHAPES = new Set(['rect', 'circle', 'line', 'path', 'polyline', 'text'])
-const GAME_TYPES = ['ordering', 'matching', 'sorting', 'memory', 'connect', 'rush', 'plinko', 'dice_heavy']
+const GAME_TYPES = [
+  'ordering', 'matching', 'sorting', 'memory', 'connect', 'rush',
+  'plinko', 'dice_heavy', 'market_shop', 'mayor', 'plinko_challenge',
+]
 
 const text = (value, max = UI_LIMITS.text) => String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max)
 // Markdown 字段保留换行，只清掉除 \n 外的控制字符。
@@ -931,6 +941,28 @@ function normalizeGame(block) {
       prompt: text(block.prompt, 300),
     }, block)
   }
+  // v12：真实沙箱 HTML 小游戏。HTML 由前端内置游戏库生成，模型只选择游戏与参数，
+  // 不接受任意 HTML，因此这里只保留可白名单化的字段。
+  if (block.game === 'market_shop' || block.game === 'mayor') {
+    return withMeta({
+      type: 'game',
+      game: block.game,
+      mode: block.game === 'mayor' || block.mode === 'mayor' ? 'mayor' : 'shop',
+      targetProfit: Math.round(num(block.targetProfit ?? block.target, 20, 100000, 260)),
+      rounds: Math.round(num(block.rounds, 1, 30, 14)),
+      prompt: text(block.prompt, 300),
+    }, block)
+  }
+  if (block.game === 'plinko_challenge') {
+    return withMeta({
+      type: 'game',
+      game: 'plinko_challenge',
+      ballCount: Math.round(num(block.ballCount ?? block.balls ?? block.drops, 5, 60, 15)),
+      n: Math.round(num(block.n ?? block.rows ?? block.pegs, 4, UI_LIMITS.plinkoRows, 9)),
+      targetScore: Math.round(num(block.targetScore ?? block.target, 10, 500, 30)),
+      prompt: text(block.prompt, 400),
+    }, block)
+  }
   const pairRequired = ['matching', 'connect', 'memory'].includes(block.game)
   const maxItems = block.game === 'connect' ? 6 : UI_LIMITS.gameItems
   const items = (Array.isArray(block.items) ? block.items : []).slice(0, maxItems).reduce((out, item) => {
@@ -1088,6 +1120,51 @@ function normalizeOnePage(block) {
 }
 
 // ------------------------------------------------------------------
+// v12：实验库入口 / 严格老师作业与日程
+// ------------------------------------------------------------------
+
+function normalizeLabLibrary(block) {
+  const ids = (Array.isArray(block.labs) ? block.labs : Array.isArray(block.items) ? block.items : [])
+    .slice(0, UI_LIMITS.labLibrary)
+    .map((item) => (typeof item === 'string' ? item : item?.id))
+    .map((id) => text(id, 60))
+    .filter(Boolean)
+  return withMeta({
+    type: 'lab_library',
+    labs: ids,
+    prompt: text(block.prompt, 300) || '选一个实验，先预测、再动手、最后观察变化；每个实验都能直接试玩。',
+  }, block)
+}
+
+function normalizePlanTasks(block) {
+  const items = (Array.isArray(block.items) ? block.items : []).slice(0, UI_LIMITS.planTasks).reduce((out, item) => {
+    if (!item || typeof item !== 'object') return out
+    const title = text(item.title ?? item.text ?? item.task, 240)
+    if (!title) return out
+    const kind = ['practice', 'homework', 'recitation', 'review', 'todo', 'assignment'].includes(item.kind)
+      ? item.kind
+      : 'todo'
+    out.push({
+      title,
+      kind,
+      due: /^\d{4}-\d{2}-\d{2}$/.test(String(item.due || '')) ? String(item.due) : '',
+      start: /^\d{1,2}:\d{2}$/.test(String(item.start || '')) ? String(item.start) : '',
+      minutes: Math.round(num(item.minutes, 5, 240, 25)),
+      course: text(item.course, 80),
+      note: text(item.note, 300),
+    })
+    return out
+  }, [])
+  if (!items.length) return null
+  return withMeta({
+    type: 'plan_tasks',
+    strict: block.strict !== false,
+    note: text(block.note, 500) || '这些任务必须完成；没交作业不进入下一课。',
+    items,
+  }, block)
+}
+
+// ------------------------------------------------------------------
 // 文档归一化
 // ------------------------------------------------------------------
 
@@ -1108,6 +1185,10 @@ function buildFallbackText(blocks, meta) {
     }
     if (block.type === 'quiz') {
       pieces.push(...block.items.map((item) => item.question))
+      continue
+    }
+    if (block.type === 'plan_tasks') {
+      pieces.push(...block.items.map((item) => `${item.title}${item.due ? `（${item.due}）` : ''}`))
       continue
     }
     if (block.type === 'game' && block.game === 'rush') {
@@ -1161,6 +1242,8 @@ export function normalizeUiDocument(input) {
       case 'mistake_set': normalized = normalizeMistakeSet(block); break
       case 'flashcards': normalized = normalizeFlashcards(block); break
       case 'one_page': normalized = normalizeOnePage(block); break
+      case 'lab_library': normalized = normalizeLabLibrary(block); break
+      case 'plan_tasks': normalized = normalizePlanTasks(block); break
       default: dropped.push({ index, type: block?.type || 'unknown', reason: 'unknown_type' })
     }
     if (normalized) blocks.push(normalized)

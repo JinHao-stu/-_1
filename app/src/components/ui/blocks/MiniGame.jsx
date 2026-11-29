@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { MathText } from '../../../lib/math.jsx'
 import { Btn } from '../ui.jsx'
+import SandboxFrame from '../../labs/SandboxFrame.jsx'
+import { getGame, getGameHtml } from '../../labs/games/index.js'
 import { plinkoTrial, diceMeanTrial, mulberry32, hashSeed, DICE_THEORY } from '../../../lib/stat-games.js'
 
 function shuffle(list, seed) {
@@ -504,6 +506,14 @@ function PlinkoGame({ block }) {
   const [ballCount, setBallCount] = useState(Math.max(50, Math.min(2000, Number(block.ballCount) || 600)))
   const [distribution, setDistribution] = useState(block.distribution === 'skewed' ? 'skewed' : 'uniform')
   const [nonce, setNonce] = useState(0)
+  const [challenge, setChallenge] = useState(() => ({
+    target: Math.round((Math.max(2, Math.min(16, Number(block.n) || 8)) * (block.distribution === 'skewed' ? 0.62 : 0.5))),
+    score: 0,
+    drops: 0,
+    hits: 0,
+    best: 0,
+    finished: false,
+  }))
 
   const trial = useMemo(() => {
     const random = mulberry32(hashSeed(`plinko:${JSON.stringify({ n, ballCount, distribution })}:${nonce}`))
@@ -532,6 +542,40 @@ function PlinkoGame({ block }) {
     }
   }
 
+  const dropOne = () => {
+    if (challenge.finished || challenge.drops >= 12) return
+    // 单颗球的真实随机路径：复用同一个 plinko 纯函数，保持与直方图一致。
+    const one = plinkoTrial({ ballCount: 1, n: rows, distribution, random: Math.random })
+    const slot = one.slots.findIndex((count) => count > 0)
+    const distance = Math.abs(slot - challenge.target)
+    const gain = distance === 0 ? 10 : distance === 1 ? 5 : 0
+    setChallenge((prev) => {
+      const drops = prev.drops + 1
+      const hits = prev.hits + (gain > 0 ? 1 : 0)
+      const score = prev.score + gain
+      return {
+        ...prev,
+        drops,
+        hits,
+        score,
+        best: Math.max(prev.best, score),
+        finished: drops >= 12,
+        last: { slot, gain },
+      }
+    })
+  }
+
+  const resetChallenge = () => {
+    setChallenge({
+      target: Math.round(rows * (distribution === 'skewed' ? 0.62 : 0.5)),
+      score: 0,
+      drops: 0,
+      hits: 0,
+      best: challenge.best,
+      finished: false,
+    })
+  }
+
   return (
     <div className="ui-game">
       <GameBar stats={[
@@ -539,6 +583,27 @@ function PlinkoGame({ block }) {
         { label: '钉层 n', value: rows },
         { label: '单层偏度', value: distribution === 'skewed' ? '偏右 62%' : '公平 50%' },
       ]} />
+      <div className="ui-game-challenge">
+        <div className="ui-game-challenge-head">
+          <span className="ui-game-stat">挑战：把球送进目标槽 <b>{challenge.target}</b></span>
+          <span className="ui-game-stat">得分 <b>{challenge.score}</b></span>
+          <span className="ui-game-stat">剩余 <b>{Math.max(0, 12 - challenge.drops)}</b></span>
+          <span className="ui-game-stat">最佳 <b>{challenge.best}</b></span>
+        </div>
+        <div className="ui-game-actions">
+          <Btn size="sm" variant="primary" onClick={dropOne} disabled={challenge.finished}>{challenge.drops ? '再投一颗' : '开始投球挑战'}</Btn>
+          <Btn size="sm" onClick={resetChallenge}>重开挑战</Btn>
+        </div>
+        {challenge.last ? (
+          <p className="ui-muted">
+            最近一颗落在槽 {challenge.last.slot}：
+            {challenge.last.gain === 10 ? '正中目标 +10 分' : challenge.last.gain === 5 ? '相邻槽 +5 分' : '没命中，0 分'}。
+            {challenge.finished ? ` 挑战结束，得分 ${challenge.score}；目标槽本身概率高，但单颗仍可能偏。` : ''}
+          </p>
+        ) : (
+          <p className="ui-muted">先预测：目标槽在 {challenge.target}。投 12 颗球，能中几颗？</p>
+        )}
+      </div>
       <svg viewBox={`0 0 ${boardW} ${boardH}`} role="img" aria-label="弹球板：小球随机下落，底部槽位堆成钟形" className="ui-plinko-board">
         {pegs.map((peg, index) => (
           <circle key={`peg-${index}`} cx={peg.x} cy={peg.y} r={3} fill="var(--ink-3)" />
@@ -554,10 +619,10 @@ function PlinkoGame({ block }) {
                 width={slotW - 10}
                 height={h}
                 rx={4}
-                fill="var(--accent)"
+                fill={index === challenge.target ? 'var(--accent-2)' : 'var(--accent)'}
                 opacity={0.85}
               />
-              <text x={x} y={pegArea + maxBar + 14} textAnchor="middle" fontSize={10} fill="var(--ink-2)">{count}</text>
+              <text x={x} y={pegArea + maxBar + 14} textAnchor="middle" fontSize={10} fill={index === challenge.target ? 'var(--accent-2)' : 'var(--ink-2)'}>{count}</text>
             </g>
           )
         })}
@@ -643,7 +708,46 @@ function DiceHeavyGame({ block }) {
   )
 }
 
+// ------------------------------------------------------------------
+// 8. 沙箱 HTML 游戏（market_shop / mayor / plinko_challenge）
+// 真实可玩：定价/预算/投球，有目标、分数与反馈。HTML 只来自内置目录，
+// 模型只能选择游戏 id 与参数，不能注入脚本。
+// ------------------------------------------------------------------
+function SandboxGame({ block }) {
+  const game = getGame(block.game)
+  if (!game) {
+    return <p className="ui-muted">这个沙箱游戏暂不可用：{block.game}</p>
+  }
+  const html = getGameHtml(game.id, {
+    mode: block.mode || game.defaultMode,
+    ballCount: block.ballCount,
+    n: block.n,
+    targetScore: block.targetScore,
+  })
+  return (
+    <div className="ui-game-html">
+      <div className="ui-game-html-head">
+        <span className="ui-game-stat">沙箱 HTML</span>
+        <span className="ui-game-stat">目标 <b>{game.concept}</b></span>
+        <span className="ui-game-stat">allow-scripts · 无网络</span>
+      </div>
+      <SandboxFrame
+        html={html}
+        title={`沙箱小游戏：${game.title}`}
+        onEvent={(name, payload) => {
+          window.dispatchEvent(new CustomEvent('coisle:game-event', {
+            detail: { game: game.id, name, payload },
+          }))
+        }}
+      />
+    </div>
+  )
+}
+
 export default function MiniGame({ block }) {
+  if (block.game === 'market_shop' || block.game === 'mayor' || block.game === 'plinko_challenge') {
+    return <SandboxGame block={block} />
+  }
   if (block.game === 'memory') return <MemoryGame block={block} />
   if (block.game === 'connect') return <ConnectGame block={block} />
   if (block.game === 'rush') return <RushGame block={block} />

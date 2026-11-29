@@ -1,16 +1,20 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  buildHomeworkSchedule,
   buildLesson,
   buildLessonFallback,
   extractConcept,
   handleLessonRequest,
+  LESSON_LIMITS,
   needsLesson,
   normalizeLesson,
+  pickLessonExperiment,
   validateLesson,
 } from '../functions/lesson.mjs'
 import { UI_PROTOCOL } from '../functions/ui-protocol.mjs'
 import { plinkoTrial, diceMeanTrial, mulberry32 } from '../functions/stat-games.mjs'
+import { getGameHtml, listGames } from '../app/src/components/labs/games/index.js'
 
 const typesOf = (lesson) => lesson.ui.blocks.map((block) => block.type)
 const blockOf = (lesson, type) => lesson.ui.blocks.find((block) => block.type === type)
@@ -301,7 +305,7 @@ test('normalizeLesson 用确定性模板补齐所有缺失模态', () => {
     assert.ok(repaired.meta.repaired.includes(key), `没有补 ${key}`)
   }
   const types = typesOf(repaired)
-  for (const type of ['svg', 'plot', 'steps', 'quiz', 'diagram', 'game']) {
+  for (const type of ['svg', 'sim', 'steps', 'quiz', 'diagram', 'game']) {
     assert.ok(types.includes(type), `缺少 ${type}`)
   }
   assert.equal(types.filter((type) => type === 'quiz').length, 1)
@@ -337,7 +341,7 @@ test('缺导图时由课程章节树生成思维导图', () => {
 test('非 CLT 概念也能得到完整 fallback', () => {
   const lesson = buildLessonFallback('量子纠缠')
   assert.equal(validateLesson(lesson).ok, true)
-  assert.ok(typesOf(lesson).includes('plot'))
+  assert.ok(typesOf(lesson).includes('sim'))
   assert.ok(lesson.text.length >= 800)
 })
 
@@ -512,6 +516,13 @@ test('所有课程块具备 UiDocument 渲染所需字段', () => {
       } else if (block.game === 'dice_heavy') {
         assert.ok(Number.isInteger(block.dice) && block.dice >= 1, 'dice_heavy.dice')
         assert.ok(Number.isInteger(block.throws) && block.throws >= 1, 'dice_heavy.throws')
+      } else if (block.game === 'market_shop' || block.game === 'mayor') {
+        assert.ok(['shop', 'mayor'].includes(block.mode), `market mode=${block.mode}`)
+        assert.ok(Number.isInteger(block.targetProfit) && Number.isInteger(block.rounds))
+      } else if (block.game === 'plinko_challenge') {
+        assert.ok(Number.isInteger(block.ballCount) && block.ballCount >= 5)
+        assert.ok(Number.isInteger(block.n) && block.n >= 4)
+        assert.ok(Number.isInteger(block.targetScore) && block.targetScore >= 10)
       } else {
         assert.ok(Array.isArray(block.items) && block.items.length >= 3)
       }
@@ -652,4 +663,177 @@ test('dice_heavy 模拟：n 越大，样本均值标准差越小，且均值≈3
   assert.ok(Math.abs(heavy.mean - 3.5) < 0.1, `8 枚均值 ${heavy.mean}`)
   assert.ok(heavy.sd < single.sd, `σ 应随 n 变小（${single.sd} vs ${heavy.sd}）`)
   assert.equal(heavy.counts.reduce((sum, count) => sum + count, 0), 6000)
+})
+
+// ------------------------------------------------------------------
+// v12：实验选择 / HTML 游戏 / 严格作业 / 分段上限 / 实验库
+// ------------------------------------------------------------------
+
+test('v12 实验按问题选择：clt/regression/bayes/projectile/model/自建 各就各位', () => {
+  const clt = pickLessonExperiment('中心极限定理', '样本均值为什么近似正态')
+  const reg = pickLessonExperiment('线性回归', '残差图怎么看')
+  const bayes = pickLessonExperiment('贝叶斯定理', '阳性的后验怎么算')
+  const proj = pickLessonExperiment('抛体运动', '45 度为什么最远')
+  const econ = pickLessonExperiment('供需与定价', '价格和利润怎么定')
+  const custom = pickLessonExperiment('量子纠缠', '什么是量子纠缠')
+
+  assert.equal(clt.engine, 'clt')
+  assert.equal(clt.labId, 'clt')
+  assert.equal(reg.engine, 'regression')
+  assert.equal(reg.labId, 'regression')
+  assert.equal(bayes.engine, 'bayes')
+  assert.equal(bayes.labId, 'bayes')
+  assert.equal(proj.engine, 'projectile')
+  assert.equal(proj.labId, 'projectile')
+  assert.equal(econ.engine, 'model')
+  assert.equal(econ.labId, 'economics-supply-demand')
+  assert.equal(custom.engine, 'model')
+  assert.equal(custom.labId, 'custom-learning-curve')
+  assert.equal(new Set([clt.engine, reg.engine, bayes.engine, proj.engine, econ.engine, custom.engine]).size >= 5, true)
+  for (const picked of [clt, reg, bayes, proj, econ, custom]) {
+    assert.ok(picked.reason && picked.reason.length >= 8, `${picked.labId} 缺选择理由`)
+    assert.equal(picked.sim.type, 'sim')
+    assert.ok(picked.sim.predict?.prompt)
+    assert.ok(picked.sim.task)
+  }
+  // 经济模型是可拖动的声明式模型，不是固定图片。
+  assert.equal(econ.sim.engine, 'model')
+  assert.ok(econ.sim.model.series.some((series) => series.y.includes('p')))
+  assert.ok(econ.sim.controls.length >= 1)
+})
+
+test('v12 课程实验随概念变化，并且带实验库入口卡', () => {
+  const clt = buildLessonFallback('中心极限定理')
+  const bayes = buildLessonFallback('贝叶斯定理')
+  const econ = buildLessonFallback('供需与定价')
+  assert.equal(blockOf(clt, 'sim').engine, 'clt')
+  assert.equal(blockOf(bayes, 'sim').engine, 'bayes')
+  assert.equal(blockOf(econ, 'sim').engine, 'model')
+  assert.notDeepEqual(clt.meta.experiment.labId, bayes.meta.experiment.labId)
+  for (const lesson of [clt, bayes, econ]) {
+    const library = lesson.ui.blocks.find((block) => block.type === 'lab_library')
+    assert.ok(library, '缺 lab_library 实验库入口卡')
+    assert.ok(library.labs.includes('clt'))
+    assert.ok(library.labs.includes('market_shop'))
+    assert.ok(library.labs.includes('plinko_challenge'))
+    assert.ok(library.prompt)
+  }
+})
+
+test('v12 至少两个真实 HTML 沙箱游戏，含目标/分数/反馈与概念', () => {
+  const games = listGames()
+  assert.ok(games.length >= 2)
+  const market = getGameHtml('market_shop')
+  const mayor = getGameHtml('mayor', { mode: 'mayor' })
+  const plinko = getGameHtml('plinko_challenge')
+  assert.match(market, /开一家小店/)
+  assert.match(market, /目标：14 天把现金从 100 做到 260/)
+  assert.match(market, /mk-score|s-cash/)
+  assert.match(market, /利润/)
+  assert.match(mayor, /当一年市长/)
+  assert.match(mayor, /预算/)
+  assert.match(plinko, /弹球板挑战/)
+  assert.match(plinko, /目标槽/)
+  assert.match(plinko, /pk-score/)
+  assert.match(plinko, /二项分布/)
+  for (const html of [market, mayor, plinko]) {
+    assert.ok(html.includes('<canvas') || html.includes('需求曲线'), 'HTML 游戏应有真实交互画布/图表')
+    assert.equal(/<script[^>]+src=/i.test(html), false, '沙箱游戏不得加载外部脚本')
+    assert.equal(/https?:\/\//i.test(html), false, '沙箱游戏不得发网络请求/外链')
+  }
+  // 经济课用经营游戏；统计课用弹球挑战。
+  const econ = buildLessonFallback('供需与定价')
+  const clt = buildLessonFallback('中心极限定理')
+  assert.ok(econ.ui.blocks.some((block) => block.type === 'game' && block.game === 'market_shop'))
+  assert.ok(clt.ui.blocks.some((block) => block.type === 'game' && block.game === 'plinko_challenge'))
+})
+
+test('v12 严厉老师：3 练习 + 2 作业 + 2 背诵，按课表排期并给出可导入 planItems', () => {
+  const now = new Date('2026-11-29T09:00:00')
+  const plan = {
+    courses: [
+      { name: '高等数学', weekday: 6, start: '19:00', end: '20:30' },
+      { name: '大学物理', weekday: 7, start: '20:00', end: '21:30' },
+    ],
+    assignments: [{ title: '统计习题册 3.1', course: '统计学', due: '2026-12-01', status: 'todo' }],
+  }
+  const schedule = buildHomeworkSchedule({ concept: '中心极限定理', plan, now })
+  const kinds = schedule.block.items.reduce((acc, item) => {
+    acc[item.kind] = (acc[item.kind] || 0) + 1
+    return acc
+  }, {})
+  assert.equal(kinds.practice, 3)
+  assert.equal(kinds.homework, 2)
+  assert.equal(kinds.recitation, 2)
+  assert.equal(schedule.block.strict, true)
+  assert.match(schedule.block.note, /强制作业/)
+  assert.match(schedule.block.note, /课表/)
+  assert.ok(schedule.block.items.every((item) => /^\d{4}-\d{2}-\d{2}$/.test(item.due)))
+  assert.ok(schedule.block.items.every((item) => /^\d{2}:\d{2}$/.test(item.start)))
+  // 避开周六 19:00–20:30 的高数课。
+  const sundayEvening = schedule.block.items.filter((item) => item.due === '2026-11-29' && item.start >= '20:00' && item.start < '21:30')
+  assert.equal(sundayEvening.length, 0, '不应把任务排进已有课堂')
+  assert.equal(schedule.planItems.length, 7)
+  assert.ok(schedule.planItems.some((item) => item.kind === 'assignment'))
+  assert.ok(schedule.planItems.filter((item) => item.kind === 'todo').every((item) => item.text && item.due))
+  assert.equal(validateLesson({ ui: { protocol: UI_PROTOCOL, blocks: [schedule.block] } }).checklist.homework, true)
+
+  const lesson = buildLessonFallback('中心极限定理', { plan, now })
+  const block = blockOf(lesson, 'plan_tasks')
+  assert.ok(block)
+  assert.equal(block.items.length, 7)
+  assert.equal(lesson.meta.homework.homework, 2)
+  assert.equal(lesson.meta.homework.recitation, 2)
+  assert.equal(lesson.meta.homework.planItems.length, 7)
+})
+
+test('v12 渲染上限与分段：块数、单块正文、分段摘要都有硬约束', () => {
+  const huge = '这是一段很长的讲解，用来测试前端不会被一个大块卡住。'.repeat(180)
+  const many = Array.from({ length: 40 }, (_, index) => ({
+    type: 'prose',
+    variant: index % 2 ? 'intuition' : 'example',
+    title: `段落 ${index + 1}`,
+    md: `${huge}\n\n第 ${index + 1} 段。`,
+  }))
+  const lesson = normalizeLesson({
+    text: '',
+    ui: { protocol: UI_PROTOCOL, blocks: many },
+    meta: { concept: '极限', title: '极限' },
+  }, { concept: '极限', now: new Date('2026-11-29T09:00:00') })
+  assert.ok(lesson.ui.blocks.length <= LESSON_LIMITS.maxBlocks, `块数 ${lesson.ui.blocks.length} 超上限`)
+  for (const block of lesson.ui.blocks) {
+    if (block.type === 'prose') {
+      assert.ok(String(block.md || '').length <= LESSON_LIMITS.blockMd, `单块 ${block.title} 太长`)
+    }
+    if (block.type === 'steps') assert.ok((block.items || []).length <= 2)
+  }
+  assert.ok(lesson.text.length <= LESSON_LIMITS.textChars)
+  assert.ok(Array.isArray(lesson.meta.segments) && lesson.meta.segments.length >= 2)
+  assert.equal(lesson.meta.segments.reduce((sum, segment) => sum + segment.blocks, 0), lesson.ui.blocks.length)
+  assert.equal(lesson.ui.meta.lesson.segmentSize, LESSON_LIMITS.blocksPerSegment)
+  assert.equal(validateLesson(lesson).ok, true)
+})
+
+test('v12 视频建议只给真实可核对的 host，不接受编造链接', () => {
+  const lesson = buildLessonFallback('中心极限定理')
+  const video = blockOf(lesson, 'video_suggestion')
+  const host = new URL(video.url).hostname
+  assert.ok(['search.bilibili.com', 'www.bilibili.com', 'zh.wikipedia.org', 'baike.baidu.com', 'www.youtube.com'].includes(host), host)
+  assert.equal(video.id, '')
+  // 模型给了不合法 host → 退回真实搜索/百科页，而不是照单全收。
+  const repaired = normalizeLesson({
+    text: '',
+    ui: {
+      protocol: UI_PROTOCOL,
+      blocks: [{ type: 'prose', md: '一段很短的讲解，用来触发补全。' }],
+    },
+    meta: { concept: '中心极限定理' },
+  }, {
+    concept: '中心极限定理',
+    outline: { videoSuggestion: { provider: 'youtube', title: '编造的视频', url: 'https://example.com/fake' } },
+    now: new Date('2026-11-29T09:00:00'),
+  })
+  const fallback = repaired.ui.blocks.find((block) => block.type === 'video_suggestion')
+  assert.ok(fallback)
+  assert.notEqual(new URL(fallback.url).hostname, 'example.com')
 })
