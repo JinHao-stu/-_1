@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { ArrowUp, AtSign, Eraser, FileText, FlaskConical, ListTree, MessageSquare, Paperclip, Puzzle, Sparkles, Square, Telescope, Timer, Users, X } from 'lucide-react'
+import { ArrowUp, Check, FileText, ListTree, MessageSquare, Paperclip, Pencil, Puzzle, Sparkles, Square, Users, X } from 'lucide-react'
 import Modal from '../../components/ui/Modal.jsx'
 import { extractFileApi } from '../../lib/api.js'
 import { parseDocumentFile } from '../../lib/parse-file.js'
@@ -8,13 +8,23 @@ import { appendTranscript } from '../../lib/speech.js'
 import { useApp } from '../../lib/app-context.jsx'
 import PlusMenu from '../../components/ai/PlusMenu.jsx'
 import ModelSelector from '../../components/ai/ModelSelector.jsx'
-import SlashMenu from '../../motion/SlashMenu.jsx'
-import FollowUpStack from '../../motion/FollowUpStack.jsx'
 import ContextChips from '../../components/ai/ContextChips.jsx'
 import SpeechButton from '../../components/ai/SpeechButton.jsx'
 import AiVoiceFallback from '../../components/ai/AiVoiceFallback.jsx'
 import { useReasoningEffort, writeReasoningEffort } from '../../components/ai/chat-prefs.js'
+import MarkerText, { Mark } from '../../components/motion/MarkerText.jsx'
+import { MentionPicker, FileDrop } from '../../components/motion-kit/index.js'
 import '../../styles/chat-tools.css'
+
+function findSlashQuery(text, cursor = String(text || '').length) {
+  const source = String(text || '')
+  const position = Math.max(0, Math.min(Number.isFinite(Number(cursor)) ? Number(cursor) : source.length, source.length))
+  const fragment = source.slice(0, position)
+  const match = fragment.match(/(^|\s)\/([\w一-龥-]*)$/u)
+  if (!match) return null
+  const start = position - match[2].length - 1
+  return { start, end: position, query: match[2] }
+}
 
 // 统一入口输入框：首页 hero 与对话底部 dock 共用。
 // 底栏排布：+ 菜单 / 附件 / 语音 …… 模型与思考强度 / 发送；上下文 chips 在下方一行。
@@ -66,6 +76,11 @@ export default function Composer({
   reasoningEffort,
   onReasoningEffortChange,
   focusSignal = 0,
+  quotes = [],
+  onUpdateQuote,
+  onRemoveQuote,
+  onPickTool,
+  slashItems = [],
 }) {
   const chatEffort = useReasoningEffort()
   const effortValue = reasoningEffort || chatEffort
@@ -84,6 +99,10 @@ export default function Composer({
   const [sending, setSending] = useState(false)
   const [mentionQuery, setMentionQuery] = useState(null)
   const [activeMention, setActiveMention] = useState(0)
+  const [slashQuery, setSlashQuery] = useState(null)
+  const [activeSlash, setActiveSlash] = useState(0)
+  const [editingQuote, setEditingQuote] = useState(null)
+  const [dragActive, setDragActive] = useState(false)
   const [speechNotice, setSpeechNotice] = useState('')
   const [speechFallback, setSpeechFallback] = useState(false)
   const [voiceFallbackOpen, setVoiceFallbackOpen] = useState(false)
@@ -94,6 +113,17 @@ export default function Composer({
   )
   const mentionOpen = Boolean(mentionQuery)
   const activeIndex = mentionMatches.length ? Math.max(0, Math.min(activeMention, mentionMatches.length - 1)) : -1
+  const slashSource = Array.isArray(slashItems) ? slashItems : []
+  const slashMatches = useMemo(() => {
+    const q = String(slashQuery?.query || '').toLowerCase()
+    const list = slashSource.filter((item) => {
+      const hay = `${item.label || ''} ${item.name || ''} ${item.hint || ''} ${(item.aliases || []).join(' ')}`.toLowerCase()
+      return !q || hay.includes(q)
+    })
+    return list.slice(0, 12)
+  }, [slashSource, slashQuery?.query])
+  const slashOpen = Boolean(slashQuery) && slashMatches.length > 0
+  const activeSlashIndex = slashMatches.length ? Math.max(0, Math.min(activeSlash, slashMatches.length - 1)) : -1
 
   useEffect(() => {
     const el = ref.current
@@ -125,12 +155,32 @@ export default function Composer({
     mentionListRef.current?.querySelector(`[id="${mentionListId}-${activeIndex}"]`)?.scrollIntoView({ block: 'nearest' })
   }, [mentionOpen, activeIndex, mentionListId])
 
+  useEffect(() => {
+    if (!slashOpen || activeSlashIndex < 0) return
+    const list = document.querySelector('.mk-mention-list')
+    list?.querySelectorAll('.mk-mention-row')?.[activeSlashIndex]?.scrollIntoView({ block: 'nearest' })
+  }, [slashOpen, activeSlashIndex])
+
+  const applySlash = (item) => {
+    if (!item) return
+    const token = slashQuery
+    if (token) {
+      const next = `${String(value || '').slice(0, token.start)}${String(value || '').slice(token.end)}`.replace(/\s{2,}/g, ' ')
+      onChange?.(next)
+    }
+    setSlashQuery(null)
+    if (['skill', 'plugin', 'mcp', 'tool'].includes(item.kind)) onPickTool?.(item)
+    else item.run?.(item)
+    requestAnimationFrame(() => ref.current?.focus())
+  }
+
   const send = async () => {
     const text = String(value || '').trim()
     if ((!text && !attachments.length) || disabled || streaming || sendingRef.current) return
     sendingRef.current = true
     setSending(true)
     setMentionQuery(null)
+    setSlashQuery(null)
     setError('')
     try {
       await onSend?.(text, attachments)
@@ -143,6 +193,14 @@ export default function Composer({
   }
 
   const updateMentionQuery = (element) => {
+    const slash = slashSource.length ? findSlashQuery(element.value, element.selectionStart) : null
+    if (slash) {
+      setSlashQuery(slash)
+      setActiveSlash(0)
+      setMentionQuery(null)
+      return
+    }
+    setSlashQuery(null)
     if (!onMentionSelect && !mentionItemsSafe.length) {
       setMentionQuery(null)
       return
@@ -237,65 +295,26 @@ export default function Composer({
     }
   }
 
-  // 斜杠命令：整段输入只有一个 / 开头的词时才弹出，避免和正文里的斜杠打架。
-  const slashMatch = /^\/([^\s/]*)$/.exec(String(value || ''))
-  const slashOpen = Boolean(slashMatch)
-  const slashQuery = slashMatch ? slashMatch[1] : ''
-  const [slashActive, setSlashActive] = useState(0)
-  const slashCommands = useMemo(() => {
-    const list = [
-      { id: 'lab', label: '打开实验', hint: '可交互', icon: FlaskConical, keywords: 'shiyan lab 模拟', run: () => onLab?.() },
-      { id: 'timer', label: '专注计时', hint: '25 分钟', icon: Timer, keywords: 'jishi focus 番茄', run: () => onTimer?.() },
-      { id: 'research', label: '检索文献', hint: '带证据', icon: Telescope, keywords: 'wenxian paper 检索', run: () => onResearch?.() },
-      { id: 'plan', label: planMode ? '退出计划模式' : '进入计划模式', hint: '先规划再执行', icon: ListTree, keywords: 'jihua plan', run: () => onTogglePlan?.() },
-      { id: 'mention', label: '引用专家或对话', hint: '@', icon: AtSign, keywords: 'yinyong expert ai', run: () => onChange?.('@') },
-      { id: 'clear', label: '清空输入', hint: 'Esc', icon: Eraser, keywords: 'qingkong clear', run: () => onChange?.('') },
-    ]
-    for (const sk of (skills || [])) {
-      list.push({
-        id: `skill:${sk.id}`,
-        label: `技能 · ${sk.name}`,
-        hint: '本轮启用',
-        icon: Sparkles,
-        keywords: `skill jineng ${sk.desc || ''}`,
-        run: () => onAddToolChip?.({ type: 'skill', id: sk.id, name: sk.name }),
-      })
-    }
-    for (const pl of (plugins || [])) {
-      list.push({
-        id: `plugin:${pl.id}`,
-        label: `插件 · ${pl.name}`,
-        hint: '本轮启用',
-        icon: Puzzle,
-        keywords: `plugin chajian ${pl.desc || ''}`,
-        run: () => onAddToolChip?.({ type: 'plugin', id: pl.id, name: pl.name }),
-      })
-    }
-    return list
-  }, [onAddToolChip, onLab, onChange, onResearch, onTimer, onTogglePlan, planMode, plugins, skills])
-
-  useEffect(() => { setSlashActive(0) }, [slashQuery])
-
-  const runSlash = (cmd) => {
-    if (!cmd) return
-    onChange?.('')
-    setMentionQuery(null)
-    cmd.run?.()
-    requestAnimationFrame(() => ref.current?.focus())
-  }
-
   const onKeyDown = (e) => {
     if (e.nativeEvent.isComposing) return
     if (slashOpen) {
-      const list = slashCommands.filter((c) => {
-        const q = slashQuery.toLowerCase()
-        if (!q) return true
-        return `${c.label} ${c.keywords || ''}`.toLowerCase().includes(q)
-      })
-      if (e.key === 'ArrowDown') { e.preventDefault(); setSlashActive((i) => (list.length ? (i + 1) % list.length : 0)); return }
-      if (e.key === 'ArrowUp') { e.preventDefault(); setSlashActive((i) => (list.length ? (i - 1 + list.length) % list.length : 0)); return }
-      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); runSlash(list[Math.min(slashActive, list.length - 1)]); return }
-      if (e.key === 'Escape') { e.preventDefault(); onChange?.(''); return }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault()
+        setActiveSlash((current) => e.key === 'ArrowDown'
+          ? (current + 1) % slashMatches.length
+          : (current - 1 + slashMatches.length) % slashMatches.length)
+        return
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault()
+        applySlash(slashMatches[activeSlashIndex])
+        return
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        setSlashQuery(null)
+        return
+      }
     }
     if (mentionOpen) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -348,24 +367,53 @@ export default function Composer({
   }, [contextItems, attachments, referenceCount, app?.notes?.length, app?.cards?.stats?.due, app?.memory?.length])
 
   return (
-    <div className={`composer ai-composer${large ? ' is-large' : ''}`} ref={composerRef}>
-      <FollowUpStack
-        anchorRef={composerRef}
-        items={queued}
-        onSend={onSendQueued}
-        onRemove={onRemoveQueued}
-        disabled={streaming}
-      />
-      <SlashMenu
-        anchorRef={composerRef}
-        open={slashOpen}
-        query={slashQuery}
-        commands={slashCommands}
-        active={slashActive}
-        onActiveChange={setSlashActive}
-        onRun={runSlash}
-        onClose={() => onChange?.('')}
-      />
+    <div
+      className={`composer ai-composer${large ? ' is-large' : ''}${dragActive ? ' is-drag' : ''}`}
+      onDragEnter={(event) => { if (event.dataTransfer?.types?.includes('Files')) { event.preventDefault(); setDragActive(true) } }}
+      onDragOver={(event) => { if (event.dataTransfer?.types?.includes('Files')) { event.preventDefault(); setDragActive(true) } }}
+      onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setDragActive(false) }}
+      onDrop={(event) => {
+        if (!event.dataTransfer?.files?.length) return
+        event.preventDefault()
+        setDragActive(false)
+        pickFiles(event.dataTransfer.files)
+      }}
+    >
+      {quotes.length > 0 && (
+        <div className="composer-quotes" aria-label="引用上下文">
+          {quotes.map((quote) => (
+            <div
+              key={quote.id}
+              className={`composer-quote${editingQuote === quote.id ? ' is-editing' : ''}`}
+              onClick={() => setEditingQuote((current) => current === quote.id ? null : quote.id)}
+            >
+              <MarkerText className="composer-quote-ink">
+                <Mark variant={quote.variant || 'underline'}>{String(quote.text || '').slice(0, 220)}</Mark>
+              </MarkerText>
+              <span className="composer-quote-meta">
+                <MessageSquare size={9} /> {quote.source || '选区'}
+                {quote.role === 'assistant' ? ' · 助手' : quote.role === 'user' ? ' · 我' : ''}
+              </span>
+              {editingQuote === quote.id ? (
+                <textarea
+                  className="composer-quote-edit"
+                  autoFocus
+                  value={quote.text}
+                  rows={2}
+                  onClick={(event) => event.stopPropagation()}
+                  onChange={(event) => onUpdateQuote?.(quote.id, { text: event.target.value })}
+                  onBlur={() => setEditingQuote(null)}
+                  aria-label="编辑引用内容"
+                />
+              ) : null}
+              <span className="composer-quote-actions">
+                <button type="button" onClick={(event) => { event.stopPropagation(); setEditingQuote(quote.id) }} aria-label="编辑引用"><Pencil size={10} /></button>
+                <button type="button" onClick={(event) => { event.stopPropagation(); onRemoveQuote?.(quote.id) }} aria-label="删除引用"><X size={10} /></button>
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
       {(attachments.length > 0 || planMode || chips.length > 0) && (
         <div className="composer-chips">
           {planMode && (
@@ -398,38 +446,31 @@ export default function Composer({
         </div>
       )}
       {mentionOpen && (
-        <div className="composer-mention-wrap">
-          <div className="composer-mention-head">
-            <span>引用专家或对话</span>
-            <span className="ui-mono">↑↓ 选择 · Enter 插入</span>
-          </div>
-          <div id={mentionListId} ref={mentionListRef} className="composer-mention-list" role="listbox" aria-label="专家与对话引用">
-            {mentionMatches.map((item, index) => {
-              const Icon = item.kind === 'conversation' ? MessageSquare : Users
-              return (
-                <button
-                  type="button"
-                  id={`${mentionListId}-${index}`}
-                  className={`composer-mention-item${index === activeIndex ? ' is-active' : ''}`}
-                  key={`${item.kind}:${item.token}`}
-                  role="option"
-                  aria-selected={index === activeIndex}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onMouseEnter={() => setActiveMention(index)}
-                  onClick={() => selectMention(item)}
-                >
-                  <span className="composer-mention-icon"><Icon size={14} /></span>
-                  <span className="composer-mention-copy">
-                    <strong>{item.label || item.name}</strong>
-                    <small>{item.kind === 'conversation' ? '对话上下文' : item.kind === 'member' ? `${item.teamName || '专家团'} · 成员` : '专家团'}</small>
-                  </span>
-                  <span className="composer-mention-kind">{item.kind === 'conversation' ? '@对话' : '@专家'}</span>
-                </button>
-              )
-            })}
-            {!mentionMatches.length && <div className="composer-mention-empty">没有匹配项；可输入 @专家 或 @对话 查看。</div>}
-          </div>
-        </div>
+        <MentionPicker
+          open
+          items={mentionMatches.map((item) => ({
+            ...item,
+            hint: item.kind === 'conversation' ? '对话上下文 · 注入最近消息' : item.kind === 'member' ? `${item.teamName || '专家团'} · 成员` : '专家团',
+          }))}
+          activeIndex={activeIndex}
+          onHover={(index) => setActiveMention(index)}
+          onSelect={(item) => selectMention(item)}
+          head="引用专家或对话"
+          empty="没有匹配项；可输入 @专家 或 @对话 查看。"
+        />
+      )}
+      {slashOpen && (
+        <MentionPicker
+          open
+          className="composer-slash-panel"
+          items={slashMatches}
+          activeIndex={activeSlashIndex}
+          onHover={(index) => setActiveSlash(index)}
+          onSelect={(item) => applySlash(item)}
+          head="命令、技能、插件与 MCP"
+          empty="没有匹配命令"
+          kindLabel={(item) => item.kind === 'command' ? '/命令' : item.kind === 'skill' ? '/技能' : item.kind === 'plugin' ? '/插件' : item.kind === 'mcp' ? '/MCP' : '/工具'}
+        />
       )}
       <textarea
         ref={ref}
@@ -442,7 +483,7 @@ export default function Composer({
           updateMentionQuery(e.target)
         }}
         onSelect={(e) => updateMentionQuery(e.target)}
-        onBlur={() => setMentionQuery(null)}
+        onBlur={() => { setMentionQuery(null); setSlashQuery(null) }}
         onKeyDown={onKeyDown}
         disabled={disabled}
         aria-label="输入消息"
@@ -548,6 +589,7 @@ export default function Composer({
       />
 
       <input ref={fileRef} type="file" multiple accept=".pdf,.docx,.doc,.rtf,.png,.jpg,.jpeg,.webp,.md,.markdown,.txt,.json,.csv,.tex,.bib,.xml,image/png,image/jpeg,image/webp,text/*" hidden onChange={(e) => pickFiles(e.target.files)} />
+      <FileDrop open={dragActive} onFiles={(files) => pickFiles(files)} />
       {error && <div className="composer-hint" style={{ color: 'var(--sem-warn)', textAlign: 'left' }}>{error}</div>}
       <Modal open={Boolean(preview)} onClose={() => setPreview(null)} title={preview?.name || '文件预览'} subtitle={preview ? `${Math.round((preview.size || 0) / 1024)} KB${preview.truncated ? ' · 已截断' : ''}` : ''} width={760}>
         <pre style={{ maxHeight: '55vh', overflow: 'auto', whiteSpace: 'pre-wrap', fontFamily: 'var(--font-mono)', fontSize: 12.5, lineHeight: 1.7, color: 'var(--ink-1)' }}>{preview?.content || ''}</pre>

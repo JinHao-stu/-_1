@@ -4,6 +4,7 @@ import {
   AlertTriangle, Brain, ChevronDown, Circle, CircleDot, Check,
   Flag, FlaskConical, Globe2, ListChecks, ListTree, Loader2, ShieldQuestion, Users, Wrench, X,
 } from 'lucide-react'
+import { ThinkingSphere } from '../motion-kit/index.js'
 import './ai.css'
 
 function fmtDuration(ms) {
@@ -230,8 +231,8 @@ export default function Reasoning({
 
               {streaming && !steps.length && !reasoning ? (
                 <div className="ai-trace-waiting">
-                  <span className="ai-thinking-dots" aria-hidden="true"><i /><i /><i /></span>
-                  等待首个 token…
+                  <ThinkingSphere size={46} active label="Thinking" />
+                  <span>等待首个 token…</span>
                 </div>
               ) : null}
             </div>

@@ -3698,3 +3698,55 @@ details.md-callout[open] > summary::after { transform: rotate(180deg); }
 .admin-owner-remove:hover { color: var(--sem-warn); border-color: var(--sem-warn); background: var(--sem-warn-soft); }
 .admin-owner-add { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 .admin-owner-add .ui-input { flex: 1; min-width: 140px; }
+/* ==========================================================================
+   V12 · 音量滑杆统一（环境音 / 音乐 / 岛内）
+   只追加：把原生 range 统一成 COISLE 玫瑰金轨道，提升对比度与命中面积。
+   ========================================================================== */
+input[type='range'] {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 18px;
+  background: transparent;
+  cursor: pointer;
+}
+input[type='range']::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ink-0) 14%, transparent);
+  border: 0;
+}
+input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  border-radius: 50%;
+  border: 2px solid var(--bg-1);
+  background: linear-gradient(180deg, #fff, color-mix(in srgb, var(--accent) 55%, #fff));
+  box-shadow: 0 1px 5px rgba(40, 26, 40, 0.35), 0 0 0 3px var(--accent-soft);
+  transition: transform 0.16s var(--ease-out);
+}
+input[type='range']:hover::-webkit-slider-thumb,
+input[type='range']:focus-visible::-webkit-slider-thumb { transform: scale(1.14); }
+input[type='range']::-moz-range-track {
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ink-0) 12%, transparent);
+}
+input[type='range']::-moz-range-progress {
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+}
+input[type='range']::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--bg-1);
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 1px 5px rgba(40, 26, 40, 0.35);
+}
+input[type='range']:focus { outline: none; }
+input[type='range']:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 999px; }
+.env-volume-row input[type='range'] { width: 100%; min-height: 22px; }

@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react'
+import React, { useMemo, useState } from 'react'
 import {
   ArrowUpRight, BookOpen, CalendarCheck, Clock3, FlaskConical, KeyRound, Layers, ReceiptText,
   Search, Stethoscope, StickyNote, WifiOff,
@@ -13,6 +13,7 @@ import SplitText from '../../components/bits/text/SplitText.jsx'
 import BorderGlow from '../../components/bits/comp/BorderGlow.jsx'
 import Counter from '../../components/bits/comp/Counter.jsx'
 import MarkerText, { Mark } from '../../components/motion/MarkerText.jsx'
+import { SwipeDeck, BoardingPass } from '../../components/motion-kit/index.js'
 import LoopStrip from '../../components/LoopStrip.jsx'
 import TodayCoach from '../../components/TodayCoach.jsx'
 import { useApp } from '../../lib/app-context.jsx'
@@ -58,9 +59,11 @@ export default function ChatHome({
   sttProfileId, sttModel, sttPreferServer = false, onOpenSettings, onResearch, onOpenLab, onTimer, strict, onToggleStrict, onNavigate,
   onOpenConversation, dueCards, notes, conversations, offline, needsLogin, onLogin, cloud, statusError,
   planMode, onTogglePlan, toolChips, onAddToolChip, onRemoveToolChip, skills, plugins,
+  quotes = [], onUpdateQuote, onRemoveQuote, onPickTool, slashItems = [],
 }) {
   const app = useApp()
   const plan = app?.plan || {}
+  const [deckNote, setDeckNote] = useState('')
   const dateNow = new Date()
   const dateLabel = dateNow.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })
   const monthDay = dateNow.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' })
@@ -257,14 +260,25 @@ export default function ChatHome({
           </div>
           <div className="bento-title">继续上次</div>
           {conversations.length ? (
-            <div className="bento-list">
-              {conversations.slice(0, 2).map((c) => (
-                <button key={c.id} type="button" className="bento-item" onClick={() => onOpenConversation?.(c.id)}>
-                  <span>{c.title}</span>
-                  <span className="ui-mono">{timeAgo(c.updatedAt)}</span>
-                </button>
-              ))}
-            </div>
+            <>
+              <BoardingPass
+                kicker="CONTINUE"
+                title={conversations[0].title || '未命名对话'}
+                meta={`${conversations[0].messageCount || 0} 条 · ${timeAgo(conversations[0].updatedAt)}`}
+                code="CHAT"
+                onClick={() => onOpenConversation?.(conversations[0].id)}
+              />
+              {conversations.length > 1 ? (
+                <div className="bento-list" style={{ marginTop: 6 }}>
+                  {conversations.slice(1, 3).map((c) => (
+                    <button key={c.id} type="button" className="bento-item" onClick={() => onOpenConversation?.(c.id)}>
+                      <span>{c.title}</span>
+                      <span className="ui-mono">{timeAgo(c.updatedAt)}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </>
           ) : (
             <div className="bento-note">还没有历史对话。发出第一条消息后，它会出现在这里。</div>
           )}
@@ -341,6 +355,11 @@ export default function ChatHome({
                 toolChips={toolChips}
                 onAddToolChip={onAddToolChip}
                 onRemoveToolChip={onRemoveToolChip}
+                quotes={quotes}
+                onUpdateQuote={onUpdateQuote}
+                onRemoveQuote={onRemoveQuote}
+                onPickTool={onPickTool}
+                slashItems={slashItems}
                 planMode={planMode}
                 onTogglePlan={onTogglePlan}
                 skills={skills}
@@ -500,6 +519,34 @@ export default function ChatHome({
       </div>
 
       <LoopStrip current="chat" onNavigate={onNavigate} />
+
+      {dueCards?.length ? (
+        <section className="home-deck">
+          <div className="home-deck-copy">
+            <div className="bento-kicker">TODAY · REVIEW</div>
+            <h2 className="home-deck-title">今天的 {dueCards.length} 张卡，左右滑一下就过一遍</h2>
+            <p className="home-deck-sub">右滑记住、左滑跳过；卡片来自你的笔记与对话，不是写死的示例。</p>
+            {deckNote ? <div className="home-deck-note">{deckNote}</div> : null}
+            <button type="button" className="quick-chip" onClick={() => onNavigate?.('cards', { review: true })}>
+              <Layers size={13} /> 进入完整复习
+            </button>
+          </div>
+          <SwipeDeck
+            cards={dueCards.slice(0, 6).map((card, index) => ({
+              id: String(card.id || card.front || index),
+              title: card.front || card.topic || '未命名卡片',
+              meta: card.topic || card.noteTitle || '来自学习记录',
+              metaRight: card.due ? '到期' : '',
+              tags: [card.topic, card.concept].filter(Boolean),
+              body: card.back ? String(card.back).slice(0, 140) : '',
+            }))}
+            onSwipe={(card) => {
+              setDeckNote(`已记录：${card.title}`)
+              window.setTimeout(() => setDeckNote(''), 2200)
+            }}
+          />
+        </section>
+      ) : null}
 
       <MagicBento
         className="home-bento"

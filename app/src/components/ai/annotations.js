@@ -49,6 +49,17 @@ export function removeAnnotation(id) {
   persist(listAnnotations().filter((item) => item.id !== id))
 }
 
+export function updateAnnotation(id, patch = {}) {
+  persist(listAnnotations().map((item) => (item.id === id
+    ? {
+        ...item,
+        text: String(patch.text ?? item.text).slice(0, 1200),
+        note: String(patch.note ?? item.note).slice(0, 600),
+        source: String(patch.source ?? item.source).slice(0, 160),
+      }
+    : item)))
+}
+
 export function clearAnnotations() {
   persist([])
 }

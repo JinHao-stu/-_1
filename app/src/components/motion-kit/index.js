@@ -1,0 +1,38 @@
+// COISLE Motion Kit · 统一出口
+// 每个组件都来自 designbookmark.com/motion-src（或按其公开源码思路实现），
+// 保留原弹簧 stiffness/damping，颜色/字体/圆角改为 COISLE token。
+// 落点见 docs：ChatView / Composer / ChatHome / AnnotationsDialog / ModelSelector。
+import './kit.css'
+
+export { default as PromptBox } from './PromptBox.jsx'
+export { default as GhostSuggestion } from './GhostSuggestion.jsx'
+export { default as CommandPalette } from './CommandPalette.jsx'
+export { default as MentionPicker } from './MentionPicker.jsx'
+export { default as TagInput } from './TagInput.jsx'
+export { default as SpringyInput } from './SpringyInput.jsx'
+export { default as ThinkingSphere } from './ThinkingSphere.jsx'
+export { default as LoadingSuccess } from './LoadingSuccess.jsx'
+export { default as HoldButton } from './HoldButton.jsx'
+export { default as SwipeDeck } from './SwipeDeck.jsx'
+export { default as StatCard } from './StatCard.jsx'
+export { default as DynamicMenu } from './DynamicMenu.jsx'
+export { default as ExpandCard } from './ExpandCard.jsx'
+export { default as DateRange } from './DateRange.jsx'
+export { default as StorageMeter } from './StorageMeter.jsx'
+export { default as InvitePeople } from './InvitePeople.jsx'
+export { default as CheckboxList } from './CheckboxList.jsx'
+export { default as PasswordStrength } from './PasswordStrength.jsx'
+export { default as FileDrop } from './FileDrop.jsx'
+export { default as FocusMode } from './FocusMode.jsx'
+export { default as SpringDropdown } from './SpringDropdown.jsx'
+export { default as ParallaxTicket } from './ParallaxTicket.jsx'
+export { default as MorphIsland } from './MorphIsland.jsx'
+export { default as ToolApproval } from './ToolApproval.jsx'
+export { default as NotificationStack } from './NotificationStack.jsx'
+export { default as WheelPicker } from './WheelPicker.jsx'
+export { default as UndoButton } from './UndoButton.jsx'
+export { default as MarkerQuote } from './MarkerQuote.jsx'
+export { default as BoardingPass } from './BoardingPass.jsx'
+export { default as QuantumEffortSlider } from './QuantumEffortSlider.jsx'
+
+export { useSpringValue, uid, clamp, formatBytes } from './springs.js'

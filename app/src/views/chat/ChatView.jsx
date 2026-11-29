@@ -1,14 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import {
-  AlertCircle, Bookmark, Brain, Check, Compass, Highlighter, History, Layers, Lightbulb, Link2,
-  MessageSquare, MoonStar, PanelLeft, Plus, Settings, Sprout, Stethoscope, StickyNote, Timer, Trash2, X, GraduationCap } from 'lucide-react'
+AlertCircle, Archive, ArchiveRestore, Bookmark, Brain, Check, Compass, Copy, GraduationCap, Highlighter, History, Layers, Lightbulb, Link2,
+  MessageSquare, MessageSquarePlus, MoonStar, MoreHorizontal, PanelLeft, PanelRight, Plus, Search, Settings, Share2, Sprout, Stethoscope, StickyNote, Timer, Trash2, Users, X,
+} from 'lucide-react'
 import Composer from './Composer.jsx'
 import ChatHome from './ChatHome.jsx'
+import SideAI from './SideAI.jsx'
 import ResearchPanel from './ResearchPanel.jsx'
 import LabCard from '../../components/labs/LabCard.jsx'
 import { parseLabSpec } from '../../components/labs/InteractiveLab.jsx'
-import { getBuiltinLab, pickBuiltinLab } from '../../components/labs/registry.js'
+import { getBuiltinLab, pickBuiltinLab, pickLabForText } from '../../components/labs/registry.js'
 import PlanCard, { parsePlanBlock } from '../../components/chat/PlanCard.jsx'
 import LiteratureCard from '../../components/chat/LiteratureCard.jsx'
 import SedimentCard from '../../components/chat/SedimentCard.jsx'
@@ -43,6 +45,13 @@ import { addAnnotation, useAnnotations } from '../../components/ai/annotations.j
 import SuggestionCard from '../../components/ai/SuggestionCard.jsx'
 import CommandPalette from '../../components/ai/CommandPalette.jsx'
 import Questionnaire from '../../components/ai/Questionnaire.jsx'
+import {
+  CommandPalette as GlobalSearchPalette,
+  SpringyInput, DateRange, ExpandCard, StorageMeter, StatCard, MorphIsland, DynamicMenu,
+  SpringDropdown, CheckboxList, WheelPicker, FocusMode, ParallaxTicket, MarkerQuote,
+  UndoButton, LoadingSuccess, InvitePeople, PasswordStrength, NotificationStack, BoardingPass,
+  ThinkingSphere, ToolApproval,
+} from '../../components/motion-kit/index.js'
 import { readReasoningEffort, useChatStyle, useReasoningEffort, writeChatStyle } from '../../components/ai/chat-prefs.js'
 import { extractEvidenceClaims } from '../../lib/evidence-claims.js'
 import { searchResearch, buildContextBlock } from '../../lib/research.js'
@@ -77,6 +86,52 @@ const STANCE_LABELS = { encourage: '鼓励', probe: '追问', pushback: '反驳'
 const MOVE_LABELS = { explain: '讲解', ask: '提问', research: '检索', simulate: '实验', quiz: '测验', note: '记笔记', capture_seed: '记下想法', retrieve: '补先修', plan: '排计划' }
 
 const uid = () => `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
+
+const ARCHIVE_KEY = 'coisle.chat.archived.v1'
+const SIDE_COLLAPSE_KEY = 'coisle.chat.sideCollapsed.v1'
+const DRAFT_PREFIX = 'coisle.chat.draft.v1.'
+
+const readArchived = () => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(ARCHIVE_KEY) || '[]')
+    return Array.isArray(raw) ? raw.filter((id) => typeof id === 'string') : []
+  } catch { return [] }
+}
+const writeArchived = (ids) => {
+  try { localStorage.setItem(ARCHIVE_KEY, JSON.stringify([...new Set(ids)].slice(0, 400))) } catch { /* ignore */ }
+}
+const readDraft = (key) => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(`${DRAFT_PREFIX}${key}`) || 'null')
+    if (!raw || typeof raw !== 'object') return null
+    return {
+      input: String(raw.input || '').slice(0, 20000),
+      quotes: Array.isArray(raw.quotes) ? raw.quotes.slice(0, 12) : [],
+    }
+  } catch { return null }
+}
+const writeDraft = (key, patch) => {
+  try { localStorage.setItem(`${DRAFT_PREFIX}${key}`, JSON.stringify(patch)) } catch { /* ignore */ }
+}
+const readSideCollapsed = () => {
+  try { return localStorage.getItem(SIDE_COLLAPSE_KEY) === '1' } catch { return false }
+}
+const timeAgoShort = (iso) => {
+  if (!iso) return ''
+  const diff = Date.now() - new Date(iso).getTime()
+  if (!Number.isFinite(diff)) return ''
+  const minutes = Math.round(diff / 60000)
+  if (minutes < 1) return '刚刚'
+  if (minutes < 60) return `${minutes} 分钟前`
+  const hours = Math.round(minutes / 60)
+  if (hours < 24) return `${hours} 小时前`
+  const days = Math.round(hours / 24)
+  return days < 30 ? `${days} 天前` : new Date(iso).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })
+}
+function conversationDigest(record, max = 10) {
+  const messages = (record?.messages || []).filter((m) => (m.role === 'user' || m.role === 'assistant') && (m.content || m.display))
+  return messages.slice(-max).map((m) => `${m.role === 'user' ? '用户' : '助手'}：${String(m.display || m.content || '').replace(/\s+/g, ' ').slice(0, 500)}`).join('\n')
+}
 
 function makeTitle(text, fallback = '新对话') {
   const clean = String(text || '').replace(/\s+/g, ' ').trim()
@@ -379,7 +434,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
   const {
     config, activeProfile, canChat, offline, status, statusError, needsLogin, login, cloud, saveConfig,
     notes, cards, conversations, memory, skills, experiences, plugins: pluginsRaw,
-    teams: teamsData, runTeam, plan, savePlan, recordMastery, runs,
+teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
     addCards, addMemory, addSkill, createNote, saveNote, addExperience, saveConversation, loadConversation,
     deleteConversation, logRunQuietly, updateRun, refreshConversations, refreshVault,
   } = useApp()
@@ -431,6 +486,30 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
   const [previewId, setPreviewId] = useState(null)
   const [composerFocusSignal, setComposerFocusSignal] = useState(0)
   const [commandsOpen, setCommandsOpen] = useState(false)
+  const [quotes, setQuotes] = useState([])
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [historyQuery, setHistoryQuery] = useState('')
+  const [historyRange, setHistoryRange] = useState(null)
+  const [historyTab, setHistoryTab] = useState('all')
+  const [historyFilterOpen, setHistoryFilterOpen] = useState(false)
+  const [archivedIds, setArchivedIds] = useState(readArchived)
+  const [undoNotice, setUndoNotice] = useState(null)
+  const [sideOpen, setSideOpen] = useState(false)
+  const [sideCollapsed, setSideCollapsed] = useState(readSideCollapsed)
+  const [focusMode, setFocusMode] = useState(false)
+  const [focusMinutes, setFocusMinutes] = useState(25)
+  const [pendingTool, setPendingTool] = useState(null)
+  const [focusMessageId, setFocusMessageId] = useState('')
+  const [shareOpen, setShareOpen] = useState(false)
+  const [shareEmails, setShareEmails] = useState([])
+  const [sharePassword, setSharePassword] = useState('')
+  const [shareCopied, setShareCopied] = useState('idle')
+  const [todoDone, setTodoDone] = useState(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem('coisle.chat.todoDone.v1') || '{}')
+      return raw && typeof raw === 'object' ? raw : {}
+    } catch { return {} }
+  })
 
   const abortRef = useRef(null)
   const coursePendingRef = useRef(false)
@@ -450,6 +529,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
   const sendingRef = useRef(null)
   const loadingRequestRef = useRef(null)
   const handoffRef = useRef(null)
+  const draftOwnerRef = useRef('__init__')
 
   const resolveConcept = (reference) => {
     const id = String(reference?.id || reference || '').trim().slice(0, 120)
@@ -522,6 +602,71 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     }] : []),
   ], [notes.length, dueCards.length, memory.length, retrievalCount, retrievalTokens, retrievalTitle])
   const lastAssistantId = useMemo(() => [...messages].reverse().find((m) => m.role === 'assistant')?.id || null, [messages])
+
+  const archivedSet = useMemo(() => new Set(archivedIds), [archivedIds])
+  const liveConversations = useMemo(
+    () => (Array.isArray(conversations) ? conversations : []).filter((c) => !archivedSet.has(c.id)),
+    [conversations, archivedSet],
+  )
+  const filteredConversations = useMemo(() => {
+    const source = historyTab === 'archived'
+      ? (Array.isArray(conversations) ? conversations : []).filter((c) => archivedSet.has(c.id))
+      : liveConversations
+    const q = historyQuery.trim().toLowerCase()
+    const from = historyRange?.start ? new Date(`${historyRange.start}T00:00:00`).getTime() : null
+    const to = historyRange?.end ? new Date(`${historyRange.end}T23:59:59`).getTime() : null
+    return source.filter((conversation) => {
+      if (q && !String(conversation.title || '').toLowerCase().includes(q)) return false
+      const at = new Date(conversation.updatedAt || conversation.createdAt || 0).getTime()
+      if (from && at < from) return false
+      if (to && at > to) return false
+      return true
+    })
+  }, [conversations, archivedSet, liveConversations, historyTab, historyQuery, historyRange])
+
+  const modeOptions = useMemo(() => MODES.map((item) => ({
+    value: item.value,
+    label: item.label,
+    color: item.value === mode ? 'var(--accent)' : 'var(--ink-3)',
+  })), [mode])
+
+  const sideStatusStates = useMemo(() => [
+    { id: 'idle', label: streaming ? '生成中' : '空闲', value: streaming ? '' : `${messages.length} 条`, color: streaming ? 'var(--accent-2)' : 'var(--sem-mastered)', width: streaming ? 148 : 132 },
+    { id: 'saved', label: '已在本机保存', value: conversationId ? '✓' : '', color: 'var(--sem-mastered)', width: 158 },
+    { id: 'focus', label: focusMode ? '专注模式' : '普通模式', value: focusMode ? '开' : '关', color: focusMode ? 'var(--accent)' : 'var(--ink-3)', width: 142 },
+  ], [streaming, messages.length, conversationId, focusMode])
+
+  const contextBudgetItems = useMemo(() => [
+    { id: 'quotes', name: '引用段落', value: quotes.length, unit: '段', file: { name: quotes[0]?.source || '尚未引用', detail: '发送时作为【引用上下文】注入' }, hint: '来自划词或历史对话', actionLabel: '清空引用' },
+    { id: 'attachments', name: '附件', value: attachments.length, unit: '个', file: { name: attachments[0]?.name || '尚未添加附件', detail: '会先解析正文再进入上下文' }, hint: 'PDF / DOCX / 图片 / 文本', actionLabel: '移除附件' },
+    { id: 'tools', name: '本轮技能', value: toolChips.length, unit: '项', file: { name: toolChips[0]?.name || '未手动启用', detail: '通过 / 或 + 菜单加入' }, hint: '技能 / 插件 / MCP', actionLabel: '取消启用' },
+  ], [quotes, attachments, toolChips])
+
+  const todoItems = useMemo(() => (plan?.todos || []).filter((item) => !item.done).slice(0, 6).map((item, index) => ({
+    id: String(item.id || item.title || index),
+    label: String(item.title || item.text || '未命名待办'),
+    done: Boolean(todoDone[item.id || item.title || index]),
+    meta: item.due || '',
+  })), [plan?.todos, todoDone])
+
+  const focusNotifications = useMemo(() => messages.slice(-6).reverse().map((message) => ({
+    id: message.id,
+    title: `${message.role === 'user' ? '你' : '助手'}：${String(message.display || message.content || '').replace(/\s+/g, ' ').slice(0, 34)}`,
+  })), [messages])
+
+  const contextRows = useMemo(() => {
+    const items = lastMeta?.retrieval?.items?.length ? lastMeta.retrieval.items : (lastMeta?.contextNotes || [])
+    return items.slice(0, 6).map((item, index) => ({
+      id: item.id || item.path || `ctx-${index}`,
+      title: item.title || item.path || '上下文片段',
+      sub: item.type ? `${item.type} · ${item.tokens || 0} tokens` : (item.path || '笔记'),
+      meta: item.why?.graphDistance ? `图距 ${item.why.graphDistance}` : '',
+      body: item.excerpt || (Array.isArray(item.why?.matchedTerms) && item.why.matchedTerms.length ? `命中：${item.why.matchedTerms.slice(0, 5).join('、')}` : '本轮按相关度选中的片段'),
+      tags: [item.type || '笔记', `${item.tokens || 0} tokens`],
+      actionLabel: item.path ? '打开笔记' : '',
+      path: item.path,
+    }))
+  }, [lastMeta])
 
   useEffect(() => {
     setMode('auto')
@@ -596,6 +741,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     setCreatedAt(null)
     convMetaRef.current = { id: null, title: '', createdAt: null }
     setInput('')
+    setQuotes([])
     setAttachments([])
     setEvidence({})
     setHistoryOpen(false)
@@ -614,12 +760,74 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
       // ⌘K 交给全局命令面板（全站搜索 + 命令）；新建对话改为 ⌘⇧O。
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'o') {
         e.preventDefault()
-        resetThread()
+        if (e.shiftKey) resetThread()
+        else setSearchOpen((value) => !value)
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'i') {
+        if (!e.shiftKey) return
+        e.preventDefault()
+        setSideOpen((value) => !value)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [resetThread])
+
+  // Shell 的侧栏「新对话」通过 setChatKey 强制重挂 ChatView，发送/流式进行中会闪退。
+  // 这里在捕获阶段接管该按钮：直接 resetThread 并在当前已挂载的 ChatView 内导航，
+  // 既不修改 Shell.jsx，也保留「从任何页面点 + 都回到新对话」的行为。
+  useEffect(() => {
+    const onCapture = (event) => {
+      const button = event.target?.closest?.('button')
+      if (!button || button.getAttribute('aria-label') !== '新对话') return
+      if (button.closest('.chat-view')) return
+      if (!button.closest('.side-rail, .mobile-dock, .side-rail-panel')) return
+      event.preventDefault()
+      event.stopPropagation()
+      resetThread()
+      setHistoryOpen(false)
+      onNavigate?.('chat')
+    }
+    document.addEventListener('click', onCapture, true)
+    return () => document.removeEventListener('click', onCapture, true)
+  }, [resetThread, onNavigate])
+
+  // 草稿持久化：按 conversationId（未落盘时用 new）保存输入与引用气泡。
+  useEffect(() => {
+    const key = conversationId || 'new'
+    if (draftOwnerRef.current === key) return
+    draftOwnerRef.current = key
+    const draft = readDraft(key)
+    if (draft) {
+      setInput(draft.input || '')
+      setQuotes(draft.quotes || [])
+    }
+  }, [conversationId])
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      writeDraft(conversationId || 'new', { input, quotes })
+    }, 260)
+    return () => clearTimeout(timer)
+  }, [input, quotes, conversationId])
+
+  useEffect(() => {
+    try { localStorage.setItem(SIDE_COLLAPSE_KEY, sideCollapsed ? '1' : '0') } catch { /* ignore */ }
+  }, [sideCollapsed])
+
+  useEffect(() => {
+    try { localStorage.setItem('coisle.chat.todoDone.v1', JSON.stringify(todoDone)) } catch { /* ignore */ }
+  }, [todoDone])
+
+  useEffect(() => {
+    if (!focusMessageId) return undefined
+    const timer = setTimeout(() => {
+      const el = document.getElementById(`msg-${focusMessageId}`)
+      el?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      setTimeout(() => setFocusMessageId(''), 1600)
+    }, 60)
+    return () => clearTimeout(timer)
+  }, [focusMessageId])
 
   const persistSnapshot = useCallback(async () => {
     const meta = convMetaRef.current
@@ -1167,7 +1375,10 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     const attachmentBlock = files.length
       ? files.map((file) => `> 附件：${file.name}\n\n\`\`\`\n${file.content}\n\`\`\``).join('\n\n')
       : ''
-    const composed = [rawText, attachmentBlock].filter(Boolean).join('\n\n')
+    const quoteBlock = quotes.length
+      ? `【引用上下文】\n${quotes.map((quote, index) => `[${index + 1}] ${quote.role === 'user' ? '我' : '助手'}（${quote.source || '对话'}）：\n${String(quote.text || '').slice(0, 2400)}`).join('\n\n')}\n【引用结束】`
+      : ''
+    const composed = [rawText, quoteBlock, attachmentBlock].filter(Boolean).join('\n\n')
     const activeMode = typeof mode === 'undefined' ? 'auto' : mode
     const depthIntent = activeMode === 'auto' && typeof detectDepthIntent === 'function' ? detectDepthIntent(rawText) : null
     const modeOverride = depthIntent ? (depthIntent === 'research' ? 'guide' : depthIntent) : ''
@@ -1192,6 +1403,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
       content: composed,
       display: rawText || files.map((f) => f.name).join('、'),
       source: fromGlobal ? 'global' : '',
+      quotes: quotes.length ? quotes.map((quote) => ({ id: quote.id, text: quote.text, source: quote.source, role: quote.role })) : undefined,
       conceptId: learningConcept?.id || '',
       conceptName: learningConcept?.name || '',
       createdAt: new Date().toISOString(),
@@ -1215,6 +1427,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     commitMessages(prior, token)
     handoffRef.current = null
     setInput('')
+    setQuotes([])
     setAttachments([])
     setShowSetup(false)
     setQuotaNotice('')
@@ -1463,7 +1676,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     } finally {
       if (sendingRef.current === token) sendingRef.current = null
     }
-  }, [input, attachments, streaming, canChat, toolChips, mentionItems, currentConcept, plan?.mastery, runTeam, loadConversation, runAssistant, applyAutoTools, showToast, saveConversation, refreshConversations, refreshVault, commitMessages, updateMessage, prepareMentionRoute, mode, offline, conversationId, conversationTitle])
+  }, [input, attachments, quotes, streaming, canChat, toolChips, mentionItems, currentConcept, plan?.mastery, runTeam, loadConversation, runAssistant, applyAutoTools, showToast, saveConversation, refreshConversations, refreshVault, commitMessages, updateMessage, prepareMentionRoute, mode, offline, conversationId, conversationTitle])
 
   sendRef.current = send
 
@@ -1565,7 +1778,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     {
       id: 'new',
       label: '新对话',
-      hint: '清空当前对话，开始一段新的（⌘K）',
+      hint: '清空当前对话，开始一段新的（⌘⇧K）',
       icon: Plus,
       run: resetThread,
     },
@@ -1624,6 +1837,118 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
   ]), [chatStyle, resetThread, send, onNavigate, showToast])
+
+  // 输入框 `/` 面板：命令 + 技能 + 插件 + MCP 占位。技能/插件不会静默启用，
+  // 选中后先进入 ToolApproval 确认，再作为本轮 chip。
+  const slashItems = useMemo(() => {
+    const commandItems = commands.map((command) => ({
+      id: `cmd:${command.id}`,
+      kind: 'command',
+      name: command.label,
+      label: `/${command.id}`,
+      hint: command.hint,
+      icon: command.icon,
+      run: command.run,
+      aliases: [command.id, command.label],
+    }))
+    const skillItems = (skills || []).filter((skill) => skill && skill.enabled !== false && skill.name).map((skill) => ({
+      id: `skill:${skill.name}`,
+      kind: 'skill',
+      name: skill.name,
+      label: `/${skill.name}`,
+      hint: skill.description ? `技能 · ${skill.description}` : '技能 · 本轮注入说明',
+      instructions: skill.instructions,
+      description: skill.description,
+      aliases: [skill.name],
+    }))
+    const pluginItems = plugins.filter((plugin) => plugin && plugin.enabled !== false && plugin.name).map((plugin) => ({
+      id: `plugin:${plugin.name}`,
+      kind: 'plugin',
+      name: plugin.name,
+      label: `/${plugin.name}`,
+      hint: plugin.description ? `插件 · ${plugin.description}` : '插件 · 本轮注入说明',
+      instructions: plugin.instructions,
+      description: plugin.description,
+      aliases: [plugin.name],
+    }))
+    const mcpItems = (Array.isArray(mcp?.servers) ? mcp.servers : []).filter((server) => server && server.enabled !== false && server.name).map((server) => ({
+      id: `mcp:${server.name}`,
+      kind: 'mcp',
+      name: server.name,
+      label: `/${server.name}`,
+      hint: server.description ? `MCP · ${server.description}` : 'MCP 工具 · 本轮允许调用',
+      description: server.description,
+      aliases: [server.name, 'mcp'],
+    }))
+    return [
+      { id: 'cmd:search', kind: 'command', name: '全局搜索', label: '/搜索', hint: '搜索对话、笔记、闪卡与指令', icon: Search, run: () => setSearchOpen(true), aliases: ['search', 'find', '全局'] },
+      { id: 'cmd:history', kind: 'command', name: '历史对话', label: '/历史', hint: '打开历史，可归档 / 新分支 / 接力', icon: History, run: () => setHistoryOpen(true), aliases: ['history', '历史'] },
+      { id: 'cmd:side', kind: 'command', name: '侧栏 AI', label: '/侧栏', hint: '打开独立 AI 对话抽屉', icon: PanelRight, run: () => setSideOpen(true), aliases: ['side', 'ai'] },
+      { id: 'cmd:focus', kind: 'command', name: '专注模式', label: '/专注', hint: '收起上下文摘要，只保留当前线程', icon: MoonStar, run: () => toggleFocus(), aliases: ['focus', '专注'] },
+      { id: 'cmd:archive', kind: 'command', name: '归档当前对话', label: '/归档', hint: '归入历史抽屉的「已归档」', icon: Archive, run: () => { if (conversationId) archiveConversation(conversationId) }, aliases: ['archive', '归档'] },
+      ...commandItems,
+      ...skillItems,
+      ...pluginItems,
+      ...mcpItems,
+    ]
+  }, [commands, skills, plugins, mcp, conversationId, archivedIds])
+
+  const globalSearchItems = useMemo(() => {
+    const q = ''
+    const messageItems = [...messages].reverse()
+      .filter((message) => (message.role === 'user' || message.role === 'assistant') && (message.content || message.display))
+      .slice(0, 80)
+      .map((message) => ({
+        id: `msg:${message.id}`,
+        group: '当前对话',
+        kind: '消息',
+        icon: MessageSquare,
+        label: String(message.display || message.content || '').replace(/\s+/g, ' ').slice(0, 72),
+        hint: `${message.role === 'user' ? '我' : '助手'} · ${timeAgoShort(message.createdAt)}`,
+        run: () => setFocusMessageId(message.id),
+      }))
+    const conversationItems = (Array.isArray(conversations) ? conversations : [])
+      .filter((conversation) => !archivedSet.has(conversation.id))
+      .slice(0, 40)
+      .map((conversation) => ({
+        id: `conv:${conversation.id}`,
+        group: '历史对话',
+        kind: '对话',
+        icon: History,
+        label: conversation.title || '未命名对话',
+        hint: `${conversation.messageCount || 0} 条 · ${timeAgoShort(conversation.updatedAt)}`,
+        run: () => openConversation(conversation.id),
+      }))
+    const noteItems = [...notes].slice(0, 80).map((note) => ({
+      id: `note:${note.path || note.title}`,
+      group: '笔记',
+      kind: '笔记',
+      icon: StickyNote,
+      label: note.title || note.name || note.path,
+      hint: note.path || '打开笔记',
+      run: () => onNavigate?.('vault', { path: note.path }),
+    }))
+    const cardItems = (cards?.items || []).slice(0, 80).map((card, index) => ({
+      id: `card:${card.id || index}`,
+      group: '闪卡',
+      kind: '闪卡',
+      icon: Layers,
+      label: card.front || card.topic || '一张闪卡',
+      hint: card.topic || (card.due ? `到期 ${card.due}` : '打开复习'),
+      run: () => onNavigate?.('cards', { review: true }),
+    }))
+    const commandItems = commands.map((command) => ({
+      id: `cmd:${command.id}`,
+      group: '指令',
+      kind: '指令',
+      icon: command.icon,
+      label: command.label,
+      hint: command.hint,
+      run: command.run,
+    }))
+    const results = [...messageItems, ...conversationItems, ...noteItems, ...cardItems, ...commandItems]
+    return q ? results.filter((item) => `${item.label} ${item.hint}`.toLowerCase().includes(q)) : results
+  }, [messages, conversations, archivedSet, notes, cards?.items, commands, onNavigate])
 
   useEffect(() => {
     const onKey = (event) => {
@@ -1762,28 +2087,128 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
   }, [autoPrompt, loadingConv, streaming, canChat, messages.length])
 
   const removeConversation = async (id, e) => {
-    e.stopPropagation()
+    e?.stopPropagation?.()
     if (id === convMetaRef.current.id) resetThread()
     await deleteConversation(id)
     showToast('对话已删除', 'info')
   }
 
-  // 归档：只是在本机把这段对话从列表里收起来，数据不动，随时能取消。
-  const [archivedConvs, setArchivedConvs] = useState(() => {
-    try { return new Set(JSON.parse(readScoped('coisle.archivedConvs') || '[]')) } catch { return new Set() }
-  })
-  const [convMenu, setConvMenu] = useState('')
-  const [showArchived, setShowArchived] = useState(false)
-  const toggleArchive = (id, event) => {
-    event?.stopPropagation?.()
-    setArchivedConvs((prev) => {
-      const next = new Set(prev)
-      if (next.has(id)) next.delete(id); else next.add(id)
-      try { writeScoped('coisle.archivedConvs', JSON.stringify([...next])) } catch { /* ignore */ }
+  const addToolChip = (chip) => {
+    if (!chip?.name) return
+    setToolChips((list) => (list.some((item) => item.type === chip.type && item.id === chip.id) ? list : [...list, chip]))
+  }
+  const pickSlashTool = (item) => {
+    if (!item?.name) return
+    setPendingTool({
+      id: item.id,
+      type: item.kind === 'mcp' ? 'mcp' : item.kind,
+      name: item.name,
+      description: item.hint || item.description || '',
+      instructions: item.instructions || '',
+    })
+  }
+  const approvePendingTool = () => {
+    if (!pendingTool) return
+    addToolChip(pendingTool)
+    showToast(`已允许本轮注入「${pendingTool.name}」`, 'success')
+    setPendingTool(null)
+  }
+  const denyPendingTool = () => {
+    if (!pendingTool) return
+    showToast(`未启用「${pendingTool.name}」`, 'info')
+    setPendingTool(null)
+  }
+
+  const toggleFocus = () => {
+    setFocusMode((value) => {
+      const next = !value
+      if (next) setSideCollapsed(true)
       return next
     })
-    setConvMenu('')
-    showToast(archivedConvs.has(id) ? '已取消归档' : '已归档，可在列表顶部切换查看', 'info')
+  }
+
+  const archiveConversation = (id, e) => {
+    e?.stopPropagation?.()
+    const next = [...new Set([...archivedIds, id])]
+    setArchivedIds(next)
+    writeArchived(next)
+    setUndoNotice({ id, label: '对话已归档' })
+    showToast('已归档 · 可在「已归档」查看或撤销', 'success')
+  }
+
+  const unarchiveConversation = (id, e) => {
+    e?.stopPropagation?.()
+    const next = archivedIds.filter((item) => item !== id)
+    setArchivedIds(next)
+    writeArchived(next)
+    setUndoNotice(null)
+    showToast('已取消归档', 'success')
+  }
+
+  const onUndoNotice = (action) => {
+    if (action === 'undo' && undoNotice?.id) {
+      const next = archivedIds.filter((item) => item !== undoNotice.id)
+      setArchivedIds(next)
+      writeArchived(next)
+      showToast('已撤销归档', 'success')
+    }
+    setUndoNotice(null)
+  }
+
+  const openConversationBranch = async (id) => {
+    try {
+      const rec = await loadConversation(id)
+      if (!rec) { showToast('找不到这段对话', 'warn'); return }
+      const list = (rec.messages || []).map((message) => ({ ...message, id: message.id || uid() }))
+      resetThread()
+      const token = threadsRef.current.beginThread()
+      commitMessages(list, token)
+      const newId = `conv_${Date.now().toString(36)}`
+      const title = `${rec.title || '对话'} · 新分支`
+      const now = new Date().toISOString()
+      setConversationId(newId)
+      setConversationTitle(title)
+      setCreatedAt(now)
+      convMetaRef.current = { id: newId, title, createdAt: now }
+      try { localStorage.setItem('coisle.lastConv', newId) } catch { /* ignore */ }
+      await saveConversation({ id: newId, title, createdAt: now, messages: toSaved(list) }).catch(() => {})
+      refreshConversations()
+      setHistoryOpen(false)
+      showToast('已在新对话中打开这个分支', 'success')
+    } catch (err) {
+      showToast(err?.message || '打开分支失败', 'warn')
+    }
+  }
+
+  const relayConversation = async (id) => {
+    try {
+      const rec = await loadConversation(id)
+      if (!rec) { showToast('找不到这段对话', 'warn'); return }
+      const team = Array.isArray(teamsData?.teams) ? teamsData.teams[0] : null
+      const digest = conversationDigest(rec, 10)
+      const prompt = [
+        team ? `@专家/${team.id}` : '',
+        '请接力下面这段对话：先用 3 条复述我的目标与当前卡点，再指出证据不足处，最后给出下一步可执行动作。不要重复已经说过的内容。',
+        `\n【被接力的对话：${rec.title || '未命名'}】\n${digest}`,
+      ].filter(Boolean).join('\n')
+      resetThread()
+      setHistoryOpen(false)
+      setTimeout(() => sendRef.current?.(prompt), 120)
+      showToast(team ? `已交给「${team.name}」接力` : '还没有专家团，已转为普通助手接力', team ? 'success' : 'info')
+    } catch (err) {
+      showToast(err?.message || '接力失败', 'warn')
+    }
+  }
+
+  const quoteConversation = async (id) => {
+    try {
+      const rec = await loadConversation(id)
+      if (!rec) return
+      pushQuote({ text: conversationDigest(rec, 8), source: `历史对话 · ${rec.title || '未命名'}`, role: 'conversation' })
+      setHistoryOpen(false)
+    } catch (err) {
+      showToast(err?.message || '读取对话失败', 'warn')
+    }
   }
 
   const copyText = async (text) => {
@@ -1793,11 +2218,35 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     } catch { showToast('浏览器不允许访问剪贴板', 'warn') }
   }
 
-  const quoteSelection = (text) => {
-    const quoted = String(text || '').split('\n').map((line) => `> ${line}`).join('\n')
-    setInput((prev) => `${prev ? `${String(prev).replace(/\s+$/, '')}\n\n` : ''}${quoted}\n\n`)
+  const pushQuote = (payload) => {
+    const text = String(payload?.text || '').trim()
+    if (!text) return
+    setQuotes((prev) => {
+      if (prev.some((item) => item.text === text && item.source === (payload.source || '') )) {
+        showToast('这条内容已经在引用区里', 'info')
+        return prev
+      }
+      return [...prev, {
+        id: uid(),
+        text: text.slice(0, 4000),
+        source: String(payload.source || conversationTitle || '对话').slice(0, 160),
+        role: payload.role || 'assistant',
+        messageId: payload.messageId || '',
+        variant: payload.variant || 'underline',
+        createdAt: new Date().toISOString(),
+      }].slice(-12)
+    })
     setComposerFocusSignal((value) => value + 1)
-    showToast('已引用到输入框', 'info')
+    showToast('已加入引用上下文，发送时会带上', 'success')
+  }
+
+  const updateQuote = (id, patch) => {
+    setQuotes((prev) => prev.map((item) => (item.id === id ? { ...item, ...patch, text: String(patch.text ?? item.text).slice(0, 4000) } : item)))
+  }
+  const removeQuote = (id) => setQuotes((prev) => prev.filter((item) => item.id !== id))
+
+  const quoteSelection = (text) => {
+    pushQuote({ text, source: conversationTitle || '对话选区', role: 'assistant' })
   }
 
   const askSelection = (text) => {
@@ -1805,8 +2254,8 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
       showToast('正在生成上一条回答，稍后再追问', 'info')
       return
     }
-    const quoted = String(text || '').split('\n').map((line) => `> ${line}`).join('\n')
-    send(`请围绕我选中的这段内容继续：\n\n${quoted}\n\n请解释它的含义、指出关键假设，并给我一个能验证理解的问题。`)
+    pushQuote({ text, source: conversationTitle || '对话选区', role: 'assistant' })
+    send('请围绕我引用的这段内容继续：先解释它的含义与关键假设，再给我一个能验证理解的问题。')
   }
 
   const annotateSelection = (text) => {
@@ -2118,8 +2567,39 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     return recordMastery(conceptId, correct, requestId)
   }
 
-  // 按当前话题挑实验，而不是永远给同一个。
-  // 打开指定实验（id 可以是内置 id，也可以是一句话题）
+  const openLab = () => {
+    // R23：不再固定 clt。把当前输入 / 概念 / 最近一条回答一起交给 pickLabForText，
+    // 与 functions/lesson.mjs 的 pickLessonExperiment 保持同一套选择口径。
+    const lastAssistant = [...messagesRef.current].reverse().find((message) => message.role === 'assistant' && message.content)
+    const topic = [
+      input,
+      currentConcept?.name,
+      conversationTitle,
+      lastAssistant ? String(lastAssistant.content).slice(0, 600) : '',
+    ].filter(Boolean).join('\n')
+    const labId = pickLabForText(topic)
+    const spec = getBuiltinLab(labId) || getBuiltinLab('clt')
+    const question = spec?.questions?.[0]
+    const msg = {
+      id: uid(),
+      role: 'assistant',
+      content: question?.prompt
+        ? `先做一个预测：${question.prompt}\n\n然后拖动参数，看看结果如何变化；最后揭晓答案。`
+        : (spec?.subtitle || '先做一个预测，再拖动参数验证。'),
+      labs: spec ? [spec] : [],
+      meta: { agent: '实验设计师', profile: '内置交互实验', model: 'COISLE Lab', labId },
+      createdAt: new Date().toISOString(),
+    }
+    const token = threadsRef.current.capture()
+    const next = commitMessages((current) => [...current, msg], token)
+    const meta = convMetaRef.current
+    if (meta.id) {
+      saveConversation({ id: meta.id, title: meta.title || '交互实验', createdAt: meta.createdAt || new Date().toISOString(), messages: toSaved(next) }).catch(() => {})
+    }
+    if (spec?.title) showToast(`已按当前主题选择实验：${spec.title}`, 'success')
+  }
+
+  // 命令面板 / 实验库可以直接指定一个实验打开。
   const openLabSpec = (spec) => {
     if (!spec) return
     const firstQuestion = spec?.questions?.[0]?.prompt
@@ -2129,8 +2609,8 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
       content: firstQuestion
         ? `先做一个预测，再看实验：${firstQuestion}`
         : `${spec?.title || '交互实验'}：先在心里预测一个结果，再动手调参数验证。`,
-      labs: spec ? [spec] : [],
-      meta: { agent: '实验设计师', profile: '内置交互实验', model: 'COISLE Lab' },
+      labs: [spec],
+      meta: { agent: '实验设计师', profile: '内置交互实验', model: 'COISLE Lab', labId: spec?.id || '' },
       createdAt: new Date().toISOString(),
     }
     const token = threadsRef.current.capture()
@@ -2139,12 +2619,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     if (meta.id) {
       saveConversation({ id: meta.id, title: meta.title || '交互实验', createdAt: meta.createdAt || new Date().toISOString(), messages: toSaved(next) }).catch(() => {})
     }
-  }
-
-  const openLab = (topic) => {
-    const signal = [topic, input, currentConcept?.name, currentConcept?.id]
-      .filter(Boolean).join(' ')
-    openLabSpec(pickBuiltinLab(signal))
+    if (spec?.title) showToast(`已打开实验：${spec.title}`, 'success')
   }
 
   // 让「命令面板 / 实验入口」能直接打开某一个内置实验
@@ -2352,11 +2827,19 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
       return (
         <motion.div
           key={msg.id}
-          className={`msg-user${hasTools ? ' has-tools' : ''}`}
+          id={`msg-${msg.id}`}
+          className={`msg-user${hasTools ? ' has-tools' : ''}${focusMessageId === msg.id ? ' is-focus' : ''}`}
           initial={reduceMotion ? false : { opacity: 0, y: 8 }}
           animate={{ opacity: 1, y: 0 }}
           transition={reduceMotion ? { duration: 0 } : { duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
         >
+          {Array.isArray(msg.quotes) && msg.quotes.length ? (
+            <div className="msg-user-quotes">
+              {msg.quotes.slice(0, 3).map((quote) => (
+                <MarkerQuote key={quote.id || quote.text} text={quote.text} source={quote.source} editable={false} variant="underline" />
+              ))}
+            </div>
+          ) : null}
           <div className="msg-user-bubble">{msg.display || msg.content}</div>
           {msg.source === 'global' ? <span className="ai-msg-source">来自全局 AI</span> : null}
           {hasTools && renderToolCards(msg)}
@@ -2381,7 +2864,8 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     return (
       <motion.div
         key={msg.id}
-        className="msg-ai"
+        id={`msg-${msg.id}`}
+        className={`msg-ai${focusMessageId === msg.id ? ' is-focus' : ''}`}
         initial={reduceMotion ? false : { opacity: 0, y: 8 }}
         animate={{ opacity: 1, y: 0 }}
         transition={reduceMotion ? { duration: 0 } : { duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
@@ -2685,20 +3169,46 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
   const modeLabel = MODES.find((m) => m.value === mode)?.label || mode
 
   return (
-    <div className="chat-view">
+    <div className={`chat-view${sideCollapsed ? ' is-side-collapsed' : ''}${focusMode ? ' is-focus-mode' : ''}`}>
       <div className="chat-main" style={{ position: 'relative' }}>
         <div className="chat-topbar">
           <IconBtn label="对话历史" onClick={() => setHistoryOpen((v) => !v)} className={historyOpen ? 'is-active' : ''}>
             <PanelLeft size={16} />
           </IconBtn>
           <span className="chat-title">{showHome ? '新对话' : (conversationTitle || '对话')}</span>
+          <MorphIsland
+            className="chat-topbar-island"
+            states={sideStatusStates}
+            active={streaming ? 'idle' : focusMode ? 'focus' : conversationId ? 'saved' : 'idle'}
+            onSelect={() => setSideOpen(true)}
+          />
           <span className="ui-spacer" />
           {loadingConv && <Spinner size={14} />}
+          <IconBtn label="全局搜索（⌘K）" onClick={() => setSearchOpen(true)}><Search size={16} /></IconBtn>
+          <IconBtn label="右侧 AI 对话（⌘⇧I）" onClick={() => setSideOpen((value) => !value)} className={sideOpen ? 'is-active' : ''}>
+            <PanelRight size={16} />
+          </IconBtn>
+          <DynamicMenu
+            className="chat-topbar-more"
+            label="更多"
+            width={78}
+            openWidth={188}
+            items={[
+              { id: 'share', label: '分享这段对话', hint: '链接', icon: Share2, run: () => setShareOpen(true) },
+              { id: 'focus', label: focusMode ? '退出专注' : '专注模式', hint: focusMode ? '关' : '开', icon: MoonStar, run: toggleFocus },
+              { id: 'archive', label: '归档当前对话', hint: '撤销', icon: Archive, run: () => { if (conversationId) archiveConversation(conversationId) } },
+              { id: 'quotes', label: '清空引用', hint: `${quotes.length}`, icon: X, run: () => setQuotes([]) },
+              { id: 'side', label: '侧栏 AI', hint: '独立', icon: MoreHorizontal, run: () => setSideOpen(true) },
+            ]}
+          />
           <IconBtn label={`本机批注${annotations.length ? `（${annotations.length}）` : ''}`} onClick={() => setAnnotationsOpen(true)}>
             <Highlighter size={16} />
             {annotations.length ? <span className="ai-count-badge">{annotations.length > 99 ? '99+' : annotations.length}</span> : null}
           </IconBtn>
-          <IconBtn label="新对话（⌘K）" onClick={resetThread}><Plus size={16} /></IconBtn>
+          <IconBtn label="新对话（⌘⇧K）" onClick={resetThread}><Plus size={16} /></IconBtn>
+          <IconBtn label={sideCollapsed ? '展开侧栏' : '收起侧栏'} onClick={() => setSideCollapsed((value) => !value)} className={sideCollapsed ? '' : 'is-active'}>
+            <PanelRight size={15} />
+          </IconBtn>
         </div>
 
         <FocusBar />
@@ -2746,6 +3256,11 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
               onLogin={login}
               cloud={cloud}
               statusError={statusError}
+              quotes={quotes}
+              onUpdateQuote={updateQuote}
+              onRemoveQuote={removeQuote}
+              onPickTool={pickSlashTool}
+              slashItems={slashItems}
             />
           </div>
         ) : (
@@ -2800,6 +3315,11 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
                 toolChips={toolChips}
                 onAddToolChip={(chip) => setToolChips((list) => (list.some((c) => c.type === chip.type && c.id === chip.id) ? list : [...list, chip]))}
                 onRemoveToolChip={(chip) => setToolChips((list) => list.filter((c) => !(c.type === chip.type && c.id === chip.id)))}
+                quotes={quotes}
+                onUpdateQuote={updateQuote}
+                onRemoveQuote={removeQuote}
+                onPickTool={pickSlashTool}
+                slashItems={slashItems}
                 planMode={planMode}
                 onTogglePlan={() => setPlanMode((v) => !v)}
                 skills={skills}
@@ -2822,7 +3342,7 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
                 contextItems={composerContext}
                 reasoningEffort={reasoningEffort}
                 focusSignal={composerFocusSignal}
-                hint={quotaNotice || 'Enter 发送 · Shift + Enter 换行 · ⌘K 新对话'}
+                hint={quotaNotice || 'Enter 发送 · Shift + Enter 换行 · ⌘K 搜索 · ⌘⇧K 新对话'}
                 hintTone={quotaNotice ? 'warn' : undefined}
                 strict={strict}
                 onToggleStrict={() => { setStrict((v) => { const n = !v; try { localStorage.setItem('coisle.strict', n ? '1' : '0') } catch { /* ignore */ } return n }) }}
@@ -2843,26 +3363,36 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
               <div className="chat-drawer-head">
                 <span className="ui-row" style={{ fontSize: 12.5, fontWeight: 600 }}><History size={14} /> 对话历史</span>
                 <div className="ui-row" style={{ gap: 4 }}>
-                  {archivedConvs.size ? (
-                    <button
-                      type="button"
-                      className={`hist-archive-toggle${showArchived ? ' is-on' : ''}`}
-                      onClick={() => setShowArchived((v) => !v)}
-                    >
-                      {showArchived ? '隐藏归档' : `归档 ${archivedConvs.size}`}
-                    </button>
-                  ) : null}
                   <IconBtn label="新对话" onClick={resetThread}><Plus size={15} /></IconBtn>
                   <IconBtn label="关闭" onClick={() => setHistoryOpen(false)}><X size={15} /></IconBtn>
                 </div>
               </div>
-              {conversations.length ? (
+              <div className="chat-drawer-tools">
+                <SpringyInput
+                  value={historyQuery}
+                  onChange={setHistoryQuery}
+                  placeholder="搜索对话标题…"
+                  ariaLabel="搜索对话历史"
+                />
+                <div className="chat-drawer-tabs">
+                  <button type="button" className={historyTab === 'all' ? 'is-on' : ''} onClick={() => setHistoryTab('all')}>全部 {liveConversations.length}</button>
+                  <button type="button" className={historyTab === 'archived' ? 'is-on' : ''} onClick={() => setHistoryTab('archived')}>已归档 {archivedIds.length}</button>
+                  <span className="ui-spacer" />
+                  <button type="button" className={historyFilterOpen ? 'is-on' : ''} onClick={() => setHistoryFilterOpen((value) => !value)} title="按日期筛选">
+                    <Timer size={11} /> 日期
+                  </button>
+                </div>
+                {historyFilterOpen ? (
+                  <div style={{ marginTop: 8 }}>
+                    <DateRange value={historyRange} onChange={setHistoryRange} monthsBefore={8} monthsAfter={1} />
+                  </div>
+                ) : null}
+              </div>
+              {filteredConversations.length ? (
                 <AnimatedList
                   className="chat-drawer-list"
                   style={{ flex: 1, overflowY: 'auto', padding: '4px 8px 12px', gap: 2 }}
-                  items={conversations
-                    .filter((c) => showArchived || !archivedConvs.has(c.id))
-                    .map((c) => ({
+                  items={filteredConversations.map((c) => ({
                     id: c.id,
                     content: (
                       <div
@@ -2873,32 +3403,24 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
                         onClick={() => openConversation(c.id)}
                         onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openConversation(c.id) } }}
                       >
-                        <span className="hist-item-title">{c.title}</span>
-                        <span className="ui-row" style={{ gap: 8 }}>
-                          <span className="hist-item-meta">{c.messageCount} 条 · {new Date(c.updatedAt).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })}</span>
+                        <span className="hist-item-title">{c.title || '未命名对话'}</span>
+                        <span className="hist-item-row">
+                          <span className="hist-item-meta">{c.messageCount || 0} 条 · {timeAgoShort(c.updatedAt)}</span>
                           <span className="ui-spacer" />
-                          <span className="hist-item-more">
+                          <span className="hist-actions" onClick={(event) => event.stopPropagation()}>
+                            <button type="button" title="在新对话打开这个分支" aria-label="在新对话打开" onClick={() => openConversationBranch(c.id)}><MessageSquarePlus size={11} /></button>
+                            <button type="button" title="交给专家团接力" aria-label="专家团接力" onClick={() => relayConversation(c.id)}><Users size={11} /></button>
+                            <button type="button" title="把这段对话加入引用" aria-label="加入引用上下文" onClick={() => quoteConversation(c.id)}><MessageSquare size={11} /></button>
                             <button
                               type="button"
-                              className="hist-more-btn"
-                              aria-label="更多操作"
-                              onClick={(e) => { e.stopPropagation(); setConvMenu((cur) => (cur === c.id ? '' : c.id)) }}
+                              title={archivedSet.has(c.id) ? '取消归档' : '归档'}
+                              aria-label={archivedSet.has(c.id) ? '取消归档' : '归档'}
+                              onClick={() => (archivedSet.has(c.id) ? unarchiveConversation(c.id) : archiveConversation(c.id))}
                             >
-                              ⋯
+                              {archivedSet.has(c.id) ? <ArchiveRestore size={11} /> : <Archive size={11} />}
                             </button>
-                            {convMenu === c.id ? (
-                              <span className="hist-more-pop" role="menu" onClick={(e) => e.stopPropagation()}>
-                                <button type="button" role="menuitem" onClick={() => { setConvMenu(''); resetThread(); requestAnimationFrame(() => openConversation(c.id)) }}>在新对话中打开</button>
-                                <button type="button" role="menuitem" onClick={() => { setConvMenu(''); onNavigate?.('teams', { task: c.title }) }}>交给专家团</button>
-                                <button type="button" role="menuitem" onClick={(e) => toggleArchive(c.id, e)}>{archivedConvs.has(c.id) ? '取消归档' : '归档'}</button>
-                              </span>
-                            ) : null}
+                            <button type="button" title="删除对话" aria-label="删除对话" onClick={() => removeConversation(c.id)}><Trash2 size={11} /></button>
                           </span>
-                          <DustDelete
-                            label="删除对话"
-                            title="删除这段对话"
-                            onConfirm={() => removeConversation(c.id, { stopPropagation() {} })}
-                          />
                         </span>
                       </div>
                     ),
@@ -2906,7 +3428,13 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
                 />
               ) : (
                 <div className="chat-drawer-list">
-                  <div className="ui-muted" style={{ padding: '18px 10px' }}>还没有历史对话。发出第一条消息后会自动保存。</div>
+                  <div className="ui-muted" style={{ padding: '18px 10px' }}>
+                    {historyTab === 'archived'
+                      ? '还没有归档的对话。点历史条目上的归档按钮即可收进这里。'
+                      : historyQuery || historyRange
+                        ? '没有符合搜索/日期条件的对话。'
+                        : '还没有历史对话。发出第一条消息后会自动保存。'}
+                  </div>
                 </div>
               )}
             </motion.div>
@@ -2914,85 +3442,206 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
         </AnimatePresence>
       </div>
 
-      {!showHome && (
-        <aside className="chat-side glass">
-          <section className="side-section">
-            <div className="ui-section-label">当前对话</div>
-            <div style={{ fontSize: 13.5, fontWeight: 600, lineHeight: 1.5 }}>{conversationTitle || '未命名'}</div>
-            <div className="side-kv"><span>模式</span><span>{modeLabel}</span></div>
-            <div className="side-kv"><span>模型</span><span>{activeProfile?.model || '未配置'}</span></div>
-            <div className="side-kv"><span>消息</span><span>{messages.length} 条</span></div>
-          </section>
-
-          <section className="side-section">
-            <div className="ui-section-label">上下文</div>
-            {lastMeta?.retrieval?.items?.length ? (
-              <div className="ui-stack" style={{ gap: 6 }}>
-                <div className="side-kv">
-                  <span>检索</span>
-                  <span>{lastMeta.retrieval.counts?.selected || lastMeta.retrieval.items.length} 条 · {lastMeta.retrieval.tokens || lastMeta.contextTokens || 0} tokens</span>
-                </div>
-                {lastMeta.retrieval.items.slice(0, 6).map((item) => {
-                  const why = item.why || {}
-                  const metaLine = [
-                    item.type,
-                    `${item.tokens || 0} tokens`,
-                    Array.isArray(why.matchedTerms) && why.matchedTerms.length ? `命中 ${why.matchedTerms.slice(0, 3).join('、')}` : '',
-                    why.graphDistance ? `图距 ${why.graphDistance}` : '',
-                    Number.isFinite(Number(why.recencyDays)) ? `${why.recencyDays} 天前` : '',
-                  ].filter(Boolean).join(' · ')
-                  const content = (
-                    <>
-                      <b>{item.title || item.id}</b><br /><span className="ui-mono">{metaLine}</span>
-                    </>
-                  )
-                  return item.path ? (
-                    <button key={item.id} type="button" className="context-note" style={{ textAlign: 'left' }} onClick={() => onNavigate?.('vault', { path: item.path })}>
-                      {content}
-                    </button>
-                  ) : (
-                    <div key={item.id} className="context-note">{content}</div>
-                  )
-                })}
-              </div>
-            ) : null}
-            {!lastMeta?.retrieval?.items?.length && lastMeta?.contextNotes?.length ? (
-              <div className="ui-stack" style={{ gap: 6 }}>
-                {lastMeta.contextNotes.map((n) => (
-                  <button key={n.path} type="button" className="context-note" style={{ textAlign: 'left' }} onClick={() => onNavigate?.('vault', { path: n.path })}>
-                    <b>[[{n.title}]]</b><br /><span className="ui-mono">{n.path}</span>
+      {!showHome && !sideCollapsed && (
+          <aside className="chat-side glass">
+            <section className="side-section">
+              <div className="chat-side-head">
+                <div className="ui-section-label" style={{ marginBottom: 0 }}>当前对话</div>
+                <div className="chat-side-head-actions">
+                  <button type="button" className="ui-icon-btn" title="打开独立 AI 对话" aria-label="打开独立 AI 对话" onClick={() => setSideOpen(true)}>
+                    <PanelRight size={13} />
                   </button>
-                ))}
+                  <button type="button" className="ui-icon-btn" title="收起侧栏" aria-label="收起侧栏" onClick={() => setSideCollapsed(true)}>
+                    <PanelLeft size={13} />
+                  </button>
+                </div>
               </div>
-            ) : null}
-            {!lastMeta?.retrieval?.items?.length && !lastMeta?.contextNotes?.length ? (
-              <div className="ui-muted">本轮没有命中相关笔记。你可以在输入框里贴材料，或先写一篇笔记。</div>
-            ) : null}
-            {lastMeta?.experiencesUsed?.length ? (
-              <div className="ui-stack" style={{ gap: 6 }}>
-                {lastMeta.experiencesUsed.map((c) => (
-                  <div key={c.id} className="context-note">
-                    <b>经验卡 · {c.title}</b><br /><span className="ui-mono">{c.reason || '触发信号相近'}</span>
-                  </div>
-                ))}
-              </div>
-            ) : null}
-            <div className="side-kv"><span>记忆</span><span>{lastMeta ? `${lastMeta.memoryUsed ?? 0} 条允许引用的记忆` : '—'}</span></div>
-          </section>
+              <div style={{ fontSize: 13.5, fontWeight: 600, lineHeight: 1.5 }}>{conversationTitle || '未命名'}</div>
+              <SpringDropdown
+                label="对话模式"
+                options={modeOptions}
+                value={mode}
+                onChange={(next) => setMode(next)}
+              />
+              <div className="side-kv"><span>模型</span><span>{activeProfile?.model || '未配置'}</span></div>
+              <div className="side-kv"><span>消息</span><span>{messages.length} 条</span></div>
+            </section>
 
-          <section className="side-section">
-            <div className="ui-section-label">证据</div>
-            <div className="side-kv"><span>链接</span><span>{lastMeta?.links?.length || 0} 个</span></div>
-            <div className="ui-muted">L1 只检查链接可达；L2 仅表示公开网页正文找到可核对的关键结论文本证据，不等同于全文、实验数据或因果验证。未核验不会被标成「已验证」。</div>
-          </section>
+            <section className="side-section">
+              <StatCard
+                title="本轮对话"
+                value={`${messages.length} 条`}
+                delta={lastMeta?.retrieval?.tokens || lastMeta?.contextTokens ? `+${lastMeta.retrieval?.tokens || lastMeta?.contextTokens}` : ''}
+                ranges={[
+                  { label: '本轮', points: messages.slice(-12).map((msg) => Math.min(1, String(msg.content || '').length / 900) || 0.08) },
+                  { label: '上下文', points: (lastMeta?.retrieval?.items || []).slice(-12).map((item) => Math.min(1, (item.tokens || 0) / 800)) },
+                ]}
+              />
+            </section>
 
-          <section className="side-section" style={{ marginTop: 'auto' }}>
-            <button type="button" className="ui-btn ui-btn-subtle ui-btn-sm" style={{ width: '100%' }} onClick={() => onNavigate?.('receipt')}>
-              <MessageSquare size={12} /> 本次对话已写入学习回执
-            </button>
-          </section>
-        </aside>
-      )}
+            <section className="side-section">
+              <div className="ui-section-label">上下文预算</div>
+              <StorageMeter
+                items={contextBudgetItems}
+                cap={12}
+                totalLabel="项"
+                onRelease={(item) => {
+                  if (item.id === 'quotes') setQuotes([])
+                  else if (item.id === 'attachments') setAttachments([])
+                  else setToolChips([])
+                  showToast('已清理本轮上下文项', 'success')
+                }}
+              />
+            </section>
+
+            <section className="side-section">
+              <div className="ui-section-label">本轮检索</div>
+              {contextRows.length ? (
+                <ExpandCard
+                  items={contextRows}
+                  onAction={(item) => { if (item.path) onNavigate?.('vault', { path: item.path }) }}
+                />
+              ) : (
+                <div className="ui-muted">本轮没有命中相关笔记。你可以在输入框里贴材料，或先写一篇笔记。</div>
+              )}
+              {lastMeta?.experiencesUsed?.length ? (
+                <div className="ui-stack" style={{ gap: 6 }}>
+                  {lastMeta.experiencesUsed.map((c) => (
+                    <div key={c.id} className="context-note">
+                      <b>经验卡 · {c.title}</b><br /><span className="ui-mono">{c.reason || '触发信号相近'}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+            </section>
+
+            {todoItems.length ? (
+              <section className="side-section">
+                <CheckboxList
+                  title="伴学待办"
+                  items={todoItems}
+                  onChange={(id, done) => setTodoDone((prev) => ({ ...prev, [id]: done }))}
+                />
+              </section>
+            ) : null}
+
+            <section className="side-section">
+              <FocusMode
+                enabled={focusMode}
+                onChange={(next) => { setFocusMode(next); if (next) setSideCollapsed(true) }}
+                items={focusNotifications}
+              />
+            </section>
+
+            <section className="side-section">
+              <div className="ui-section-label">专注计时</div>
+              <WheelPicker value={focusMinutes} onChange={setFocusMinutes} />
+              <button
+                type="button"
+                className="ui-btn ui-btn-subtle ui-btn-sm"
+                style={{ width: '100%' }}
+                onClick={() => window.dispatchEvent(new CustomEvent('coisle:focus-open', { detail: { minutes: focusMinutes } }))}
+              >
+                <Timer size={12} /> 开始 {focusMinutes} 分钟专注
+              </button>
+            </section>
+
+            <section className="side-section">
+              <ParallaxTicket
+                title={conversationTitle || '一段学习对话'}
+                subtitle="COISLE · Learning Pass"
+                code={conversationId ? `C-${conversationId.slice(-8).toUpperCase()}` : 'C-NEW'}
+                seat={{ row: modeLabel, gate: cloud ? '云端' : '本机' }}
+                qrValue={`coisle://receipt/${conversationId || 'new'}`}
+              />
+            </section>
+
+            <section className="side-section" style={{ marginTop: 'auto' }}>
+              <button type="button" className="ui-btn ui-btn-subtle ui-btn-sm" style={{ width: '100%' }} onClick={() => onNavigate?.('receipt')}>
+                <MessageSquare size={12} /> 本次对话已写入学习回执
+              </button>
+            </section>
+          </aside>
+        )}
+        {!showHome && sideCollapsed && (
+          <button type="button" className="chat-side-reopen" onClick={() => setSideCollapsed(false)} aria-label="展开对话侧栏" title="展开对话侧栏">
+            <PanelLeft size={15} />
+          </button>
+        )}
+
+        <SideAI
+          open={sideOpen}
+          onClose={() => setSideOpen(false)}
+          activeProfile={activeProfile}
+          canChat={canChat}
+          offline={offline}
+          notes={notes}
+          cards={cards?.items || []}
+          onInsertQuote={(quote) => { pushQuote(quote); setSideOpen(false) }}
+        />
+
+        <ToolApproval
+          tool={pendingTool}
+          onApprove={approvePendingTool}
+          onDeny={denyPendingTool}
+        />
+
+        <UndoButton
+          visible={Boolean(undoNotice)}
+          label={undoNotice?.label || '已归档'}
+          onUndo={onUndoNotice}
+        />
+
+        <GlobalSearchPalette
+          open={searchOpen}
+          onClose={() => setSearchOpen(false)}
+          items={globalSearchItems}
+          placeholder="搜索当前对话、历史、笔记、闪卡与指令…"
+          footer="⌘K 打开 / 关闭 · ↑↓ 选择 · Enter 打开"
+          emptyLabel="没有匹配的对话、笔记或闪卡"
+        />
+
+        <Modal
+          open={shareOpen}
+          onClose={() => setShareOpen(false)}
+          title="分享这段对话"
+          subtitle="只在本机生成分享卡片；邀请邮箱不会真的发送邮件。"
+          width={560}
+          footer={(
+            <>
+              <Btn variant="ghost" size="sm" onClick={() => setShareOpen(false)}>关闭</Btn>
+              <LoadingSuccess
+                state={shareCopied}
+                idleLabel="复制分享摘要"
+                loadingLabel="生成中"
+                doneLabel="已复制"
+                onAction={async () => {
+                  setShareCopied('loading')
+                  const digest = conversationDigest({ title: conversationTitle, messages: toSaved(messages) }, 12)
+                  const text = `【COISLE 对话分享】${conversationTitle || '未命名'}\n${digest}\n\n${sharePassword ? `访问口令：${sharePassword}\n` : ''}${shareEmails.length ? `邀请：${shareEmails.join('、')}` : ''}`
+                  try {
+                    await navigator.clipboard.writeText(text)
+                    setTimeout(() => setShareCopied('done'), 280)
+                    setTimeout(() => setShareCopied('idle'), 2200)
+                  } catch {
+                    setShareCopied('idle')
+                    showToast('浏览器不允许访问剪贴板', 'warn')
+                  }
+                }}
+              />
+            </>
+          )}
+        >
+          <div className="ui-stack" style={{ gap: 14 }}>
+            <div className="context-note">
+              <b>{conversationTitle || '未命名对话'}</b><br />
+              <span className="ui-mono">{messages.length} 条消息 · {modeLabel} · {timeAgoShort(createdAt)}</span>
+            </div>
+            <InvitePeople value={shareEmails} onChange={setShareEmails} title="邀请协作者" />
+            <PasswordStrength value={sharePassword} onChange={setSharePassword} />
+            <div className="ui-muted">分享只包含最近 12 条消息的纯文本摘要；不会上传附件与笔记正文。</div>
+          </div>
+        </Modal>
 
       <Modal
         open={Boolean(rememberFor)}

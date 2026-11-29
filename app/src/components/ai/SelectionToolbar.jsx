@@ -43,6 +43,8 @@ export default function SelectionToolbar({
       const element = anchor?.nodeType === 1 ? anchor : anchor?.parentElement
       if (!element || !container.contains(element)) { hide(); return }
       if (element.closest?.('input, textarea, [contenteditable="true"]')) { hide(); return }
+      // 模型名、步骤标题、按钮等元信息不进入引用/批注，避免出现「本地演示 · qwen3:8b」这类无意义气泡。
+      if (element.closest?.('.msg-ai-head, .ai-reasoning, .ai-msg-actions, .msg-actions, button, summary')) { hide(); return }
       // 选区跨越多条消息（共同祖先在消息块之外）时不弹
       if (!inMessage(element)) { hide(); return }
       let rect

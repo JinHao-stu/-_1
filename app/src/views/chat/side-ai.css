@@ -1,0 +1,56 @@
+/* 右侧独立 AI 抽屉：浮在对话之上，不占用主对话宽度 */
+.side-ai {
+  position: absolute;
+  z-index: 45;
+  right: 12px;
+  top: 0;
+  bottom: 0;
+  width: min(380px, calc(100vw - 24px));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 22px;
+  background: color-mix(in srgb, var(--bg-1) 96%, transparent);
+  box-shadow: 0 30px 70px -34px rgba(30, 24, 40, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.4);
+  backdrop-filter: blur(22px) saturate(1.25);
+  overflow: hidden;
+}
+[data-theme='dark'] .side-ai { box-shadow: 0 30px 70px -26px rgba(0, 0, 0, 0.8); }
+.side-ai-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: none; }
+.side-ai-title { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-0); font-size: 12.5px; font-weight: 600; }
+.side-ai-title svg { color: var(--accent); }
+.side-ai-head-actions { display: inline-flex; gap: 2px; }
+.side-ai-head-actions button { width: 26px; height: 26px; border: 0; border-radius: 8px; background: none; color: var(--ink-2); display: grid; place-items: center; cursor: pointer; }
+.side-ai-head-actions button:hover { background: var(--accent-soft); color: var(--accent); }
+.side-ai-threadbar { display: flex; gap: 4px; overflow-x: auto; flex: none; padding-bottom: 2px; scrollbar-width: none; }
+.side-ai-threadbar::-webkit-scrollbar { display: none; }
+.side-ai-thread { flex: none; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 4px 9px; border: 1px solid var(--line); border-radius: 999px; background: var(--bg-1); color: var(--ink-2); font-size: 10px; cursor: pointer; }
+.side-ai-thread.is-on { border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); background: var(--accent-soft); color: var(--accent); }
+.side-ai-body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 2px; }
+.side-ai-empty { min-height: 100%; display: grid; place-content: center; justify-items: center; gap: 8px; text-align: center; padding: 24px 12px; }
+.side-ai-empty b { color: var(--ink-0); font-size: 12.5px; }
+.side-ai-empty span { max-width: 260px; color: var(--ink-3); font-size: 10.5px; line-height: 1.6; }
+.side-ai-msg { padding: 9px 11px; border-radius: 14px; border: 1px solid var(--line); background: var(--bg-1); }
+.side-ai-msg.is-user { align-self: flex-end; max-width: 88%; background: linear-gradient(135deg, rgba(168,68,106,.10), rgba(183,134,76,.05)); border-color: rgba(168,68,106,.16); }
+.side-ai-msg p { margin: 0; color: var(--ink-0); font-size: 12.5px; line-height: 1.7; white-space: pre-wrap; }
+.side-ai-msg-role { margin-bottom: 4px; color: var(--ink-3); font-family: var(--font-mono); font-size: 8.5px; letter-spacing: .08em; text-transform: uppercase; }
+.side-ai-thinking { display: flex; align-items: center; gap: 8px; color: var(--ink-2); font-size: 11px; }
+.side-ai-insert { display: inline-flex; align-items: center; gap: 4px; margin-top: 6px; border: 0; border-radius: 999px; padding: 3px 8px; background: var(--accent-soft); color: var(--accent); font-size: 9.5px; cursor: pointer; }
+.side-ai-reasoning { border: 1px dashed var(--line); border-radius: 10px; padding: 6px 8px; color: var(--ink-3); font-size: 10px; }
+.side-ai-reasoning summary { cursor: pointer; }
+.side-ai-reasoning pre { margin: 6px 0 0; max-height: 160px; overflow: auto; white-space: pre-wrap; font-family: var(--font-mono); font-size: 9.5px; line-height: 1.6; }
+.side-ai-error { padding: 8px 10px; border-radius: 10px; background: var(--sem-warn-soft); color: var(--sem-warn); font-size: 10.5px; }
+.side-ai-foot { flex: none; display: flex; flex-direction: column; gap: 6px; }
+.side-ai-foot .mk-tags-label { display: none; }
+.side-ai-foot .mk-tags-field { min-height: 34px; padding: 4px; }
+.side-ai-foot .mk-tags-chip { height: 24px; font-size: 10.5px; }
+.side-ai-foot .mk-prompt { padding: 8px 8px 8px 12px; border-radius: 18px; }
+.side-ai-foot .mk-prompt textarea { font-size: 12.5px; }
+.side-ai-foot-row { display: flex; align-items: center; gap: 8px; }
+.side-ai-foot-row .mk-submit { height: 32px; min-width: 112px; font-size: 10.5px; }
+.side-ai-hint { margin-left: auto; color: var(--ink-3); font-family: var(--font-mono); font-size: 9px; }
+@media (max-width: 760px) {
+  .side-ai { right: 4px; left: 4px; width: auto; top: 4px; bottom: 4px; }
+}

@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, ChevronDown, Plus, Settings2, Sparkles } from 'lucide-react'
-import { REASONING_EFFORTS, effortLabel } from './chat-prefs.js'
-import ThinkingIntensity from '../../motion/ThinkingIntensity.jsx'
+import { effortLabel } from './chat-prefs.js'
+import { QuantumEffortSlider } from '../motion-kit/index.js'
 import './ai.css'
 
 /**
@@ -23,18 +23,11 @@ export default function ModelSelector({
 }) {
   const [open, setOpen] = useState(false)
   const [pos, setPos] = useState(null)
-  const [dragEffort, setDragEffort] = useState(null)
   const triggerRef = useRef(null)
   const panelRef = useRef(null)
   const active = profiles.find((profile) => profile.id === activeId) || profiles[0]
   const ready = Boolean(active && (active.hasKey || active.type === 'ollama' || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(active.baseUrl || '')))
-  const currentEffort = dragEffort || effort
-
-  const commitEffort = (value) => {
-    const next = value || currentEffort
-    if (next) onEffortChange?.(next)
-    setDragEffort(null)
-  }
+  const currentEffort = effort
 
   const compute = useCallback(() => {
     const trigger = triggerRef.current
@@ -151,14 +144,15 @@ export default function ModelSelector({
 
               <div className="ai-model-divider" />
               <div className="ai-model-section-label"><Sparkles size={10} /> 思考强度</div>
-              <div className="ai-effort-quantum">
+              <div className="ai-effort-slider-block">
                 <div className="ai-effort-slider-head">
-                  <span className="ui-mono" style={{ fontSize: 9, color: 'var(--ink-3)' }}>0–2 三档 · 量子噪点</span>
+                  <span className="ui-mono" style={{ fontSize: 9, color: 'var(--ink-2)' }}>量子像素 · 3 档</span>
                   <span className="ai-effort-slider-value">{effortLabel(currentEffort)}</span>
                 </div>
-                {/* 视觉与手感来自 Duoasa/antigravity-quantum-pixel-picker（MIT）：
-                    WebGL2 量子噪点 + 磁吸三档。数值语义仍是 low/medium/high。 */}
-                <ThinkingIntensity value={currentEffort} onChange={commitEffort} />
+                <QuantumEffortSlider
+                  value={currentEffort}
+                  onChange={(next) => onEffortChange?.(next)}
+                />
               </div>
               <div className="ai-model-hint">思考强度会随消息发送（reasoningEffort）；模型支持时生效。</div>
 
