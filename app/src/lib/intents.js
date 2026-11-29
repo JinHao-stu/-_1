@@ -77,6 +77,12 @@ export function matchIntent(raw) {
     if (topic) return { target: 'teach', payload: { topic }, label: `以老师模式讲「${topic}」` }
   }
 
+  // 提醒：带明确时间时才走本机提醒，否则仍按待办处理。
+  m = q.match(/^(?:请|帮我)?\s*提醒我\s*[：:]?\s*(.+)$/)
+  if (m && /(\d{1,3}\s*分钟(?:后|以后|之后)|\d{1,2}\s*(?:个)?小时|\d{1,2}\s*[:：点]|明天)/.test(m[1])) {
+    return { target: 'reminder', payload: { text: trim(m[1]).slice(0, 140) }, label: `设置提醒：${trim(m[1]).slice(0, 40)}` }
+  }
+
   // 待办
   m = q.match(/^(?:请|帮我|给我)?\s*(?:记个|加个|记一个|加一个|添加|新建|建个)\s*(?:待办|任务)\s*(?:[：:]|\s+|$)(.*)$/)
     || q.match(/^(?:请|帮我)?\s*提醒我\s*[：:]?\s*(.+)$/)
