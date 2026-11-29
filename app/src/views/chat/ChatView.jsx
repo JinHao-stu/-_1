@@ -71,6 +71,7 @@ import LessonSession from '../../components/LessonSession.jsx'
 import DustDelete from '../../motion/DustDelete.jsx'
 import { buildMasteryLessonContext } from '../../lib/mastery.js'
 import { useToast } from '../shared.js'
+import { buildShareUrl } from '../../lib/share-link.js'
 import { dueLabel, isDue } from '../../lib/srs.js'
 import '../../styles/chat-tools.css'
 
@@ -3628,11 +3629,32 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
           open={shareOpen}
           onClose={() => setShareOpen(false)}
           title="分享这段对话"
-          subtitle="邮件草稿会打开你本机的邮件客户端；站内协作先以摘要 + 访问口令传递。"
+          subtitle="邮件草稿会打开本机邮件客户端；站内链接把摘要编码在链接本身，不上传服务器，也无法撤回。"
           width={560}
           footer={(
             <>
               <Btn variant="ghost" size="sm" onClick={() => setShareOpen(false)}>关闭</Btn>
+              <Btn
+                variant="ghost"
+                size="sm"
+                onClick={async () => {
+                  const digest = conversationDigest({ title: conversationTitle, messages: toSaved(messages) }, 12)
+                  try {
+                    const url = buildShareUrl({
+                      title: conversationTitle || '未命名对话',
+                      digest,
+                      password: sharePassword,
+                      emails: shareEmails,
+                    })
+                    await navigator.clipboard.writeText(url)
+                    showToast('站内链接已复制 · 链接本身包含摘要，转发后无法撤回', 'success')
+                  } catch (err) {
+                    showToast(err?.message || '浏览器不允许访问剪贴板', 'warn')
+                  }
+                }}
+              >
+                站内链接
+              </Btn>
               <Btn
                 variant="ghost"
                 size="sm"

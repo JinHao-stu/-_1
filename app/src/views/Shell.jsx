@@ -18,6 +18,7 @@ import SwipeToast from '../components/bits/micro/SwipeToast.jsx'
 import IslandBar, { DEFAULT_AGENTS } from './IslandBar.jsx'
 import { islandStore } from '../components/island/island-store.js'
 import { dueReminders, markFired } from '../lib/reminders.js'
+import { readShareFromLocation, sharePrompt, stripShareFromLocation } from '../lib/share-link.js'
 import ChatView from './chat/ChatView.jsx'
 const VaultView = React.lazy(() => import('./vault/VaultView.jsx'))
 const PalaceView = React.lazy(() => import('./palace/PalaceView.jsx'))
@@ -87,6 +88,20 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
   const [lockWake, setLockWake] = useState(0)
   const strictLocked = lock.status === 'active' && lock.level === 'strict'
   const commitLocked = lock.status === 'active' && lock.level === 'commit'
+
+  // 站内分享：链接片段里带着摘要；导入后立即从地址栏移除，避免刷新重复发送。
+  useEffect(() => {
+    const data = readShareFromLocation()
+    if (!data) return
+    stripShareFromLocation()
+    setChatPrompt({
+      id: `share_${Date.now().toString(36)}`,
+      text: sharePrompt(data),
+      shareTitle: data.title,
+    })
+    setView('chat')
+    showToast(`已导入站内分享《${data.title}》，正在整理可继续协作的上下文`, 'success')
+  }, [showToast])
 
   // 本机提醒：每 20 秒检查一次；到点用灵动岛响铃 + 应用内提示。
   useEffect(() => {
