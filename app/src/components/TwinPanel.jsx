@@ -74,12 +74,14 @@ export default function TwinPanel() {
       </div>
 
       {!concepts.length ? (
-        <EmptyState
-          icon={<Target size={20} />}
-          title="画像还是空的"
-          desc="做几道题、复习几张卡之后，这里会长出你的掌握度、误解与校准。"
-          actions={<Btn size="sm" onClick={recompute} disabled={busy}>从现有记录生成</Btn>}
-        />
+        <div style={{ maxWidth: 460, margin: '6px auto 4px', padding: '8px 0' }}>
+          <EmptyState
+            icon={<Target size={20} />}
+            title="画像还是空的"
+            desc="做几道题、复习几张卡之后，这里会长出你的掌握度、误解与校准。"
+            actions={<Btn size="sm" onClick={recompute} disabled={busy}>从现有记录生成</Btn>}
+          />
+        </div>
       ) : (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 18, marginTop: 14 }}>
           <div>
