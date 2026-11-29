@@ -131,7 +131,7 @@ const ExcalidrawCanvas = forwardRef(function ExcalidrawCanvas({
         setSceneKey((value) => value + 1)
       })
       .catch((error) => {
-        if (alive) setLoadError(error?.message || 'Excalidraw 加载失败')
+        if (alive) setLoadError(error?.message || '画布加载失败')
       })
     return () => { alive = false }
     // 只在首次挂载时读取场景；后续用「载入导图」按钮显式合并。

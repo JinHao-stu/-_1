@@ -260,7 +260,7 @@ const HELP_SECTIONS = [
     ],
   },
   {
-    title: '自由画布（Excalidraw）',
+    title: '自由画布',
     items: [
       ['V / R / O / D / A', '选择 / 矩形 / 圆 / 菱形 / 箭头'],
       ['T / 双击', '文本；双击图形或文字直接编辑'],
@@ -3393,7 +3393,7 @@ const importMermaid = async (source = mermaidText) => {
               </section>
             ))}
           </div>
-          <p className="ui-muted" style={{ marginTop: 12 }}>提示：所有内容修改都会自动保存并进入撤销历史；折叠、缩放、平移属于视图状态，不写入内容历史。自由画布由 Excalidraw 提供，离开画布或点「同步回导图」时会把节点位置、标题和新卡片写回同一份导图文档。</p>
+          <p className="ui-muted" style={{ marginTop: 12 }}>提示：所有内容修改都会自动保存并进入撤销历史；折叠、缩放、平移属于视图状态，不写入内容历史。离开画布或点「同步回导图」时会把节点位置、标题和新卡片写回同一份导图文档。</p>
         </Modal>
       </Portal>
       <SwipeToast toast={toast} />
