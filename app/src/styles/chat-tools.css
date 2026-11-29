@@ -993,3 +993,7 @@ input:focus { outline: none; }
 @media (max-width: 760px) {
   .chat-view > .mk-approval { bottom: 96px; }
 }
+
+/* 顶栏「更多」与侧栏尺寸收敛 */
+.chat-topbar-more { font-size: 11px; }
+.chat-topbar-more .mk-dynamic-head { height: 28px; }

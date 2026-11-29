@@ -308,6 +308,25 @@ export function normalizeDreamHypotheses(input, pairs, limit = DREAM_HYPOTHESES)
  * 生成梦境联想。
  * callModel: async ({system, messages, temperature, maxTokens}) => string
  */
+
+/** 用户手动选择两个概念：构造一个 pair，交给 runDream 生成假设。 */
+export function buildDreamPair(aKey, bKey, notes) {
+  const list = normalizeDreamNotes(notes)
+  const pick = (key) => {
+    const needle = String(key || '').trim().toLowerCase()
+    if (!needle) return null
+    return list.find((note) => String(note.title || '').toLowerCase() === needle)
+      || list.find((note) => String(note.path || '').toLowerCase() === needle)
+      || list.find((note) => String(note.path || '').toLowerCase().endsWith(`/${needle}.md`))
+      || list.find((note) => String(note.title || '').toLowerCase().includes(needle))
+      || null
+  }
+  const a = pick(aKey)
+  const b = pick(bKey)
+  if (!a || !b || a.path === b.path) return null
+  return { a: pairPublic(a), b: pairPublic(b), distance: null, connected: false, key: `${a.path}|${b.path}` }
+}
+
 export async function runDream({ notes, seed = '', pairs = null, callModel = null, limit = DREAM_HYPOTHESES } = {}) {
   const picked = Array.isArray(pairs) && pairs.length ? pairs : pickDreamPairs(notes, { count: limit, seed })
   if (!picked.length) {

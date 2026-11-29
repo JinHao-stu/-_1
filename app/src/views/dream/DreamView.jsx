@@ -4,12 +4,16 @@ import { dreamApi, createSeedApi, createProjectApi } from '../../lib/api.js'
 import { Btn, Spinner, Tag } from '../../components/ui/ui.jsx'
 import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
 import { useToast } from '../shared.js'
+import { useApp } from '../../lib/app-context.jsx'
 import './dream.css'
 
 const todaySeed = () => new Date().toISOString().slice(0, 10)
 const freshSeed = () => `${todaySeed()}-${Math.random().toString(36).slice(2, 7)}`
 
 export default function DreamView({ onNavigate }) {
+  const { notes = [], createNote } = useApp()
+  const [conceptA, setConceptA] = useState('')
+  const [conceptB, setConceptB] = useState('')
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -17,12 +21,12 @@ export default function DreamView({ onNavigate }) {
   const [toast, showToast] = useToast()
   const requestRef = useRef(0)
 
-  const load = useCallback(async (seed) => {
+  const load = useCallback(async (seed, extra = {}) => {
     const request = ++requestRef.current
     setLoading(true)
     setError('')
     try {
-      const result = await dreamApi({ seed })
+      const result = await dreamApi({ seed, ...extra })
       if (request !== requestRef.current) return
       setData(result)
     } catch (err) {
@@ -92,6 +96,26 @@ export default function DreamView({ onNavigate }) {
           从相距较远、位于不同文件夹的两个概念出发，生成「如果把它们放在一起会怎样」的可检验假设。
           取样是确定性的；每次最多调用一次模型，没有模型时用规则模板。假设不是事实，存为种子或项目由你决定。
         </p>
+        <div className="dream-picker">
+          <label>
+            <span>概念 A</span>
+            <select value={conceptA} onChange={(event) => setConceptA(event.target.value)}>
+              <option value="">自动选</option>
+              {notes.slice(0, 200).map((note) => <option key={note.path || note.title} value={note.title}>{note.title || note.path}</option>)}
+            </select>
+          </label>
+          <span className="dream-picker-x">×</span>
+          <label>
+            <span>概念 B</span>
+            <select value={conceptB} onChange={(event) => setConceptB(event.target.value)}>
+              <option value="">自动选</option>
+              {notes.slice(0, 200).map((note) => <option key={note.path || note.title} value={note.title}>{note.title || note.path}</option>)}
+            </select>
+          </label>
+          <Btn size="sm" variant="primary" onClick={() => load(freshSeed(), { conceptA, conceptB })} disabled={loading || !conceptA || !conceptB || conceptA === conceptB}>
+            让它们相遇
+          </Btn>
+        </div>
         <div className="dream-meta">
           <Tag tone="outline">seed · {data?.seed || todaySeed()}</Tag>
           <Tag tone={data?.fallback ? 'outline' : 'info'}>{data?.fallback ? '规则模板' : data?.model?.model ? `模型 · ${data.model.model}` : '规则模板'}</Tag>
@@ -167,6 +191,29 @@ export default function DreamView({ onNavigate }) {
               >
                 {saved[`project:${index}`] === 'saving' ? <Spinner size={11} /> : <FolderPlus size={12} />}
                 {saved[`project:${index}`] === 'done' ? '已存项目' : '存为项目'}
+              </Btn>
+              <Btn
+                size="sm"
+                variant="ghost"
+                onClick={async () => {
+                  try {
+                    await createNote?.({
+                      title: `梦境：${String(hypothesis.title || '联想').slice(0, 40)}`,
+                      folder: '收件箱',
+                      content: `# 梦境：${hypothesis.title || '联想'}\n\n${hypothesis.text || ''}\n\n## 可验证的小实验\n\n${hypothesis.experiment || ''}\n\n## 建议检索\n\n${hypothesis.query || ''}\n`,
+                    })
+                    showToast('已存为笔记 · 收件箱', 'success')
+                  } catch (err) { showToast(err?.message || '保存失败', 'warn') }
+                }}
+              >
+                <BookOpen size={12} /> 存为笔记
+              </Btn>
+              <Btn
+                size="sm"
+                variant="ghost"
+                onClick={() => onNavigate?.('chat', { prompt: `继续探索这个联想：${hypothesis.title || ''}\n\n${hypothesis.text || ''}\n\n先帮我判断它是否可检验，再给出一个最小验证步骤。` })}
+              >
+                继续探索
               </Btn>
               <Tag tone="outline">置信度 {hypothesis.confidence === 'medium' ? '中' : '低 · 待验证'}</Tag>
             </div>

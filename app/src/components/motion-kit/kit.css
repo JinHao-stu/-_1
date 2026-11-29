@@ -764,3 +764,11 @@
   .mk-sphere-fallback,
   .mk-springy .caret.is-blink { animation: none !important; }
 }
+/* 量子强度条：更矮更精致，不抢面板 */
+.mk-quantum { padding: 2px 1px 0; }
+.mk-quantum-track { height: 32px; border-radius: 11px; }
+.mk-quantum-knob { width: 18px; height: 18px; margin: -9px 0 0 -9px; border-radius: 5px; }
+.mk-quantum-knob::after { inset: 5px; }
+.mk-quantum-hint { display: none; }
+.mk-quantum-labels { padding-top: 4px; }
+.mk-quantum-labels button { font-size: 9px; }

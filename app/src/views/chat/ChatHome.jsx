@@ -62,6 +62,7 @@ export default function ChatHome({
   quotes = [], onUpdateQuote, onRemoveQuote, onPickTool, slashItems = [],
 }) {
   const app = useApp()
+  const reviewCard = app.reviewCard
   const plan = app?.plan || {}
   const [deckNote, setDeckNote] = useState('')
   const dateNow = new Date()
@@ -540,8 +541,9 @@ export default function ChatHome({
               tags: [card.topic, card.concept].filter(Boolean),
               body: card.back ? String(card.back).slice(0, 140) : '',
             }))}
-            onSwipe={(card) => {
-              setDeckNote(`已记录：${card.title}`)
+            onSwipe={(card, dir) => {
+              try { if (card?.id) reviewCard?.(card.id, dir > 0 ? 2 : 0, card.topic || card.concept || '') } catch { /* ignore */ }
+              setDeckNote(dir > 0 ? `已记住 · ${card.title}` : `标为待复习 · ${card.title}`)
               window.setTimeout(() => setDeckNote(''), 2200)
             }}
           />

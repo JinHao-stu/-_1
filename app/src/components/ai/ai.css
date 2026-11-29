@@ -1044,3 +1044,13 @@ summary:focus-visible {
   .ai-composer .composer-bar { gap: 5px; }
   .ai-speech-notice { font-size: 9.5px; }
 }
+/* 面板紧凑化：思考强度 / 加号菜单不再占满屏 */
+.ai-model-panel { max-width: 300px; max-height: min(62vh, 500px); }
+.ai-effort-slider-block { padding: 0 6px 5px; }
+.ai-model-hint { font-size: 9.5px; line-height: 1.5; }
+.ai-plus-panel { max-height: min(68vh, 520px); padding: 4px; }
+.ai-plus-item { padding: 6px 8px; gap: 8px; }
+.ai-plus-label { font-size: 12px; }
+.ai-plus-hint { font-size: 10px; }
+.ai-plus-foot { display: none; }
+.ai-plus-group-label { padding: 4px 8px 2px; }

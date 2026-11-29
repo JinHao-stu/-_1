@@ -106,12 +106,12 @@ export default function SwipeDeck({
   const visible = order.map((id) => byId.get(id)).filter(Boolean).slice(0, 5)
   if (!visible.length) return <div className={`mk-root mk-deck-empty ${className}`.trim()}>{emptyLabel}</div>
 
-  const onFling = (card) => {
+  const onFling = (card, dir) => {
     setOrder((prev) => {
       const rest = prev.filter((id) => id !== card.id)
       return cards.some((c) => c.id === card.id) ? [...rest, card.id] : rest
     })
-    onSwipe?.(card)
+    onSwipe?.(card, dir)
   }
 
   return (
