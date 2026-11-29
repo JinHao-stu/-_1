@@ -35,7 +35,7 @@ import '../../styles/polish.css'
 import '../../styles/growth.css'
 
 export default function ProfileView({ onNavigate }) {
-  const { vault, cards, runs, memory, conversations, config, cloud } = useApp()
+  const { vault, cards, runs, memory, conversations, config, cloud, plan } = useApp()
   const [profile, setProfile] = useState(loadProfileSettings)
   const [profileTab, setProfileTab] = useState('p-growth')
   const [identity, setIdentity] = useState({ uid: '', code: '' })
@@ -250,10 +250,25 @@ export default function ProfileView({ onNavigate }) {
             </div>
 
             <div style={{
-              flex: 'none', maxWidth: 250, padding: '12px 16px', borderRadius: 'var(--r-squircle)',
+              flex: 'none', maxWidth: 280, padding: '12px 16px', borderRadius: 'var(--r-squircle)',
               border: '1px dashed var(--line-strong)', fontSize: 11.5, color: 'var(--ink-2)', lineHeight: 1.65,
             }}>
-              这里没有「能力标签」或分数排名。画像只是当前假设，你随时可以修正；自评永远优先于 AI 评估。
+              <div className="ui-mono" style={{ fontSize: 9, color: 'var(--ink-3)', letterSpacing: '.08em', marginBottom: 7 }}>ABILITY · 正在形成的能力</div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                {(() => {
+                  const list = (plan?.mastery?.concepts || [])
+                    .filter((item) => item && item.name && Number(item.attempts) > 0)
+                    .sort((a, b) => Number(b.mastery || 0) - Number(a.mastery || 0))
+                    .slice(0, 4)
+                  if (!list.length) return <span style={{ fontSize: 10.5 }}>做几道题后，这里会按真实掌握度出现能力标签。</span>
+                  return list.map((item) => (
+                    <span key={item.id || item.name} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '2px 7px', borderRadius: 999, border: '1px solid var(--line)', background: 'var(--bg-1)', fontSize: 10 }}>
+                      {item.name}<b style={{ fontFamily: 'var(--font-mono)', fontWeight: 500, color: 'var(--accent)' }}>{Math.round(Number(item.mastery || 0) * 100)}%</b>
+                    </span>
+                  ))
+                })()}
+              </div>
+              <div style={{ marginTop: 7, fontSize: 9.5, color: 'var(--ink-3)' }}>不排名、不贴人格标签；每一条都能在画像里追溯证据并纠正。</div>
             </div>
           </div>
         </SpotlightCard>
