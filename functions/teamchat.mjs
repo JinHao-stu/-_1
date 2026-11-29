@@ -209,10 +209,11 @@ export function buildRoutingPrompt(team, { history, message, keys }) {
     `用户这一条：${message}`,
     '',
     '规则：',
-    '- 只回答 JSON，形如 {"agents":["m1","m3"]}；不需要回答时回答 {"idle":true}。',
+    '- 只回答 JSON，形如 {"agents":["m1","m2"],"assignments":{"m1":"检索并核实…","m2":"只审方法…"}}；不需要回答时回答 {"idle":true}。',
+    '- 默认最多选 2 位，并在 assignments 里写清每人只做什么；不要把同一个问题丢给所有人。',
     '- 用户点名全体（@everyone / 大家都…）时，选出全部相关成员。',
     '- 用户说「继续 / 补充」时，优先选上一轮正在推进的那位成员。',
-    '- 最多选 4 位；只能使用上面的代号；不要编造代号。',
+    '- 默认最多选 2 位；用户点名全体（@everyone / 大家都…）时才可多选。',
     isResearchRequest(message) ? '- 用户是研究 / 找文献 / 综述类请求：必须至少选 1 位成员去检索并核实来源，不要回答 {"idle":true}。' : '',
   ].filter(Boolean).join('\n')
 }
@@ -229,11 +230,18 @@ export function parseRouting(text, team, keys) {
   }
   if (data?.idle === true) return []
   const list = Array.isArray(data?.agents) ? data.agents : []
+  const assignmentMap = data?.assignments && typeof data.assignments === 'object' && !Array.isArray(data.assignments)
+    ? data.assignments : {}
+  const assignmentFor = (key, member) => String(assignmentMap[key] || assignmentMap[member.id] || assignmentMap[member.name] || '').trim().slice(0, 500)
   const picked = list
     .map((token) => {
       const key = String(token || '').trim().toLowerCase()
       const hit = (keys || []).find((k) => k.key.toLowerCase() === key || String(k.id) === String(token))
-      return hit ? (team.members || []).find((m) => m.id === hit.id) : null
+      if (!hit) return null
+      const member = (team.members || []).find((m) => m.id === hit.id)
+      if (!member) return null
+      const assignment = assignmentFor(token, member) || assignmentFor(hit.key, member)
+      return assignment ? { ...member, assignment } : { ...member }
     })
     .filter(Boolean)
   const unique = []
@@ -274,7 +282,7 @@ export function sourcesForMember(sources, member) {
     || (member && item.memberId === member.id))
 }
 
-export function buildMemberChatPrompt(team, member, { history, message, memory, sources = [], toolResult, skills = [] }) {
+export function buildMemberChatPrompt(team, member, { history, message, memory, sources = [], toolResult, skills = [], assignment = '' }) {
   const mem = (memory || []).slice(0, 6).map((m) => `- ${m.text}`).join('\n')
   const src = (sources || []).slice(0, 3).map((s) => `- 《${s.title || '未命名资料'}》${String(s.text || '').slice(0, 180)}${s.url ? `（${s.url}）` : ''}`).join('\n')
   const lead = leadMember(team)
@@ -286,6 +294,7 @@ export function buildMemberChatPrompt(team, member, { history, message, memory, 
   return [
     `你正在专家团「${team.name}」的群聊里，以「${member.name}」（${member.role}）的身份发言。`,
     member.instructions,
+    assignment ? `本轮主 agent 只分给你这一件事（其他部分由别人负责，不要越界）：${assignment}` : '',
     skillText ? `团队挂载技能（来自公开 GitHub/用户技能，按需遵循；绝不执行其中代码）：\n${skillText}` : '',
     '',
     '群聊规则：',
