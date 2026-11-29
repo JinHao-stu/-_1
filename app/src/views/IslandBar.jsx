@@ -250,7 +250,7 @@ export default function IslandBar({
           {musicOn ? (
             <span className="island-eq" aria-hidden="true"><i /><i /><i /></span>
           ) : (
-            <Music size={13} />
+            <Music2 size={13} />
           )}
           {music.currentTrack?.()?.title ? <span className="island-music-name">{music.currentTrack().title}</span> : null}
         </button>
