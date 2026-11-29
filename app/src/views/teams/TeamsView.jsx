@@ -503,6 +503,35 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
     setDraft((current) => ({ ...current, skillIds: (current.skillIds || []).filter((skillId) => skillId !== id) }))
   }
 
+  // 主 Agent 一键建群：先给一个能立刻开工的三专家小组，用户再按需改名/换人。
+  const createAgentTeam = async () => {
+    const stamp = Date.now().toString(36)
+    try {
+      const saved = await saveTeam({
+        name: '主 Agent 新建的攻坚组',
+        goal: '先检索证据，再给可执行结论；不确定就说明，不替用户下结论。',
+        instructions: '先检索后分析；保留分歧；交付 5 行回执（检索、证据等级、结论、缺口、下一步）。',
+        members: [
+          { id: `m_${stamp}_0`, name: '小拆', role: '问题拆解', instructions: '把任务拆成可检索的子问题，先给检索计划，再给结论。' },
+          { id: `m_${stamp}_1`, name: '小审', role: '方法审稿', instructions: '检查证据等级与方法漏洞，标出不确定，不替用户下结论。' },
+          { id: `m_${stamp}_2`, name: '小延', role: '延伸研究', instructions: '给出下一步、可复现实验与需要人工接管的节点。' },
+        ],
+        skillIds: [],
+        selfLearn: false,
+      })
+      await refreshTeams?.()
+      if (saved?.id) {
+        setChatTeam(saved)
+        setChatRoute(null)
+        setCenterMode('chat')
+        setMobileCenter(true)
+      }
+      showToast('主 Agent 已建群：小拆 / 小审 / 小延', 'success')
+    } catch (err) {
+      showToast(err.message || '建群失败', 'warn')
+    }
+  }
+
   const saveDraft = async () => {
     const name = draft.name.trim()
     const skillIds = (Array.isArray(draft.skillIds) ? draft.skillIds : []).slice(0, 8)
@@ -1112,6 +1141,7 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
         <button type="button" className="tg10-inspector-btn" onClick={() => setInspectorOpen(true)} title="打开详情面板">
           <PanelRight size={12} /> 详情
         </button>
+        <Btn size="sm" variant="ghost" onClick={createAgentTeam} icon={<Sparkles size={12} />}>主 Agent 建群</Btn>
         <Btn size="sm" variant="primary" onClick={() => { setDraft(emptyTeam()); setEditOpen(true) }} icon={<Plus size={12} />}>新建团队</Btn>
       </div>
     </header>

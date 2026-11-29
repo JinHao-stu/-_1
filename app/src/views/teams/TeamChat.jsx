@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle, Archive, ArchiveRestore, ArrowDown, ArrowLeft, AtSign, BookOpen, Bot, Brain,
-  ChevronDown, CornerDownLeft, FilePlus2, Github, Info, MessageCircle, PanelRight, Paperclip, Pause, Pin, Play, Plus, Reply, RotateCcw,
+  ChevronDown, CornerDownLeft, FilePlus2, Github, Globe2, Info, MessageCircle, PanelRight, Paperclip, Pause, Pin, Play, Plus, Reply, RotateCcw,
   Search, Sparkles, Square, Wrench, X,
 } from 'lucide-react'
 import Markdown from '../../lib/markdown.jsx'
@@ -1314,6 +1314,14 @@ function TeamChat({
           ) : null}
           <button type="button" className={`tg-chip${useMemory ? ' is-on' : ''}`} onClick={() => setUseMemory((value) => !value)} aria-pressed={useMemory} title="让专家读取你的长期记忆"><Brain size={10} /> 记忆{useMemory ? '·开' : '·关'}</button>
           <button type="button" className={`tg-chip${useLocalSearch ? ' is-on' : ''}`} onClick={() => setUseLocalSearch((value) => !value)} aria-pressed={useLocalSearch} title="允许检索你的笔记、闪卡与经验"><Wrench size={10} /> 资料{useLocalSearch ? '·开' : '·关'}</button>
+          <button
+            type="button"
+            className="tg-chip"
+            title="在站内浏览器查资料；需要登录/验证时由你接管"
+            onClick={() => onNavigate?.('browser', { url: `https://www.bing.com/search?q=${encodeURIComponent(`${team.name} ${team.goal || ''}`.trim())}` })}
+          >
+            <Globe2 size={10} /> 查资料
+          </button>
           {teamSkills.length ? <span className="tg-chip" title={teamSkills.map((skill) => skill.name).join('、')}><Github size={10} /> 技能·{teamSkills.length}</span> : null}
           <IconBtn label={dmMember ? '清空这段私聊' : '清空群聊'} onClick={() => setClearOpen(true)} disabled={!messages.length}><RotateCcw size={12} /></IconBtn>
         </div>

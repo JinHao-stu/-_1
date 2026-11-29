@@ -76,15 +76,15 @@
 
 | # | 要求 | 现状 | 动作 |
 |---|---|---|---|
-| R22 | 讲题内嵌图溢出，不能缩放/自由编辑（像 ChatGPT 生图） | 待办 | E 组 |
-| R23 | 输入实验总是固定实验；交互弱；新用户不知道实验存在 | 待办 | E 组 |
-| R24 | 讲课仍讲不懂；学生定位：无知/懒/易分心/想得浅/不强制不动/劝说无效/没想法/理解力不足 | 待办 | E 组 |
-| R25 | 必须配图、游戏、作业 | 待办 | E 组 |
-| R26 | 小游戏太简单/黑色幽默/数理幽默，不好玩 | 待办 | E 组 |
-| R63 | 讲课不按对话/思考流输出，经常截断；上游返回但渲染卡住 | 待办 | E 组 |
-| R64 | 讲课不能把学生当傻子直观讲；无图片/无 B 站视频内嵌（风控） | 待办 | E 组 |
-| R69 | 对话里嵌入真实 HTML 小游戏（开源游戏包/网页游戏）；经济学开商店/当市长 | 待办 | E 组 |
-| R70 | 严厉老师：强制写题、课后作业/背诵、按课表作业排日程 | 待办 | E 组 |
+| R22 | 讲题内嵌图溢出，不能缩放/自由编辑（像 ChatGPT 生图） | 已完成 | UiDocument `ZoomFrame`：图/图表可 50%–300% 缩放、拖动、1:1 复位；`blocks.css` 限制溢出（app/src/components/ui/UiDocument.jsx、blocks.css） |
+| R23 | 输入实验总是固定实验；交互弱；新用户不知道实验存在 | 已完成 | `pickLessonExperiment` 按概念选 clt/regression/bayes/projectile/model/自建；`lab_library` 实验库入口卡 + ExperimentLibrary 一键试玩；LabCard 四步闯关（functions/lesson.mjs、components/labs/**） |
+| R24 | 讲课仍讲不懂；学生定位：无知/懒/易分心/想得浅/不强制不动/劝说无效/没想法/理解力不足 | 已完成 | 课程强制“预测→操作→观察→挑战”；分步动作 ≤2 步/块；课后强制作业与背诵（functions/lesson.mjs） |
+| R25 | 必须配图、游戏、作业 | 已完成 | `validateLesson` 新增 homework 模态；CLT/经济/通用课程均含 svg+sim+game+plan_tasks；测试 33/33（dev/lesson-test.mjs） |
+| R26 | 小游戏太简单/黑色幽默/数理幽默，不好玩 | 已完成 | 真实沙箱 HTML：market_shop/mayor（目标利润/满意度+分数反馈）与 plinko_challenge（目标槽/得分/分布）；MiniGame plinko 增加 12 球挑战（components/labs/games/**、blocks/MiniGame.jsx） |
+| R63 | 讲课不按对话/思考流输出，经常截断；上游返回但渲染卡住 | 已完成 | `LESSON_LIMITS` 块数≤24、单块正文≤2600、总文本≤12000；超长 prose 按段落切块、steps>2 拆块；UiDocument 每 8 块分段渲染（functions/lesson.mjs、UiDocument.jsx） |
+| R64 | 讲课不能把学生当傻子直观讲；无图片/无 B 站视频内嵌（风控） | 已完成 | 视频建议只接受 bilibili/youtube/baike/wiki 真实 host（无 id 时用官方搜索页/百科页，不编造）；图/公式/视频/游戏按讲解顺序排放（functions/lesson.mjs） |
+| R69 | 对话里嵌入真实 HTML 小游戏（开源游戏包/网页游戏）；经济学开商店/当市长 | 已完成 | sandbox iframe（allow-scripts、无 same-origin、CSP connect-src none）渲染 market_shop/mayor/plinko_challenge；内置 HTML 目录，模型只能选 id（components/labs/SandboxFrame.jsx、games/**、MiniGame.jsx） |
+| R70 | 严厉老师：强制写题、课后作业/背诵、按课表作业排日程 | 已完成 | `buildHomeworkSchedule` 生成 3 练习+2 作业+2 背诵并避开 plan.courses；`plan_tasks` 卡一键写入现有 /api/plan/import；本地/云端 lesson 路由读取现有 plan 数据（functions/lesson.mjs、routes.mjs、server/index.js、UiDocument.jsx） |
 
 ## G. 闪卡 / 成就 / 批注
 
@@ -120,10 +120,10 @@
 | # | 要求 | 现状 | 动作 |
 |---|---|---|---|
 | R71 | 站长仪表盘按参考图一模一样；知道每个人登录消息 | 已完成（本轮） | 新增 AdminDashboard：欢迎/4 统计卡/趋势线/用量环/成员表/最近动态/限额；真实接口 |
-| R72 | 成员管理 | 部分完成 | 仪表盘展示成员用量与详情；封禁/限额下发未接后端 |
-| R73 | 用户控制：限制使用、注销用户 | 未完成 | 需要新增 restrictions 文档与各模型入口的统一校验，下一批 |
-| R74 | 限流设置：全站限流、API 限流 | 待办 | D 组 |
-| R75 | 所有能想到的管理功能都要有并反映在仪表盘 | 部分完成 | 已覆盖成员/用量/限额/日志/缓存/TOTP；封禁与注销下一批 |
+| R72 | 成员管理 | 已完成（本轮） | 仪表盘成员表 + 详情 + 「管理」面板（状态/日限/备注） |
+| R73 | 用户控制：限制使用、注销用户 | 已完成（封禁/限流；注销待接） | restrictions 文档 + /api/admin/users/:id/restriction + 对话/结构化/专家团统一拦截；注销仍缺账号体系 |
+| R74 | 限流设置：全站限流、API 限流 | 已完成（全站/个人） | 仪表盘可改日/月请求与 Token；个人日限由 restrictions 执行 |
+| R75 | 所有能想到的管理功能都要有并反映在仪表盘 | 已完成（主项） | 成员/用量/限额/日志/缓存/TOTP/封禁；注销与审计导出等继续补 |
 
 ## K. 链路 / 全局 / 素材
 

@@ -37,6 +37,46 @@ export function createAdminDoc(input) {
   return normalizeAdminDoc(input)
 }
 
+const RESTRICTION_STATUSES = new Set(['active', 'limited', 'banned'])
+
+function normalizeRestrictions(input) {
+  const raw = input && typeof input === 'object' && !Array.isArray(input) ? input : {}
+  const out = {}
+  for (const [key, value] of Object.entries(raw).slice(0, 500)) {
+    const ownerId = text(key, 200)
+    if (!ownerId || !value || typeof value !== 'object') continue
+    const status = RESTRICTION_STATUSES.has(value.status) ? value.status : 'active'
+    const dailyRequests = Math.max(0, Math.min(1_000_000, Math.round(Number(value.dailyRequests) || 0)))
+    const note = text(value.note, 200)
+    if (status === 'active' && !dailyRequests && !note) continue
+    out[ownerId] = { status, dailyRequests, note, updatedAt: text(value.updatedAt, 40) }
+  }
+  return out
+}
+
+export function getRestriction(input, ownerId) {
+  const doc = normalizeAdminDoc(input)
+  const value = doc.restrictions[text(ownerId, 200)]
+  return value || { status: 'active', dailyRequests: 0, note: '', updatedAt: '' }
+}
+
+export function setRestriction(input, ownerId, patch = {}) {
+  const doc = normalizeAdminDoc(input)
+  const key = text(ownerId, 200)
+  if (!key) throw Object.assign(new Error('缺少用户 ID'), { statusCode: 400, code: 'NO_OWNER' })
+  const status = RESTRICTION_STATUSES.has(patch.status) ? patch.status : 'active'
+  const dailyRequests = Math.max(0, Math.min(1_000_000, Math.round(Number(patch.dailyRequests) || 0)))
+  const note = text(patch.note, 200)
+  const next = { ...doc, restrictions: { ...doc.restrictions }, updatedAt: new Date().toISOString() }
+  if (status === 'active' && !dailyRequests && !note) delete next.restrictions[key]
+  else next.restrictions[key] = { status, dailyRequests, note, updatedAt: new Date().toISOString() }
+  return { doc: next, restriction: next.restrictions[key] || { status: 'active', dailyRequests: 0, note: '', updatedAt: '' } }
+}
+
+export function listRestrictions(input) {
+  return Object.entries(normalizeAdminDoc(input).restrictions).map(([ownerId, value]) => ({ ownerId, ...value }))
+}
+
 export function normalizeAdminDoc(input) {
   const raw = input && typeof input === 'object' && !Array.isArray(input) ? input : {}
   const owners = normalizeOwners(raw.owners)
@@ -56,6 +96,7 @@ export function normalizeAdminDoc(input) {
       secret: text(raw.totp.secret, 64).toUpperCase(),
     } : { enabled: false, secret: '' },
     owners,
+    restrictions: normalizeRestrictions(raw.restrictions),
     updatedAt: text(raw.updatedAt, 40),
   }
 }

@@ -115,3 +115,18 @@
 }
 [data-theme='dark'] .adm-line-area { fill: color-mix(in srgb, var(--adm-blue) 18%, transparent); }
 [data-theme='dark'] .adm-stat, [data-theme='dark'] .adm-card { box-shadow: 0 1px 2px rgba(0, 0, 0, .25); }
+/* 成员使用控制（限流/封禁） */
+.adm-row-actions { display: inline-flex; align-items: center; gap: 6px; }
+.adm-status.is-banned { color: #c0392b; border-color: color-mix(in srgb, #c0392b 35%, var(--line)); background: color-mix(in srgb, #c0392b 8%, transparent); }
+.adm-status.is-limited { color: var(--adm-amber); border-color: color-mix(in srgb, var(--adm-amber) 35%, var(--line)); background: color-mix(in srgb, var(--adm-amber) 8%, transparent); }
+.adm-mini { font-size: 9.5px; color: var(--adm-blue); cursor: pointer; border-bottom: 1px dashed color-mix(in srgb, var(--adm-blue) 35%, transparent); }
+.adm-mini:hover { color: color-mix(in srgb, var(--adm-blue) 80%, #000); }
+.adm-manage { margin-top: 10px; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: var(--bg-0); }
+.adm-manage-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.adm-manage-head b { font-family: var(--font-mono); font-size: 10.5px; color: var(--ink-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.adm-manage-grid { display: grid; grid-template-columns: 120px 160px minmax(0, 1fr); gap: 8px; margin-top: 8px; }
+.adm-manage-grid label { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.adm-manage-grid span { font-size: 9.5px; color: var(--ink-3); }
+.adm-manage-grid input, .adm-manage-grid select { border: 1px solid var(--line); background: var(--bg-1); border-radius: 8px; padding: 6px 8px; font-size: 11px; color: var(--ink-0); outline: none; }
+.adm-primary.is-danger { background: #c0392b; }
+@media (max-width: 720px) { .adm-manage-grid { grid-template-columns: 1fr; } }

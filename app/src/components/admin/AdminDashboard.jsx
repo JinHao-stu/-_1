@@ -3,7 +3,7 @@ import {
   Activity, AlertTriangle, ArrowUpRight, CalendarDays, Download, Gauge, KeyRound,
   RefreshCw, Search, ShieldCheck, Users,
 } from 'lucide-react'
-import { getAdminUsageSeries } from '../../lib/api.js'
+import { getAdminRestrictions, getAdminUsageSeries, setAdminUserRestriction } from '../../lib/api.js'
 import './admin-dashboard.css'
 
 const DAY = 86400000
@@ -121,6 +121,10 @@ export default function AdminDashboard({
   policyErr, onRefresh, onOpenUser, onClearCache, showToast,
 }) {
   const [series, setSeries] = useState([])
+  const [restrictions, setRestrictions] = useState({})
+  const [manageOwner, setManageOwner] = useState('')
+  const [manageForm, setManageForm] = useState({ status: 'active', dailyRequests: 0, note: '' })
+  const [manageBusy, setManageBusy] = useState(false)
   const [range, setRange] = useState(14)
   const [query, setQuery] = useState('')
   const [loading, setLoading] = useState(false)
@@ -132,6 +136,14 @@ export default function AdminDashboard({
       .then((payload) => { if (alive) setSeries(Array.isArray(payload?.rows) ? payload.rows : []) })
       .catch(() => { if (alive) setSeries([]) })
       .finally(() => { if (alive) setLoading(false) })
+    getAdminRestrictions()
+      .then((payload) => {
+        if (!alive) return
+        const map = {}
+        for (const item of (Array.isArray(payload?.restrictions) ? payload.restrictions : [])) map[item.ownerId] = item
+        setRestrictions(map)
+      })
+      .catch(() => {})
     return () => { alive = false }
   }, [])
 
@@ -183,6 +195,31 @@ export default function AdminDashboard({
       showToast?.('日志已导出', 'success')
     } catch {
       showToast?.('导出失败', 'warn')
+    }
+  }
+
+  const openManage = (item) => {
+    const current = restrictions[item.ownerId] || {}
+    setManageOwner(item.ownerId)
+    setManageForm({
+      status: current.status || 'active',
+      dailyRequests: Number(current.dailyRequests) || 0,
+      note: current.note || '',
+    })
+  }
+
+  const saveManage = async () => {
+    if (!manageOwner) return
+    setManageBusy(true)
+    try {
+      const payload = await setAdminUserRestriction(manageOwner, manageForm)
+      setRestrictions((previous) => ({ ...previous, [manageOwner]: payload?.restriction || manageForm }))
+      showToast?.(`已更新 ${manageOwner} 的使用状态`, 'success')
+      setManageOwner('')
+    } catch (error) {
+      showToast?.(error?.message || '保存失败', 'warn')
+    } finally {
+      setManageBusy(false)
     }
   }
 
@@ -272,18 +309,61 @@ export default function AdminDashboard({
             <div className="adm-tr adm-th" role="row"><span>成员</span><span>请求</span><span>Token</span><span>最后活跃</span><span>状态</span></div>
             {filteredUsers.slice(0, 8).map((item) => {
               const active = item.lastActive && (Date.now() - Date.parse(item.lastActive) < 7 * DAY)
+              const restriction = restrictions[item.ownerId] || {}
+              const stateLabel = restriction.status === 'banned' ? '已封禁' : restriction.status === 'limited' ? '限流' : (active ? '活跃' : '静默')
               return (
                 <button key={item.ownerId} type="button" className="adm-tr adm-row" onClick={() => onOpenUser?.(item.ownerId)} title="查看逐日用量">
                   <span className="adm-user"><i>{(item.ownerId || '?').slice(-2).toUpperCase()}</i><b>{String(item.ownerId).slice(0, 18)}</b></span>
                   <span>{item.requests}</span>
                   <span>{fmt(item.tokens)}</span>
                   <span className="ui-mono">{String(item.lastActive || '').slice(0, 10) || '—'}</span>
-                  <span className={`adm-status${active ? ' is-on' : ''}`}>{active ? '活跃' : '静默'}</span>
+                  <span className="adm-row-actions">
+                    <span className={`adm-status${restriction.status === 'banned' ? ' is-banned' : restriction.status === 'limited' ? ' is-limited' : (active ? ' is-on' : '')}`}>{stateLabel}</span>
+                    <span
+                      role="button"
+                      tabIndex={0}
+                      className="adm-mini"
+                      onClick={(event) => { event.stopPropagation(); openManage(item) }}
+                      onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.stopPropagation(); openManage(item) } }}
+                    >管理</span>
+                  </span>
                 </button>
               )
             })}
             {!filteredUsers.length ? <div className="adm-empty">还没有成员用量记录。</div> : null}
           </div>
+          {manageOwner ? (
+            <div className="adm-manage" aria-label="成员使用控制">
+              <div className="adm-manage-head">
+                <b>{manageOwner}</b>
+                <button type="button" className="adm-link" onClick={() => setManageOwner('')}>关闭</button>
+              </div>
+              <div className="adm-manage-grid">
+                <label>
+                  <span>状态</span>
+                  <select value={manageForm.status} onChange={(event) => setManageForm((form) => ({ ...form, status: event.target.value }))}>
+                    <option value="active">正常</option>
+                    <option value="limited">限流</option>
+                    <option value="banned">封禁</option>
+                  </select>
+                </label>
+                <label>
+                  <span>每日请求上限（0 = 不限）</span>
+                  <input type="number" min="0" value={manageForm.dailyRequests} onChange={(event) => setManageForm((form) => ({ ...form, dailyRequests: Number(event.target.value) || 0 }))} />
+                </label>
+                <label className="adm-manage-note">
+                  <span>备注（可选）</span>
+                  <input value={manageForm.note} maxLength={200} onChange={(event) => setManageForm((form) => ({ ...form, note: event.target.value }))} placeholder="例如：滥用公共 API，暂停一周" />
+                </label>
+              </div>
+              <div className="adm-action-row">
+                <button type="button" className={`adm-primary${manageForm.status === 'banned' ? ' is-danger' : ''}`} onClick={saveManage} disabled={manageBusy}>
+                  {manageBusy ? '保存中…' : (manageForm.status === 'banned' ? '封禁该用户' : '保存')}
+                </button>
+                <span className="adm-note">封禁后，该账号的对话、专家团与结构化调用会立即被拒绝。</span>
+              </div>
+            </div>
+          ) : null}
         </article>
 
         <article className="adm-card adm-logins">
