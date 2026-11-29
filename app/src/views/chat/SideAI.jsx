@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
-import { ArrowUpRight, Copy, MessageSquarePlus, PanelRightClose, RotateCcw, Sparkles, X } from 'lucide-react'
+import { ArrowUpRight, Copy, GripVertical, MessageSquarePlus, PanelRightClose, RotateCcw, Sparkles, Tags, X } from 'lucide-react'
 import Markdown from '../../lib/markdown.jsx'
 import { streamChatWithReasoning } from '../../components/chat/chat-stream.js'
 import { readReasoningEffort } from '../../components/ai/chat-prefs.js'
@@ -66,6 +66,12 @@ export default function SideAI({
   const [ghost, setGhost] = useState('')
   const [notices, setNotices] = useState([])
   const [tagDraft, setTagDraft] = useState('')
+  const [showTags, setShowTags] = useState(false)
+  const [width, setWidth] = useState(() => {
+    const saved = Number(localStorage.getItem('coisle.sideAI.width'))
+    return Number.isFinite(saved) && saved >= 320 ? Math.min(760, saved) : 380
+  })
+  const resizeRef = useRef(null)
   const abortRef = useRef(null)
   const bodyRef = useRef(null)
   const inputRef = useRef(null)
@@ -205,20 +211,43 @@ export default function SideAI({
     }
   }
 
+  const startResize = (event) => {
+    event.preventDefault()
+    const startX = event.clientX
+    const startWidth = width
+    const onMove = (moveEvent) => {
+      const next = Math.max(320, Math.min(760, startWidth + (startX - moveEvent.clientX)))
+      setWidth(next)
+    }
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      setWidth((current) => {
+        try { localStorage.setItem('coisle.sideAI.width', String(current)) } catch { /* ignore */ }
+        return current
+      })
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+  }
+
   return (
     <AnimatePresence>
       {open ? (
         <motion.aside
           className="side-ai glass"
+          style={{ '--side-ai-width': `${width}px` }}
           initial={reduce ? false : { x: 40, opacity: 0 }}
           animate={{ x: 0, opacity: 1 }}
           exit={{ x: 40, opacity: 0 }}
           transition={{ type: 'spring', stiffness: 280, damping: 28 }}
           aria-label="右侧 AI 对话"
         >
+          <span className="side-ai-resize" role="separator" aria-label="拖动调整侧栏宽度" onPointerDown={startResize}><GripVertical size={12} /></span>
           <header className="side-ai-head">
             <span className="side-ai-title"><Sparkles size={13} /> 侧栏 AI</span>
             <div className="side-ai-head-actions">
+              <button type="button" onClick={copyLast} title="复制上一条回答" aria-label="复制上一条回答"><Copy size={13} /></button>
               <button type="button" onClick={newThread} title="新侧栏对话" aria-label="新侧栏对话"><MessageSquarePlus size={14} /></button>
               <button type="button" onClick={clearThread} title="清空当前侧栏" aria-label="清空当前侧栏"><RotateCcw size={13} /></button>
               <button type="button" onClick={onClose} title="关闭" aria-label="关闭侧栏 AI"><PanelRightClose size={15} /></button>
@@ -273,31 +302,32 @@ export default function SideAI({
           </div>
 
           <footer className="side-ai-foot">
-            <TagInput
-              value={contextTags}
-              onChange={(next) => patchThread(active.id, { tags: next })}
-              placeholder="加笔记 / 闪卡标签"
-              suggestions={[...notes.slice(0, 20).map((n) => n.title), ...cards.slice(0, 20).map((c) => c.front)]}
-              max={5}
-            />
-            <div style={{ position: 'relative', minHeight: ghost ? 18 : 0 }} aria-live="polite">
-              {ghost ? <GhostSuggestion typed="" rest={ghost} visible onAccept={acceptGhost} /> : null}
+            <div className="side-ai-context-row">
+              <button type="button" className={`side-ai-context-btn${showTags || contextTags.length ? ' is-on' : ''}`} onClick={() => setShowTags((value) => !value)}>
+                <Tags size={11} /> 引用{contextTags.length ? ` · ${contextTags.length}` : ''}
+              </button>
+              <span className="side-ai-hint">{offline ? '离线 · 仅本机' : activeProfile?.model || '未配置模型'}</span>
             </div>
+            {showTags ? (
+              <TagInput
+                value={contextTags}
+                onChange={(next) => patchThread(active.id, { tags: next })}
+                placeholder="加笔记 / 闪卡标签"
+                suggestions={[...notes.slice(0, 20).map((n) => n.title), ...cards.slice(0, 20).map((c) => c.front)]}
+                max={5}
+              />
+            ) : null}
             <PromptBox
               value={input}
               onChange={(next) => { setInput(next); if (ghost) setGhost('') }}
               onSend={send}
               onStop={() => abortRef.current?.abort()}
               busy={busy}
-              status={busy ? '思考中' : copied === 'done' ? '已复制上一条回答' : ''}
-              statusTone={busy ? 'thinking' : copied === 'done' ? 'done' : 'idle'}
+              status=""
+              statusTone="idle"
               placeholder="问侧栏 AI，不打断主线…"
               autoFocus={open}
             />
-            <div className="side-ai-foot-row">
-              <LoadingSuccess state={copied} idleLabel="复制上一条" doneLabel="已复制" onAction={copyLast} />
-              <span className="side-ai-hint">{offline ? '离线：仅本机' : activeProfile?.model || '未配置模型'}</span>
-            </div>
           </footer>
           <NotificationStack items={notices} onDismiss={(id) => setNotices((prev) => prev.filter((n) => n.id !== id))} />
         </motion.aside>

@@ -1036,14 +1036,16 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
     let acc = ''
     let reasoningAcc = ''
     let status = 'succeeded'
+    let contentBatch = null
+    let reasoningBatch = null
 
     try {
       // 增量先入缓冲区，约 10 帧/秒刷新，避免长回答把主线程卡死。
-      const contentBatch = createStreamBatcher(() => {
+      contentBatch = createStreamBatcher(() => {
         if (!threadsRef.current.isCurrent(token)) return
         updateMessage(assistantId, (m) => (m.content === acc ? m : { ...m, content: acc }), token)
       })
-      const reasoningBatch = createStreamBatcher(() => {
+      reasoningBatch = createStreamBatcher(() => {
         if (!threadsRef.current.isCurrent(token)) return
         updateMessage(assistantId, (m) => ({
           ...m,
@@ -1309,8 +1311,8 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
         links: 0,
       })
     } finally {
-      contentBatch.stop()
-      reasoningBatch.stop()
+      contentBatch?.stop()
+      reasoningBatch?.stop()
       if (threadsRef.current.isCurrent(token)) {
         setStreaming(false)
         abortRef.current = null
@@ -1680,7 +1682,15 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
 
   sendRef.current = send
 
-  const stop = () => { abortRef.current?.abort() }
+  const stop = () => {
+    abortRef.current?.abort()
+    // 有些上游在断开后仍会延迟返回；立刻让这一轮失效，避免“点了停止还在生成”。
+    try { threadsRef.current.beginRun() } catch { /* ignore */ }
+    liveRef.current = null
+    sendingRef.current = null
+    setStreaming(false)
+    showToast('已停止生成', 'info')
+  }
 
   const switchProfile = async (id) => {
     if (!id || id === config?.activeProfileId) return
@@ -3605,11 +3615,23 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
           open={shareOpen}
           onClose={() => setShareOpen(false)}
           title="分享这段对话"
-          subtitle="只在本机生成分享卡片；邀请邮箱不会真的发送邮件。"
+          subtitle="邮件草稿会打开你本机的邮件客户端；站内协作先以摘要 + 访问口令传递。"
           width={560}
           footer={(
             <>
               <Btn variant="ghost" size="sm" onClick={() => setShareOpen(false)}>关闭</Btn>
+              <Btn
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  const digest = conversationDigest({ title: conversationTitle, messages: toSaved(messages) }, 12)
+                  const subject = `COISLE 对话 · ${conversationTitle || '未命名'}`
+                  const body = `【COISLE 对话分享】${conversationTitle || '未命名'}\n\n${digest}\n\n${sharePassword ? `访问口令：${sharePassword}\n` : ''}${shareEmails.length ? `邀请：${shareEmails.join('、')}\n` : ''}\n（打开 COISLE 后可导入这段摘要继续协作）`
+                  window.location.href = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`
+                }}
+              >
+                邮件草稿
+              </Btn>
               <LoadingSuccess
                 state={shareCopied}
                 idleLabel="复制分享摘要"

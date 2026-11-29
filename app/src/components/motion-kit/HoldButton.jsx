@@ -29,6 +29,7 @@ export default function HoldButton({
   const widthValue = useSpring(fullWidth, { stiffness: 320, damping: 20 })
   const fillWidth = useTransform([progress, widthValue], ([p, w]) => Math.max(0, p * w))
   const clip = useTransform([progress, widthValue], ([p, w]) => `inset(0 ${Math.max(0, w - Math.max(0, p) * w)}px 0 0)`)
+  const clipBase = useTransform([progress, widthValue], ([p, w]) => `inset(0 0 0 ${Math.max(0, Math.min(w, p * w))}px)`)
 
   useEffect(() => () => { animRef.current?.stop?.(); clearTimeout(timerRef.current) }, [])
 
@@ -82,9 +83,9 @@ export default function HoldButton({
       transition={{ type: 'spring', stiffness: 520, damping: 20 }}
     >
       <motion.span className="fill" style={{ width: fillWidth }} aria-hidden="true" />
-      <span className="label" style={{ opacity: done ? 0 : 1 }}>
+      <motion.span className="label" style={{ clipPath: clipBase, opacity: done ? 0 : 1 }}>
         <Icon size={15} /> {label}
-      </span>
+      </motion.span>
       <motion.span className="label top" style={{ clipPath: clip, opacity: done ? 0 : 1 }}>
         <Icon size={15} /> {label}
       </motion.span>

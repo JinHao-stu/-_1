@@ -16,9 +16,11 @@ export default function TimerPane() {
   const [selected, setSelected] = useState(() => (QUICK.includes(timer.minutes) ? timer.minutes : 25))
   const [task, setTask] = useState(timer.task || '')
   const wheelRef = useRef(null)
-  const mm = Math.floor(timer.remaining / 60)
-  const ss = timer.remaining % 60
-  const pct = Math.round(Number(timer.pct) || 0)
+  const idlePreview = !timer.running && !timer.done && timer.remaining === timer.total && selected !== timer.minutes
+  const shownSeconds = idlePreview ? selected * 60 : timer.remaining
+  const mm = Math.floor(shownSeconds / 60)
+  const ss = shownSeconds % 60
+  const pct = idlePreview ? 0 : Math.round(Number(timer.pct) || 0)
   const running = timer.running
   const done = timer.done || timer.remaining <= 0
   const endAt = running ? new Date(Date.now() + timer.remaining * 1000) : null
