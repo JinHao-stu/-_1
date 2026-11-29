@@ -13,7 +13,6 @@ import RuntimeBoundary from '../components/RuntimeBoundary.js'
 import NotificationBell from '../components/NotificationBell.jsx'
 import GlobalAssistant from '../components/GlobalAssistant.jsx'
 import CommandPaletteHost from '../motion/CommandPaletteHost.jsx'
-import EnvironmentPlayer from '../components/sound/EnvironmentPlayer.jsx'
 import '../styles/global-focus.css'
 import SwipeToast from '../components/bits/micro/SwipeToast.jsx'
 import IslandBar, { DEFAULT_AGENTS } from './IslandBar.jsx'
@@ -239,7 +238,9 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
     }
     if (next === 'chat' && nextPayload?.newChat) {
       setChatKey((k) => k + 1)
-      try { removeScoped('coisle.lastConv') } catch { /* ignore */ }
+      setChatPrompt(null)
+      onPromptConsumed?.()
+      clearLastConversation()
     }
     if (next === 'chat' && nextPayload?.prompt) {
       setChatPrompt({
@@ -256,11 +257,20 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
     setPayload(nextPayload)
   }
 
+  const clearLastConversation = () => {
+    // ChatView 既写过 scoped key，也写过裸 key；两边都清，否则重新挂载时会把
+    // 上一段对话读回来，看起来像「点加号闪退 / 新对话没生效」。
+    try { removeScoped('coisle.lastConv') } catch { /* ignore */ }
+    try { localStorage.removeItem('coisle.lastConv') } catch { /* ignore */ }
+  }
+
   const newChat = () => {
     setChatKey((k) => k + 1)
     setView('chat')
     setPayload(null)
-    try { removeScoped('coisle.lastConv') } catch { /* ignore */ }
+    setChatPrompt(null)
+    onPromptConsumed?.()
+    clearLastConversation()
   }
 
   const onItem = (id) => {
@@ -366,15 +376,15 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
   }
 
   const toggleRail = () => {
-    if (railAuto) {
+    const wasAuto = railAuto
+    const currentlyCollapsed = wasAuto ? !railHover : railCollapsed
+    if (wasAuto) {
+      // 自动收展时点「收起/展开」视为一次明确的手动选择：先退出自动模式。
       setRailAuto(false)
       setRailHover(false)
       try { writeScoped('coisle.railAuto', '0') } catch { /* ignore */ }
-      expandRail()
-      try { writeScoped('coisle.railCollapsed', '0') } catch { /* ignore */ }
-      return
     }
-    if (railCollapsed) {
+    if (currentlyCollapsed) {
       expandRail()
       try { writeScoped('coisle.railCollapsed', '0') } catch { /* ignore */ }
       return
@@ -555,6 +565,7 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
             onCreate={() => navigate('settings', { addProfile: true })}
             onImportAgent={importAgents}
             onOpenAssistant={() => setAssistantSignal((n) => n + 1)}
+            onOpenBrowser={(url) => navigate('browser', { url })}
             offline={offline}
           />
         </motion.div>
@@ -683,12 +694,6 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
 <RuntimeBoundary label="全局助手" variant="card">
         <GlobalAssistant view={view} onNavigate={navigate} openSignal={assistantSignal} />
       </RuntimeBoundary>
-
-      <EnvironmentPlayer
-        hideLauncher
-        onOpenNetease={(url) => navigate('browser', { url })}
-        onOpenBrowser={(url) => navigate('browser', { url })}
-      />
     </div>
   )
 }

@@ -204,7 +204,7 @@ function Video({
               {media.transcriptAvailable ? (
                 <span className="browser-chip is-ok"><Captions size={11} /> 字幕 {media.transcriptLanguage || '自动'} · {transcriptLines} 行</span>
               ) : (
-                <span className="browser-chip is-warn"><Captions size={11} /> 无字幕（只显示标题、作者与简介）</span>
+                <span className="browser-chip is-warn"><Captions size={11} /> 无字幕（可在伴看里粘贴字幕/转写）</span>
               )}
             </div>
             {/* 播放器画面在跨域 iframe 里，读不到错误页；所以把可操作项固定放在播放器下方。 */}

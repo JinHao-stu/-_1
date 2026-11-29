@@ -26,6 +26,7 @@ import { publicSkills, createSkill, updateSkill, removeSkill } from './skills.mj
 import {
   createAdminDoc, normalizeAdminDoc, hashAdminPassword, verifyAdminPassword, issueAdminToken, verifyAdminToken,
   addAdminOwner, removeAdminOwner, generateTotpSecret, verifyTotp, buildTotpUri,
+  getRestriction, setRestriction, listRestrictions,
 } from './site-admin.mjs'
 import { appendSiteLog, normalizeSiteLogs, querySiteLogs } from './site-logs.mjs'
 import { answerAssessment, createAssessmentProbe, evaluateAssessmentDue, normalizeAssessment, pendingAssessment } from './assessment.mjs'
@@ -79,6 +80,7 @@ import { SITE_SOCIAL, normalizeSocialGlobal, normalizeSocialUser, publicSocial, 
 import { normalizeCanvas, publicCanvas } from './canvas.mjs'
 import { normalizeWorkflowsDoc } from './workflows.mjs'
 import { fetchEvidenceUrl, fetchEvidenceContent, fetchImportLink } from './outbound-url.mjs'
+import { searchNetease, resolveNetease, fetchNeteaseAudio, parseMediaLink } from './media-proxy.mjs'
 import { createCloudAssetStore } from './assets.mjs'
 
 const MAX_BODY = 25 * 1024 * 1024
@@ -507,7 +509,26 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     }
   }
 
+  async function assertOwnerRestriction(ownerId) {
+    try {
+      const doc = createAdminDoc(await readDoc(db, SITE_ADMIN_DOC.ownerId, SITE_ADMIN_DOC.key).catch(() => null))
+      const restriction = getRestriction(doc, ownerId)
+      if (restriction.status === 'banned') {
+        return fail(403, '这个账号已被站长限制使用；如有疑问请联系站点管理员。', 'ACCOUNT_BANNED')
+      }
+      if (restriction.status === 'limited' && restriction.dailyRequests > 0) {
+        const usage = await getUsageSummary(db, { ownerId, isOwner: false }).catch(() => null)
+        if (Number(usage?.daily?.requests || 0) >= restriction.dailyRequests) {
+          return fail(429, `今日请求已达站长设定的上限（${restriction.dailyRequests} 次）`, 'ACCOUNT_LIMITED')
+        }
+      }
+    } catch { /* 管理文档读取失败不阻断正常用户 */ }
+    return null
+  }
+
   async function handleChat(request, ownerId) {
+    const restricted = await assertOwnerRestriction(ownerId)
+    if (restricted) return restricted
     const body = await readJson(request)
     const cfg = await loadConfigDoc(ownerId)
     const profile = getProfile(cfg, body.profileId, env)
@@ -842,6 +863,8 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
   }
 
   async function handleAIJson(request, ownerId) {
+    const restricted = await assertOwnerRestriction(ownerId)
+    if (restricted) return restricted
     const body = await readJson(request)
     const cfg = await loadConfigDoc(ownerId)
     const profile = getProfile(cfg, body.profileId, env)
@@ -882,6 +905,8 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
   }
 
   async function handleAgent(request, ownerId) {
+    const restricted = await assertOwnerRestriction(ownerId)
+    if (restricted) return restricted
     const body = await readJson(request)
     const cfg = await loadConfigDoc(ownerId)
     const profile = getProfile(cfg, body.profileId, env)
@@ -1070,6 +1095,8 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
   }
 
   async function handleTeamChat(request, ownerId, teamId, { emit = null } = {}) {
+    const restricted = await assertOwnerRestriction(ownerId)
+    if (restricted) return restricted
     const requestUrl = new URL(request.url || 'https://coisle.local')
     const queryMemberId = String(requestUrl.searchParams.get('memberId') || '').slice(0, 80)
     const body = request.method === 'POST' ? await readJson(request) : {}
@@ -1204,6 +1231,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         sources: sourcesFor(member),
         toolResult: options.toolResult,
         skills: teamSkills,
+        assignment: options.assignment || member.assignment || '',
       }))
     const runSpeaker = async (member) => {
       const toolCalls = []
@@ -1521,6 +1549,78 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     })
   }
 
+  async function handleMediaSearch(request) {
+    let body = {}
+    if (request.method === 'POST') {
+      try { body = await readJson(request) } catch { body = {} }
+    } else if (request.method !== 'GET') {
+      return fail(405, '方法不允许')
+    }
+    const query = String(body.q || body.query || new URL(request.url).searchParams.get('q') || '').trim().slice(0, 120)
+    if (!query) return fail(400, '检索词不能为空', 'NO_QUERY')
+    const limit = Math.max(1, Math.min(20, Number(body.limit || new URL(request.url).searchParams.get('limit')) || 10))
+    try {
+      return json(await searchNetease(query, { limit }))
+    } catch (error) {
+      return fail(error?.status === 429 ? 429 : 502, `网易云搜索失败：${String(error?.message || error).slice(0, 180)}`, error?.code || 'NETEASE_SEARCH_FAILED')
+    }
+  }
+
+  async function handleMediaResolve(request) {
+    const url = new URL(request.url)
+    let body = {}
+    if (request.method === 'POST') {
+      try { body = await readJson(request) } catch { body = {} }
+    }
+    const id = String(body.id || url.searchParams.get('id') || '').trim().slice(0, 24)
+    if (!id) return fail(400, '歌曲 id 不能为空', 'INVALID_ID')
+    try {
+      const result = await resolveNetease(id)
+      return json(result)
+    } catch (error) {
+      return fail(502, `网易云歌曲解析失败：${String(error?.message || error).slice(0, 180)}`, error?.code || 'NETEASE_RESOLVE_FAILED')
+    }
+  }
+
+  async function handleMediaStream(request) {
+    const url = new URL(request.url)
+    const id = String(url.searchParams.get('id') || '').trim().slice(0, 24)
+    if (!id) return fail(400, '歌曲 id 不能为空', 'INVALID_ID')
+    try {
+      const result = await fetchNeteaseAudio(id, { range: request.headers.get('range') || '' })
+      if (!result.ok) {
+        return json({
+          error: result.message,
+          code: result.code || 'NETEASE_RESTRICTED',
+          resolve: result.resolve || null,
+        }, result.code === 'NETEASE_RESTRICTED' ? 424 : 502)
+      }
+      const headers = {
+        'content-type': result.contentType || 'audio/mpeg',
+        'accept-ranges': result.acceptRanges || 'bytes',
+        'cache-control': 'private, max-age=300',
+        'content-length': String(result.body.byteLength),
+      }
+      if (result.contentRange) headers['content-range'] = result.contentRange
+      return new Response(result.body, { status: result.status || 200, headers })
+    } catch (error) {
+      return fail(502, `音频转发失败：${String(error?.message || error).slice(0, 180)}`, error?.code || 'MEDIA_STREAM_FAILED')
+    }
+  }
+
+  async function handleMediaLink(request) {
+    const url = new URL(request.url)
+    let body = {}
+    if (request.method === 'POST') {
+      try { body = await readJson(request) } catch { body = {} }
+    }
+    const link = String(body.url || url.searchParams.get('url') || '').trim().slice(0, 900)
+    if (!link) return fail(400, '链接不能为空', 'NO_URL')
+    const parsed = parseMediaLink(link)
+    if (!parsed) return fail(422, '没认出这是 Spotify / QQ 音乐 / 酷狗 / 网易云的官方链接', 'UNKNOWN_MEDIA_LINK')
+    return json({ ok: true, ...parsed })
+  }
+
   return async function handle(ctx) {
     const request = ctx.request
     const pathname = new URL(request.url).pathname
@@ -1563,6 +1663,10 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           '/api/assessment/answer': { post: { summary: '提交作答并评分' } },
           '/api/verify/adversarial': { post: { summary: '多路由对抗核验' } },
           '/api/web/search': { post: { summary: '联网搜索（Bing 主通道 / 百度降级 / DuckDuckGo 兜底）' } },
+          '/api/media/netease/search': { get: { summary: '网易云歌曲搜索（站内代理）' }, post: { summary: '网易云歌曲搜索（站内代理）' } },
+          '/api/media/netease/resolve': { get: { summary: '解析网易云歌曲音频（风控时返回明确错误）' }, post: { summary: '解析网易云歌曲音频' } },
+          '/api/media/netease/stream': { get: { summary: '网易云音频转发（支持 Range）' } },
+          '/api/media/link/resolve': { get: { summary: '识别 Spotify / QQ / 酷狗 / 网易云官方链接' }, post: { summary: '识别多源音乐链接' } },
           '/api/web/read': { post: { summary: '读取白名单网页正文' } },
           '/api/wiki': { get: { summary: '维基摘要' }, post: { summary: '维基摘要' } },
           '/api/skills/discover': { get: { summary: 'GitHub 技能发现' }, post: { summary: 'GitHub 技能发现' } },
@@ -2464,7 +2568,14 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         const callModel = useModel
           ? async ({ system, messages, temperature, maxTokens }) => callProvider(profile, { system, messages, temperature, maxTokens, reasoningEffort: body.reasoningEffort || '' }, withTimeout(90000))
           : null
-        const result = await handleLessonRequest({ body, callModel, profile, useModel })
+        // 严格老师排期用现有 plan 数据（不新增路由）：课表/作业只读，写回仍走 /api/plan/import。
+        const planDoc = await readDoc(db, ownerId, DOC_KEYS.plan).catch(() => null)
+        const result = await handleLessonRequest({
+          body: { ...body, plan: body.plan || planDoc },
+          callModel,
+          profile,
+          useModel,
+        })
         if (useModel && result.meta?.source !== 'fallback') {
           await trackUsage(ownerId, {
             promptTokens: estimateTokens(String(body.concept || body.question || '') + 'x'.repeat(1200)),
@@ -3229,6 +3340,28 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         })
       }
 
+      if (path === '/api/admin/restrictions' && method === 'GET') {
+        await requireAdminSite(request, ownerId, user)
+        const doc = createAdminDoc(await readDoc(db, SITE_ADMIN_DOC.ownerId, SITE_ADMIN_DOC.key).catch(() => null))
+        return json({ restrictions: listRestrictions(doc) })
+      }
+
+      const restrictionMatch = path.match(/^\/api\/admin\/users\/([^/]+)\/restriction$/)
+      if (restrictionMatch && (method === 'PUT' || method === 'POST')) {
+        await requireAdminSite(request, ownerId, user)
+        const target = decodeURIComponent(restrictionMatch[1]).slice(0, 200)
+        const body = await readJson(request)
+        const doc = createAdminDoc(await readDoc(db, SITE_ADMIN_DOC.ownerId, SITE_ADMIN_DOC.key).catch(() => null))
+        const result = setRestriction(doc, target, body)
+        await writeDoc(db, SITE_ADMIN_DOC.ownerId, SITE_ADMIN_DOC.key, result.doc)
+        await appendAdminLog({
+          level: result.restriction.status === 'banned' ? 'warn' : 'info',
+          kind: 'user_restriction', actorId: ownerId, path,
+          message: `用户 ${target} 设为 ${result.restriction.status}${result.restriction.dailyRequests ? ` · 日限 ${result.restriction.dailyRequests}` : ''}`,
+        })
+        return json({ ownerId: target, restriction: result.restriction })
+      }
+
       if (path === '/api/admin/usage/series' && method === 'GET') {
         await requireAdminSite(request, ownerId, user)
         const { data } = await db.from('coisle_api_usage').select('owner_id,period,requests,prompt_tokens,completion_tokens,chars,updated_at')
@@ -3588,6 +3721,22 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
 
       if (path === '/api/reader' && method === 'POST') {
         return await handleReader(request)
+      }
+
+      if (path === '/api/media/netease/search') {
+        return await handleMediaSearch(request)
+      }
+
+      if (path === '/api/media/netease/resolve') {
+        return await handleMediaResolve(request)
+      }
+
+      if (path === '/api/media/netease/stream' && method === 'GET') {
+        return await handleMediaStream(request)
+      }
+
+      if (path === '/api/media/link/resolve') {
+        return await handleMediaLink(request)
       }
 
       if (path === '/api/verify/adversarial' && method === 'POST') {

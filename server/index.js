@@ -532,7 +532,32 @@ async function handleCardsWrite(req, res, url, match) {
   } catch (err) { return fail(res, 400, err.message) }
 }
 
+async function localOwnerRestrictionBlock() {
+  try {
+    const admin = await import('../functions/site-admin.mjs')
+    const doc = admin.createAdminDoc(store.readJSON('site-admin.json', null))
+    const restriction = admin.getRestriction(doc, 'local-user')
+    if (restriction.status === 'banned') return restriction
+    if (restriction.status === 'limited' && restriction.dailyRequests > 0) {
+      const now = new Date()
+      const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+      const rows = store.readJSON('usage.json', [])
+      const used = (Array.isArray(rows) ? rows : [])
+        .filter((row) => String(row.period || '').startsWith(day))
+        .reduce((sum, row) => sum + (Number(row.requests) || 0), 0)
+      if (used >= restriction.dailyRequests) return restriction
+    }
+  } catch { /* ignore */ }
+  return null
+}
+
 async function handleChat(req, res) {
+  const restriction = await localOwnerRestrictionBlock()
+  if (restriction) {
+    return restriction.status === 'banned'
+      ? fail(res, 403, '本机账号已被站长限制使用', 'ACCOUNT_BANNED')
+      : fail(res, 429, `今日请求已达站长设定的上限（${restriction.dailyRequests} 次）`, 'ACCOUNT_LIMITED')
+  }
   if (req.method !== 'POST') return fail(res, 405, '方法不允许')
   const body = await readBody(req)
   const cfg = store.loadConfig()
@@ -631,6 +656,12 @@ async function handleChat(req, res) {
 }
 
 async function handleAIJSON(req, res) {
+  const restriction = await localOwnerRestrictionBlock()
+  if (restriction) {
+    return restriction.status === 'banned'
+      ? fail(res, 403, '本机账号已被站长限制使用', 'ACCOUNT_BANNED')
+      : fail(res, 429, `今日请求已达站长设定的上限（${restriction.dailyRequests} 次）`, 'ACCOUNT_LIMITED')
+  }
   if (req.method !== 'POST') return fail(res, 405, '方法不允许')
   const body = await readBody(req)
   const cfg = store.loadConfig()
@@ -701,6 +732,12 @@ async function mutateTeamsDoc(mutate) {
 }
 
 async function handleAgent(req, res) {
+  const restriction = await localOwnerRestrictionBlock()
+  if (restriction) {
+    return restriction.status === 'banned'
+      ? fail(res, 403, '本机账号已被站长限制使用', 'ACCOUNT_BANNED')
+      : fail(res, 429, `今日请求已达站长设定的上限（${restriction.dailyRequests} 次）`, 'ACCOUNT_LIMITED')
+  }
   if (req.method !== 'POST') return fail(res, 405, '方法不允许')
   const body = await readBody(req)
   const cfg = store.loadConfig()
@@ -1059,6 +1096,70 @@ function localTeamSkills(team) {
   const list = Array.isArray(raw) ? raw : (Array.isArray(raw?.skills) ? raw.skills : [])
   const ids = new Set(Array.isArray(team?.skillIds) ? team.skillIds : [])
   return list.filter((skill) => ids.has(skill.id) && skill.enabled !== false).slice(0, 3)
+}
+
+async function handleMediaSearch(req, res, url) {
+  if (req.method !== 'GET' && req.method !== 'POST') return fail(res, 405, '方法不允许')
+  const body = req.method === 'POST' ? await readBody(req) : {}
+  const query = String(body.q || body.query || url.searchParams.get('q') || '').trim().slice(0, 120)
+  if (!query) return fail(res, 400, '检索词不能为空', 'NO_QUERY')
+  const limit = Math.max(1, Math.min(20, Number(body.limit || url.searchParams.get('limit')) || 10))
+  const mod = await import('../functions/media-proxy.mjs')
+  try {
+    return json(res, 200, await mod.searchNetease(query, { limit }))
+  } catch (error) {
+    return fail(res, error?.status === 429 ? 429 : 502, `网易云搜索失败：${String(error?.message || error).slice(0, 180)}`, error?.code || 'NETEASE_SEARCH_FAILED')
+  }
+}
+
+async function handleMediaResolve(req, res, url) {
+  const body = req.method === 'POST' ? await readBody(req) : {}
+  const id = String(body.id || url.searchParams.get('id') || '').trim().slice(0, 24)
+  if (!id) return fail(res, 400, '歌曲 id 不能为空', 'INVALID_ID')
+  const mod = await import('../functions/media-proxy.mjs')
+  try {
+    return json(res, 200, await mod.resolveNetease(id))
+  } catch (error) {
+    return fail(res, 502, `网易云歌曲解析失败：${String(error?.message || error).slice(0, 180)}`, error?.code || 'NETEASE_RESOLVE_FAILED')
+  }
+}
+
+async function handleMediaStream(req, res, url) {
+  if (req.method !== 'GET') return fail(res, 405, '方法不允许')
+  const id = String(url.searchParams.get('id') || '').trim().slice(0, 24)
+  if (!id) return fail(res, 400, '歌曲 id 不能为空', 'INVALID_ID')
+  const mod = await import('../functions/media-proxy.mjs')
+  try {
+    const result = await mod.fetchNeteaseAudio(id, { range: String(req.headers.range || '') })
+    if (!result.ok) {
+      return json(res, result.code === 'NETEASE_RESTRICTED' ? 424 : 502, {
+        error: result.message,
+        code: result.code || 'NETEASE_RESTRICTED',
+        resolve: result.resolve || null,
+      })
+    }
+    const headers = {
+      'Content-Type': result.contentType || 'audio/mpeg',
+      'Accept-Ranges': result.acceptRanges || 'bytes',
+      'Cache-Control': 'private, max-age=300',
+      'Content-Length': result.body.byteLength,
+    }
+    if (result.contentRange) headers['Content-Range'] = result.contentRange
+    res.writeHead(result.status || 200, headers)
+    res.end(Buffer.from(result.body))
+  } catch (error) {
+    return fail(res, 502, `音频转发失败：${String(error?.message || error).slice(0, 180)}`, error?.code || 'MEDIA_STREAM_FAILED')
+  }
+}
+
+async function handleMediaLink(req, res, url) {
+  const body = req.method === 'POST' ? await readBody(req) : {}
+  const link = String(body.url || url.searchParams.get('url') || '').trim().slice(0, 900)
+  if (!link) return fail(res, 400, '链接不能为空', 'NO_URL')
+  const mod = await import('../functions/media-proxy.mjs')
+  const parsed = mod.parseMediaLink(link)
+  if (!parsed) return fail(res, 422, '没认出这是 Spotify / QQ 音乐 / 酷狗 / 网易云的官方链接', 'UNKNOWN_MEDIA_LINK')
+  return json(res, 200, { ok: true, ...parsed })
 }
 
 async function handleReader(req, res) {
@@ -2216,7 +2317,9 @@ async function handleTeachLesson(req, res) {
   const callModel = useModel
     ? async ({ system, messages, temperature, maxTokens }) => providers.callProvider(profile, { system, messages, temperature, maxTokens, reasoningEffort: body.reasoningEffort || '' }, withTimeout(90000))
     : null
-  const result = await mod.handleLessonRequest({ body, callModel, profile, useModel })
+  // 严格老师排期读取现有 plan.json；写回仍走 /api/plan/import，不新增路由。
+  const plan = store.readJSON('plan.json', null)
+  const result = await mod.handleLessonRequest({ body: { ...body, plan: body.plan || plan }, callModel, profile, useModel })
   if (useModel && result.meta?.source !== 'fallback') {
     recordLocalUsage({
       source: profile.site ? 'site' : 'own',
@@ -3286,6 +3389,20 @@ async function handleLocalAdmin(req, res, url) {
     append({ level: 'warn', kind: 'admin_owner', actorId: LOCAL_ADMIN_OWNER, path: url.pathname, message: `移除站长 ${decodeURIComponent(ownerMatch[1])}` })
     return json(res, 200, { owners: result.doc.owners, removed: result.removed })
   }
+  if (url.pathname === '/api/admin/restrictions' && req.method === 'GET') {
+    if (!verified) return fail(res, 403, '需要管理员会话', 'ADMIN_REQUIRED')
+    return json(res, 200, { restrictions: admin.listRestrictions(current) })
+  }
+  const restrictionLocal = url.pathname.match(/^\/api\/admin\/users\/([^/]+)\/restriction$/)
+  if (restrictionLocal && (req.method === 'PUT' || req.method === 'POST')) {
+    if (!verified) return fail(res, 403, '需要管理员会话', 'ADMIN_REQUIRED')
+    const target = decodeURIComponent(restrictionLocal[1])
+    const body = await readBody(req)
+    const result = admin.setRestriction(current, target, body)
+    writeAdmin(result.doc)
+    append({ level: result.restriction.status === 'banned' ? 'warn' : 'info', kind: 'user_restriction', actorId: LOCAL_ADMIN_OWNER, path: url.pathname, message: `用户 ${target} 设为 ${result.restriction.status}` })
+    return json(res, 200, { ownerId: target, restriction: result.restriction })
+  }
   if (url.pathname === '/api/admin/users' && req.method === 'GET') {
     return json(res, 200, { users: [{ ownerId: LOCAL_ADMIN_OWNER, requests: 0, tokens: 0, lastActive: '', rows: 0 }] })
   }
@@ -3444,6 +3561,7 @@ async function route(req, res) {
       || pathname === '/api/admin/owners' || pathname.startsWith('/api/admin/owners/')
       || pathname === '/api/admin/logs' || pathname === '/api/admin/cache/clear'
       || pathname === '/api/admin/users' || pathname.startsWith('/api/admin/users/') || pathname === '/api/admin/usage/series'
+      || pathname === '/api/admin/restrictions'
       || pathname === '/api/admin/totp/setup' || pathname === '/api/admin/totp/enable' || pathname === '/api/admin/totp/disable') {
       return await handleLocalAdmin(req, res, url)
     }
@@ -3584,6 +3702,10 @@ async function route(req, res) {
     if (pathname === '/api/evidence/claims') return await handleEvidenceClaims(req, res)
     if (pathname === '/api/evidence/check') return await handleEvidenceCheck(req, res)
     if (pathname === '/api/reader') return await handleReader(req, res)
+    if (pathname === '/api/media/netease/search') return await handleMediaSearch(req, res, url)
+    if (pathname === '/api/media/netease/resolve') return await handleMediaResolve(req, res, url)
+    if (pathname === '/api/media/netease/stream') return await handleMediaStream(req, res, url)
+    if (pathname === '/api/media/link/resolve') return await handleMediaLink(req, res, url)
     if (pathname === '/api/verify/adversarial') return await handleAdversarialVerify(req, res)
     if (pathname === '/api/focus/session') return await handleLocalFocus(req, res)
     if (pathname === '/api/commitment/session') return await handleCommitment(req, res, url, 'session')

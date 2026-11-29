@@ -1,8 +1,19 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { BookOpen, Bot, ChartLine, ChevronDown, FlaskConical, Music, Plus, Settings2, ShieldCheck, Sparkles, Stethoscope, Upload } from 'lucide-react'
+import {
+  Activity, BellRing, BookOpen, Bot, ChartLine, ChevronDown, Clock3, FlaskConical, Music2, Plus,
+  Settings2, ShieldCheck, Sparkles, Stethoscope, Timer, Upload, Volume2,
+} from 'lucide-react'
 import CoisleMark from '../components/CoisleMark.jsx'
-import IslandFocus from '../components/IslandFocus.jsx'
+import TimerPane from '../components/island/TimerPane.jsx'
+import SoundPane from '../components/island/SoundPane.jsx'
+import ClockPane from '../components/island/ClockPane.jsx'
+import { islandStore } from '../components/island/island-store.js'
+import { musicEngine } from '../components/island/music-engine.js'
+import { ambientEngine } from '../components/island/ambient-engine.js'
+import { unlockAlarm } from '../components/island/alarm.js'
+import { focusTimer } from '../lib/focus-timer.js'
+import '../components/island/island.css'
 
 export const DEFAULT_AGENTS = [
   { id: 'general', name: '通用助手', icon: Sparkles, desc: '什么问题都可以开始' },
@@ -13,11 +24,29 @@ export const DEFAULT_AGENTS = [
   { id: 'lab', name: '实验设计师', icon: FlaskConical, desc: '把抽象概念变成可操作实验', instructions: '你是交互实验设计师。尽量把概念变成可调参数、可预测、可验证的小实验；先让用户预测，再展示结果。' },
 ]
 
+const TABS = [
+  { id: 'timer', label: '计时', icon: Timer },
+  { id: 'sound', label: '声音', icon: Music2 },
+  { id: 'clock', label: '时钟', icon: Clock3 },
+  { id: 'model', label: '模型', icon: Bot },
+]
+
+function pad(value) { return String(Math.max(0, Math.floor(Number(value) || 0))).padStart(2, '0') }
+
+function Waveform({ live = true, count = 4 }) {
+  return (
+    <span className={`island-wave${live ? ' is-live' : ''}`} aria-hidden="true">
+      {Array.from({ length: count }).map((_, index) => <i key={index} style={{ animationDelay: `${index * 0.11}s` }} />)}
+    </span>
+  )
+}
+
 export default function IslandBar({
   profiles = [], activeId, onSelectModel, agent, agents = DEFAULT_AGENTS,
-  onSelectAgent, onManage, onCreate, onImportAgent, onOpenAssistant, offline,
+  onSelectAgent, onManage, onCreate, onImportAgent, onOpenAssistant, onOpenBrowser, offline,
 }) {
   const [open, setOpen] = useState(false)
+  const [tab, setTab] = useState('timer')
   const [importing, setImporting] = useState(false)
   const ref = useRef(null)
   const fileRef = useRef(null)
@@ -26,15 +55,6 @@ export default function IslandBar({
   const ready = Boolean(activeModel && (activeModel.hasKey || activeModel.type === 'ollama' || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(activeModel.baseUrl || '')))
   const [previewId, setPreviewId] = useState(() => activeId || profiles[0]?.id || '')
   const [paused, setPaused] = useState(false)
-  // 音乐从灵动岛进出：悬浮球已移除，播放状态由 EnvironmentPlayer 广播。
-  const [music, setMusic] = useState({ playing: false, ambientCount: 0, trackName: '' })
-  useEffect(() => {
-    const onState = (e) => setMusic(e?.detail || { playing: false, ambientCount: 0, trackName: '' })
-    window.addEventListener('coisle:player-state', onState)
-    return () => window.removeEventListener('coisle:player-state', onState)
-  }, [])
-  const musicOn = Boolean(music.playing || music.ambientCount)
-
   // 时钟也收进岛里，不再单独开一个东西。
   const [now, setNow] = useState(() => new Date())
   const [clockOpen, setClockOpen] = useState(false)
@@ -46,6 +66,17 @@ export default function IslandBar({
   const ss = String(now.getSeconds()).padStart(2, '0')
   const weekday = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][now.getDay()]
   const previewModel = profiles.find((p) => p.id === previewId) || activeModel
+  const island = useSyncExternalStore(islandStore.subscribe, islandStore.getSnapshot, islandStore.getSnapshot)
+  const timer = useSyncExternalStore(focusTimer.subscribe, focusTimer.getSnapshot, focusTimer.getSnapshot)
+  const music = useSyncExternalStore(musicEngine.subscribe, musicEngine.getSnapshot, musicEngine.getSnapshot)
+  const ambient = useSyncExternalStore(ambientEngine.subscribe, ambientEngine.getSnapshot, ambientEngine.getSnapshot)
+  const musicOn = Boolean(music.playing || ambient.active.length)
+
+  const clock = new Date(island.now || Date.now())
+  const clockLabel = `${pad(clock.getHours())}:${pad(clock.getMinutes())}`
+  const timerLive = timer.running || timer.done || island.ringing
+  const timerLabel = `${pad(Math.floor(timer.remaining / 60))}:${pad(timer.remaining % 60)}`
+  const audioLive = music.playing || ambient.active.length > 0
 
   useEffect(() => {
     if (!profiles.length) { setPreviewId(''); return }
@@ -68,6 +99,17 @@ export default function IslandBar({
     }
   }, [open])
 
+  useEffect(() => {
+    const onComplete = () => {
+      unlockAlarm()
+      islandStore.ring('专注结束')
+      setTab('timer')
+      setOpen(true)
+    }
+    window.addEventListener('coisle:focus-complete', onComplete)
+    return () => window.removeEventListener('coisle:focus-complete', onComplete)
+  }, [])
+
   const importFile = async (file) => {
     if (!file) return
     setImporting(true)
@@ -84,8 +126,14 @@ export default function IslandBar({
     }
   }
 
+  const openTab = (next) => {
+    setTab(next)
+    setOpen(true)
+  }
+
   return (
-    <div ref={ref} className={`island${open ? ' is-open' : ''}`}>
+    <div ref={ref} className={`island${open ? ' is-open' : ''}${island.ringing ? ' is-ringing' : ''}`}>
+      {island.ringing ? <span className="island-ring-aura" aria-hidden="true" /> : null}
       <div className="island-bar">
         <span className="island-brand" aria-label="COISLE">
           <CoisleMark size={19} strokeWidth={1.7} />
@@ -103,7 +151,7 @@ export default function IslandBar({
               type="button"
               className={`island-quick-model${previewModel.id === activeId ? ' is-on' : ' is-preview'}`}
               onClick={() => {
-                if (previewModel.id === activeId) setOpen((value) => !value)
+                if (previewModel.id === activeId) openTab('model')
                 else { setPreviewId(previewModel.id); onSelectModel?.(previewModel.id) }
               }}
               title={previewModel.id === activeId ? `${previewModel.name} · ${previewModel.type}` : `点击切换到 ${previewModel.name}`}
@@ -139,7 +187,28 @@ export default function IslandBar({
           ) : null}
         </div>
         <span className="island-divider" />
-        <IslandFocus />
+        <button
+          type="button"
+          className={`island-media-pill${timerLive ? ' is-live' : ''}${island.ringing ? ' is-ringing' : ''}`}
+          onClick={() => openTab(timerLive ? 'timer' : 'clock')}
+          title={timerLive ? `计时 ${timerLabel}，点击打开` : `时钟 ${clockLabel}，点击打开`}
+        >
+          {timerLive ? <Timer size={12} /> : <Clock3 size={12} />}
+          <span className="island-media-digits">{timerLive ? timerLabel : clockLabel}</span>
+          {timer.running ? <span className="island-timer-dot" aria-hidden="true" /> : null}
+        </button>
+        {audioLive ? (
+          <button
+            type="button"
+            className="island-audio-pill"
+            onClick={() => openTab('sound')}
+            title={music.playing ? `正在播放：${music.currentTrack()?.title || '音乐'}` : `环境声 ${ambient.active.length} 种在播`}
+          >
+            <Volume2 size={12} />
+            <Waveform />
+            {music.playing ? <span className="island-audio-label">{music.currentTrack()?.title?.slice(0, 12) || '音乐'}</span> : null}
+          </button>
+        ) : null}
         <span className="island-divider" />
         <div className="island-clock-wrap">
           <button
@@ -183,7 +252,7 @@ export default function IslandBar({
           ) : (
             <Music size={13} />
           )}
-          {music.trackName ? <span className="island-music-name">{music.trackName}</span> : null}
+          {music.currentTrack?.()?.title ? <span className="island-music-name">{music.currentTrack().title}</span> : null}
         </button>
         <span className="island-divider" />
         <button
@@ -200,11 +269,54 @@ export default function IslandBar({
           className={`island-agent-more${open ? ' is-on' : ''}`}
           onClick={() => setOpen((v) => !v)}
           aria-expanded={open}
-          aria-label="切换专家与模型"
+          aria-label="展开灵动岛"
         >
           <ChevronDown size={13} className="island-chevron" />
         </button>
       </div>
+
+      <AnimatePresence>
+        {island.ringing ? (
+          <motion.div
+            className="island-ring-toast"
+            initial={{ opacity: 0, y: -8, scale: 0.94 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -6, scale: 0.96 }}
+            transition={{ type: 'spring', stiffness: 420, damping: 28 }}
+            role="alert"
+          >
+            <BellRing size={15} />
+            <div>
+              <b>时间到</b>
+              <span>{island.ringLabel || '专注结束'} · 起来活动一下</span>
+            </div>
+            <button type="button" className="island-ring-stop" onClick={() => islandStore.stopRing()}>停止闹钟</button>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {island.longUse?.reminder && !island.ringing ? (
+          <motion.div
+            className="island-break-bubble"
+            initial={{ opacity: 0, y: -8, scale: 0.95 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -6, scale: 0.96 }}
+            transition={{ type: 'spring', stiffness: 400, damping: 30 }}
+            role="status"
+          >
+            <Activity size={14} />
+            <div>
+              <b>已经连续使用 {island.longUse.minutes} 分钟</b>
+              <span>起身活动 2 分钟，让眼睛和腰背休息一下。</span>
+            </div>
+            <button type="button" className="island-btn island-btn-primary" onClick={() => { focusTimer.start(2); islandStore.markBreak(); setTab('timer'); setOpen(true) }}>
+              休息 2 分钟
+            </button>
+            <button type="button" className="island-text-btn" onClick={() => islandStore.dismissReminder()}>稍后</button>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
 
       <AnimatePresence>
         {open && (
@@ -215,55 +327,81 @@ export default function IslandBar({
             exit={{ opacity: 0, y: -6, scale: 0.985 }}
             transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
           >
-            <div className="island-panel-head">
-              <span>MODEL · 模型</span>
-              <button type="button" onClick={() => { setOpen(false); onManage?.() }}><Settings2 size={13} /> 管理</button>
-            </div>
-            <div className="island-tabs island-model-list">
-              {profiles.length ? profiles.map((p) => (
+            <div className="island-tabbar" role="tablist" aria-label="灵动岛功能">
+              {TABS.map((item) => (
                 <button
-                  key={p.id}
+                  key={item.id}
                   type="button"
-                  className={`island-tab${p.id === activeId ? ' is-on' : ''}`}
-                  onClick={() => { onSelectModel?.(p.id); setOpen(false) }}
+                  role="tab"
+                  aria-selected={tab === item.id}
+                  className={tab === item.id ? 'is-on' : ''}
+                  onClick={() => setTab(item.id)}
                 >
-                  <b>{p.model}</b>
-                  <small>{p.name} · {p.type}{p.id === activeId ? ' · 当前' : ' · 点击切换'}</small>
-                </button>
-              )) : (
-                <button type="button" className="island-tab is-on" onClick={() => { setOpen(false); onCreate?.() }}>
-                  <b>添加模型</b><small>OpenAI / Claude / Gemini / Ollama</small>
-                </button>
-              )}
-              <button type="button" className="island-tab island-tab-add" onClick={() => { setOpen(false); onCreate?.() }}>
-                <Plus size={15} /><small>添加</small>
-              </button>
-            </div>
-
-            <div className="island-panel-head" style={{ marginTop: 14 }}>
-              <span>EXPERT · 专家团</span>
-              <button type="button" onClick={() => fileRef.current?.click()} disabled={importing}>
-                <Upload size={13} /> {importing ? '导入中…' : '导入专家'}
-              </button>
-            </div>
-            <div className="island-agents">
-              {agents.map((a) => (
-                <button
-                  key={a.id}
-                  type="button"
-                  className={`island-agent-item${activeAgent.id === a.id ? ' is-on' : ''}`}
-                  onClick={() => { onSelectAgent?.(a); setOpen(false) }}
-                  title={a.desc}
-                >
-                  <a.icon size={15} />
-                  <span><b>{a.name}</b><small>{a.desc}</small></span>
+                  <item.icon size={13} /> {item.label}
+                  {tab === item.id ? <motion.span layoutId="island-tab-pill" className="island-tab-pill" transition={{ type: 'spring', stiffness: 480, damping: 34 }} /> : null}
                 </button>
               ))}
+              <button type="button" className="island-tab-more" onClick={() => setOpen(false)} aria-label="收起"><ChevronDown size={13} /></button>
             </div>
-            <div className="island-foot">
-              <Bot size={12} /> 专家会改变回答方式；模型与专家都只影响本机会话。
+
+            <div className="island-panel-body">
+              {tab === 'timer' ? <TimerPane /> : null}
+              {tab === 'sound' ? <SoundPane onOpenBrowser={onOpenBrowser} /> : null}
+              {tab === 'clock' ? <ClockPane /> : null}
+              {tab === 'model' ? (
+                <div className="island-model-pane">
+                  <div className="island-panel-head">
+                    <span>MODEL · 模型</span>
+                    <button type="button" onClick={() => { setOpen(false); onManage?.() }}><Settings2 size={13} /> 管理</button>
+                  </div>
+                  <div className="island-tabs island-model-list">
+                    {profiles.length ? profiles.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        className={`island-tab${p.id === activeId ? ' is-on' : ''}`}
+                        onClick={() => onSelectModel?.(p.id)}
+                      >
+                        <b>{p.model}</b>
+                        <small>{p.name} · {p.type}{p.id === activeId ? ' · 当前' : ' · 点击切换'}</small>
+                      </button>
+                    )) : (
+                      <button type="button" className="island-tab is-on" onClick={() => { setOpen(false); onCreate?.() }}>
+                        <b>添加模型</b><small>OpenAI / Claude / Gemini / Ollama</small>
+                      </button>
+                    )}
+                    <button type="button" className="island-tab island-tab-add" onClick={() => { setOpen(false); onCreate?.() }}>
+                      <Plus size={15} /><small>添加</small>
+                    </button>
+                  </div>
+
+                  <div className="island-panel-head" style={{ marginTop: 14 }}>
+                    <span>EXPERT · 专家团</span>
+                    <button type="button" onClick={() => fileRef.current?.click()} disabled={importing}>
+                      <Upload size={13} /> {importing ? '导入中…' : '导入专家'}
+                    </button>
+                  </div>
+                  <div className="island-agents">
+                    {agents.map((a) => (
+                      <button
+                        key={a.id}
+                        type="button"
+                        className={`island-agent-item${activeAgent.id === a.id ? ' is-on' : ''}`}
+                        onClick={() => onSelectAgent?.(a)}
+                        title={a.desc}
+                      >
+                        <a.icon size={15} />
+                        <span><b>{a.name}</b><small>{a.desc}</small></span>
+                      </button>
+                    ))}
+                  </div>
+                  <div className="island-foot">
+                    <Bot size={12} /> 专家会改变回答方式；模型与专家都只影响本机会话。
+                  </div>
+                  <input ref={fileRef} type="file" accept=".json,application/json" hidden onChange={(e) => importFile(e.target.files?.[0])} />
+                </div>
+              ) : null}
             </div>
-            <input ref={fileRef} type="file" accept=".json,application/json" hidden onChange={(e) => importFile(e.target.files?.[0])} />
           </motion.div>
         )}
       </AnimatePresence>

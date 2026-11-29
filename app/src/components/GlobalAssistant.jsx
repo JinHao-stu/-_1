@@ -1,8 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { CalendarDays, CornerDownLeft, GraduationCap, Highlighter, Layers, ListTodo, SquarePen, Trash2, X } from 'lucide-react'
+import {
+  Activity, CalendarDays, ChevronRight, CornerDownLeft, GraduationCap, Highlighter, History, Layers, ListTodo,
+  Plug, Sparkles, SquarePen, Trash2, Users, Wrench, X,
+} from 'lucide-react'
 import Markdown from '../lib/markdown.jsx'
 import { api, getJson, runTeamApi, webSearchApi, discoverSkillsApi, createSeedApi } from '../lib/api.js'
-import { buildWebContextBlock, needsWebLookup, webQueryOf, wantsSkillDiscovery, suggestionPrompt } from '../lib/ai.js'
+import {
+  buildWebContextBlock, needsWebLookup, shouldSuggestTeam, webQueryOf, wantsSkillDiscovery, suggestionPrompt,
+} from '../lib/ai.js'
 import { useApp } from '../lib/app-context.jsx'
 import { buildMentionCatalog, buildMentionTask, prepareMentionRoute } from '../lib/mentions.js'
 import { COMMAND_HELP, matchIntent, parseAction, runIntentKey } from '../lib/intents.js'
@@ -21,6 +26,8 @@ import AiVoiceFallback from './ai/AiVoiceFallback.jsx'
 import { addAnnotation, useAnnotations } from './ai/annotations.js'
 import { useChatStyle, readReasoningEffort } from './ai/chat-prefs.js'
 import { appendTranscript } from '../lib/speech.js'
+import { focusTimer } from '../lib/focus-timer.js'
+import { islandStore } from './island/island-store.js'
 import './agent/agent.css'
 import './assistant.css'
 
@@ -43,7 +50,7 @@ const PAGE_LABEL = {
 }
 
 export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
-  const { plan, cards, vault, canChat, offline, conversations, teams: teamsData, loadConversation, refreshTeams, addSkill } = useApp()
+  const { plan, cards, vault, canChat, offline, conversations, teams: teamsData, skills, plugins, loadConversation, refreshTeams, addSkill } = useApp()
   const [open, setOpen] = useState(false)
   const [aura, setAura] = useState(false)
   const [input, setInput] = useState('')
@@ -59,6 +66,10 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
   })
   const [previewId, setPreviewId] = useState(null)
   const [annotationsOpen, setAnnotationsOpen] = useState(false)
+  const [stretch, setStretch] = useState(null)
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [slashIndex, setSlashIndex] = useState(0)
+  const [injected, setInjected] = useState([])
   const chatStyle = useChatStyle()
   const annotations = useAnnotations()
   const [profile, setProfile] = useState(loadProfileSettings)
@@ -91,6 +102,15 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
     const t = setTimeout(() => setAura(false), 1000)
     return () => clearTimeout(t)
   }, [openSignal])
+
+  // 久用提醒：岛已经负责视觉/声音，全局 AI 打开时同步显示一条可执行的休息建议。
+  useEffect(() => {
+    const onLongUse = (event) => {
+      setStretch({ minutes: Math.max(1, Number(event?.detail?.minutes) || 45), at: Date.now() })
+    }
+    window.addEventListener('coisle:long-use', onLongUse)
+    return () => window.removeEventListener('coisle:long-use', onLongUse)
+  }, [])
 
   useEffect(() => {
     if (open) setTimeout(() => inputRef.current?.focus(), 80)
@@ -145,7 +165,7 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
 
   const dismiss = () => { setOpen(false); setAura(false) }
 
-  const pushThread = (message) => setThread((prev) => [...prev, { id: uid(), ...message }])
+  const pushThread = (message) => setThread((prev) => [...prev, { id: uid(), at: Date.now(), ...message }])
   const threadDigest = (rounds = 2) => thread
     .filter((message) => (message.role === 'user' || message.role === 'assistant') && message.text)
     .slice(-(rounds * 2))
@@ -180,6 +200,120 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
     }
     onNavigate?.(target, payload)
   }
+
+  // `/` 面板：复用现有 skills / plugins 数据与本机 chat-prefs，不新增后端。
+  // 技能/插件只在本轮注入说明，不静默启用；选中后显示为可移除 chip。
+  const slashItems = useMemo(() => {
+    const commands = [
+      {
+        id: 'cmd:browser', kind: 'command', name: '内置浏览器', label: '/浏览器', hint: '打开内置浏览器（可搜索）', icon: ChevronRight,
+        run: () => { navigateWithHandoff('browser'); dismiss() },
+      },
+      {
+        id: 'cmd:teams', kind: 'command', name: '专家团', label: '/专家团', hint: '把当前问题交给专家团接力', icon: Users,
+        run: () => { runTeamForThread(lastUserText(), '用户从斜杠命令发起接力') },
+      },
+      {
+        id: 'cmd:history', kind: 'command', name: '全局 AI 历史', label: '/历史', hint: '按条查看与删除本机历史', icon: History,
+        run: () => setHistoryOpen(true),
+      },
+      {
+        id: 'cmd:rest', kind: 'command', name: '休息 2 分钟', label: '/休息', hint: '开始 2 分钟起身活动计时', icon: Activity,
+        run: () => { focusTimer.start(2); islandStore.markBreak(); pushThread({ role: 'assistant', text: '> 已开始 2 分钟休息计时；岛的计时器会走完并响铃。' }) },
+      },
+      {
+        id: 'cmd:clear', kind: 'command', name: '清空历史', label: '/清空', hint: '清空全局 AI 的本机历史', icon: Trash2,
+        run: () => clearThread(),
+      },
+    ]
+    const skillItems = (Array.isArray(skills) ? skills : [])
+      .filter((skill) => skill && skill.enabled !== false && skill.name)
+      .map((skill) => ({
+        id: `skill:${skill.name}`,
+        kind: 'skill',
+        name: skill.name,
+        label: `/${skill.name}`,
+        hint: skill.description ? `技能 · ${skill.description}` : '技能 · 本轮注入说明',
+        instructions: String(skill.instructions || skill.description || '').slice(0, 3000),
+        icon: Sparkles,
+      }))
+    const pluginItems = (Array.isArray(plugins) ? plugins : [])
+      .filter((plugin) => plugin && plugin.enabled !== false && plugin.name)
+      .map((plugin) => ({
+        id: `plugin:${plugin.name}`,
+        kind: 'plugin',
+        name: plugin.name,
+        label: `/${plugin.name}`,
+        hint: plugin.description ? `插件 · ${plugin.description}` : '插件 · 本轮注入说明',
+        instructions: String(plugin.instructions || plugin.description || '').slice(0, 3000),
+        icon: Plug,
+      }))
+    return [...commands, ...skillItems, ...pluginItems]
+    // thread / teamsData 变化时重建命令，避免斜杠命令闭包拿到旧对话上下文。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [skills, plugins, thread, teamsData])
+
+  const slashMatch = String(input).match(/(^|\s)\/([\w一-龥-]*)$/u)
+  const slashQuery = slashMatch ? slashMatch[2].toLowerCase() : null
+  const slashMatches = useMemo(() => {
+    if (slashQuery == null) return []
+    return slashItems.filter((item) => {
+      if (!slashQuery) return true
+      return [item.name, item.label, String(item.id).replace(/^(cmd|skill|plugin):/, '')]
+        .some((value) => String(value || '').toLowerCase().includes(slashQuery))
+    }).slice(0, 8)
+  }, [slashItems, slashQuery])
+  const slashOpen = slashQuery != null && slashMatches.length > 0
+  const activeSlashIndex = Math.max(0, Math.min(slashIndex, slashMatches.length - 1))
+
+  const removeSlashFragment = () => {
+    setInput((prev) => String(prev).replace(/(^|\s)\/[\w一-龥-]*$/u, (match, lead) => (lead ? ' ' : '')).trimEnd())
+  }
+
+  const pickSlash = (item) => {
+    if (!item) return
+    if (item.kind === 'command') {
+      removeSlashFragment()
+      setSlashIndex(0)
+      item.run?.()
+      return
+    }
+    setInjected((prev) => (prev.some((entry) => entry.id === item.id) ? prev : [...prev, item]))
+    removeSlashFragment()
+    setSlashIndex(0)
+    requestAnimationFrame(() => inputRef.current?.focus())
+  }
+
+  const onComposerKeyDown = (event) => {
+    if (!slashOpen) return
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      setSlashIndex((index) => (index + 1) % slashMatches.length)
+      return
+    }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      setSlashIndex((index) => (index - 1 + slashMatches.length) % slashMatches.length)
+      return
+    }
+    if (event.key === 'Enter' || event.key === 'Tab') {
+      event.preventDefault()
+      pickSlash(slashMatches[activeSlashIndex])
+      return
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      setInput((prev) => String(prev).replace(/(^|\s)\/[\w一-龥-]*$/u, (match, lead) => (lead ? ' ' : '')).trimEnd())
+    }
+  }
+
+  const deleteMessage = (id) => {
+    if (!id) return
+    setThread((prev) => prev.filter((item) => item.id !== id))
+    if (previewId === id) setPreviewId(null)
+  }
+
+  const lastUserText = () => [...thread].reverse().find((item) => item.role === 'user')?.text || ''
 
   const createSeedFromThread = async (explicit = '') => {
     const candidate = String(explicit || '').trim()
@@ -261,16 +395,50 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
     dismiss()
   }
 
-  const send = async (raw) => {
+  const send = async (raw, extraInjected = []) => {
     const text = String(raw ?? input).trim()
     if (!text || busyRef.current) return
     setInput('')
+    // 直接输入 `/命令` 也能执行；技能/插件命令在没有补充问题时只加入本轮，不空发消息。
+    const slashCommand = text.match(/^\/([\w一-龥-]+)\s*([\s\S]*)$/u)
+    if (slashCommand) {
+      const needle = slashCommand[1].toLowerCase()
+      const rest = slashCommand[2].trim()
+      const item = slashItems.find((entry) => (
+        [entry.name, entry.label, String(entry.id).replace(/^(cmd|skill|plugin):/, '')]
+          .some((value) => String(value || '').toLowerCase() === needle)
+      )) || slashItems.find((entry) => String(entry.name || '').toLowerCase().includes(needle))
+      if (item) {
+        if (item.kind === 'command') {
+          if (item.id === 'cmd:teams' && rest) {
+            busyRef.current = true
+            setBusy(true)
+            setThread((prev) => [...prev, { role: 'user', text: rest }])
+            try { await runTeamForThread(rest, '用户从 /专家团 发起接力') } finally { busyRef.current = false; setBusy(false) }
+            return
+          }
+          item.run?.()
+          if (rest) return send(rest)
+          return
+        }
+        setInjected((prev) => (prev.some((entry) => entry.id === item.id) ? prev : [...prev, item]))
+        if (!rest) {
+          setThread((prev) => [...prev, {
+            role: 'assistant',
+            text: `> 已把${item.kind === 'skill' ? '技能' : '插件'}「${item.name}」加入本轮注入。写下问题后发送即可；发送完会自动移出。`,
+          }])
+          return
+        }
+        return send(rest, [item])
+      }
+    }
     if (!text.includes('@') && /通知|提醒/.test(text) && /打开|看|查/.test(text) && text.length <= 14) {
       window.dispatchEvent(new Event('coisle:bell'))
       setOpen(false)
       return
     }
 
+    setInjected([])
     busyRef.current = true
     setBusy(true)
     setThread((prev) => [...prev, { role: 'user', text }])
@@ -353,6 +521,10 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
         return
       }
 
+      const sendInjected = extraInjected.length ? [...injected, ...extraInjected] : injected
+      const sendInjectedBlock = sendInjected.length
+        ? sendInjected.map((item) => `## 本轮启用${item.kind === 'skill' ? '技能' : '插件'}：${item.name}\n${item.instructions || item.hint || ''}`).join('\n\n')
+        : ''
       const livePersona = buildPersona(loadProfileSettings())
       const baseSystem = [
         '你是 COISLE 的全局控制助理：能解释页面、直接操作应用，也能联网检索、查文献、发现技能与发起专家团。',
@@ -361,7 +533,8 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
         '外部事实（推荐/最新/有哪些/值不值得/现在怎么样）必须先联网并给来源；没有联网结果就明说。',
         COMMAND_HELP,
         '执行界面操作时只选一行 ACTION，参数写清楚；不需要操作时不要输出 ACTION。',
-      ].join('\n')
+        sendInjectedBlock,
+      ].filter(Boolean).join('\n')
       let webData = null
       let webBlock = ''
       if (needsWebLookup(text)) {
@@ -444,13 +617,24 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
         if (!source?.url || mergedSources.some((item) => item.url === source.url)) continue
         mergedSources.push(source)
       }
+      const teamReady = Array.isArray(teamsData?.teams) && teamsData.teams.length > 0
+      const localTeamSuggestion = teamReady
+        && !teamRun
+        && !serverSuggestions.some((suggestion) => suggestion?.action === 'escalate_team')
+        && shouldSuggestTeam(text)
+        ? [{
+          action: 'escalate_team',
+          label: '交给专家团接力',
+          reason: '这条任务包含多个子问题 / 多视角 / 文献证据需求。点一下会把当前问题与最近对话交给专家团并行检查，结果回到这段对话里。',
+        }]
+        : []
       pushThread({
         role: 'assistant',
         text: reply,
         run: teamRun,
         toolCalls: serverToolCalls,
         sources: mergedSources,
-        suggestions: serverSuggestions,
+        suggestions: serverSuggestions.length ? serverSuggestions : localTeamSuggestion,
       })
     } catch (err) {
       const raw = String(err?.message || '')
@@ -516,6 +700,17 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
               <span className="ui-mono assistant-page">{PAGE_LABEL[view] || view}</span>
               <button
                 type="button"
+                className={`assistant-close${historyOpen ? ' is-active' : ''}`}
+                onClick={() => setHistoryOpen((value) => !value)}
+                aria-label="按条查看全局 AI 历史"
+                aria-expanded={historyOpen}
+                title="按条查看 / 删除本机历史"
+              >
+                <History size={13} />
+                {thread.length ? <span className="assistant-history-count">{thread.length}</span> : null}
+              </button>
+              <button
+                type="button"
                 className="assistant-close assistant-clear"
                 onClick={clearThread}
                 aria-label="清空全局 AI 对话"
@@ -525,6 +720,63 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
               </button>
               <button type="button" className="assistant-close" onClick={dismiss} aria-label="关闭"><X size={14} /></button>
             </div>
+
+            {historyOpen ? (
+              <div className="assistant-history" role="region" aria-label="全局 AI 历史（按条）">
+                <div className="assistant-history-head">
+                  <b><History size={12} /> 历史 {thread.length} 条</b>
+                  <span>点条目删除单条；不会影响其他页面</span>
+                  <button type="button" onClick={() => setHistoryOpen(false)} aria-label="收起历史"><X size={12} /></button>
+                </div>
+                {thread.length ? (
+                  <div className="assistant-history-list">
+                    {[...thread].reverse().map((item, index) => (
+                      <div className={`assistant-history-row is-${item.role}`} key={item.id || `h-${index}`}>
+                        <span className="assistant-history-role">{item.role === 'user' ? '你' : 'AI'}</span>
+                        <button
+                          type="button"
+                          className="assistant-history-text"
+                          title="点击查看这条原文"
+                          onClick={() => { setPreviewId(item.role === 'assistant' ? item.id : null); setHistoryOpen(false) }}
+                        >
+                          {String(item.text || item.run?.teamName || '（过程记录）').replace(/\s+/g, ' ').slice(0, 120)}
+                        </button>
+                        <span className="ui-mono assistant-history-time">
+                          {item.at ? new Date(item.at).toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' }) : ''}
+                        </span>
+                        <button
+                          type="button"
+                          className="assistant-history-del"
+                          onClick={() => deleteMessage(item.id)}
+                          aria-label="删除这条历史"
+                          title="删除这条"
+                        >
+                          <Trash2 size={11} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : <p className="assistant-history-empty">还没有历史。发出第一条消息后会出现在这里。</p>}
+              </div>
+            ) : null}
+
+            {stretch ? (
+              <div className="assistant-stretch" role="status">
+                <Activity size={14} />
+                <div>
+                  <b>已经连续使用 {stretch.minutes} 分钟</b>
+                  <span>起身活动 2 分钟，回来再继续；这比硬撑更省时间。</span>
+                </div>
+                <button
+                  type="button"
+                  className="ui-btn ui-btn-primary ui-btn-sm"
+                  onClick={() => { focusTimer.start(2); islandStore.markBreak(); setStretch(null); dismiss() }}
+                >
+                  休息 2 分钟
+                </button>
+                <button type="button" className="ui-btn ui-btn-text ui-btn-sm" onClick={() => { islandStore.dismissReminder(); setStretch(null) }}>稍后</button>
+              </div>
+            ) : null}
 
             <div className={`assistant-body is-${chatStyle}`} ref={bodyRef}>
               {thread.length === 0 && (
@@ -617,6 +869,15 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
                     onRetry={m.role === 'assistant' ? () => (m.retry ? send(m.retry) : retryMessage(m)) : undefined}
                     busy={busy}
                   />
+                  <button
+                    type="button"
+                    className="assistant-msg-del"
+                    onClick={() => deleteMessage(m.id)}
+                    aria-label="删除这条消息"
+                    title="删除这条消息"
+                  >
+                    <Trash2 size={11} />
+                  </button>
                   {m.role === 'assistant' && m.sources?.some((source) => source.url) ? (
                     <div className="assistant-source-actions">
                       <button
@@ -661,6 +922,17 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
               <span className="assistant-context-chip">笔记 {vault?.stats?.notes || 0}</span>
               <span className="assistant-context-chip">待复习 {cards?.stats?.due || 0}</span>
               <span className="assistant-context-chip">待办 {(plan?.todos || []).filter((t) => !t.done).length}</span>
+              {Array.isArray(teamsData?.teams) && teamsData.teams.length ? (
+                <button
+                  type="button"
+                  className="assistant-context-chip is-action"
+                  disabled={busy || !lastUserText()}
+                  onClick={() => runTeamForThread(lastUserText(), '用户从全局 AI 一键交给专家团接力')}
+                  title="把当前问题与最近对话交给专家团；结果回到这段对话"
+                >
+                  <Users size={10} /> 交专家团接力
+                </button>
+              ) : null}
               <button
                 type="button"
                 className="assistant-context-chip is-action"
@@ -690,29 +962,78 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
               }}
               disabled={busy}
             />
-            <form
-              className="assistant-input-row"
-              onSubmit={(e) => { e.preventDefault(); send() }}
-            >
-              <SpeechButton
-                value={input}
-                onChange={setInput}
-                disabled={busy}
-                onNotice={setVoiceNotice}
-                onFallback={() => setVoiceFallback(true)}
-              />
-              <input
-                ref={inputRef}
-                className="ui-input"
-                value={input}
-                onChange={(e) => setInput(e.target.value)}
-                placeholder="例如：查一下最新进展 / 给我出题 / 建种子：… / 拉专家团"
-                maxLength={400}
-              />
-              <button type="submit" className="assistant-send" disabled={!input.trim() || busy} aria-label="发送">
-                <CornerDownLeft size={15} />
-              </button>
-            </form>
+            <div className="assistant-composer">
+              {injected.length ? (
+                <div className="assistant-injected" aria-label="本轮注入">
+                  {injected.map((item) => (
+                    <span key={item.id} className="assistant-injected-chip" title={item.hint}>
+                      {item.kind === 'skill' ? <Sparkles size={10} /> : <Plug size={10} />}
+                      {item.name}
+                      <button
+                        type="button"
+                        onClick={() => setInjected((prev) => prev.filter((entry) => entry.id !== item.id))}
+                        aria-label={`移除${item.name}`}
+                      >
+                        <X size={9} />
+                      </button>
+                    </span>
+                  ))}
+                  <span className="assistant-injected-hint">只在下一轮生效</span>
+                </div>
+              ) : null}
+              {slashOpen ? (
+                <div className="assistant-slash" role="listbox" aria-label="斜杠命令、技能与插件">
+                  <div className="assistant-slash-head">
+                    <Wrench size={11} /> 命令 / 技能 / 插件
+                    <span>↑↓ 选择 · Enter 确认 · Esc 关闭</span>
+                  </div>
+                  {slashMatches.map((item, index) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="option"
+                      aria-selected={index === activeSlashIndex}
+                      className={`assistant-slash-item${index === activeSlashIndex ? ' is-on' : ''}`}
+                      onMouseEnter={() => setSlashIndex(index)}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => pickSlash(item)}
+                    >
+                      <span className={`assistant-slash-kind is-${item.kind}`}>
+                        {item.kind === 'skill' ? <Sparkles size={11} /> : item.kind === 'plugin' ? <Plug size={11} /> : <ChevronRight size={11} />}
+                      </span>
+                      <b>{item.label}</b>
+                      <small>{item.hint}</small>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+              <form
+                className="assistant-input-row"
+                onSubmit={(e) => { e.preventDefault(); send() }}
+              >
+                <SpeechButton
+                  value={input}
+                  onChange={setInput}
+                  disabled={busy}
+                  onNotice={setVoiceNotice}
+                  onFallback={() => setVoiceFallback(true)}
+                />
+                <input
+                  ref={inputRef}
+                  className="ui-input"
+                  value={input}
+                  onChange={(e) => { setInput(e.target.value); setSlashIndex(0) }}
+                  onKeyDown={onComposerKeyDown}
+                  placeholder="例如：查一下最新进展 / 输入「/」调用命令、技能与插件"
+                  maxLength={400}
+                  aria-autocomplete="list"
+                  aria-expanded={slashOpen}
+                />
+                <button type="submit" className="assistant-send" disabled={!input.trim() || busy} aria-label="发送">
+                  <CornerDownLeft size={15} />
+                </button>
+              </form>
+            </div>
         </div>
       )}
 
