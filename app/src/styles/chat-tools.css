@@ -815,3 +815,30 @@
   .composer { transition: box-shadow .2s ease; }
   .composer:focus-within { transform: none; }
 }
+
+/* ---------- 对话历史：更多操作 ---------- */
+.hist-archive-toggle {
+  border: 1px solid var(--line); background: var(--bg-1); color: var(--ink-3);
+  height: 24px; padding: 0 9px; border-radius: 999px; font: inherit; font-size: 11px; cursor: pointer;
+}
+.hist-archive-toggle:hover { color: var(--ink-1); border-color: var(--line-strong); }
+.hist-archive-toggle.is-on { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+
+.hist-item-more { position: relative; display: inline-flex; }
+.hist-more-btn {
+  width: 20px; height: 20px; border: 0; border-radius: 6px; background: transparent;
+  color: var(--ink-3); cursor: pointer; line-height: 1; font-size: 14px;
+}
+.hist-more-btn:hover { color: var(--ink-0); background: var(--hover-soft, rgba(0,0,0,.05)); }
+.hist-more-pop {
+  position: absolute; right: 0; top: 22px; z-index: 40; min-width: 132px;
+  display: flex; flex-direction: column; padding: 4px;
+  border-radius: 10px; border: 1px solid var(--line-strong);
+  background: var(--bg-glass-strong); backdrop-filter: blur(16px);
+  box-shadow: var(--shadow-float);
+}
+.hist-more-pop button {
+  border: 0; background: transparent; color: var(--ink-1);
+  text-align: left; padding: 6px 9px; border-radius: 7px; font: inherit; font-size: 12px; cursor: pointer;
+}
+.hist-more-pop button:hover { background: var(--accent-soft); color: var(--ink-0); }

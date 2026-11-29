@@ -1768,6 +1768,24 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
     showToast('对话已删除', 'info')
   }
 
+  // 归档：只是在本机把这段对话从列表里收起来，数据不动，随时能取消。
+  const [archivedConvs, setArchivedConvs] = useState(() => {
+    try { return new Set(JSON.parse(readScoped('coisle.archivedConvs') || '[]')) } catch { return new Set() }
+  })
+  const [convMenu, setConvMenu] = useState('')
+  const [showArchived, setShowArchived] = useState(false)
+  const toggleArchive = (id, event) => {
+    event?.stopPropagation?.()
+    setArchivedConvs((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id); else next.add(id)
+      try { writeScoped('coisle.archivedConvs', JSON.stringify([...next])) } catch { /* ignore */ }
+      return next
+    })
+    setConvMenu('')
+    showToast(archivedConvs.has(id) ? '已取消归档' : '已归档，可在列表顶部切换查看', 'info')
+  }
+
   const copyText = async (text) => {
     try {
       await navigator.clipboard.writeText(text)
@@ -2824,7 +2842,16 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
             >
               <div className="chat-drawer-head">
                 <span className="ui-row" style={{ fontSize: 12.5, fontWeight: 600 }}><History size={14} /> 对话历史</span>
-                <div className="ui-row" style={{ gap: 2 }}>
+                <div className="ui-row" style={{ gap: 4 }}>
+                  {archivedConvs.size ? (
+                    <button
+                      type="button"
+                      className={`hist-archive-toggle${showArchived ? ' is-on' : ''}`}
+                      onClick={() => setShowArchived((v) => !v)}
+                    >
+                      {showArchived ? '隐藏归档' : `归档 ${archivedConvs.size}`}
+                    </button>
+                  ) : null}
                   <IconBtn label="新对话" onClick={resetThread}><Plus size={15} /></IconBtn>
                   <IconBtn label="关闭" onClick={() => setHistoryOpen(false)}><X size={15} /></IconBtn>
                 </div>
@@ -2833,7 +2860,9 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
                 <AnimatedList
                   className="chat-drawer-list"
                   style={{ flex: 1, overflowY: 'auto', padding: '4px 8px 12px', gap: 2 }}
-                  items={conversations.map((c) => ({
+                  items={conversations
+                    .filter((c) => showArchived || !archivedConvs.has(c.id))
+                    .map((c) => ({
                     id: c.id,
                     content: (
                       <div
@@ -2848,6 +2877,23 @@ export default function ChatView({ onNavigate, agent = null, pendingPrompt = nul
                         <span className="ui-row" style={{ gap: 8 }}>
                           <span className="hist-item-meta">{c.messageCount} 条 · {new Date(c.updatedAt).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })}</span>
                           <span className="ui-spacer" />
+                          <span className="hist-item-more">
+                            <button
+                              type="button"
+                              className="hist-more-btn"
+                              aria-label="更多操作"
+                              onClick={(e) => { e.stopPropagation(); setConvMenu((cur) => (cur === c.id ? '' : c.id)) }}
+                            >
+                              ⋯
+                            </button>
+                            {convMenu === c.id ? (
+                              <span className="hist-more-pop" role="menu" onClick={(e) => e.stopPropagation()}>
+                                <button type="button" role="menuitem" onClick={() => { setConvMenu(''); resetThread(); requestAnimationFrame(() => openConversation(c.id)) }}>在新对话中打开</button>
+                                <button type="button" role="menuitem" onClick={() => { setConvMenu(''); onNavigate?.('teams', { task: c.title }) }}>交给专家团</button>
+                                <button type="button" role="menuitem" onClick={(e) => toggleArchive(c.id, e)}>{archivedConvs.has(c.id) ? '取消归档' : '归档'}</button>
+                              </span>
+                            ) : null}
+                          </span>
                           <DustDelete
                             label="删除对话"
                             title="删除这段对话"
