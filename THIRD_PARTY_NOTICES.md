@@ -34,3 +34,34 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+## Excalidraw（自由画布）
+
+- 项目：Excalidraw — Virtual whiteboard for sketching hand-drawn like diagrams
+- 作者：Excalidraw contributors
+- 源地址：https://github.com/excalidraw/excalidraw
+- 许可：MIT License
+- 使用范围：`app/package.json` 依赖 `@excalidraw/excalidraw@0.18.1`；`app/src/views/mindmap/ExcalidrawCanvas.jsx` 直接渲染官方 React 组件，提供自由绘制、框选/多选、缩放平移、键盘（删除/复制/粘贴/撤销）、图片与导出能力。COISLE 仅通过官方 props、自定义 MainMenu 与 CSS 隐藏第三方品牌入口，未修改或冒充其源代码；MIT 归属保留在本文件中。
+
+```
+MIT License
+
+Copyright (c) 2020 Excalidraw
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

@@ -1,7 +1,7 @@
 import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import {
-  Bold, ChevronDown, ChevronRight, Code2, Compass, FilePlus2, FileText, Folder, FolderClosed,
-  FolderOpen, GitBranch, Heading2, Import, Italic, Layers, Link2, Maximize2, Minimize2, Network, Plus, RefreshCw,
+  Bold, ChevronDown, ChevronRight, Code2, Compass, Download, FilePlus2, FileText, Folder, FolderClosed,
+  FolderOpen, GitBranch, Heading2, Import, Italic, Layers, Link2, Maximize2, MessageSquare, Minimize2, Network, Plus, RefreshCw,
   Search, Star, StickyNote, Trash2, Wand2, X,
 } from 'lucide-react'
 import ReactMarkdown from '../../lib/markdown.jsx'
@@ -292,6 +292,8 @@ export default function VaultView({ payload, onConsumePayload, onNavigate }) {
   const [newFolder, setNewFolder] = useState('')
   const [renameOpen, setRenameOpen] = useState(false)
   const [renameValue, setRenameValue] = useState('')
+  const [renameTarget, setRenameTarget] = useState(null)
+  const [noteMenu, setNoteMenu] = useState(null)
   const [deleteTarget, setDeleteTarget] = useState(null)
   const [aiOpen, setAiOpen] = useState(false)
   const [aiBusy, setAiBusy] = useState(false)
@@ -401,6 +403,98 @@ export default function VaultView({ payload, onConsumePayload, onNavigate }) {
   const selectNote = (path) => {
     setActivePath(path)
     setMode('notes')
+    setNoteMenu(null)
+  }
+
+  useEffect(() => {
+    if (!noteMenu) return undefined
+    const onDown = (event) => {
+      if (event.target.closest?.('.vault-context-menu')) return
+      setNoteMenu(null)
+    }
+    const onKey = (event) => { if (event.key === 'Escape') setNoteMenu(null) }
+    document.addEventListener('pointerdown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('pointerdown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [noteMenu])
+
+  const openNoteMenu = (event, note) => {
+    event.preventDefault()
+    event.stopPropagation()
+    const width = 240
+    const height = 330
+    setNoteMenu({
+      x: Math.max(8, Math.min(event.clientX, window.innerWidth - width - 8)),
+      y: Math.max(8, Math.min(event.clientY, window.innerHeight - height - 8)),
+      path: note.path,
+      title: note.title || note.name || '笔记',
+    })
+  }
+
+  const noteContentFor = async (note) => {
+    if (!note) return ''
+    if (note.path === active?.path) return editorRef.current?.getContent() ?? note.content ?? note.body ?? ''
+    if (note.content != null) return note.content
+    const loaded = await loadNoteContent(note.path).catch(() => null)
+    return loaded?.content || note.body || ''
+  }
+
+  const copyNoteLink = async (note) => {
+    try {
+      await navigator.clipboard.writeText(`[[${note.title || note.name || note.path}]]`)
+      showToast('已复制笔记双链', 'success')
+    } catch {
+      showToast('浏览器未允许复制，请手动选择文本', 'warn')
+    }
+    setNoteMenu(null)
+  }
+
+  const moveNoteToCanvas = async (note) => {
+    setNoteMenu(null)
+    const content = await noteContentFor(note)
+    onNavigate?.('canvas', {
+      title: note.title || note.name || '笔记',
+      body: content || note.body || '',
+      path: note.path,
+    })
+    showToast('已把笔记送到画布', 'success')
+  }
+
+  const askAIAboutNote = async (note) => {
+    setNoteMenu(null)
+    const content = await noteContentFor(note)
+    onNavigate?.('chat', {
+      prompt: [
+        `请帮我理解这篇笔记《${note.title || note.name || note.path}》。`,
+        '先给出三句话摘要，再列出关键概念、可能的前置知识、以及我可以马上做的 3 个练习。',
+        '',
+        String(content || note.body || '').slice(0, 6000),
+      ].join('\n'),
+    })
+  }
+
+  const exportNote = async (note) => {
+    setNoteMenu(null)
+    const content = await noteContentFor(note)
+    if (!content) { showToast('这篇笔记还没有可导出的正文', 'warn'); return }
+    const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = `${safeTitle(note.title || note.name || 'note')}.md`
+    anchor.click()
+    URL.revokeObjectURL(url)
+    showToast('已导出 Markdown', 'success')
+  }
+
+  const startRename = (note) => {
+    setNoteMenu(null)
+    setRenameTarget(note)
+    setRenameValue(note.title || note.name || '')
+    setRenameOpen(true)
   }
 
   const openWikilink = async (target) => {
@@ -429,23 +523,27 @@ export default function VaultView({ payload, onConsumePayload, onNavigate }) {
   }
 
   const doRename = async () => {
-    if (!active) return
+    const target = renameTarget || active
+    if (!target) return
     const nextTitle = safeTitle(renameValue)
-    if (nextTitle === active.title) { setRenameOpen(false); return }
+    if (nextTitle === target.title) { setRenameOpen(false); setRenameTarget(null); return }
     setBusy(true)
     try {
-      await editorRef.current?.flush()
-      const content = editorRef.current?.getContent() ?? active.content ?? ''
+      const content = target.path === active?.path
+        ? (editorRef.current?.getContent() ?? active.content ?? '')
+        : await noteContentFor(target)
       if (!content) { showToast('笔记正文尚未读取完成，请稍后再试', 'warn'); setBusy(false); return }
-      const folder = active.path.includes('/') ? active.path.split('/').slice(0, -1).join('/') : ''
+      if (target.path === active?.path) await editorRef.current?.flush()
+      const folder = target.path.includes('/') ? target.path.split('/').slice(0, -1).join('/') : ''
       const newPath = `${folder ? `${folder}/` : ''}${nextTitle}.md`
       const nextContent = content.replace(/^title:\s*.*$/m, `title: ${nextTitle}`)
-      const result = await saveNote({ path: newPath, oldPath: active.path, content: nextContent })
-      setActivePath(newPath)
+      const result = await saveNote({ path: newPath, oldPath: target.path, content: nextContent })
+      if (target.path === active?.path) setActivePath(newPath)
       // 关联闪卡跟随笔记改名，避免卡片指向不存在的旧路径
-      const affected = cards.items.filter((c) => c.notePath === active.path)
+      const affected = cards.items.filter((c) => c.notePath === target.path)
       await Promise.all(affected.map((c) => updateCard(c.id, { notePath: newPath }).catch(() => {})))
       setRenameOpen(false)
+      setRenameTarget(null)
       showToast(result?.rewrittenLinks ? `已重命名，同步更新 ${result.rewrittenLinks} 篇笔记的双链` : '已重命名', 'success')
     } catch (err) {
       showToast(err.message || '重命名失败', 'warn')
@@ -610,6 +708,7 @@ export default function VaultView({ payload, onConsumePayload, onNavigate }) {
           className={`tree-file${n.path === activePath ? ' is-active' : ''}`}
           style={{ paddingLeft: 20 + depth * 14 }}
           onClick={() => selectNote(n.path)}
+          onContextMenu={(event) => openNoteMenu(event, n)}
         >
           <StickyNote size={12} style={{ flex: 'none' }} />
           <span>{n.title}</span>
@@ -654,6 +753,7 @@ export default function VaultView({ payload, onConsumePayload, onNavigate }) {
                 type="button"
                 className={`tree-file branch-file${n.path === activePath ? ' is-active' : ''}`}
                 onClick={() => selectNote(n.path)}
+                onContextMenu={(event) => openNoteMenu(event, n)}
               >
                 <StickyNote size={12} style={{ flex: 'none' }} />
                 <span className="branch-name">{n.title}</span>
@@ -918,11 +1018,11 @@ export default function VaultView({ payload, onConsumePayload, onNavigate }) {
 
       <Modal
         open={renameOpen}
-        onClose={() => setRenameOpen(false)}
-        title="重命名笔记"
+        onClose={() => { setRenameOpen(false); setRenameTarget(null) }}
+        title={renameTarget ? `重命名「${renameTarget.title || renameTarget.name || '笔记'}」` : '重命名笔记'}
         footer={(
           <>
-            <Btn variant="ghost" size="sm" onClick={() => setRenameOpen(false)}>取消</Btn>
+            <Btn variant="ghost" size="sm" onClick={() => { setRenameOpen(false); setRenameTarget(null) }}>取消</Btn>
             <Btn variant="primary" size="sm" onClick={doRename} disabled={busy || !renameValue.trim()}>保存</Btn>
           </>
         )}
@@ -988,6 +1088,27 @@ export default function VaultView({ payload, onConsumePayload, onNavigate }) {
           <div className="ui-muted">没有生成可用的卡片，请重试或换一个模型。</div>
         )}
       </Modal>
+
+      {noteMenu ? (
+        <div
+          className="vault-context-menu"
+          role="menu"
+          aria-label={`${noteMenu.title} 的笔记菜单`}
+          style={{ left: noteMenu.x, top: noteMenu.y }}
+          onContextMenu={(event) => event.preventDefault()}
+        >
+          <div className="vault-context-title">{noteMenu.title}</div>
+          <button type="button" role="menuitem" onClick={() => selectNote(noteMenu.path)}><FileText size={12} /><span>打开</span></button>
+          <button type="button" role="menuitem" onClick={() => startRename(notes.find((n) => n.path === noteMenu.path) || noteMenu)}><FilePlus2 size={12} /><span>重命名</span></button>
+          <button type="button" role="menuitem" onClick={() => copyNoteLink(notes.find((n) => n.path === noteMenu.path) || noteMenu)}><Link2 size={12} /><span>复制双链</span></button>
+          <button type="button" role="menuitem" onClick={() => moveNoteToCanvas(notes.find((n) => n.path === noteMenu.path) || noteMenu)}><Network size={12} /><span>移到画布</span></button>
+          <button type="button" role="menuitem" onClick={() => askAIAboutNote(notes.find((n) => n.path === noteMenu.path) || noteMenu)}><MessageSquare size={12} /><span>问 AI</span></button>
+          <button type="button" role="menuitem" onClick={() => exportNote(notes.find((n) => n.path === noteMenu.path) || noteMenu)}><Download size={12} /><span>导出 Markdown</span></button>
+          <div className="vault-context-sep" />
+          <button type="button" role="menuitem" onClick={() => { setFavorites(toggleFavorite(noteMenu.path)); setNoteMenu(null); showToast(favorites.has(noteMenu.path) ? '已取消收藏' : '已收藏这篇笔记', 'success') }}><Star size={12} /><span>{favorites.has(noteMenu.path) ? '取消收藏' : '收藏'}</span></button>
+          <button type="button" role="menuitem" className="is-danger" onClick={() => { setDeleteTarget(notes.find((n) => n.path === noteMenu.path) || noteMenu); setNoteMenu(null) }}><Trash2 size={12} /><span>删除（移到回收站）</span></button>
+        </div>
+      ) : null}
 
       <SwipeToast toast={toast} />
     </div>

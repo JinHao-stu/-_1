@@ -239,6 +239,26 @@ function normalizeCanvasRoom(raw) {
   return { id, name, view: canvasView(raw.view), createdAt: text(raw.createdAt).slice(0, 40) }
 }
 
+function safeCanvasImage(raw) {
+  const value = text(raw).trim()
+  if (!value) return ''
+  if (/^data:image\/(?:png|jpe?g|gif|webp|svg\+xml);/iu.test(value)) return value.slice(0, 2_200_000)
+  if (/^https?:\/\//iu.test(value)) return value.slice(0, 2000)
+  return ''
+}
+
+function safeCanvasAttachment(raw) {
+  if (!isRecord(raw)) return null
+  const name = text(raw.name || raw.title).trim().slice(0, 160)
+  if (!name) return null
+  return {
+    name,
+    type: text(raw.type || raw.mime).slice(0, 80),
+    size: Math.max(0, Math.min(50 * 1024 * 1024, Number(raw.size) || 0)),
+    text: text(raw.text ?? raw.content).slice(0, 60000),
+  }
+}
+
 function normalizeCanvasNode(raw, index, roomIds, roomCounts) {
   if (!isRecord(raw)) return null
   const title = text(raw.title).trim().slice(0, 160)
@@ -266,6 +286,11 @@ function normalizeCanvasNode(raw, index, roomIds, roomCounts) {
     y: Math.round(canvasClamp(raw.y, 0, -8000, 8000)),
     w: canvasClamp(raw.w, 224, 168, 380),
     tone: CANVAS_TONES.has(raw.tone) ? raw.tone : 'neutral',
+    // 思维导图复用 canvas 文档时的可选字段：只在存在时写入，旧文档序列化结果保持不变。
+    ...(raw.free === true ? { free: true } : {}),
+    ...(text(raw.color) ? { color: text(raw.color).slice(0, 24) } : {}),
+    ...(safeCanvasImage(raw.image) ? { image: safeCanvasImage(raw.image) } : {}),
+    ...(safeCanvasAttachment(raw.attachment) ? { attachment: safeCanvasAttachment(raw.attachment) } : {}),
     createdAt: text(raw.createdAt || new Date().toISOString()).slice(0, 40),
     roomId,
     portal: false,

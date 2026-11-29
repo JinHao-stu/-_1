@@ -1073,3 +1073,128 @@
   color: var(--ink-2); font: inherit; font-size: 12.5px; cursor: pointer;
 }
 .mmo2-collapsed:hover { color: var(--accent); border-color: var(--accent); }
+
+/* ===== Excalidraw 自由画布（R05–R07 / R66） ===== */
+.mme-shell {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 8px;
+  min-height: 0;
+  margin: 0 18px 18px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--bg-1) 88%, transparent);
+  box-shadow: 0 18px 44px -34px rgba(20, 30, 50, .45);
+  overflow: hidden;
+}
+.mme-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 9px 12px; border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg-glass-strong) 86%, transparent);
+  flex-wrap: wrap;
+}
+.mme-bar-title { display: flex; align-items: center; gap: 9px; min-width: 0; flex-wrap: wrap; }
+.mme-bar-title strong { font-size: 13px; color: var(--ink-0); }
+.mme-bar-hint { font-size: 11px; color: var(--ink-3); }
+.mme-actions { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.mme-export { position: relative; }
+.mme-export-menu {
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 40;
+  display: grid; gap: 2px; min-width: 150px; padding: 5px;
+  border: 1px solid var(--line); border-radius: 12px;
+  background: var(--bg-1); box-shadow: var(--shadow-lg, 0 18px 40px -24px rgba(20,30,50,.5));
+}
+.mme-export-menu button {
+  border: 0; background: none; text-align: left; padding: 8px 10px; border-radius: 8px;
+  font: inherit; font-size: 12.5px; color: var(--ink-1); cursor: pointer;
+}
+.mme-export-menu button:hover { background: var(--accent-soft); color: var(--accent); }
+.mme-canvas { position: relative; min-height: 0; height: 100%; }
+.mme-canvas .excalidraw { height: 100%; min-height: 0; }
+.mme-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 6px 12px; border-top: 1px solid var(--line); color: var(--ink-3); font-size: 11px; }
+.mme-foot .ui-mono { color: var(--ink-3); }
+.mme-loading, .mme-error {
+  grid-row: 1 / -1; min-height: 320px; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 10px; color: var(--ink-2);
+}
+.mme-error { color: var(--danger, #b4453b); }
+.mme-error strong { font-size: 14px; }
+.mme-card-textarea { min-height: 210px; font-family: var(--mono, ui-monospace, monospace); font-size: 12.5px; }
+.mme-spin { animation: mme-spin 1s linear infinite; }
+@keyframes mme-spin { to { transform: rotate(360deg); } }
+
+/* 去掉 Excalidraw 的品牌印记 / 欢迎页角标：保留 MIT 归属文件，不展示第三方品牌。 */
+.mme-shell .excalidraw .ExcalidrawLogo,
+.mme-shell .excalidraw .welcome-screen-center,
+.mme-shell .excalidraw .welcome-screen-decor,
+.mme-shell .excalidraw .welcome-screen-decor-hint,
+.mme-shell .excalidraw a[href*="excalidraw.com"],
+.mme-shell .excalidraw a[href*="github.com/excalidraw"],
+.mme-shell .excalidraw .footer-center a[href*="excalidraw.com"],
+.mme-shell .excalidraw .dropdown-menu-item[data-testid="excalidraw-link"] { display: none !important; }
+.mme-shell .excalidraw { --color-primary: var(--accent, #5b8def); --color-primary-darker: color-mix(in srgb, var(--accent, #5b8def) 80%, #000); --border-radius-lg: 12px; }
+
+/* ===== Mermaid 工作台（R13） ===== */
+.mms {
+  display: grid; grid-template-rows: auto auto minmax(0, 1fr); gap: 8px;
+  min-height: 0; margin: 0 18px 18px;
+  border: 1px solid var(--line); border-radius: 18px; overflow: hidden;
+  background: color-mix(in srgb, var(--bg-1) 90%, transparent);
+}
+.mms-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.mms-title { display: flex; align-items: center; gap: 10px; color: var(--ink-0); }
+.mms-title div { display: flex; flex-direction: column; gap: 2px; }
+.mms-title strong { font-size: 13px; }
+.mms-title span { font-size: 11px; color: var(--ink-3); }
+.mms-actions { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.mms-types { display: flex; align-items: center; gap: 4px; padding: 6px 12px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+.mms-types::-webkit-scrollbar { display: none; }
+.mms-types button {
+  flex: none; border: 1px solid transparent; border-radius: 999px; padding: 5px 11px;
+  background: transparent; color: var(--ink-2); font: inherit; font-size: 12px; cursor: pointer;
+}
+.mms-types button:hover { background: var(--bg-glass-strong); color: var(--ink-0); }
+.mms-types button.is-on { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 34%, transparent); color: var(--accent); font-weight: 600; }
+.mms-types-gap { flex: 1; }
+.mms-type-ghost { display: inline-flex; align-items: center; gap: 4px; color: var(--ink-3) !important; }
+.mms-body { display: grid; grid-template-columns: minmax(280px, 0.9fr) minmax(0, 1.1fr); min-height: 0; }
+.mms-pane { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-height: 0; min-width: 0; }
+.mms-pane + .mms-pane { border-left: 1px solid var(--line); }
+.mms-pane-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 12px; border-bottom: 1px solid var(--line); font-size: 11px; color: var(--ink-3); }
+.mms-dirty { color: var(--warn, #b07a3f); }
+.mms-synced { color: var(--ink-3); }
+.mms-textarea {
+  resize: none; width: 100%; height: 100%; min-height: 0; border: 0; outline: none;
+  padding: 14px; background: color-mix(in srgb, var(--bg-0) 65%, transparent);
+  color: var(--ink-0); font-family: var(--mono, ui-monospace, monospace); font-size: 12.5px; line-height: 1.65;
+}
+.mms-file-row { display: flex; align-items: center; gap: 8px; padding: 7px 12px; border-top: 1px solid var(--line); flex-wrap: wrap; font-size: 11px; }
+.mms-file { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line); background: none; border-radius: 8px; padding: 4px 8px; color: var(--ink-2); font: inherit; font-size: 11px; cursor: pointer; }
+.mms-file:hover { border-color: var(--accent); color: var(--accent); }
+.mms-preview-body { position: relative; min-height: 0; overflow: auto; padding: 14px; background: var(--bg-0); }
+.mms-diagram { transform-origin: top left; transition: transform .18s ease; width: max-content; min-width: 100%; }
+.mms-diagram svg { max-width: none; height: auto; }
+.mms-zoom { display: flex; align-items: center; gap: 2px; }
+.mms-zoom-value { border: 0; background: none; color: var(--ink-2); font: inherit; font-size: 11px; min-width: 42px; cursor: pointer; }
+.mms-rendering { position: absolute; right: 14px; top: 12px; display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--ink-3); }
+.mms-error { display: grid; gap: 6px; padding: 14px; border: 1px solid color-mix(in srgb, var(--danger, #b4453b) 35%, var(--line)); border-radius: 12px; background: color-mix(in srgb, var(--danger, #b4453b) 7%, transparent); color: var(--ink-1); }
+.mms-error strong { color: var(--danger, #b4453b); font-size: 12.5px; }
+.mms-error span { font-size: 12px; line-height: 1.55; }
+.mms-error-tip { font-size: 11px; color: var(--ink-3); }
+.mms-empty { padding: 24px; }
+@media (max-width: 980px) {
+  .mms-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(240px, 1fr) minmax(260px, 1fr); }
+  .mms-pane + .mms-pane { border-left: 0; border-top: 1px solid var(--line); }
+}
+
+/* 节点内嵌图片 / 文稿（R65） */
+.mindmap-node-attach { font-size: 10px; fill: var(--ink-3); pointer-events: none; }
+.mindmap-embed-image { margin: 10px 0; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--bg-0); }
+.mindmap-embed-image img { display: block; width: 100%; max-height: 220px; object-fit: cover; }
+.mindmap-embed-image figcaption { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 9px; font-size: 11px; color: var(--ink-3); border-top: 1px solid var(--line); }
+.mindmap-embed-image figcaption button { border: 0; background: none; color: var(--ink-3); font: inherit; font-size: 11px; cursor: pointer; }
+.mindmap-embed-image figcaption button:hover { color: var(--danger, #b4453b); }
+.mindmap-embed-doc { margin: 10px 0; padding: 10px; border: 1px solid var(--line); border-radius: 12px; background: color-mix(in srgb, var(--accent) 5%, transparent); }
+.mindmap-embed-doc-head { font-size: 12px; font-weight: 600; color: var(--ink-1); margin-bottom: 4px; word-break: break-all; }
+.mindmap-embed-doc p { margin: 0 0 8px; font-size: 11.5px; color: var(--ink-2); white-space: pre-wrap; max-height: 160px; overflow: auto; }
+.mindmap-embed-actions { margin-top: 6px; }

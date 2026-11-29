@@ -30,6 +30,27 @@ function normalizeRoom(raw) {
   return { id, name, view: viewOf(raw.view), createdAt: String(raw.createdAt || '').slice(0, 40) }
 }
 
+function normalizeEmbeddedImage(raw) {
+  const value = String(raw || '').trim()
+  if (!value) return ''
+  // 只允许 SVG <image> 能安全加载的协议；数据 URL 上限约 2.2MB（前端会先压到 1400px）。
+  if (/^data:image\/(?:png|jpe?g|gif|webp|svg\+xml);/iu.test(value)) return value.slice(0, 2_200_000)
+  if (/^https?:\/\//iu.test(value)) return value.slice(0, 2000)
+  return ''
+}
+
+function normalizeAttachment(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const name = String(raw.name || raw.title || '').trim().slice(0, 160)
+  if (!name) return null
+  return {
+    name,
+    type: String(raw.type || raw.mime || '').slice(0, 80),
+    size: Math.max(0, Math.min(50 * 1024 * 1024, Number(raw.size) || 0)),
+    text: String(raw.text || raw.content || '').slice(0, 60000),
+  }
+}
+
 function normalizeNode(raw, index, roomIds, roomCounts) {
   if (!raw || typeof raw !== 'object') return null
   const title = String(raw.title || '').trim().slice(0, 160)
@@ -57,6 +78,12 @@ function normalizeNode(raw, index, roomIds, roomCounts) {
     y: Math.round(clamp(Number(raw.y) || 0, -8000, 8000)),
     w: clamp(Number(raw.w) || 224, 168, 380),
     tone: TONES.has(raw.tone) ? raw.tone : 'neutral',
+    // 思维导图复用同一份 canvas 文档：free 表示浮动主题，image/attachment 是节点内嵌内容。
+    // 旧文档没有这些字段时保持原有行为。
+    free: raw.free === true,
+    color: String(raw.color || '').slice(0, 24),
+    image: normalizeEmbeddedImage(raw.image),
+    attachment: normalizeAttachment(raw.attachment),
     createdAt: String(raw.createdAt || new Date().toISOString()),
     roomId,
     portal: false,

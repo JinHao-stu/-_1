@@ -23,9 +23,8 @@ import {
   mindmapToOpml, mindmapToSvg, numberMindTree, parseOutlinePaste, uniqueId, wrapMindTitle,
 } from '../../lib/mindmap.js'
 import OutlineView from './OutlineView.jsx'
-import FreeCanvas from './FreeCanvas.jsx'
+import ExcalidrawCanvas from './ExcalidrawCanvas.jsx'
 import MermaidStudio from './MermaidStudio.jsx'
-const ExcalidrawBoard = React.lazy(() => import('./ExcalidrawBoard.jsx'))
 import { Portal, PortalMenu } from './portal.jsx'
 import { MINDMAP_TEMPLATES, buildBlankDoc, buildTemplateDoc } from './mindmap-templates.js'
 
@@ -140,6 +139,46 @@ function currentTheme() {
   return typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
 }
 
+// 图片嵌入：光栅图先压到 1400px / JPEG 0.82，避免把几 MB 的原图塞进导图文档。
+// SVG / GIF 保留原文件，避免动图或矢量被画布栅格化。
+function readImageFile(file, maxSide = 1400) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onerror = () => reject(new Error('读取图片失败'))
+    reader.onload = () => {
+      const raw = String(reader.result || '')
+      if (!file.type.startsWith('image/') || file.type === 'image/svg+xml' || file.type === 'image/gif') {
+        resolve(raw)
+        return
+      }
+      const image = new Image()
+      image.onerror = () => resolve(raw)
+      image.onload = () => {
+        try {
+          const scale = Math.min(1, maxSide / Math.max(image.width || 1, image.height || 1))
+          const canvas = document.createElement('canvas')
+          canvas.width = Math.max(1, Math.round((image.width || 1) * scale))
+          canvas.height = Math.max(1, Math.round((image.height || 1) * scale))
+          const context = canvas.getContext('2d')
+          context.drawImage(image, 0, 0, canvas.width, canvas.height)
+          resolve(canvas.toDataURL('image/jpeg', 0.82))
+        } catch {
+          resolve(raw)
+        }
+      }
+      image.src = raw
+    }
+    reader.readAsDataURL(file)
+  })
+}
+
+const readTextFile = (file) => new Promise((resolve, reject) => {
+  const reader = new FileReader()
+  reader.onerror = () => reject(new Error('读取文稿失败'))
+  reader.onload = () => resolve(String(reader.result || ''))
+  reader.readAsText(file)
+})
+
 // 专注模式：保留根到目标节点的链路，并完整保留目标节点以下的子树。
 function restrictTreeToBranch(tree, targetId) {
   if (!tree?.root || !targetId) return tree
@@ -221,14 +260,15 @@ const HELP_SECTIONS = [
     ],
   },
   {
-    title: '自由画布',
+    title: '自由画布（Excalidraw）',
     items: [
-      ['V / R / O / D', '选择 / 矩形 / 圆 / 菱形'],
-      ['A / T / S / H', '箭头 / 文本 / 便签 / 平移'],
-      ['Shift + 点击', '多选图形；空白拖拽框选'],
-      ['双击图形', '编辑文字'],
+      ['V / R / O / D / A', '选择 / 矩形 / 圆 / 菱形 / 箭头'],
+      ['T / 双击', '文本；双击图形或文字直接编辑'],
+      ['Shift + 点击', '多选；空白拖拽框选'],
+      ['⌘/Ctrl + C / V', '复制粘贴；⌘/Ctrl + Z 撤销'],
       ['Delete', '删除选中的图形或箭头'],
-      ['Space + 拖拽', '平移画布；滚轮缩放'],
+      ['Space + 拖拽 / 滚轮', '平移 / 缩放画布'],
+      ['载入导图 / 同步回导图', '与脑图节点双向同步；离开画布时自动同步'],
     ],
   },
   {
@@ -303,6 +343,13 @@ export default function MindMapView({ onNavigate }) {
   const [fitSignal, setFitSignal] = useState(0)
   // 手动布局：用户自由拖动节点后进入手动排布，自动布局只在关闭它时重新计算。
   const [manualLayout, setManualLayout] = useState(() => stored.manualLayout === true)
+  const [embedTargetId, setEmbedTargetId] = useState('')
+  const [embedBusy, setEmbedBusy] = useState('')
+
+  const excalidrawRef = useRef(null)
+  const embedImageRef = useRef(null)
+  const embedDocRef = useRef(null)
+  const suppressNodeClickRef = useRef(false)
 
   const docRef = useRef(doc)
   const lastDocJsonRef = useRef(doc ? JSON.stringify(doc) : '')
@@ -690,20 +737,20 @@ export default function MindMapView({ onNavigate }) {
     const node = current.nodes.find((item) => item.id === id)
     if (!node) return false
     const title = patch.title !== undefined ? (String(patch.title).trim().slice(0, 160) || node.title) : node.title
-    const body = patch.body !== undefined ? String(patch.body).slice(0, 3000) : node.body
+    const body = patch.body !== undefined ? String(patch.body).slice(0, 6000) : node.body
     const color = patch.color !== undefined ? String(patch.color || '').slice(0, 24) : (node.color || '')
     const free = patch.free !== undefined ? Boolean(patch.free) : Boolean(node.free)
     const x = patch.x !== undefined ? (Number(patch.x) || 0) : node.x
     const y = patch.y !== undefined ? (Number(patch.y) || 0) : node.y
-    // 图片也走这里：之前白名单里没有 image，插图会被静默丢掉。
-    const image = patch.image !== undefined ? String(patch.image || '').slice(0, 400000) : (node.image || '')
+const image = patch.image !== undefined ? String(patch.image || '').slice(0, 2_200_000) : (node.image || '')
+    const attachment = patch.attachment !== undefined ? patch.attachment : (node.attachment || null)
     if (title === node.title && body === node.body && color === (node.color || '')
       && free === Boolean(node.free) && x === node.x && y === node.y
-      && image === (node.image || '')) return false
+      && image === (node.image || '') && JSON.stringify(attachment) === JSON.stringify(node.attachment || null)) return false
     const next = {
       ...current,
       nodes: current.nodes.map((item) => item.id === id
-        ? { ...item, title, body, color, free, x, y, image }
+        ? { ...item, title, body, color, free, x, y, image, attachment }
         : item),
     }
     return applyDoc(next, { record })
@@ -1408,6 +1455,157 @@ export default function MindMapView({ onNavigate }) {
     return node.id
   }
 
+  const pickEmbed = (kind, id) => {
+    if (!ensureEditable()) return
+    setEmbedTargetId(id)
+    if (kind === 'image') embedImageRef.current?.click()
+    else embedDocRef.current?.click()
+  }
+
+  const embedImage = async (event) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file || !embedTargetId) return
+    setEmbedBusy('image')
+    try {
+      const image = await readImageFile(file)
+      if (!image) throw new Error('这张图片无法读取')
+      commitNode(embedTargetId, { image }, { record: true })
+      showToast(`已嵌入图片：${file.name}`, 'success')
+    } catch (error) {
+      showToast(error.message || '嵌入图片失败', 'warn')
+    } finally {
+      setEmbedBusy('')
+      setEmbedTargetId('')
+    }
+  }
+
+  const embedDoc = async (event) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file || !embedTargetId) return
+    setEmbedBusy('doc')
+    try {
+      const text = await readTextFile(file)
+      if (!text.trim()) throw new Error('文稿没有可读取的文字内容')
+      commitNode(embedTargetId, {
+        attachment: {
+          name: file.name.slice(0, 160),
+          type: file.type || 'text/plain',
+          size: file.size,
+          text: text.slice(0, 60000),
+        },
+      }, { record: true })
+      showToast(`已嵌入文稿：${file.name}`, 'success')
+    } catch (error) {
+      showToast(error.message || '嵌入文稿失败；请使用 .md / .txt / .csv 文本文件', 'warn')
+    } finally {
+      setEmbedBusy('')
+      setEmbedTargetId('')
+    }
+  }
+
+  const removeEmbed = (id) => {
+    commitNode(id, { image: '', attachment: null }, { record: true })
+    showToast('已移除嵌入内容', 'success')
+  }
+
+  // 把 Excalidraw 画布的变化写回同一份导图文档：
+  // 位置/文字更新已有节点，新卡片作为浮动主题挂到当前选中节点或中心主题。
+  const syncCanvasToMap = ({ positions, additions = [], edgeAdditions = [] } = {}) => {
+    const current = docRef.current
+    if (!current) {
+      showToast('还没有可写入的导图文档；先添加一个中心主题再同步画布', 'warn')
+      return false
+    }
+    const positionMap = positions instanceof Map ? positions : new Map(Object.entries(positions || {}))
+    const existingIds = new Set(current.nodes.map((node) => node.id))
+    let nextNodes = current.nodes.map((node) => {
+      const placed = positionMap.get(node.id)
+      if (!placed) return node
+      return {
+        ...node,
+        x: Math.round(Number(placed.x) || 0),
+        y: Math.round(Number(placed.y) || 0),
+        ...(placed.title ? { title: String(placed.title).slice(0, 160) } : {}),
+      }
+    })
+    const byId = new Map(nextNodes.map((node) => [node.id, node]))
+    const attachTo = (selected && existingIds.has(selected.id))
+      ? selected.id
+      : (graph.tree.root?.id && existingIds.has(graph.tree.root.id) ? graph.tree.root.id : nextNodes[0]?.id || '')
+    const nextEdges = [...current.edges]
+    const hasEdge = (from, to) => nextEdges.some((edge) => (
+      (edge.from === from && edge.to === to) || (edge.from === to && edge.to === from)
+    ))
+    let added = 0
+    for (const item of additions) {
+      if (!item?.id) continue
+      if (byId.has(item.id)) {
+        const previous = byId.get(item.id)
+        const patched = {
+          ...previous,
+          title: String(item.title || previous.title).slice(0, 160),
+          body: String(item.body ?? previous.body).slice(0, 6000),
+          ...(item.image ? { image: item.image } : {}),
+          x: Number.isFinite(Number(item.x)) ? Number(item.x) : previous.x,
+          y: Number.isFinite(Number(item.y)) ? Number(item.y) : previous.y,
+        }
+        nextNodes = nextNodes.map((node) => (node.id === item.id ? patched : node))
+        byId.set(item.id, patched)
+        continue
+      }
+      const node = {
+        ...makeNode(String(item.title || '画布卡片').slice(0, 160)),
+        id: item.id,
+        body: String(item.body || '').slice(0, 6000),
+        image: item.image || '',
+        attachment: null,
+        free: true,
+        x: Math.round(Number(item.x) || 0),
+        y: Math.round(Number(item.y) || 0),
+      }
+      nextNodes.push(node)
+      byId.set(node.id, node)
+      existingIds.add(node.id)
+      if (attachTo && attachTo !== node.id) nextEdges.push(makeEdge(attachTo, node.id))
+      added += 1
+    }
+    let addedEdges = 0
+    for (const edge of edgeAdditions) {
+      const from = byId.has(edge.from) ? edge.from : ''
+      const to = byId.has(edge.to) ? edge.to : ''
+      if (!from || !to || from === to || hasEdge(from, to)) continue
+      const made = makeEdge(from, to)
+      made.id = edge.id || made.id
+      nextEdges.push(made)
+      addedEdges += 1
+    }
+    if (!positionMap.size && !added && !addedEdges && !additions.length) {
+      showToast('画布没有可同步的改动', 'info')
+      return false
+    }
+    const ok = applyDoc({ ...current, nodes: nextNodes, edges: nextEdges }, {
+      record: true,
+      message: `已同步画布：${positionMap.size} 个节点位置${added ? `，${added} 张新卡片` : ''}`,
+    })
+    if (ok) {
+      setManualLayout(true)
+      if (added) setFitSignal((value) => value + 1)
+    }
+    return ok
+  }
+
+  const switchWorkspace = (id) => {
+    if (workspace === 'free' && id !== 'free') {
+      // 离开画布时把位置与新卡片自动带回导图；没有变化时静默跳过。
+      try { excalidrawRef.current?.syncToMap?.({ silent: true }) } catch { /* noop */ }
+    }
+    setWorkspace(id)
+    setMenu('')
+    setContextMenu(null)
+  }
+
   // 手动布局：把当前自动布局的坐标写进文档里的每个树节点，之后用户拖拽即可自由摆放。
   const enterManualLayout = () => {
     if (!ensureEditable() || manualLayout) return false
@@ -1443,9 +1641,9 @@ export default function MindMapView({ onNavigate }) {
   const onNodeDown = (event, node) => {
     if (event.button !== 0 || node.depth === 0 || inlineEdit) return
     event.stopPropagation()
-    // 不在这里 setFocusId：一旦按下就选中，右侧详情面板会立刻弹出来，
-    // 拖一下也弹——这就是「拖完老是弹出一个框显示内容」。
-    // 现在只有真的"点了一下（没拖动）"才选中。
+// 不在 pointerdown 时打开内容/详情框：只有真正点击（没有拖动）才选中，
+    // 拖动过程中保持画布干净，避免浮层跟着拖动弹出。
+    suppressNodeClickRef.current = false
     setContextMenu(null)
     nodeDragRef.current = { id: node.id, startX: event.clientX, startY: event.clientY, moved: false }
     const move = (moveEvent) => {
@@ -1455,6 +1653,7 @@ export default function MindMapView({ onNavigate }) {
       if (!drag.moved && Math.hypot(moveEvent.clientX - drag.startX, moveEvent.clientY - drag.startY) < 5) return
       if (!drag.moved) {
         drag.moved = true
+        suppressNodeClickRef.current = true
         setDraggingNode(node.id)
         document.body.classList.add('is-mind-dragging')
         startAutoPan()
@@ -1480,6 +1679,7 @@ export default function MindMapView({ onNavigate }) {
         return
       }
       if (drag?.moved) {
+        suppressNodeClickRef.current = true
         if (target) {
           applyDrop(node.id, target)
           return
@@ -1496,9 +1696,8 @@ export default function MindMapView({ onNavigate }) {
           // 拖到空白处：手边没有手动布局就先快照坐标，再把这张卡片放到落点。
           const justEntered = !manualLayout ? enterManualLayout() : false
           commitNode(node.id, { x: Math.round(worldX), y: Math.round(worldY) }, { record: true })
-          // 拖完不选中、不弹详情：用户要的是"放这儿就走"，不是拖一下就开面板。
+// 拖完不选中、不弹详情：用户要的是"放这儿就走"，不是拖一下就开面板。
           if (justEntered) showToast('已切换为手动排布，之后的拖动都会自由摆放', 'info')
-          showToast(justEntered ? '已切换为手动排布并把节点放到落点；右键可恢复自动布局' : '已自由移动节点（手动排布），右键可恢复自动布局', 'info')
         } else {
           createFreeNode(worldX, worldY)
         }
@@ -1597,6 +1796,75 @@ export default function MindMapView({ onNavigate }) {
       if (recent.length) lines.push(`最近笔记：\n${recent.join('\n')}`)
     }
     return lines.join('\n').trim()
+  }
+
+  // 模型不可用时的确定性兜底：不编造内容，只把已有正文/笔记拆成
+  // 「概念—步骤—例子—练习」四类结构。布局仍走 layoutMindMap，自动避免重叠。
+  const buildDeterministicSubtree = (topicTitle, text) => {
+    const title = String(topicTitle || '知识结构').trim().slice(0, 160) || '知识结构'
+    const raw = String(text || '')
+    const points = []
+    const seen = new Set()
+    const push = (value) => {
+      const clean = String(value || '').replace(/^[-*+]\s+|^\d+[.)]\s+/u, '').replace(/[#*_`>]/g, '').trim()
+      const key = clean.toLowerCase()
+      if (clean.length < 2 || clean.length > 80 || seen.has(key)) return
+      seen.add(key)
+      points.push(clean.slice(0, 80))
+    }
+    for (const line of raw.split(/\r?\n/u)) {
+      if (line.trim()) push(line)
+    }
+    for (const sentence of raw.replace(/\s+/gu, ' ').split(/[。！？!?；;]/u)) push(sentence)
+    const usable = points.slice(0, 14)
+    const root = { ...makeNode(title), body: raw.slice(0, 1200) }
+    const nodes = [root]
+    const edges = []
+    const branches = [
+      { title: '核心概念', body: '先用自己的话定义它' },
+      { title: '关键步骤', body: '按可执行顺序排列' },
+      { title: '例子与证据', body: '能验证或反驳概念的例子' },
+      { title: '检查与练习', body: '合上资料能否复述' },
+    ]
+    branches.forEach((branch, index) => {
+      const branchNode = makeNode(branch.title)
+      branchNode.body = branch.body
+      nodes.push(branchNode)
+      edges.push(makeEdge(root.id, branchNode.id))
+      const bucket = usable.filter((_, itemIndex) => itemIndex % branches.length === index).slice(0, 3)
+      const leaves = bucket.length ? bucket : [branch.body, '写下一个具体问题', '找一个反例']
+      leaves.forEach((leaf) => {
+        const leafNode = makeNode(String(leaf).slice(0, 60))
+        nodes.push(leafNode)
+        edges.push(makeEdge(branchNode.id, leafNode.id))
+      })
+    })
+    return { nodes, edges, rootId: root.id }
+  }
+
+  const deterministicTidy = (parent, children) => {
+    const edits = []
+    const seen = new Set()
+    for (const child of children) {
+      const title = String(child.title || '').replace(/\s+/g, ' ').trim().slice(0, 160)
+      if (!title || seen.has(title.toLowerCase())) continue
+      seen.add(title.toLowerCase())
+      if (title !== child.title) edits.push({ id: child.id, title })
+    }
+    const additions = []
+    const existingTitles = new Set(children.map((child) => String(child.title || '').trim()))
+    const standard = [
+      { title: '关键方法', body: '把这一支落到可执行的动作' },
+      { title: '例子', body: '用一个具体例子验证这一支' },
+      { title: '易错点', body: '记录最容易混淆的一处' },
+      { title: '练习', body: '设计一个能自测的问题' },
+    ]
+    for (const item of standard) {
+      if (additions.length >= 3) break
+      if (existingTitles.has(item.title)) continue
+      additions.push({ ...makeNode(item.title), body: item.body })
+    }
+    return { edits, additions, parent }
   }
 
   const generateMindmap = async () => {
@@ -1705,35 +1973,48 @@ export default function MindMapView({ onNavigate }) {
       if (raw.nodes.length > 60) showToast('AI 返回超过 60 个节点，只保留了前 60 个', 'warn')
     } catch (error) {
       const message = error?.message || 'AI 生成失败：没有得到可用结果'
-      // 模型失败时用现有规则兜底：从选中节点正文 / 最近笔记的 Markdown 标题构建层级。
-      const fallbackSource = selected?.body || (notes[0] && String(notes[0].content || notes[0].body || ''))
+      // 模型失败时用确定性规则兜底：优先保留 Markdown 标题层级；
+      // 没有标题时把正文/最近笔记拆成结构化的四类分支，仍然经过自动布局，避免重叠。
+      const fallbackSource = selected?.body
+        || (notes[0] && String(notes[0].content || notes[0].body || ''))
+        || selected?.title
+        || graph.tree.root?.title
+        || ''
       let fallbackOk = false
       try {
+        let imported = null
         if (fallbackSource && /#{1,6}\s/iu.test(fallbackSource)) {
-          const imported = importMindmapFromMarkdown(fallbackSource, { maxNodes: 30 })
-          if (imported.nodes.length >= 2) {
-            const base = docRef.current
-              ? attachFreeNode(docRef.current, selected?.id || '')
-              : { ...emptyCanvasDoc(), rooms: Array.isArray(canvas?.rooms) ? canvas.rooms : [], activeRoomId: canvas?.activeRoomId || null, view: canvas?.view || { x: 0, y: 0, zoom: 1 } }
-            const attachTo = selected?.id && base.nodes.some((node) => node.id === selected.id)
-              ? selected.id
-              : (base.nodes.length ? (graph.tree.root?.id || base.nodes[0].id) : '')
-            const nextNodes = [...base.nodes, ...imported.nodes]
-            const nextEdges = [...base.edges, ...imported.edges]
-            if (attachTo) nextEdges.push(makeEdge(attachTo, imported.rootId || imported.nodes[0].id))
-            fallbackOk = applyDoc({ ...base, nodes: nextNodes, edges: nextEdges }, {
-              record: true,
-              message: `AI 不可用，已用规则从笔记/正文兜底生成 ${imported.nodes.length} 个层级节点`,
-            })
-            if (fallbackOk) {
-              if (!base.nodes.length) {
-                setRootId(imported.rootId || imported.nodes[0].id)
-                setCollapsed(new Set())
-              }
-              setFocusId(imported.rootId || imported.nodes[0].id)
-              setFitSignal((value) => value + 1)
-              showToast(`模型暂时不可用，已按 Markdown 标题生成兜底结构（${imported.nodes.length} 节点）`, 'info', 6000)
+          const parsed = importMindmapFromMarkdown(fallbackSource, { maxNodes: 30 })
+          if (parsed.nodes.length >= 2) imported = parsed
+        }
+        if (!imported) {
+          imported = buildDeterministicSubtree(
+            selected?.title || graph.tree.root?.title || '知识结构',
+            fallbackSource,
+          )
+        }
+        if (imported?.nodes?.length) {
+          const base = docRef.current
+            ? attachFreeNode(docRef.current, selected?.id || '')
+            : { ...emptyCanvasDoc(), rooms: Array.isArray(canvas?.rooms) ? canvas.rooms : [], activeRoomId: canvas?.activeRoomId || null, view: canvas?.view || { x: 0, y: 0, zoom: 1 } }
+          const attachTo = selected?.id && base.nodes.some((node) => node.id === selected.id)
+            ? selected.id
+            : (base.nodes.length ? (graph.tree.root?.id || base.nodes[0].id) : '')
+          const nextNodes = [...base.nodes, ...imported.nodes]
+          const nextEdges = [...base.edges, ...imported.edges]
+          if (attachTo) nextEdges.push(makeEdge(attachTo, imported.rootId || imported.nodes[0].id))
+          fallbackOk = applyDoc({ ...base, nodes: nextNodes, edges: nextEdges }, {
+            record: true,
+            message: `AI 不可用，已用确定性规则生成 ${imported.nodes.length} 个结构化节点`,
+          })
+          if (fallbackOk) {
+            if (!base.nodes.length) {
+              setRootId(imported.rootId || imported.nodes[0].id)
+              setCollapsed(new Set())
             }
+            setFocusId(imported.rootId || imported.nodes[0].id)
+            setFitSignal((value) => value + 1)
+            showToast(`模型暂时不可用，已按确定性规则生成兜底结构（${imported.nodes.length} 节点，自动布局不重叠）`, 'info', 6000)
           }
         }
       } catch { /* fallback 失败就交给下面的错误提示 */ }
@@ -1807,8 +2088,37 @@ export default function MindMapView({ onNavigate }) {
       setFitSignal((value) => value + 1)
     } catch (error) {
       const message = error?.message || 'AI 整理失败：没有得到可用结果'
-      setAiError(message)
-      showToast(message, 'warn', 6000)
+      // 确定性兜底：修掉重复/空白标题，补齐 2-3 个标准分支。不编造具体知识内容。
+      let fallbackOk = false
+      try {
+        const children = selected.children || []
+        const draft = deterministicTidy(selected, children)
+        const current = docRef.current
+        if (current) {
+          const editById = new Map(draft.edits.map((item) => [item.id, item]))
+          const nodes = [
+            ...current.nodes.map((node) => {
+              const edit = editById.get(node.id)
+              return edit ? { ...node, title: edit.title } : node
+            }),
+            ...draft.additions,
+          ]
+          const edges = [...current.edges, ...draft.additions.map((node) => makeEdge(selected.id, node.id))]
+          fallbackOk = applyDoc({ ...current, nodes, edges }, {
+            record: true,
+            message: `AI 不可用，已用确定性规则整理：修正 ${draft.edits.length} 个标题、补充 ${draft.additions.length} 个分支`,
+          })
+          if (fallbackOk) {
+            setAiError('')
+            setFitSignal((value) => value + 1)
+            showToast(`模型暂时不可用，已用确定性规则整理分支（自动布局不重叠）`, 'info', 6000)
+          }
+        }
+      } catch { /* 兜底失败再显示错误 */ }
+      if (!fallbackOk) {
+        setAiError(message)
+        showToast(message, 'warn', 6000)
+      }
     } finally {
       setAiBusy(false)
     }
@@ -2244,6 +2554,8 @@ const importMermaid = async (source = mermaidText) => {
 
   return (
     <div className={`mindmap-view mm-workspace-${workspace}`}>
+      <input ref={embedImageRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" hidden onChange={embedImage} />
+      <input ref={embedDocRef} type="file" accept=".md,.markdown,.txt,.csv,.json,text/markdown,text/plain,text/csv,application/json" hidden onChange={embedDoc} />
       <header className="mindmap-head mm-head">
         <div className="mm-head-title">
           <span className="ui-mono">MIND MAP</span>
@@ -2262,7 +2574,7 @@ const importMermaid = async (source = mermaidText) => {
                   title={item.label}
                   aria-selected={workspace === item.id}
                   className={workspace === item.id ? 'is-on' : ''}
-                  onClick={() => { setWorkspace(item.id); setMenu(''); setContextMenu(null) }}
+                  onClick={() => switchWorkspace(item.id)}
                 ><Icon size={12} /><span>{item.label}</span></button>
               )
             })}
@@ -2515,9 +2827,16 @@ const importMermaid = async (source = mermaidText) => {
           )}
         />
       ) : workspace === 'free' ? (
-        <React.Suspense fallback={<div className="ui-muted" style={{ padding: 32, textAlign: 'center' }}>正在加载画板…</div>}>
-          <ExcalidrawBoard tree={graph.tree} onBack={() => setWorkspace('map')} showToast={showToast} />
-        </React.Suspense>
+<ExcalidrawCanvas
+          ref={excalidrawRef}
+          layout={layout}
+          doc={doc}
+          tree={graph.tree}
+          theme={currentTheme()}
+          selectedId={focusId}
+          onSync={syncCanvasToMap}
+          showToast={showToast}
+        />
       ) : workspace === 'mermaid' ? (
         <MermaidStudio
           tree={graph.tree}
@@ -2606,11 +2925,26 @@ const importMermaid = async (source = mermaidText) => {
                       aria-label={`${node.title}，${node.children.length} 个子节点${node.free ? '，浮动主题' : ''}`}
                       aria-pressed={node.id === selected?.id}
                       onPointerDown={(event) => onNodeDown(event, node)}
-                      onClick={() => { setFocusId(node.id); setContextMenu(null); setColorPicker(false); setNotePopup(false) }}
+                      onClick={() => {
+                        if (suppressNodeClickRef.current) { suppressNodeClickRef.current = false; return }
+                        setFocusId(node.id); setContextMenu(null); setColorPicker(false); setNotePopup(false)
+                      }}
                       onDoubleClick={(event) => { event.stopPropagation(); startInlineEdit(node.id) }}
                       onContextMenu={(event) => openNodeContextMenu(event, node)}
                       onFocus={() => setFocusId(node.id)}
                     >
+                      {node.image ? (
+                        <>
+                          <defs>
+                            <clipPath id={`mm-img-${String(node.id).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 48)}`}>
+                              <rect x={-box.w / 2} y={-box.h / 2} width={box.w} height={box.h} rx={box.r} />
+                            </clipPath>
+                          </defs>
+                        </>
+                      ) : null}
+                      {node.attachment ? (
+                        <text className="mindmap-node-attach" x={-box.w / 2 + 7} y={box.h / 2 - 6} aria-label={`嵌入文稿 ${node.attachment.name}`}>📎</text>
+                      ) : null}
                       {node.id === selected?.id ? (
                         <rect className="mindmap-card-ring" x={-box.w / 2 - 4} y={-box.h / 2 - 4} width={box.w + 8} height={box.h + 8} rx={box.r + 4} />
                       ) : null}
@@ -2640,6 +2974,19 @@ const importMermaid = async (source = mermaidText) => {
                           className="mindmap-card"
                         />
                       )}
+                      {node.image ? (
+                        <image
+                          href={node.image}
+                          x={-box.w / 2}
+                          y={-box.h / 2}
+                          width={box.w}
+                          height={box.h}
+                          preserveAspectRatio="xMidYMid slice"
+                          clipPath={`url(#mm-img-${String(node.id).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 48)})`}
+                          opacity="0.5"
+                          style={{ pointerEvents: 'none' }}
+                        />
+                      ) : null}
                       {paper && nodeNumbers.get(node.id) ? (
                         <text className="mindmap-node-number" x={-box.w / 2} y={-box.h / 2 - 6}>{nodeNumbers.get(node.id)}</text>
                       ) : null}
@@ -2801,15 +3148,11 @@ const importMermaid = async (source = mermaidText) => {
                 <button type="button" role="menuitem" onClick={() => { setContextMenu(null); addChildTo(contextMenu.id) }} disabled={readOnly}>加子级</button>
                 <button type="button" role="menuitem" onClick={() => { setContextMenu(null); addSiblingTo(contextMenu.id) }} disabled={readOnly}>加同级</button>
                 <button type="button" role="menuitem" onClick={openNotePopup} disabled={readOnly}>编辑备注</button>
-                <button type="button" role="menuitem" onClick={() => { const point = contextMenu; setContextMenu(null); setSnippetMenu({ x: point.x, y: point.y, nodeId: point.id }) }} disabled={readOnly}>插入笔记片段…</button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => { const id = contextMenu.id; setContextMenu(null); setImageTarget(id); requestAnimationFrame(() => imageInputRef.current?.click()) }}
-                  disabled={readOnly}
-                >
-                  插入图片…
-                </button>
+<button type="button" role="menuitem" onClick={() => { const point = contextMenu; setContextMenu(null); setSnippetMenu({ x: point.x, y: point.y, nodeId: point.id }) }} disabled={readOnly}>插入笔记片段…</button>
+                <div className="mindmap-context-label">嵌入</div>
+                <button type="button" role="menuitem" onClick={() => { const id = contextMenu.id; setContextMenu(null); pickEmbed('image', id) }} disabled={readOnly || Boolean(embedBusy)}>嵌入图片…</button>
+                <button type="button" role="menuitem" onClick={() => { const id = contextMenu.id; setContextMenu(null); pickEmbed('doc', id) }} disabled={readOnly || Boolean(embedBusy)}>嵌入文稿…</button>
+                {selected?.image || selected?.attachment ? <button type="button" role="menuitem" onClick={() => { const id = contextMenu.id; setContextMenu(null); removeEmbed(id) }} disabled={readOnly}>移除嵌入内容</button> : null}
                 <button
                   type="button"
                   role="menuitem"
@@ -2895,6 +3238,31 @@ const importMermaid = async (source = mermaidText) => {
             <h2 className="serif-display">{selected.title}</h2>
             {selected.image ? <img className="mindmap-inspector-image" src={selected.image} alt={selected.title} /> : null}
             {selected.body ? <p>{selected.body.slice(0, 1200)}</p> : <div className="ui-muted">这个节点还没有正文。添加子节点或回到画布补充。</div>}
+            {selected.image ? (
+              <figure className="mindmap-embed-image">
+                <img src={selected.image} alt={`${selected.title} 的嵌入图片`} />
+                <figcaption>
+                  <span>嵌入图片</span>
+                  <button type="button" onClick={() => removeEmbed(selected.id)} disabled={readOnly}>移除</button>
+                </figcaption>
+              </figure>
+            ) : null}
+            {selected.attachment ? (
+              <div className="mindmap-embed-doc">
+                <div className="mindmap-embed-doc-head">📎 {selected.attachment.name}</div>
+                <p>{String(selected.attachment.text || '').slice(0, 500) || '（仅记录文件信息）'}</p>
+                <div className="ui-row">
+                  <button type="button" className="ui-btn ui-btn-ghost ui-btn-sm" onClick={() => download(selected.attachment.name, selected.attachment.text || '', selected.attachment.type || 'text/plain;charset=utf-8')}>下载文稿</button>
+                  <button type="button" className="ui-btn ui-btn-ghost ui-btn-sm" onClick={() => removeEmbed(selected.id)} disabled={readOnly}>移除</button>
+                </div>
+              </div>
+            ) : null}
+            {!readOnly ? (
+              <div className="ui-row mindmap-embed-actions">
+                <Btn size="sm" variant="ghost" onClick={() => pickEmbed('image', selected.id)}>嵌入图片</Btn>
+                <Btn size="sm" variant="ghost" onClick={() => pickEmbed('doc', selected.id)}>嵌入文稿</Btn>
+              </div>
+            ) : null}
             {readOnly ? (
               <div className="mindmap-readonly">
                 <strong>笔记库预览 · 只读</strong>
@@ -3025,7 +3393,7 @@ const importMermaid = async (source = mermaidText) => {
               </section>
             ))}
           </div>
-          <p className="ui-muted" style={{ marginTop: 12 }}>提示：所有内容修改都会自动保存并进入撤销历史；折叠、缩放、平移属于视图状态，不写入内容历史。自由画布独立保存在本机，不与导图文档互相覆盖。</p>
+          <p className="ui-muted" style={{ marginTop: 12 }}>提示：所有内容修改都会自动保存并进入撤销历史；折叠、缩放、平移属于视图状态，不写入内容历史。自由画布由 Excalidraw 提供，离开画布或点「同步回导图」时会把节点位置、标题和新卡片写回同一份导图文档。</p>
         </Modal>
       </Portal>
       <SwipeToast toast={toast} />

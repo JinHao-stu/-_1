@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Brush, Download, DoorOpen, FileText, Frame, Layers, Link2, Map as MapIcon, Maximize2, MousePointer2, Network, Plus, Search, Sparkles, StickyNote,
+Brush, Download, DoorOpen, FileText, Frame, Layers, Link2, Map as MapIcon, Maximize2, MessageSquare, MousePointer2, Network, Plus, Search, Sparkles, StickyNote,
   Trash2, Type, Upload, Wand2, X, ZoomIn, ZoomOut,
 } from 'lucide-react'
 import Modal from '../../components/ui/Modal.jsx'
@@ -138,12 +138,16 @@ export default function CanvasView({ payload, onConsumePayload, onNavigate }) {
   const [roomName, setRoomName] = useState('')
   const [palaceOpen, setPalaceOpen] = useState(false)
   const [portalOpen, setPortalOpen] = useState(false)
+  const [ctxMenu, setCtxMenu] = useState(null)
+  const [renameTarget, setRenameTarget] = useState(null)
+  const [renameDraft, setRenameDraft] = useState('')
   const [portalTarget, setPortalTarget] = useState('')
   const [portalLabel, setPortalLabel] = useState('')
   const boardRef = useRef(null)
   const dragRef = useRef(null)
   const panRef = useRef(null)
   const saveTimer = useRef(null)
+  const handledPayloadRef = useRef(null)
   const mountedRef = useRef(true)
   const saveQueueRef = useRef(null)
   if (!saveQueueRef.current) {
@@ -205,6 +209,9 @@ export default function CanvasView({ payload, onConsumePayload, onNavigate }) {
   useEffect(() => {
     const output = payload?.output || payload
     if (!output || typeof output !== 'object' || (!output.title && !output.body && !output.content)) return
+    // React StrictMode 会重复执行 effect：同一个 payload 只允许落一个节点。
+    if (handledPayloadRef.current === output) return
+    handledPayloadRef.current = output
     const current = docRef.current
     if (current.nodes.length >= 600 || (current.activeRoomId && current.nodes.filter((item) => item.roomId === current.activeRoomId).length >= CANVAS_ROOM_NODE_LIMIT)) {
       showToast('当前画布或房间已达到节点上限', 'warn')
@@ -243,6 +250,21 @@ export default function CanvasView({ payload, onConsumePayload, onNavigate }) {
       saveQueue.flush().catch(() => {})
     }
   }, [saveCanvas])
+
+  useEffect(() => {
+    if (!ctxMenu) return undefined
+    const onDown = (event) => {
+      if (event.target.closest?.('.canvas-context-menu')) return
+      setCtxMenu(null)
+    }
+    const onKey = (event) => { if (event.key === 'Escape') setCtxMenu(null) }
+    document.addEventListener('pointerdown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('pointerdown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [ctxMenu])
 
   const roomNodes = useMemo(() => canvasRoomNodes(doc), [doc])
   const visibleNodes = useMemo(
@@ -967,6 +989,50 @@ export default function CanvasView({ payload, onConsumePayload, onNavigate }) {
     setActiveId(node.id)
   }
 
+  const openCanvasMenu = (event, node = null) => {
+    event.preventDefault()
+    event.stopPropagation()
+    if (node) setActiveId(node.id)
+    const width = 240
+    const height = node ? 330 : 310
+    setCtxMenu({
+      x: Math.max(8, Math.min(event.clientX, window.innerWidth - width - 8)),
+      y: Math.max(8, Math.min(event.clientY, window.innerHeight - height - 8)),
+      nodeId: node?.id || '',
+    })
+  }
+
+  const copyCanvasRef = async (node) => {
+    setCtxMenu(null)
+    try {
+      await navigator.clipboard.writeText(node.path ? `[[${node.title}]]` : `canvas://${node.id}`)
+      showToast(node.path ? '已复制笔记双链' : '已复制节点引用 canvas://', 'success')
+    } catch {
+      showToast('浏览器未允许复制，请手动选择文本', 'warn')
+    }
+  }
+
+  const askAIAboutCanvas = (node) => {
+    setCtxMenu(null)
+    onNavigate?.('chat', {
+      prompt: [
+        `请帮我理解画布节点「${node.title}」。`,
+        '先给三句话摘要，再列出它可以连接的概念、还缺哪些证据、以及下一步可以做什么。',
+        '',
+        String(node.body || '').slice(0, 6000),
+      ].join('\n'),
+    })
+  }
+
+  const commitCanvasRename = () => {
+    const title = renameDraft.trim().slice(0, 160)
+    if (!renameTarget || !title) { setRenameTarget(null); return }
+    const current = docRef.current
+    apply({ ...current, nodes: current.nodes.map((node) => (node.id === renameTarget.id ? { ...node, title } : node)) })
+    setRenameTarget(null)
+    showToast('已重命名节点', 'success')
+  }
+
   const filteredNotes = useMemo(() => {
     const q = query.trim().toLowerCase()
     return notes.filter((n) => !q || `${n.path} ${n.body || ''}`.toLowerCase().includes(q)).slice(0, 60)
@@ -987,6 +1053,7 @@ export default function CanvasView({ payload, onConsumePayload, onNavigate }) {
   }
 
   const activeNode = doc.nodes.find((n) => n.id === activeId) || null
+  const ctxNode = ctxMenu?.nodeId ? doc.nodes.find((n) => n.id === ctxMenu.nodeId) || null : null
   const activeEdge = doc.edges.find((edge) => edge.id === activeEdgeId) || null
   const selectedProposalList = proposals.filter((proposal) => selectedProposals.has(proposal.id))
   const activeRoom = doc.rooms.find((room) => room.id === doc.activeRoomId) || null
@@ -1050,6 +1117,10 @@ export default function CanvasView({ payload, onConsumePayload, onNavigate }) {
         onPointerUp={() => { endPan(); endNodeDrag() }}
         onPointerCancel={() => { endPan(); endNodeDrag() }}
         onPointerLeave={() => { endPan(); endNodeDrag() }}
+        onContextMenu={(event) => {
+          if (event.target.closest('.canvas-node')) return
+          openCanvasMenu(event)
+        }}
       >
         <div className="canvas-grid" aria-hidden="true" />
         <div className="canvas-roombar" onPointerDown={(e) => e.stopPropagation()}>
@@ -1141,6 +1212,7 @@ export default function CanvasView({ payload, onConsumePayload, onNavigate }) {
               onPointerDown={(e) => startNodeDrag(e, node)}
               onFocus={() => focusNode(node)}
               onDoubleClick={() => openNode(node)}
+              onContextMenu={(event) => openCanvasMenu(event, node)}
               onKeyDown={(event) => onNodeKeyDown(event, node)}
               onMouseDown={() => setActiveId(node.id)}
             >
@@ -1584,6 +1656,61 @@ export default function CanvasView({ payload, onConsumePayload, onNavigate }) {
         )}
       >
         <div className="ui-muted">此操作会明确删除画布上的 {doc.nodes.length} 个节点、{doc.rooms.length} 个房间和全部传送门。笔记和闪卡本身不会被删除；清空后无法在画布内撤销。</div>
+      </Modal>
+
+      {ctxMenu ? (
+        <div
+          className="canvas-context-menu"
+          role="menu"
+          aria-label={ctxNode ? `${ctxNode.title} 的节点菜单` : '画布菜单'}
+          style={{ left: ctxMenu.x, top: ctxMenu.y }}
+          onPointerDown={(event) => event.stopPropagation()}
+          onContextMenu={(event) => event.preventDefault()}
+        >
+          <div className="canvas-context-title">{ctxNode ? ctxNode.title : '画布'}</div>
+          {ctxNode ? (
+            <>
+              <button type="button" role="menuitem" onClick={() => { setCtxMenu(null); openNode(ctxNode) }}><MousePointer2 size={12} /><span>打开</span></button>
+              <button type="button" role="menuitem" onClick={() => { setCtxMenu(null); setRenameTarget(ctxNode); setRenameDraft(ctxNode.title) }}><Type size={12} /><span>重命名</span></button>
+              <button type="button" role="menuitem" onClick={() => copyCanvasRef(ctxNode)}><Link2 size={12} /><span>复制链接</span></button>
+              <button type="button" role="menuitem" onClick={() => askAIAboutCanvas(ctxNode)}><MessageSquare size={12} /><span>问 AI</span></button>
+              <button type="button" role="menuitem" onClick={() => { setCtxMenu(null); exportCanvas('md', ctxNode) }}><Download size={12} /><span>导出 Markdown</span></button>
+              <button type="button" role="menuitem" onClick={() => { setCtxMenu(null); setConnectFrom(ctxNode.id); setActiveId(null) }}><Network size={12} /><span>从此节点连线</span></button>
+              {ctxNode.kind === 'markdown' ? <button type="button" role="menuitem" onClick={() => { setCtxMenu(null); setMdPreview(ctxNode) }}><FileText size={12} /><span>预览渲染</span></button> : null}
+              <div className="canvas-context-sep" />
+              <button type="button" role="menuitem" className="is-danger" onClick={() => { setCtxMenu(null); removeNode(ctxNode.id) }}><Trash2 size={12} /><span>移除节点</span></button>
+            </>
+          ) : (
+            <>
+              <button type="button" role="menuitem" onClick={() => { setCtxMenu(null); setQuery(''); setAddTab('notes'); setAddOpen(true) }}><StickyNote size={12} /><span>添加笔记节点</span></button>
+              <button type="button" role="menuitem" onClick={() => { setCtxMenu(null); setAddTab('text'); setAddOpen(true) }}><Type size={12} /><span>添加文字节点</span></button>
+              <button type="button" role="menuitem" onClick={() => { setCtxMenu(null); openMdInsert() }}><FileText size={12} /><span>新建 Markdown 卡片</span></button>
+              <div className="canvas-context-sep" />
+              <button type="button" role="menuitem" onClick={() => { setCtxMenu(null); openIntelligence() }}><Network size={12} /><span>智能连线建议</span></button>
+              <button type="button" role="menuitem" onClick={() => { setCtxMenu(null); aiOrganize() }}><Sparkles size={12} /><span>AI 整理画布</span></button>
+              <button type="button" role="menuitem" onClick={() => { setCtxMenu(null); arrange() }}><Wand2 size={12} /><span>自动排列</span></button>
+              <button type="button" role="menuitem" onClick={() => { setCtxMenu(null); fit() }}><Maximize2 size={12} /><span>适配视图</span></button>
+              <button type="button" role="menuitem" onClick={() => { setCtxMenu(null); setRoomName(''); setRoomOpen(true) }}><Plus size={12} /><span>新建房间</span></button>
+            </>
+          )}
+        </div>
+      ) : null}
+
+      <Modal
+        open={Boolean(renameTarget)}
+        onClose={() => setRenameTarget(null)}
+        title="重命名画布节点"
+        footer={(
+          <>
+            <Btn size="sm" variant="ghost" onClick={() => setRenameTarget(null)}>取消</Btn>
+            <Btn size="sm" variant="primary" onClick={commitCanvasRename} disabled={!renameDraft.trim()}>保存</Btn>
+          </>
+        )}
+      >
+        <div className="ui-field">
+          <span className="ui-field-label">节点标题</span>
+          <input className="ui-input" value={renameDraft} maxLength={160} onChange={(event) => setRenameDraft(event.target.value)} autoFocus />
+        </div>
       </Modal>
 
       <SwipeToast toast={toast} />

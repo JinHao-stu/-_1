@@ -644,3 +644,37 @@
   outline-offset: 2px;
 }
 .canvas-edge-hit:focus-visible { outline-offset: 0; }
+
+/* 画布节点 / 空白右键菜单 */
+.canvas-context-menu {
+  position: fixed;
+  z-index: 1300;
+  width: 232px;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg-1);
+  box-shadow: 0 24px 60px -28px rgba(20, 30, 50, .55);
+  display: grid;
+  gap: 1px;
+  animation: canvas-ctx-in .12s ease-out;
+}
+@keyframes canvas-ctx-in { from { opacity: 0; transform: translateY(-4px) scale(.98); } to { opacity: 1; transform: none; } }
+.canvas-context-title {
+  padding: 7px 9px 6px;
+  font-size: 11px;
+  color: var(--ink-3);
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 3px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.canvas-context-menu button {
+  display: flex; align-items: center; gap: 8px;
+  border: 0; background: none; border-radius: 8px;
+  padding: 7px 9px; font: inherit; font-size: 12.5px;
+  color: var(--ink-1); text-align: left; cursor: pointer;
+}
+.canvas-context-menu button:hover { background: var(--accent-soft); color: var(--accent); }
+.canvas-context-menu button.is-danger { color: var(--danger, #b4453b); }
+.canvas-context-menu button.is-danger:hover { background: color-mix(in srgb, var(--danger, #b4453b) 12%, transparent); }
+.canvas-context-sep { height: 1px; background: var(--line); margin: 4px 3px; }
