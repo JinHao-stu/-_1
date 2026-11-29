@@ -94,8 +94,8 @@ export default function TaskMode({ open, onClose, onNavigate, showToast }) {
     setStepIndex(-1)
   }
 
-  const run = async () => {
-    const value = task.trim()
+  const run = async (nextTask) => {
+    const value = String(nextTask ?? task).trim()
     if (!value) { inputRef.current?.focus(); return }
     if (busy) return
     const token = runRef.current + 1
@@ -336,6 +336,14 @@ export default function TaskMode({ open, onClose, onNavigate, showToast }) {
                   <div className="taskmode-block is-caveat">
                     <div className="taskmode-block-head">限制与不确定</div>
                     {result.caveats.map((item, index) => <p key={index}>{item}</p>)}
+                  </div>
+                ) : null}
+                {result.followups.length ? (
+                  <div className="taskmode-followups">
+                    <span className="ui-mono">继续深挖</span>
+                    {result.followups.map((item) => (
+                      <button key={item} type="button" onClick={() => { setTask(item); run(item) }}>{item}</button>
+                    ))}
                   </div>
                 ) : null}
                 <div className="taskmode-sources">

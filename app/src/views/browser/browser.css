@@ -1581,3 +1581,7 @@
   .taskmode-input-row { flex-direction: column; }
   .taskmode-run { height: 38px; }
 }
+.taskmode-followups { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.taskmode-followups > span { color: var(--ink-3); font-size: 9px; margin-right: 2px; }
+.taskmode-followups button { height: 24px; padding: 0 9px; border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--line)); border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 10px; cursor: pointer; }
+.taskmode-followups button:hover { background: var(--accent); color: #fff; }

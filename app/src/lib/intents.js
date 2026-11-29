@@ -83,6 +83,13 @@ export function matchIntent(raw) {
     return { target: 'reminder', payload: { text: trim(m[1]).slice(0, 140) }, label: `设置提醒：${trim(m[1]).slice(0, 40)}` }
   }
 
+  // 批量待办：「把 A、B、C 加入待办」直接写入计划，不经过模型。
+  m = q.match(/^(?:请|帮我|给我)?\s*(?:把|将)\s*(.+?)\s*(?:加入|加进|记到|放进|加到)\s*(?:我的)?\s*(?:待办|任务)(?:列表)?[。!！]?$/)
+  if (m) {
+    const items = m[1].split(/[、,，;；]|\s+和\s+/).map((item) => trim(item)).filter((item) => item.length >= 2).slice(0, 8)
+    if (items.length) return { target: 'plan_batch', payload: { items }, label: `加入 ${items.length} 条待办` }
+  }
+
   // 待办
   m = q.match(/^(?:请|帮我|给我)?\s*(?:记个|加个|记一个|加一个|添加|新建|建个)\s*(?:待办|任务)\s*(?:[：:]|\s+|$)(.*)$/)
     || q.match(/^(?:请|帮我)?\s*提醒我\s*[：:]?\s*(.+)$/)
@@ -147,6 +154,10 @@ export const INTENT_BY_KEY = {
   add_reminder: (arg) => {
     const text = String(arg || '').trim().slice(0, 140)
     return text ? { target: 'reminder', payload: { text }, label: `设置提醒：${text}` } : null
+  },
+  add_todos: (arg) => {
+    const items = String(arg || '').split(/\|\||;;|[;；\n]/).map((item) => item.trim()).filter((item) => item.length >= 2).slice(0, 8)
+    return items.length ? { target: 'plan_batch', payload: { items }, label: `加入 ${items.length} 条待办` } : null
   },
   add_todo: (arg) => {
     const text = String(arg || '').trim().slice(0, 120)
@@ -213,7 +224,7 @@ export function runIntentKey(key, arg) {
 // 注入系统提示：让模型在需要操作时只输出受支持的一行 ACTION。
 export const COMMAND_HELP = [
   '可用操作（需要执行时，回复第一行必须是 ACTION: key | 参数，第二行起才写说明）：',
-  'new_note | 标题；search_notes | 关键词；add_todo | 内容；add_assignment | 标题；',
+  'new_note | 标题；search_notes | 关键词；add_todo | 内容；add_todos | 多条待办，用 ;; 分隔；add_assignment | 标题；',
   'review_cards；add_card；create_team；create_workflow；import_schedule；',
   'start_focus | 分钟数；stop_focus；teach_me | 主题（老师模式，从零讲起）；add_reminder | 自然语言时间+内容，例如「20:30 背单词」；',
   'open_page | chat|vault|canvas|mindmap|workflows|cards|plan|teams|commons|community|receipt|settings|profile',

@@ -51,7 +51,7 @@ const PAGE_LABEL = {
 }
 
 export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
-  const { plan, cards, vault, canChat, offline, conversations, teams: teamsData, skills, plugins, loadConversation, refreshTeams, addSkill } = useApp()
+  const { plan, cards, vault, canChat, offline, conversations, teams: teamsData, skills, plugins, loadConversation, refreshTeams, addSkill, savePlan } = useApp()
   const [open, setOpen] = useState(false)
   const [aura, setAura] = useState(false)
   const [input, setInput] = useState('')
@@ -203,7 +203,7 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
   }
 
   // SuperAgent 的非跳转动作：计时、老师模式、提醒。返回 true 表示已处理。
-  const runSuperIntent = (intent) => {
+  const runSuperIntent = async (intent) => {
     if (!intent) return false
     if (intent.target === 'focus') {
       if (intent.payload?.stop) {
@@ -226,6 +226,31 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
         contextSummary: `老师模式 · ${topic}`,
       })
       pushThread({ role: 'assistant', text: `> 已切到老师模式：从零讲「${topic}」，先例子后定义，最后用一道小题检验。` })
+      return true
+    }
+    if (intent.target === 'plan_batch') {
+      const items = (Array.isArray(intent.payload?.items) ? intent.payload.items : [])
+        .map((item) => String(item || '').trim())
+        .filter((item) => item.length >= 2)
+        .slice(0, 8)
+      if (!items.length) {
+        pushThread({ role: 'assistant', text: '> 没有识别到要加入的待办。' })
+        return true
+      }
+      const now = Date.now()
+      const todos = items.map((text, index) => ({
+        id: `todo_${now.toString(36)}_${index}`,
+        text,
+        done: false,
+        createdAt: new Date(now).toISOString(),
+      }))
+      try {
+        if (!savePlan) throw new Error('当前环境不支持写入计划')
+        await savePlan({ ...(plan || {}), todos: [...todos, ...((plan?.todos) || [])] })
+        pushThread({ role: 'assistant', text: `> 已加入 ${items.length} 条待办：\n${items.map((item) => `- ${item}`).join('\n')}` })
+      } catch (err) {
+        pushThread({ role: 'assistant', text: `> 待办没有写入：${err?.message || '保存失败'}` })
+      }
       return true
     }
     if (intent.target === 'reminder') {
@@ -509,7 +534,7 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
       if (routing.kind === 'model' && !routing.parsed.mentions.length) {
         const intent = matchIntent(text)
         if (intent) {
-          if (runSuperIntent(intent)) return
+          if (await runSuperIntent(intent)) return
           navigateWithHandoff(intent.target, intent.payload)
           setThread((prev) => [...prev, { role: 'assistant', text: `> 已执行：${intent.label}` }])
           setOpen(false)
@@ -660,7 +685,7 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
           if (url) done = runIntentKey(action.key, url)
         }
         if (done) {
-          if (runSuperIntent(done)) {
+          if (await runSuperIntent(done)) {
             reply = action.rest || `> 已执行：${done.label}`
           } else {
             navigateWithHandoff(done.target, done.payload)
