@@ -16,6 +16,8 @@ import CommandPaletteHost from '../motion/CommandPaletteHost.jsx'
 import '../styles/global-focus.css'
 import SwipeToast from '../components/bits/micro/SwipeToast.jsx'
 import IslandBar, { DEFAULT_AGENTS } from './IslandBar.jsx'
+import { islandStore } from '../components/island/island-store.js'
+import { dueReminders, markFired } from '../lib/reminders.js'
 import ChatView from './chat/ChatView.jsx'
 const VaultView = React.lazy(() => import('./vault/VaultView.jsx'))
 const PalaceView = React.lazy(() => import('./palace/PalaceView.jsx'))
@@ -85,6 +87,21 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
   const [lockWake, setLockWake] = useState(0)
   const strictLocked = lock.status === 'active' && lock.level === 'strict'
   const commitLocked = lock.status === 'active' && lock.level === 'commit'
+
+  // 本机提醒：每 20 秒检查一次；到点用灵动岛响铃 + 应用内提示。
+  useEffect(() => {
+    const tick = () => {
+      const due = dueReminders()
+      for (const item of due) {
+        markFired(item.id)
+        islandStore.ring(`提醒：${item.text}`)
+        showToast(`提醒：${item.text}`, 'info', 9000)
+      }
+    }
+    tick()
+    const timer = window.setInterval(tick, 20000)
+    return () => window.clearInterval(timer)
+  }, [showToast])
 
   useEffect(() => {
     const onLock = (event) => {

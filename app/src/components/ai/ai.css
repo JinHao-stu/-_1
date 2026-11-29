@@ -1054,3 +1054,6 @@ summary:focus-visible {
 .ai-plus-hint { font-size: 10px; }
 .ai-plus-foot { display: none; }
 .ai-plus-group-label { padding: 4px 8px 2px; }
+.ai-plus-empty { padding: 8px 10px 10px; font-size: 10px; color: var(--ink-3); line-height: 1.55; }
+.ai-annotation-action { display: inline-flex; align-items: center; gap: 4px; border: 0; background: none; color: var(--ink-2); font-size: 10.5px; cursor: pointer; padding: 3px 5px; border-radius: 7px; }
+.ai-annotation-action:hover { background: var(--accent-soft); color: var(--accent); }

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import {
-  AlertCircle, Archive, ArchiveRestore, Bot, CheckCircle2, ChevronDown, Clock3, ExternalLink, Github, Inbox,
+  AlertCircle, Archive, ArchiveRestore, Bot, CheckCircle2, ChevronDown, Clock3, ExternalLink, Github, Globe2, Inbox,
   LayoutGrid, Map as MapIcon, MessageCircle, PanelRight, Pause, Package, Pin, Play, Plug, Plus, RefreshCw, RotateCcw, Search,
   Settings2, Sparkles, Square, Star, Trash2, Users, Wand2, X, Zap,
 } from 'lucide-react'
@@ -10,10 +10,12 @@ import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
 import ElectricBorder from '../../components/bits/anim/ElectricBorder.jsx'
 import { useToast } from '../shared.js'
 import { useApp } from '../../lib/app-context.jsx'
-import { getJson, learnGithub, patchTeamChatMeta } from '../../lib/api.js'
+import { getJson, learnGithub, patchTeamChatMeta, getTeamApps } from '../../lib/api.js'
 import { RunCard } from './team-cards.jsx'
 import TeamChat from './TeamChat.jsx'
 import TeamMarket from './TeamMarket.jsx'
+import TeamBrowser from './TeamBrowser.jsx'
+import TeamSandbox from './TeamSandbox.jsx'
 import AgentAvatar from '../../components/AgentAvatar.jsx'
 import BloubAvatar from '../../components/BloubAvatar.jsx'
 import {
@@ -56,8 +58,9 @@ function StatusDot({ tone = 'idle', label = '' }) {
   return <i className={`tg10-status-dot is-${tone}`} title={label} aria-label={label ? `状态：${label}` : undefined} />
 }
 
-function TeamMapCard({ team, status, lastRun, unread = 0, chatCount = 0, runCount = 0, onOpenTeam, onOpenMember }) {
+function TeamMapCard({ team, status, lastRun, unread = 0, chatCount = 0, runCount = 0, onOpenTeam, onOpenMember, onOpenSupervisor }) {
   const lead = team.members.find((member) => member.id === team.leadAgentId) || team.members[0]
+  const supervisor = team.supervisor?.enabled === false ? null : { id: 'supervisor', name: team.supervisor?.name || '大总管', role: '主管 Agent' }
   const memberTone = (member) => {
     const output = lastRun?.agentOutputs?.find((item) => item.name === member.name)
     if (output?.error) return 'error'
@@ -78,13 +81,21 @@ function TeamMapCard({ team, status, lastRun, unread = 0, chatCount = 0, runCoun
       </header>
       <p className="tg10-map-goal" title={team.goal || ''}>{team.goal || '还没有写团队目标。'}</p>
       <div className="tg10-map-canvas">
-        <button type="button" className="tg10-node is-lead" onClick={() => onOpenTeam(team)} title={`打开 ${team.name} 群聊`}>
-          <AgentAvatar name={lead?.name || '主 agent'} role="主 agent" size={24} status="online" />
-          <span>
-            <b>{lead?.name || '未指定主 agent'}</b>
-            <small>主 agent · 路由与合并</small>
-          </span>
-        </button>
+        <div className="tg10-map-leads">
+          <button type="button" className={`tg10-node is-lead${supervisor ? ' is-supervisor' : ''}`} onClick={() => (supervisor ? onOpenSupervisor?.(team) : onOpenTeam(team))} title={supervisor ? '和大总管对话：拆单与跨团队派单' : `打开 ${team.name} 群聊`}>
+            <AgentAvatar name={supervisor?.name || lead?.name || '主 agent'} role={supervisor ? '主管 Agent' : '主 agent'} size={24} status="online" />
+            <span>
+              <b>{supervisor?.name || lead?.name || '未指定主 agent'}</b>
+              <small>{supervisor ? '大总管 · 拆单与派单' : '主 agent · 路由与合并'}</small>
+            </span>
+          </button>
+          {supervisor ? (
+            <button type="button" className="tg10-node is-lead is-quiet" onClick={() => onOpenTeam(team)} title={`打开 ${team.name} 群聊`}>
+              <AgentAvatar name={lead?.name || '主 agent'} role="主 agent" size={20} status="online" />
+              <span><b>{lead?.name || '主 agent'}</b><small>群内路由与合并</small></span>
+            </button>
+          ) : null}
+        </div>
         <div className="tg10-map-bus" aria-hidden="true" />
         <div className="tg10-map-members">
           {team.members.length ? team.members.map((member) => {
@@ -122,7 +133,7 @@ function TeamMapCard({ team, status, lastRun, unread = 0, chatCount = 0, runCoun
 
 export default function TeamsView({ payload, onConsumePayload, onNavigate, agents = [], onOpenAgent }) {
   const {
-    teams, runTeam, saveTeam, updateTeam, deleteTeam, canChat, refreshTeams, offline, skills = [], addSkill, config, mcp,
+    teams, runTeam, saveTeam, updateTeam, deleteTeam, canChat, refreshTeams, offline, skills = [], plugins = [], addSkill, importMcp, config, mcp,
   } = useApp()
   const [toast, showToast] = useToast()
   const [chatTeam, setChatTeam] = useState(null)
@@ -153,6 +164,10 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
   const [query, setQuery] = useState('')
   const [loadState, setLoadState] = useState('idle')
   const [refreshError, setRefreshError] = useState('')
+  const [appsCatalog, setAppsCatalog] = useState(null)
+  const [appsLoading, setAppsLoading] = useState(false)
+  const [appsError, setAppsError] = useState('')
+  const [browserSignal, setBrowserSignal] = useState(null)
 
   const reloadTeams = async () => {
     setLoadState('loading')
@@ -219,6 +234,13 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
   const chatSummaries = teams?.chats || []
   const tasks = teams?.tasks || []
   const mcpServers = mcp?.servers || []
+  const sandboxCatalog = appsCatalog || {
+    profiles: profiles.map((profile) => ({ id: profile.id, name: profile.name, model: profile.model, type: profile.type, hasKey: profile.hasKey })),
+    skills: (skills || []).map((skill) => ({ id: skill.id, name: skill.name, description: skill.description, source: skill.source, enabled: skill.enabled !== false })),
+    plugins: (plugins || []).map((plugin) => ({ id: plugin.id, name: plugin.name, description: plugin.description, enabled: plugin.enabled !== false })),
+    mcpServers: mcpServers.map((server) => ({ id: server.id, name: server.name, transport: server.transport, enabled: server.enabled !== false })),
+    members: [],
+  }
   const groupChatOf = (id) => chatSummaries.find((chat) => chat.teamId === id && (!chat.memberId || chat.scope === 'group')) || null
   const chatCountOf = (id) => groupChatOf(id)?.count || 0
   const unreadOfTeam = (id) => chatSummaries
@@ -280,6 +302,27 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
   const liveChatTeam = chatTeam ? teamsList.find((team) => team.id === chatTeam.id) || chatTeam : null
   const activeTeam = liveChatTeam
   const activeMemberId = activeTeam && chatRoute?.teamId === activeTeam.id && chatRoute?.dm ? chatRoute.memberId : ''
+  const activeSupervisor = activeTeam?.supervisor?.enabled !== false
+  const supervisorOf = (team) => (team?.supervisor?.enabled === false ? null : {
+    id: 'supervisor',
+    name: team?.supervisor?.name || '大总管',
+    role: '主管 Agent · 顶层任务拆解与派单',
+    virtual: true,
+  })
+
+  useEffect(() => {
+    let alive = true
+    if (!activeTeam?.id || offline) { setAppsCatalog(null); return undefined }
+    if (!['settings', 'apps', 'browser', 'detail'].includes(rightTab)) return undefined
+    setAppsLoading(true)
+    setAppsError('')
+    getTeamApps(activeTeam.id)
+      .then((data) => { if (alive) setAppsCatalog(data) })
+      .catch((err) => { if (alive) setAppsError(err?.message || '团队应用目录读取失败') })
+      .finally(() => { if (alive) setAppsLoading(false) })
+    return () => { alive = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTeam?.id, activeTeam?.updatedAt, rightTab, offline, skills.length, plugins.length, mcp?.servers?.length])
 
   const profileOf = (member) => (member?.profileId ? profiles.find((profile) => profile.id === member.profileId) : null)
   const profileLabelFor = (member) => {
@@ -300,8 +343,11 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
   const openChat = (team, member = null) => {
     if (offline) { showToast('群聊需要连接服务端', 'warn'); return }
     if (!canChat) {
-      showToast('先在设置里配置一个模型，专家团才能群聊', 'warn')
-      onNavigate?.('settings')
+      showToast('先在这个团队的沙箱里选一个模型，再开始群聊', 'warn')
+      setChatTeam(team)
+      setRightTab('settings')
+      setInspectorOpen(true)
+      setMobileCenter(true)
       return
     }
     setChatTeam(team)
@@ -343,6 +389,50 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
     }
     setMobileCenter(true)
     setInspectorOpen(false)
+  }
+
+  const openSandbox = (team = activeTeam) => {
+    if (!team) return
+    setChatTeam(team)
+    setRightTab('settings')
+    setInspectorOpen(true)
+    setMobileCenter(true)
+  }
+
+  const openBrowser = (team = activeTeam, query = '') => {
+    if (!team) return
+    setChatTeam(team)
+    setBrowserSignal(query ? { id: `b_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`, query, auto: true } : null)
+    setRightTab('browser')
+    setInspectorOpen(true)
+    setMobileCenter(true)
+  }
+
+  const openSupervisor = (team) => {
+    const supervisor = supervisorOf(team)
+    if (!supervisor) { showToast('这个团队的大总管已停用；在团队沙箱里启用', 'warn'); return }
+    openChat(team, supervisor)
+  }
+
+  const addMcpInline = async (payload) => {
+    const result = await importMcp([payload])
+    const added = Array.isArray(result?.servers) ? result.servers : []
+    if (added.length) {
+      setAppsCatalog((current) => current ? {
+        ...current,
+        mcpServers: [
+          ...added.map((server) => ({ id: server.id, name: server.name, transport: server.transport, enabled: server.enabled !== false })),
+          ...(current.mcpServers || []).filter((server) => !added.some((item) => item.id === server.id)),
+        ],
+      } : current)
+    }
+    return result
+  }
+
+  const saveTeamSandbox = async (id, patch) => {
+    const updated = await updateTeam(id, patch)
+    await refreshTeams().catch(() => {})
+    return updated
   }
 
   const applyPreset = (preset) => {
@@ -573,7 +663,13 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
 
   const startRun = (team, task = '') => {
     if (!team) { showToast('找不到对应的专家团', 'warn'); return }
-    if (!canChat) { showToast('先在设置里配置一个模型，专家团才能协作', 'warn'); return }
+    if (!canChat) {
+      showToast('先在这个团队的沙箱里选一个模型，再进行协作', 'warn')
+      setChatTeam(team)
+      setRightTab('settings')
+      setInspectorOpen(true)
+      return
+    }
     setRunTarget(team)
     setRunTask(task)
     setLastRun(null)
@@ -645,6 +741,17 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
       summary: group,
       active: activeTeam?.id === team.id && !activeMemberId,
     }]
+    const supervisor = supervisorOf(team)
+    if (supervisor) {
+      rows.push({
+        key: 'supervisor',
+        member: supervisor,
+        label: `${supervisor.name} · 大总管`,
+        scope: '主管 Agent · 拆单与派单',
+        summary: memberChatOf(team.id, 'supervisor'),
+        active: activeTeam?.id === team.id && activeMemberId === 'supervisor',
+      })
+    }
     for (const member of team.members) {
       const summary = memberChatOf(team.id, member.id)
       rows.push({
@@ -765,6 +872,9 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
           <p>{team.goal || '还没有写团队目标。编辑团队时写一句，所有成员每轮都会读到。'}</p>
           <div className="tg10-profile-actions">
             <Btn size="sm" variant="primary" onClick={() => openChat(team)} icon={<MessageCircle size={11} />}>群聊</Btn>
+            {activeSupervisor ? <Btn size="sm" variant="ghost" onClick={() => openSupervisor(team)} icon={<Bot size={11} />}>大总管</Btn> : null}
+            <Btn size="sm" variant="ghost" onClick={() => openBrowser(team)} icon={<Globe2 size={11} />}>浏览器</Btn>
+            <Btn size="sm" variant="ghost" onClick={() => openSandbox(team)} icon={<Settings2 size={11} />}>沙箱</Btn>
             <Btn size="sm" variant="ghost" onClick={() => startRun(team)} disabled={!team.members.length || busyTeam === team.id} icon={<Zap size={11} />}>协作</Btn>
             <IconBtn label="编辑团队" onClick={() => openEdit(team)}><Settings2 size={12} /></IconBtn>
             <IconBtn label="删除团队" onClick={() => setDeleteTarget(team)}><Trash2 size={12} /></IconBtn>
@@ -821,6 +931,11 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
             <small>{Number.isFinite(temperature) ? `temperature ${temperature} · 全局设置` : '尚未配置采样温度'}</small>
           </div>
           <div className="tg10-fact-row"><span>主 agent</span><b>{lead?.name || '未指定'}</b><small>负责路由与合并</small></div>
+          <div className="tg10-fact-row">
+            <span>大总管</span>
+            <b>{team.supervisor?.enabled === false ? '已停用' : (team.supervisor?.name || '大总管')}</b>
+            <small>{team.supervisor?.enabled === false ? '在沙箱里重新启用' : '顶层任务拆解 · 跨团队派单 · 5 行回执'}</small>
+          </div>
           <div className="tg10-fact-row"><span>协作</span><b>{runStats.get(team.id)?.count || 0} 次</b><small>{last ? `最近 ${relativeTime(last.at) || '刚刚'}` : '还没有协作记录'}</small></div>
           <details className="tg10-more">
             <summary>团队约定与主 agent 规则</summary>
@@ -840,7 +955,7 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
             {threads.map((row) => {
               const pinned = row.summary?.pinned === true
               const archived = row.summary?.archived === true
-              const paused = Boolean(row.member && memberState?.muted?.includes(row.member.id))
+              const paused = Boolean(row.member && !row.member.supervisor && memberState?.muted?.includes(row.member.id))
               return (
                 <div key={row.key} className={`tg10-thread-row${row.active ? ' is-active' : ''}`}>
                   <button type="button" className="tg10-thread-main" onClick={() => openThreadRow(team, row)}>
@@ -857,12 +972,12 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
                     <span className="tg10-thread-count">{row.summary?.count || 0}</span>
                   </button>
                   <div className="tg10-thread-acts">
-                    {row.member && controls.rerun ? (
+                    {row.member && !row.member.supervisor && controls.rerun ? (
                       <button type="button" onClick={() => controls.rerun(row.member)} title={`让 ${row.member.name} 单独重跑本轮`} aria-label={`重跑 ${row.member.name}`}>
                         <RotateCcw size={9} />
                       </button>
                     ) : null}
-                    {row.member && memberState ? (
+                    {row.member && !row.member.supervisor && memberState ? (
                       <button type="button" className={paused ? 'is-on' : ''} onClick={() => memberState.togglePause(row.member)} title={paused ? '恢复参与 @everyone' : '暂停参与 @everyone'} aria-label={paused ? '恢复参与' : '暂停参与'}>
                         {paused ? <Play size={9} /> : <Pause size={9} />}
                       </button>
@@ -1015,6 +1130,16 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
             <span><b>发现并安装</b><small>按关键词检索或粘贴链接安装；只读 README，不执行仓库代码。</small></span>
             <button type="button" className="tg10-link-btn" onClick={() => setMarketOpen(true)}>打开市场</button>
           </div>
+          <div className="tg10-app-row">
+            <span className="tg10-app-glyph is-on"><Plug size={12} /></span>
+            <span><b>独立沙箱</b><small>模型 / MCP / 技能 / 插件按 Bot 勾选，不跳设置页。</small></span>
+            <button type="button" className="tg10-link-btn" onClick={() => openSandbox(activeTeam)}>打开沙箱</button>
+          </div>
+          <div className="tg10-app-row">
+            <span className="tg10-app-glyph is-on"><Globe2 size={12} /></span>
+            <span><b>Bot 浏览器</b><small>每个 Bot 自己的检索与读页会话，可带回群聊。</small></span>
+            <button type="button" className="tg10-link-btn" onClick={() => openBrowser(activeTeam)}>打开浏览器</button>
+          </div>
         </section>
         <section className="tg10-card">
           <header><span className="tg10-card-title">团队技能</span><span className="tg10-card-hint">{teamSkills.length} 已挂载</span></header>
@@ -1026,7 +1151,7 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
             </div>
           ))}
           {!teamSkills.length ? <div className="tg10-card-empty">这个团队还没有挂载技能。团队技能会进入所有成员的提示词。</div> : null}
-          {activeTeam ? <button type="button" className="tg10-link-btn" onClick={() => openEdit(activeTeam)}>在编辑团队中挂载技能</button> : null}
+          {activeTeam ? <button type="button" className="tg10-link-btn" onClick={() => openSandbox(activeTeam)}>在沙箱里为每个 Bot 勾选技能</button> : null}
         </section>
 
         <section className="tg10-card">
@@ -1052,7 +1177,7 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
               还没有连接 MCP Server。这里不会显示伪造的连接状态；导入后才会出现在列表中。
             </div>
           ) : null}
-          <button type="button" className="tg10-link-btn" onClick={() => onNavigate?.('settings', { section: 'mcp' })}>打开 MCP 设置</button>
+          <button type="button" className="tg10-link-btn" onClick={() => openSandbox(activeTeam)}>在团队沙箱里选择 / 添加 MCP</button>
         </section>
 
         <section className="tg10-card">
@@ -1065,7 +1190,7 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
             </div>
           ))}
           {!workspaceSkills.length ? <div className="tg10-card-empty">没有其他工作区技能。</div> : null}
-          <button type="button" className="tg10-link-btn" onClick={() => onNavigate?.('settings', { section: 'skills' })}>管理技能</button>
+          <button type="button" className="tg10-link-btn" onClick={() => setMarketOpen(true)}>安装更多技能</button>
         </section>
 
         <section className="tg10-card">
@@ -1119,10 +1244,62 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
     )
   }
 
+  const renderRightSettings = () => {
+    if (!activeTeam) {
+      return <div className="tg10-right-empty"><Settings2 size={24} /><b>先打开一个团队</b><p>团队沙箱按 Bot 保存模型、MCP、技能、插件与浏览器开关。</p><Btn size="sm" variant="ghost" onClick={() => go('map')} icon={<MapIcon size={11} />}>打开团队地图</Btn></div>
+    }
+    return (
+      <>
+        {appsError ? <div className="tg10-inline-note is-error" role="alert">{appsError}</div> : null}
+        {appsLoading && !appsCatalog ? <div className="tg10-card-empty is-roomy"><Spinner size={13} /> 正在读取团队应用目录…</div> : null}
+        <TeamSandbox
+          team={{ ...activeTeam, members: (sandboxCatalog.members?.length ? sandboxCatalog.members.map((item) => ({ ...activeTeam.members.find((member) => member.id === item.id), ...item })) : activeTeam.members) }}
+          catalog={sandboxCatalog}
+          onUpdateTeam={saveTeamSandbox}
+          onToast={showToast}
+          onOpenMember={(member) => openChat(activeTeam, member)}
+          onOpenMarket={() => setMarketOpen(true)}
+          onAddMcp={addMcpInline}
+        />
+      </>
+    )
+  }
+
+  const renderRightBrowser = () => {
+    if (!activeTeam) {
+      return <div className="tg10-right-empty"><Globe2 size={24} /><b>先打开一个团队</b><p>每个 Bot 有自己的浏览器会话；检索、读页、带来源回群聊都在团队页内完成。</p><Btn size="sm" variant="ghost" onClick={() => go('map')} icon={<MapIcon size={11} />}>打开团队地图</Btn></div>
+    }
+    const browserMembers = [
+      ...(activeTeam.supervisor?.enabled === false ? [] : [supervisorOf(activeTeam)]),
+      ...activeTeam.members,
+    ].filter(Boolean)
+    return (
+      <TeamBrowser
+        team={activeTeam}
+        members={browserMembers}
+        activeMemberId={activeMemberId || ''}
+        activity={chatRuntime?.toolActivity || []}
+        focusSignal={browserSignal}
+        onToast={showToast}
+        onSendToChat={(text, options = {}) => {
+          setCenterMode('chat')
+          setPromptSignal({ id: `p_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, text })
+          if (options.memberId) {
+            setChatRoute({ id: `route_${Date.now()}`, teamId: activeTeam.id, memberId: options.memberId, dm: true, prompt: '' })
+          }
+          setMobileCenter(true)
+          setInspectorOpen(false)
+        }}
+      />
+    )
+  }
+
   const rightBody = rightTab === 'board' ? renderRightBoard()
     : rightTab === 'apps' ? renderRightApps()
       : rightTab === 'runs' ? renderRightRuns()
-        : renderRightDetail()
+        : rightTab === 'settings' ? renderRightSettings()
+          : rightTab === 'browser' ? renderRightBrowser()
+            : renderRightDetail()
 
   const renderPageHead = (kicker, title, desc) => (
     <header className="tg10-page-head">
@@ -1173,6 +1350,7 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
               runCount={runStats.get(team.id)?.count || 0}
               onOpenTeam={openChat}
               onOpenMember={openChat}
+              onOpenSupervisor={openSupervisor}
             />
           ))}
         </div>
@@ -1274,7 +1452,7 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
   const centerPage = centerMode === 'inbox' ? renderInboxPage() : centerMode === 'runs' ? renderRunsPage() : renderMapPage()
 
   return (
-    <div className={`teams-view tg10-view${centerMode === 'chat' ? ' is-chat-open' : ''}${mobileCenter ? ' is-mobile-center' : ''}${inspectorOpen ? ' is-inspector' : ''}`}>
+    <div className={`teams-view tg10-view${centerMode === 'chat' ? ' is-chat-open' : ''}${mobileCenter ? ' is-mobile-center' : ''}${inspectorOpen ? ' is-inspector' : ''}${rightTab === 'settings' || rightTab === 'browser' ? ' is-wide-right' : ''}`}>
       <aside className="tg10-left" aria-label="专家团与收件箱">
         <div className="tg10-brand">
           <BloubAvatar size={30} state="idle" label="专家团" />
@@ -1377,6 +1555,24 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
                   </div>
                   {open ? (
                     <div className="tg10-member-list">
+                      {supervisorOf(team) ? (() => {
+                        const supervisor = supervisorOf(team)
+                        const summary = memberChatOf(team.id, 'supervisor')
+                        const active = isActive && activeMemberId === 'supervisor'
+                        return (
+                          <button
+                            type="button"
+                            className={`tg10-member-row is-supervisor${active ? ' is-active' : ''}`}
+                            onClick={() => openSupervisor(team)}
+                            title="和大总管对话：拆顶层任务、跨团队派单、结果回同一条对话"
+                          >
+                            <AgentAvatar name={supervisor.name} role={supervisor.role} size={17} status="online" />
+                            <span><b>{supervisor.name}</b><small>主管 Agent · 拆单派单</small></span>
+                            <em>总</em>
+                            {summary?.unread ? <span className="tg10-unread-badge">{summary.unread > 9 ? '9+' : summary.unread}</span> : null}
+                          </button>
+                        )
+                      })() : null}
                       {team.members.map((member) => {
                         const tone = memberToneOf(team, member)
                         const activeMember = isActive && activeMemberId === member.id
@@ -1424,12 +1620,12 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
         </div>
 
         <div className="tg10-left-foot">
-          <button type="button" className="tg10-me" onClick={() => onNavigate?.('settings', { section: 'models' })}>
+          <button type="button" className="tg10-me" onClick={() => (activeTeam ? openSandbox(activeTeam) : onNavigate?.('settings', { section: 'models' }))}>
             <span className="tg10-me-icon"><Bot size={13} /></span>
-            <span><b>{defaultProfileName}</b><small>{mcpServers.length ? `${mcpServers.filter((server) => server.enabled !== false).length}/${mcpServers.length} MCP 启用` : '未连接 MCP'}</small></span>
+            <span><b>{activeTeam ? `${activeTeam.name} · 沙箱` : defaultProfileName}</b><small>{mcpServers.length ? `${mcpServers.filter((server) => server.enabled !== false).length}/${mcpServers.length} MCP 可用` : '未连接 MCP'}</small></span>
             <Settings2 size={12} />
           </button>
-          <div className="tg10-conn"><i className={offline ? 'is-off' : 'is-on'} />{offline ? '离线模式' : '服务端已连接'}<span>·</span><button type="button" onClick={() => onNavigate?.('settings')}>设置</button></div>
+          <div className="tg10-conn"><i className={offline ? 'is-off' : 'is-on'} />{offline ? '离线模式' : '服务端已连接'}<span>·</span><button type="button" onClick={() => (activeTeam ? openSandbox(activeTeam) : go('map'))}>{activeTeam ? '团队沙箱' : '团队'}</button></div>
         </div>
       </aside>
 
@@ -1452,6 +1648,7 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
             onActiveMemberChange={handleActiveMember}
             onRuntime={handleRuntime}
             onOpenInspector={() => setInspectorOpen(true)}
+            onOpenBrowser={(query) => openBrowser(activeTeam, query)}
             onBack={() => { setCenterMode('map'); setMobileCenter(false); setInspectorOpen(false); setChatRuntime(null) }}
             onRefresh={refreshTeams}
             onNavigate={onNavigate}
@@ -1462,8 +1659,8 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
       <aside className="tg10-right" aria-label="团队详情">
         <div className="tg10-right-head">
           <div className="tg10-right-tabs" role="tablist" aria-label="详情分类">
-            {[['detail', '详情'], ['board', '黑板'], ['apps', '应用'], ['runs', '运行']].map(([key, label]) => (
-              <button key={key} type="button" role="tab" aria-selected={rightTab === key} className={rightTab === key ? 'is-on' : ''} onClick={() => setRightTab(key)}>
+            {[['detail', '详情'], ['board', '黑板'], ['apps', '应用'], ['settings', '沙箱'], ['browser', '浏览器'], ['runs', '运行']].map(([key, label]) => (
+              <button key={key} type="button" role="tab" aria-selected={rightTab === key} className={rightTab === key ? 'is-on' : ''} onClick={() => { setRightTab(key); if (key === 'browser') setBrowserSignal(null) }}>
                 {label}
                 {key === 'board' && rightBoard ? <span>{(rightBoard.claims?.length || 0) + (rightBoard.decisions?.length || 0)}</span> : null}
                 {key === 'runs' && activeTeam ? <span>{runStats.get(activeTeam.id)?.count || 0}</span> : null}

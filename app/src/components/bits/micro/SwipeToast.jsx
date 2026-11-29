@@ -23,13 +23,13 @@ export default function SwipeToast({ toast, duration = 4000, className = '', sty
       {local && (
         <motion.div
           key={local.id ?? local.message}
-          initial={{ y: 24, x: 60, opacity: 0 }}
-          animate={{ y: 0, x: 0, opacity: 1 }}
-          exit={{ x: 80, opacity: 0, transition: { duration: 0.25 } }}
-          transition={{ type: 'spring', stiffness: 380, damping: 30 }}
+          initial={{ y: 18, opacity: 0, scale: 0.97 }}
+          animate={{ y: 0, opacity: 1, scale: 1 }}
+          exit={{ y: 10, opacity: 0, scale: 0.98, transition: { duration: 0.18 } }}
+          transition={{ type: 'spring', stiffness: 420, damping: 32, mass: 0.8 }}
           className={className}
           style={{
-            position: 'fixed', right: 24, bottom: 24, zIndex: 1400,
+            position: 'fixed', right: 'clamp(16px, 3vw, 32px)', bottom: 'clamp(16px, 3vw, 32px)', zIndex: 1400,
             display: 'inline-flex',
             alignItems: 'center',
             gap: 12,

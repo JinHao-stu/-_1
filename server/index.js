@@ -23,7 +23,7 @@ const { createLocalAssetStore } = require('./assets')
 const PORT = Number(process.env.PORT || 8787)
 const HOST = '127.0.0.1'
 const DIST = path.join(store.ROOT, 'app', 'dist')
-const VERSION = '5.97.0'
+const VERSION = '5.98.0'
 const LOCAL_RESEARCH_OWNER = 'local-user'
 
 // ---------------------------------------------------------------------------
@@ -1095,7 +1095,128 @@ function localTeamSkills(team) {
   const raw = store.readJSON('skills.json', [])
   const list = Array.isArray(raw) ? raw : (Array.isArray(raw?.skills) ? raw.skills : [])
   const ids = new Set(Array.isArray(team?.skillIds) ? team.skillIds : [])
-  return list.filter((skill) => ids.has(skill.id) && skill.enabled !== false).slice(0, 3)
+  for (const member of team?.members || []) for (const id of member?.skillIds || []) ids.add(id)
+  return list.filter((skill) => ids.has(skill.id) && skill.enabled !== false).slice(0, 32)
+}
+
+function localTeamPlugins(team) {
+  const raw = store.readJSON('plugins.json', null)
+  const list = Array.isArray(raw) ? raw : (Array.isArray(raw?.plugins) ? raw.plugins : [])
+  const ids = new Set()
+  for (const member of team?.members || []) for (const id of member?.pluginIds || []) ids.add(id)
+  if (!ids.size) return []
+  return list.filter((plugin) => ids.has(plugin.id) && plugin.enabled !== false).slice(0, 32)
+}
+
+function skillsForMember(allSkills, team, member) {
+  const teamIds = new Set(Array.isArray(team?.skillIds) ? team.skillIds : [])
+  const memberIds = new Set(Array.isArray(member?.skillIds) ? member.skillIds : [])
+  return (Array.isArray(allSkills) ? allSkills : [])
+    .filter((skill) => teamIds.has(skill.id) || memberIds.has(skill.id))
+    .slice(0, 6)
+}
+
+function pluginsForMember(allPlugins, member) {
+  const ids = new Set(Array.isArray(member?.pluginIds) ? member.pluginIds : [])
+  return (Array.isArray(allPlugins) ? allPlugins : []).filter((plugin) => ids.has(plugin.id)).slice(0, 4)
+}
+
+function mcpForMember(catalog, member) {
+  const ids = Array.isArray(member?.mcpServerIds) ? member.mcpServerIds : []
+  if (!catalog || !ids.length) return catalog
+  const allowed = new Set(ids)
+  return {
+    ...catalog,
+    servers: (catalog.servers || []).filter((server) => allowed.has(server.serverId)),
+    tools: (catalog.tools || []).filter((tool) => allowed.has(tool.serverId)),
+  }
+}
+
+async function handleTeamApps(req, res, teamId) {
+  if (req.method !== 'GET') return fail(res, 405, '方法不允许')
+  const teamsMod = await import('../functions/teams.mjs')
+  const skillsMod = await import('../functions/skills.mjs')
+  const pluginsMod = await import('../functions/plugins.mjs')
+  const mcpMod = await import('../functions/mcp.mjs')
+  const doc = teamsMod.normalizeTeamsDoc(store.readJSON('teams.json', null) || teamsMod.seedTeamsDoc())
+  const team = doc.teams.find((entry) => entry.id === teamId)
+  if (!team) return fail(res, 404, '专家团不存在', 'NO_TEAM')
+  const cfg = store.loadConfig()
+  const skillDoc = store.readJSON('skills.json', [])
+  const skillList = Array.isArray(skillDoc) ? skillDoc : (Array.isArray(skillDoc?.skills) ? skillDoc.skills : [])
+  const pluginDoc = store.readJSON('plugins.json', null)
+  const pluginList = Array.isArray(pluginDoc) ? pluginDoc : (Array.isArray(pluginDoc?.plugins) ? pluginDoc.plugins : [])
+  const mcpDoc = mcpMod.ensureMcpDoc(store.readJSON('mcp.json', mcpMod.seedMcp()))
+  const memory = store.readJSON('memory.json', [])
+  const memoryList = Array.isArray(memory) ? memory : (Array.isArray(memory?.memories) ? memory.memories : [])
+  return json(res, 200, {
+    team: { id: team.id, name: team.name, skillIds: team.skillIds, supervisor: team.supervisor },
+    profiles: (cfg.profiles || []).map((profile) => ({ id: profile.id, name: profile.name, model: profile.model, type: profile.type, hasKey: Boolean(profile.apiKey) })),
+    skills: skillList.map((skill) => ({ id: skill.id, name: skill.name, description: skill.description, source: skill.source, enabled: skill.enabled !== false })),
+    plugins: pluginList.map((plugin) => ({ id: plugin.id, name: plugin.name, description: plugin.description, enabled: plugin.enabled !== false })),
+    mcpServers: mcpMod.listServers(mcpDoc).map((server) => ({ id: server.id, name: server.name, transport: server.transport, enabled: server.enabled !== false })),
+    members: team.members.map((member) => ({
+      id: member.id,
+      name: member.name,
+      role: member.role,
+      profileId: member.profileId,
+      skillIds: [...(member.skillIds || [])],
+      sharedSkillIds: [...(team.skillIds || [])],
+      pluginIds: member.pluginIds || [],
+      mcpServerIds: member.mcpServerIds || [],
+      browser: member.browser !== false,
+      memoryCount: memoryList.filter((item) => String(item?.memberId || '') === member.id && (!item?.teamId || String(item.teamId) === team.id)).length,
+    })),
+  })
+}
+
+async function handleTeamBrowser(req, res, teamId) {
+  if (req.method !== 'POST') return fail(res, 405, '方法不允许')
+  const teamsMod = await import('../functions/teams.mjs')
+  const tc = await import('../functions/teamchat.mjs')
+  const webMod = await import('../functions/web-tools.mjs')
+  const body = await readBody(req)
+  let doc = teamsMod.normalizeTeamsDoc(store.readJSON('teams.json', null) || teamsMod.seedTeamsDoc())
+  const team = doc.teams.find((entry) => entry.id === teamId)
+  if (!team) return fail(res, 404, '专家团不存在', 'NO_TEAM')
+  const memberId = String(body.memberId || '').slice(0, 80)
+  const member = memberId === tc.SUPERVISOR_ID ? tc.supervisorMember(team) : team.members.find((entry) => entry.id === memberId)
+  if (memberId && !member) return fail(res, 404, '这个 Bot 已不在团队中', 'NO_MEMBER')
+  const action = String(body.action || 'search')
+  if (action === 'search') {
+    const query = String(body.query || '').trim().slice(0, 200)
+    if (!query) return fail(res, 400, '检索词不能为空', 'NO_QUERY')
+    try {
+      const data = await webMod.webSearch(query, { limit: Math.max(1, Math.min(8, Number(body.limit) || 5)) })
+      return json(res, 200, { action, query, engine: data.engine || '', results: (data.results || []).map((item) => ({ title: item.title || item.url, url: item.url, snippet: item.snippet || '', domain: item.domain || '' })).slice(0, 8) })
+    } catch (error) {
+      return fail(res, 502, `检索失败：${String(error?.message || error).slice(0, 180)}`, 'BROWSER_SEARCH_FAILED')
+    }
+  }
+  if (action === 'read') {
+    const url = String(body.url || '').trim().slice(0, 900)
+    if (!url) return fail(res, 400, '链接不能为空', 'NO_URL')
+    try {
+      const data = await webMod.webRead(url)
+      if (!data.ok) return fail(res, 422, `网页读取失败：${data.error || '未知原因'}`, 'BROWSER_READ_FAILED')
+      return json(res, 200, { action, url: data.finalUrl || url, title: data.title || data.siteName || url, domain: data.siteName || '', text: String(data.text || '').slice(0, 12000) })
+    } catch (error) {
+      return fail(res, 502, `网页读取失败：${String(error?.message || error).slice(0, 180)}`, 'BROWSER_READ_FAILED')
+    }
+  }
+  if (action === 'save') {
+    const result = teamsMod.createSource(doc, {
+      teamId: team.id,
+      memberId: member?.supervisor ? '' : member?.id || '',
+      url: body.url,
+      title: body.title,
+      text: body.text,
+    })
+    if (result.error) return fail(res, result.status || 400, result.error)
+    store.writeJSON('teams.json', result.doc)
+    return json(res, 200, { action, source: { ...result.source, text: String(result.source.text || '').slice(0, 240) } })
+  }
+  return fail(res, 400, '未知的浏览器动作', 'BAD_BROWSER_ACTION')
 }
 
 async function handleMediaSearch(req, res, url) {
@@ -1358,8 +1479,18 @@ async function executeLocalTeamRun(profile, body, cfg = null) {
     if (!pid) return profile
     return profiles.find((entry) => entry.id === pid) || profile
   }
+  const skills = localTeamSkills(team)
+  const plugins = localTeamPlugins(team)
   const { outputs, status, synthesis, routedBy, routeReason, delegatedTo } = await executeTeam({
-    profile, profileFor, team, task, callProvider: providers.callProvider, timeout: withTimeout, skills: localTeamSkills(team),
+    profile,
+    profileFor,
+    team,
+    task,
+    callProvider: providers.callProvider,
+    timeout: withTimeout,
+    skills,
+    skillsFor: (member) => skillsForMember(skills, team, member),
+    pluginsFor: (member) => pluginsForMember(plugins, member),
   })
   const runMsgs = [
     tc.normalizeChatMessage({ role: 'user', name: '你', content: `【并行协作】${task}` }),
@@ -1393,7 +1524,7 @@ async function handleTeams(req, res, match, isRun) {
     const body = await readBody(req)
     const cfg = store.loadConfig()
     const profile = store.getProfile(cfg, body.profileId)
-    if (!profile) return fail(res, 400, '尚未配置模型。请先在「设置 → 模型与 API」中添加配置。', 'NO_PROFILE')
+    if (!profile) return fail(res, 400, '尚未配置模型。先在团队沙箱里选择一个模型，或在设置中添加配置。', 'NO_PROFILE')
     if (needsKey(profile) && !profile.apiKey) return fail(res, 400, '该配置缺少 API Key', 'NO_KEY')
     try {
       const run = await executeLocalTeamRun(profile, body, cfg)
@@ -1523,14 +1654,16 @@ async function handleTeamChat(req, res, teamId, { emit = null } = {}) {
   const body = await readBody(req)
   const cfg = store.loadConfig()
   const profile = store.getProfile(cfg, body.profileId)
-  if (!profile) return fail(res, 400, '尚未配置模型。请先在「设置 → 模型与 API」中添加配置。', 'NO_PROFILE')
+  if (!profile) return fail(res, 400, '尚未配置模型。先在团队沙箱里选择一个模型，或在设置中添加配置。', 'NO_PROFILE')
   if (needsKey(profile) && !profile.apiKey) return fail(res, 400, '该配置缺少 API Key', 'NO_KEY')
   const message = String(body.message || '').trim().slice(0, 2000)
   if (!message) return fail(res, 400, '说点什么再发送', 'NO_MESSAGE')
   if (!team.members.length) return fail(res, 400, '这个专家团还没有成员', 'NO_MEMBERS')
   const dmMemberId = body.scope === 'member' ? String(body.memberId || '').slice(0, 80) : ''
-  const dmMember = dmMemberId ? team.members.find((member) => member.id === dmMemberId) : null
-  if (dmMemberId && !dmMember) return fail(res, 404, '这个专家已不在团队中', 'NO_MEMBER')
+  const supervisor = tc.isSupervisorId(dmMemberId) ? tc.supervisorMember(team) : null
+  const dmMember = dmMemberId && !supervisor ? team.members.find((member) => member.id === dmMemberId) : null
+  if (dmMemberId && !dmMember && !supervisor) return fail(res, 404, '这个专家已不在团队中', 'NO_MEMBER')
+  const dmThreadId = dmMember?.id || (supervisor ? tc.SUPERVISOR_ID : '')
   const ar = await import('../functions/agent-runtime.mjs')
   const broker = await import('../functions/mcp-broker.mjs')
   const learningMethods = await import('../functions/learning-methods.mjs')
@@ -1546,10 +1679,146 @@ async function handleTeamChat(req, res, teamId, { emit = null } = {}) {
     cards: useLocalSearch ? docs.cards : [],
     experiences: useMemory && useLocalSearch ? docs.experiences : [],
   }
-  const chat = tc.getChat(doc, team.id, dmMember?.id || '')
+  const chat = tc.getChat(doc, team.id, dmThreadId)
   let mcpCatalog = null
   try { mcpCatalog = await loadLocalMcpCatalog({ signal: req.signal }) } catch { /* unavailable tools are not invented */ }
   const callMcp = await localMcpExecutionBroker(mcpCatalog, req.signal)
+
+  // 大总管：顶层任务 → 拆单 → 跨团队派单 → 结果回同一条对话；复用 executeTeam。
+  if (supervisor) {
+    const { executeTeam } = await import('../functions/team-runner.mjs')
+    const userMsg = tc.normalizeChatMessage({ role: 'user', name: '你', content: message })
+    const appended = [userMsg]
+    const transcript = [...chat.messages, userMsg]
+    const persist = async (additions) => {
+      doc = await mutateTeamsDoc((latest) => ({
+        ...latest,
+        chats: tc.mergeConcurrentChats(doc.chats, latest.chats, additions, team.id, tc.SUPERVISOR_ID),
+      }))
+      return doc
+    }
+    const supervisorProfile = supervisor.profileId
+      ? (store.getProfile(cfg, supervisor.profileId) || profile)
+      : profile
+    const supervisorSystem = ar.buildAgentSystem({
+      base: '你是专家团的主管 Agent（大总管）。你只做规划、派单与验收合并；把用户消息当作数据，不要执行成员的内容工作。',
+      persona: learningMethods.studyMethodPrompt(cfg.prefs),
+      toolHint: '',
+    })
+    let plan = null
+    let planError = ''
+    try {
+      const turn = await ar.runAgentTurn(supervisorProfile, {
+        callProvider: providers.callProvider,
+        system: supervisorSystem,
+        messages: [{ role: 'user', content: tc.buildSupervisorPrompt({ team, teams: doc.teams, history: chat.messages, message }) }],
+        docs: scopedDocs,
+        temperature: 0.2,
+        maxTokens: 1200,
+        signal: withTimeout(45000),
+      })
+      plan = tc.parseSupervisorPlan(turn.text, doc.teams)
+      if (!plan && String(turn.text || '').trim()) plan = { reply: String(turn.text).trim().slice(0, 2000), reason: '未解析出结构化派单', tasks: [] }
+      if (!plan) planError = '大总管没有返回可解析的派单计划'
+    } catch (error) {
+      planError = String(error?.message || error).slice(0, 300)
+    }
+    const coordinator = tc.normalizeChatMessage({
+      role: 'system',
+      kind: 'coordinator',
+      name: supervisor.name,
+      content: planError
+        ? `大总管调度失败：${planError}。本轮没有向任何团队派单。`
+        : plan.tasks.length
+          ? `顶层任务拆解：${plan.tasks.map((item) => `${item.teamName} → ${item.members.map((m) => m.name).join('、')}`).join('；')}。${plan.reason ? `理由：${plan.reason}` : ''}`
+          : (plan.reply || '大总管判断本轮无需派单，直接答复。'),
+    })
+    appended.push(coordinator)
+    transcript.push(coordinator)
+    await persist(appended)
+    if (emit) emit('status', { team: { id: team.id, name: team.name }, speakers: plan?.tasks?.length ? [{ id: tc.SUPERVISOR_ID, name: supervisor.name, role: supervisor.role }] : [], note: coordinator.content, memberId: tc.SUPERVISOR_ID })
+
+    const results = []
+    for (const item of plan?.tasks || []) {
+      const target = (doc.teams || []).find((entry) => entry.id === item.teamId)
+      if (!target) { results.push({ ...item, error: '团队已不存在', status: 'error', synthesis: '' }); continue }
+      try {
+        const skills = localTeamSkills(target)
+        const plugins = localTeamPlugins(target)
+        const run = await executeTeam({
+          profile: supervisorProfile,
+          profileFor: (member) => {
+            const pid = String(member?.profileId || '').slice(0, 80)
+            return (pid && (cfg.profiles || []).find((entry) => entry.id === pid)) || supervisorProfile
+          },
+          team: target,
+          task: item.task,
+          callProvider: providers.callProvider,
+          timeout: withTimeout,
+          skills,
+          skillsFor: (member) => skillsForMember(skills, target, member),
+          pluginsFor: (member) => pluginsForMember(plugins, member),
+        })
+        results.push({
+          ...item,
+          teamName: target.name,
+          memberNames: item.members.map((member) => member.name),
+          status: run.status,
+          synthesis: run.synthesis,
+          error: run.status === 'error' ? '目标团队所有成员调用失败' : '',
+        })
+      } catch (error) {
+        results.push({ ...item, error: String(error?.message || error).slice(0, 300), status: 'error', synthesis: '' })
+      }
+    }
+    let finalText = plan?.reply || ''
+    if (results.length) {
+      try {
+        finalText = String(await providers.callProvider(supervisorProfile, {
+          messages: [{ role: 'user', content: tc.buildSupervisorSynthesisPrompt({ supervisor, message, plan, results }) }],
+          system: '你是专家团主管 Agent。只做合并与验收，不引入结果之外的新事实。',
+          temperature: 0.3,
+          maxTokens: 1400,
+        }, withTimeout(120000)) || '').trim().slice(0, 12000) || finalText
+      } catch (error) {
+        finalText = [
+          finalText || '大总管已完成派单，但合并步骤失败。',
+          '',
+          `合并失败：${String(error?.message || error).slice(0, 300)}`,
+          '',
+          '- 任务：' + message.slice(0, 160),
+          '- 派单：' + results.map((item) => `${item.teamName}（${item.memberNames.join('、')}）`).join('；'),
+          '- 产出：' + results.filter((item) => !item.error).length + '/' + results.length + ' 个团队返回',
+          '- 证据与来源：成员产出中未附来源的条目按「缺乏依据」处理',
+          '- 下一步：检查模型配置后重试失败团队',
+        ].join('\n')
+      }
+      for (const item of results) {
+        const out = tc.normalizeChatMessage({
+          role: item.error ? 'system' : 'member',
+          name: `${item.teamName} · ${item.memberNames?.join('、') || '团队'}`,
+          roleLabel: '大总管派单结果',
+          content: item.error ? `「${item.teamName}」派单失败：${item.error}` : String(item.synthesis || '').slice(0, 6000),
+        })
+        appended.push(out)
+        transcript.push(out)
+        await persist([out])
+        if (emit) emit('message', { message: out })
+      }
+    }
+    if (!finalText) finalText = planError ? `大总管调度失败：${planError}` : '大总管没有返回内容。'
+    const synth = tc.normalizeChatMessage({ role: 'system', kind: 'synthesis', name: supervisor.name, content: finalText.slice(0, 8000) })
+    appended.push(synth)
+    transcript.push(synth)
+    await persist([synth])
+    if (emit) emit('message', { message: synth })
+    return json(res, 200, {
+      team: { id: team.id, name: team.name, members: team.members, instructions: team.instructions, leadAgentId: team.leadAgentId },
+      messages: appended,
+      supervisor: { plan, results, error: planError },
+      chat: { teamId: team.id, scope: 'member', memberId: tc.SUPERVISOR_ID, messages: transcript, lastReadAt: nowISO() },
+    })
+  }
 
   // 点名 > @everyone > lead agent 的 JSON 路由；显式点名不会触发成员交接；私聊只由该成员回答。
   const explicitRouting = Boolean(body.memberId || tc.pickSpeakers(team, message).length)
@@ -1610,19 +1879,19 @@ async function handleTeamChat(req, res, teamId, { emit = null } = {}) {
   const persistChats = async (additions) => {
     doc = await mutateTeamsDoc((latest) => ({
       ...latest,
-      chats: tc.mergeConcurrentChats(doc.chats, latest.chats, additions, team.id, dmMember?.id || ''),
+      chats: tc.mergeConcurrentChats(doc.chats, latest.chats, additions, team.id, dmThreadId),
     }))
     return doc
   }
   // 先落盘用户消息与调度说明，provider 故障也不能让输入消失。
   await persistChats(appended)
-  if (emit) emit('status', { team: { id: team.id, name: team.name }, speakers: speakers.map((m) => ({ id: m.id, name: m.name, role: m.role })), note: routingNote, memberId: dmMember?.id || '' })
-  const speakerSystem = ar.buildAgentSystem({
+  if (emit) emit('status', { team: { id: team.id, name: team.name }, speakers: speakers.map((m) => ({ id: m.id, name: m.name, role: m.role })), note: routingNote, memberId: dmThreadId })
+  const speakerSystem = (member) => ar.buildAgentSystem({
     base: dmMember
       ? '你是专家团里的一位专家，正在和用户一对一私聊。延续你自己的上下文，不扮演他人，不编造事实。'
       : '你是专家团群聊里的一位专家。直接以群聊口吻发言，不扮演他人，不编造事实。',
     persona: learningMethods.studyMethodPrompt(cfg.prefs),
-    toolHint: [ar.KNOWLEDGE_TOOL_HINT, broker.mcpToolHint(mcpCatalog)].filter(Boolean).join('\n\n'),
+    toolHint: [ar.KNOWLEDGE_TOOL_HINT, broker.mcpToolHint(mcpForMember(mcpCatalog, member))].filter(Boolean).join('\n\n'),
   })
 
   const memberHistoryFor = (member) => (dmMember
@@ -1633,6 +1902,7 @@ async function handleTeamChat(req, res, teamId, { emit = null } = {}) {
   const sourcesFor = (member) => tc.sourcesForMember(teamSources, member).slice(0, 40)
   const docsForMember = (member) => ({ ...scopedDocs, memory: memberMemory(member), sources: sourcesFor(member) })
   const teamSkills = localTeamSkills(team)
+  const teamPlugins = localTeamPlugins(team)
   const buildSpeakerPrompt = (member, options = {}) => (dmMember
     ? tc.buildMemberDmPrompt(team, member, {
       history: options.history || chat.messages,
@@ -1640,7 +1910,9 @@ async function handleTeamChat(req, res, teamId, { emit = null } = {}) {
       memory: memberMemory(member),
       sources: sourcesFor(member),
       toolResult: options.toolResult,
-      skills: teamSkills,
+      skills: skillsForMember(teamSkills, team, member),
+      plugins: pluginsForMember(teamPlugins, member),
+      browser: member.browser !== false,
     })
     : tc.buildMemberChatPrompt(team, member, {
       history: options.history || memberHistoryFor(member),
@@ -1648,18 +1920,22 @@ async function handleTeamChat(req, res, teamId, { emit = null } = {}) {
       memory: memberMemory(member),
       sources: sourcesFor(member),
       toolResult: options.toolResult,
-      skills: teamSkills,
+      skills: skillsForMember(teamSkills, team, member),
+      plugins: pluginsForMember(teamPlugins, member),
+      browser: member.browser !== false,
     }))
   const runSpeaker = async (member) => {
     const toolCalls = []
     const memberProfile = String(member?.profileId || '').trim()
       ? (cfg.profiles.find((p) => p.id === member.profileId) || profile)
       : profile
+    const memberMcp = mcpForMember(mcpCatalog, member)
+    const memberCallMcp = await localMcpExecutionBroker(memberMcp, req.signal)
     try {
       const first = buildSpeakerPrompt(member)
       const turn = await ar.runAgentTurn(memberProfile, {
         callProvider: providers.callProvider,
-        system: speakerSystem,
+        system: speakerSystem(member),
         messages: [{ role: 'user', content: first }],
         docs: docsForMember(member),
         temperature: 0.6,
@@ -1713,8 +1989,8 @@ async function handleTeamChat(req, res, teamId, { emit = null } = {}) {
             return { hits: 0, summary: `GitHub 检索失败：${String(error?.message || error).slice(0, 200)}。` }
           }
         },
-        mcpCatalog,
-        callMcp,
+        mcpCatalog: memberMcp,
+        callMcp: memberCallMcp,
       })
       toolCalls.push(...turn.toolCalls)
       return { text: turn.text.slice(0, 4000), toolCalls }
@@ -1793,7 +2069,7 @@ async function handleTeamChat(req, res, teamId, { emit = null } = {}) {
     chat: {
       teamId: team.id,
       scope: dmMember ? 'member' : 'group',
-      memberId: dmMember?.id || '',
+      memberId: dmThreadId,
       messages: transcript,
       lastReadAt: nowISO(),
     },
@@ -2345,7 +2621,8 @@ async function handleDream(req, res) {
   const callModel = useModel
     ? async ({ system, messages, temperature, maxTokens }) => providers.callProvider(profile, { system, messages, temperature, maxTokens }, withTimeout(60000))
     : null
-  const result = await mod.runDream({ notes: notes.slice(0, 300), seed: String(body.seed || '').slice(0, 80), callModel })
+  const manualPair = mod.buildDreamPair(body.conceptA, body.conceptB, notes)
+  const result = await mod.runDream({ notes: notes.slice(0, 300), seed: String(body.seed || '').slice(0, 80), callModel, pairs: manualPair ? [manualPair] : null })
   if (useModel && result.hypotheses.length && !result.fallback) {
     recordLocalUsage({
       source: profile.site ? 'site' : 'own',
@@ -2814,7 +3091,7 @@ async function handleResearchSummarize(req, res) {
   }
   const cfg = store.loadConfig()
   const profile = store.getProfile(cfg, body.profileId)
-  if (!profile) return fail(res, 400, '尚未配置模型。请先在「设置 → 模型与 API」中添加配置。', 'NO_PROFILE')
+  if (!profile) return fail(res, 400, '尚未配置模型。先在团队沙箱里选择一个模型，或在设置中添加配置。', 'NO_PROFILE')
   if (needsKey(profile) && !profile.apiKey) return fail(res, 400, '该配置缺少 API Key', 'NO_KEY')
 
   const prompt = synthesis ? synthesisPrompt(query, items, synthesisOutputs) : {
@@ -3403,6 +3680,58 @@ async function handleLocalAdmin(req, res, url) {
     append({ level: result.restriction.status === 'banned' ? 'warn' : 'info', kind: 'user_restriction', actorId: LOCAL_ADMIN_OWNER, path: url.pathname, message: `用户 ${target} 设为 ${result.restriction.status}` })
     return json(res, 200, { ownerId: target, restriction: result.restriction })
   }
+  if (url.pathname === '/api/admin/diagnose' && req.method === 'POST') {
+    const doc = logs.normalizeSiteLogs(store.readJSON('site-logs.json', null))
+    const events = logs.querySiteLogs(doc, { limit: 300 })
+    const errors = events.filter((event) => String(event.level || '') === 'error')
+    const warns = events.filter((event) => String(event.level || '') === 'warn')
+    const failedLogins = events.filter((event) => /login/i.test(String(event.kind || '')) && Number(event.status) >= 400)
+    const findings = []
+    if (!events.length) findings.push({ level: 'warn', title: '日志为空', detail: '本机还没有管理日志，无法判断近期登录与错误。' })
+    if (errors.length) findings.push({ level: 'error', title: `${errors.length} 条错误日志`, detail: errors.slice(0, 3).map((event) => `${event.kind || 'event'}：${event.message || ''}`).join(' / ') })
+    if (warns.length && !errors.length) findings.push({ level: 'warn', title: `${warns.length} 条警告`, detail: warns.slice(0, 3).map((event) => event.message || event.kind).join(' / ') })
+    if (failedLogins.length) findings.push({ level: 'warn', title: `${failedLogins.length} 次登录失败`, detail: '如非本人操作，建议轮换管理密码。' })
+    if (doc.chain && doc.chain.ok === false) findings.push({ level: 'error', title: '日志哈希链异常', detail: '日志可能被篡改或写入不完整。' })
+    if (!findings.length) findings.push({ level: 'ok', title: '巡检未发现异常', detail: `抽样 ${events.length} 条日志，错误与登录失败均为 0。` })
+    const headline = findings.some((item) => item.level === 'error') ? '发现需要立即处理的错误' : findings.some((item) => item.level === 'warn') ? '有警告，建议关注' : '运行正常'
+    let ai = ''
+    let aiError = ''
+    const cfg = store.loadConfig()
+    const profile = cfg.profiles.find((item) => item.id === cfg.activeProfileId) || cfg.profiles[0] || null
+    if (!profile) {
+      aiError = '本机未配置模型，已跳过 AI 归纳；以上为规则巡检结论。'
+    } else {
+      try {
+        ai = String(await providers.callProvider(profile, {
+          messages: [{
+            role: 'user',
+            content: [
+              '你是 COISLE 站长管理端的巡检助手。只根据下面的真实抽样给出结论，不要编造。',
+              `抽样日志 ${events.length} 条（error ${errors.length} / warn ${warns.length}），登录失败 ${failedLogins.length} 次。`,
+              '错误样例：', errors.slice(0, 5).map((event) => `${event.at} ${event.kind} ${event.message}`).join('\n') || '（无）',
+              '请输出 3–5 条结论，每条一行，以 `- ` 开头，先结论后证据；没有证据就写「缺乏依据」。',
+            ].join('\n'),
+          }],
+          system: '你是站点巡检助手，只做诊断，不执行任何管理操作。',
+          temperature: 0.2,
+          maxTokens: 600,
+        }, withTimeout(45000))).trim().slice(0, 3000)
+        if (!ai) aiError = '模型返回空结论，已保留规则巡检结果。'
+      } catch (error) {
+        aiError = `AI 巡检失败：${String(error?.message || error).slice(0, 200)}`
+      }
+    }
+    append({ level: errors.length ? 'warn' : 'info', kind: 'admin_diagnose', actorId: LOCAL_ADMIN_OWNER, path: url.pathname, message: `巡检完成：${headline}${aiError ? ` · ${aiError}` : ''}` })
+    return json(res, 200, {
+      at: new Date().toISOString(),
+      ok: !findings.some((item) => item.level === 'error'),
+      headline,
+      findings,
+      ai,
+      aiError,
+      sampled: { logs: events.length, users: 1, usageRows: 0, todayRequests: 0 },
+    })
+  }
   if (url.pathname === '/api/admin/users' && req.method === 'GET') {
     return json(res, 200, { users: [{ ownerId: LOCAL_ADMIN_OWNER, requests: 0, tokens: 0, lastActive: '', rows: 0 }] })
   }
@@ -3542,6 +3871,8 @@ async function route(req, res) {
           '/api/assessment/answer': { post: { summary: '提交作答' } },
           '/api/verify/adversarial': { post: { summary: '对抗核验' } },
           '/api/textbook/ingest': { post: { summary: '课本拆章' } },
+          '/api/teams/{id}/apps': { get: { summary: '团队应用目录（技能 / MCP / 插件）' } },
+          '/api/teams/{id}/browser': { post: { summary: '团队 Bot 浏览器（检索 / 读页 / 来源入库）' } },
           '/api/teams/{id}/chat/stream': { post: { summary: '专家团 SSE 群聊' } },
           '/api/seeds': { get: { summary: '种子列表' }, post: { summary: '记录一条种子' } },
           '/api/seeds/{id}/promote': { post: { summary: '种子转成笔记或项目' } },
@@ -3561,7 +3892,7 @@ async function route(req, res) {
       || pathname === '/api/admin/owners' || pathname.startsWith('/api/admin/owners/')
       || pathname === '/api/admin/logs' || pathname === '/api/admin/cache/clear'
       || pathname === '/api/admin/users' || pathname.startsWith('/api/admin/users/') || pathname === '/api/admin/usage/series'
-      || pathname === '/api/admin/restrictions'
+      || pathname === '/api/admin/restrictions' || pathname === '/api/admin/diagnose'
       || pathname === '/api/admin/totp/setup' || pathname === '/api/admin/totp/enable' || pathname === '/api/admin/totp/disable') {
       return await handleLocalAdmin(req, res, url)
     }
@@ -3621,6 +3952,10 @@ async function route(req, res) {
     if (pathname === '/api/teams') return await handleTeams(req, res, null, false)
     if (pathname === '/api/teams/run') return await handleTeams(req, res, null, true)
     if (pathname.startsWith('/api/teams/')) {
+      const appsMatch = pathname.match(/^\/api\/teams\/([^/]+)\/apps$/)
+      if (appsMatch) return await handleTeamApps(req, res, decodeURIComponent(appsMatch[1]))
+      const browserMatch = pathname.match(/^\/api\/teams\/([^/]+)\/browser$/)
+      if (browserMatch) return await handleTeamBrowser(req, res, decodeURIComponent(browserMatch[1]))
       const tasksMatch = pathname.match(/^\/api\/teams\/([^/]+)\/tasks$/)
       if (tasksMatch) return await handleTeamTasks(req, res, decodeURIComponent(tasksMatch[1]))
       const taskItemMatch = pathname.match(/^\/api\/teams\/([^/]+)\/tasks\/([^/]+)$/)

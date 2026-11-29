@@ -57,6 +57,26 @@ export function matchIntent(raw) {
     if (kw) return { target: 'vault', payload: { search: true, q: kw }, label: `搜索笔记「${kw}」` }
   }
 
+  // 专注计时（岛内真实计时，不是跳页）
+  m = q.match(/^(?:请|帮我)?\s*(?:开始|来|进入|开个|开一个)?\s*(\d{1,3})\s*分钟(?:的)?\s*(?:专注|计时|番茄|学习|工作)/)
+  if (m) {
+    const minutes = Math.max(1, Math.min(180, Number(m[1])))
+    return { target: 'focus', payload: { minutes }, label: `开始 ${minutes} 分钟专注` }
+  }
+  if (/^(?:请|帮我)?\s*(?:开始|进入|开个|开一个)\s*(?:专注|番茄钟|计时)[。!！]?$/.test(q)) {
+    return { target: 'focus', payload: { minutes: 25 }, label: '开始 25 分钟专注' }
+  }
+  if (/^(?:请|帮我)?\s*(?:停止|结束|退出|关掉)\s*(?:专注|番茄钟|计时)/.test(q)) {
+    return { target: 'focus', payload: { stop: true }, label: '停止专注计时' }
+  }
+
+  // 老师模式：不是换页面，而是把下一次对话固定成「从零教起」。
+  m = q.match(/^(?:请|帮我)?\s*(?:教我|给我讲(?:讲)?|讲解|讲讲|我想学)\s*[：:]?\s*(.+)$/)
+  if (m) {
+    const topic = trim(m[1]).slice(0, 80)
+    if (topic) return { target: 'teach', payload: { topic }, label: `以老师模式讲「${topic}」` }
+  }
+
   // 待办
   m = q.match(/^(?:请|帮我|给我)?\s*(?:记个|加个|记一个|加一个|添加|新建|建个)\s*(?:待办|任务)\s*(?:[：:]|\s+|$)(.*)$/)
     || q.match(/^(?:请|帮我)?\s*提醒我\s*[：:]?\s*(.+)$/)
@@ -108,6 +128,19 @@ export const INTENT_BY_KEY = {
   search_notes: (arg) => {
     const kw = String(arg || '').trim().slice(0, 60)
     return kw ? { target: 'vault', payload: { search: true, q: kw }, label: `搜索笔记「${kw}」` } : null
+  },
+  start_focus: (arg) => {
+    const minutes = Math.max(1, Math.min(180, Number(String(arg || '').replace(/[^0-9]/g, '')) || 25))
+    return { target: 'focus', payload: { minutes }, label: `开始 ${minutes} 分钟专注` }
+  },
+  stop_focus: () => ({ target: 'focus', payload: { stop: true }, label: '停止专注计时' }),
+  teach_me: (arg) => {
+    const topic = String(arg || '').trim().slice(0, 80)
+    return topic ? { target: 'teach', payload: { topic }, label: `以老师模式讲「${topic}」` } : null
+  },
+  add_reminder: (arg) => {
+    const text = String(arg || '').trim().slice(0, 140)
+    return text ? { target: 'reminder', payload: { text }, label: `设置提醒：${text}` } : null
   },
   add_todo: (arg) => {
     const text = String(arg || '').trim().slice(0, 120)
@@ -176,6 +209,7 @@ export const COMMAND_HELP = [
   '可用操作（需要执行时，回复第一行必须是 ACTION: key | 参数，第二行起才写说明）：',
   'new_note | 标题；search_notes | 关键词；add_todo | 内容；add_assignment | 标题；',
   'review_cards；add_card；create_team；create_workflow；import_schedule；',
+  'start_focus | 分钟数；stop_focus；teach_me | 主题（老师模式，从零讲起）；add_reminder | 自然语言时间+内容，例如「20:30 背单词」；',
   'open_page | chat|vault|canvas|mindmap|workflows|cards|plan|teams|commons|community|receipt|settings|profile',
   'open_browser | 完整网址（打开内置浏览器并加载，例如视频/B 站/YouTube/AI 找到的答案页）；play_video | 视频地址（一键交给内置浏览器播放）',
 ].join('\n')

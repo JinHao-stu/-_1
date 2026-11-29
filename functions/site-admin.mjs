@@ -37,7 +37,7 @@ export function createAdminDoc(input) {
   return normalizeAdminDoc(input)
 }
 
-const RESTRICTION_STATUSES = new Set(['active', 'limited', 'banned'])
+const RESTRICTION_STATUSES = new Set(['active', 'warned', 'limited', 'banned'])
 
 function normalizeRestrictions(input) {
   const raw = input && typeof input === 'object' && !Array.isArray(input) ? input : {}

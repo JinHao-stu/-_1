@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import {
-  Activity, AlertTriangle, ArrowUpRight, CalendarDays, Download, Gauge, KeyRound,
-  RefreshCw, Search, ShieldCheck, Users,
+  Activity, AlertTriangle, ArrowUpRight, CalendarDays, CheckCircle2, Download, Gauge, Heart, KeyRound, LogIn,
+  RefreshCw, Search, ShieldCheck, Stethoscope, Upload, Users,
 } from 'lucide-react'
-import { getAdminRestrictions, getAdminUsageSeries, setAdminUserRestriction } from '../../lib/api.js'
+import { getAdminRestrictions, getAdminUsageSeries, runAdminDiagnose, setAdminUserRestriction } from '../../lib/api.js'
+import { useApp } from '../../lib/app-context.jsx'
 import './admin-dashboard.css'
 
 const DAY = 86400000
@@ -128,6 +129,17 @@ export default function AdminDashboard({
   const [range, setRange] = useState(14)
   const [query, setQuery] = useState('')
   const [loading, setLoading] = useState(false)
+  const [diagnose, setDiagnose] = useState(null)
+  const [diagnoseBusy, setDiagnoseBusy] = useState(false)
+  const [diagnoseErr, setDiagnoseErr] = useState('')
+  const [donateBusy, setDonateBusy] = useState(false)
+  const [donateForm, setDonateForm] = useState({ enabled: false, title: '支持 COISLE', note: '', qr: '' })
+  const { social, saveDonate } = useApp()
+
+  useEffect(() => {
+    const donate = social?.donate || {}
+    setDonateForm({ enabled: donate.enabled === true, title: donate.title || '支持 COISLE', note: donate.note || '', qr: donate.qr || '' })
+  }, [social?.donate?.enabled, social?.donate?.title, social?.donate?.note, social?.donate?.qr])
 
   useEffect(() => {
     let alive = true
@@ -179,8 +191,12 @@ export default function AdminDashboard({
   }))
   const filteredUsers = users.filter((item) => !query.trim() || String(item.ownerId).toLowerCase().includes(query.trim().toLowerCase()))
   const recentLogins = useMemo(() => {
-    const auth = logs.filter((event) => /auth|login|session/i.test(`${event.kind} ${event.message}`))
-    return (auth.length ? auth : logs).slice(0, 5)
+    const auth = logs.filter((event) => /admin_login|auth\.login|login|session/i.test(`${event.kind} ${event.message}`))
+    return (auth.length ? auth : logs).slice(0, 8).map((event) => ({
+      ...event,
+      ok: Number(event.status) < 400,
+      failed: Number(event.status) >= 400,
+    }))
   }, [logs])
 
   const exportLogs = () => {
@@ -220,6 +236,66 @@ export default function AdminDashboard({
       showToast?.(error?.message || '保存失败', 'warn')
     } finally {
       setManageBusy(false)
+    }
+  }
+
+  const runDiagnose = async () => {
+    setDiagnoseBusy(true)
+    setDiagnoseErr('')
+    try {
+      setDiagnose(await runAdminDiagnose())
+    } catch (error) {
+      setDiagnose(null)
+      setDiagnoseErr(error?.message || '巡检失败')
+    } finally {
+      setDiagnoseBusy(false)
+    }
+  }
+
+  const clearRestriction = async (ownerId) => {
+    setManageBusy(true)
+    try {
+      const payload = await setAdminUserRestriction(ownerId, { status: 'active', dailyRequests: 0, note: '' })
+      setRestrictions((previous) => {
+        const next = { ...previous }
+        if (payload?.restriction?.status === 'active') delete next[ownerId]
+        else next[ownerId] = payload?.restriction
+        return next
+      })
+      showToast?.(`已解除 ${ownerId} 的限制`, 'success')
+    } catch (error) {
+      showToast?.(error?.message || '解除失败', 'warn')
+    } finally {
+      setManageBusy(false)
+    }
+  }
+
+  const onDonateQr = async (event) => {
+    const file = event.target.files?.[0]
+    if (event.target) event.target.value = ''
+    if (!file) return
+    if (file.size > 260 * 1024) { showToast?.('二维码图片建议小于 260KB', 'warn'); return }
+    const reader = new FileReader()
+    reader.onload = () => setDonateForm((form) => ({ ...form, qr: String(reader.result || ''), enabled: true }))
+    reader.onerror = () => showToast?.('读取二维码图片失败', 'warn')
+    reader.readAsDataURL(file)
+  }
+
+  const saveDonation = async () => {
+    if (donateForm.enabled && !donateForm.qr) { showToast?.('先上传一张二维码图片', 'warn'); return }
+    setDonateBusy(true)
+    try {
+      await saveDonate({
+        enabled: donateForm.enabled && Boolean(donateForm.qr),
+        title: donateForm.title,
+        note: donateForm.note,
+        qr: donateForm.qr,
+      })
+      showToast?.('打赏设置已保存（仅站长可见）', 'success')
+    } catch (error) {
+      showToast?.(error?.message || '保存打赏设置失败', 'warn')
+    } finally {
+      setDonateBusy(false)
     }
   }
 
@@ -310,15 +386,20 @@ export default function AdminDashboard({
             {filteredUsers.slice(0, 8).map((item) => {
               const active = item.lastActive && (Date.now() - Date.parse(item.lastActive) < 7 * DAY)
               const restriction = restrictions[item.ownerId] || {}
-              const stateLabel = restriction.status === 'banned' ? '已封禁' : restriction.status === 'limited' ? '限流' : (active ? '活跃' : '静默')
+              const stateLabel = restriction.status === 'banned' ? '已封禁' : restriction.status === 'limited' ? '限流' : restriction.status === 'warned' ? '已警告' : (active ? '活跃' : '静默')
+              const restricted = ['banned', 'limited', 'warned'].includes(restriction.status)
               return (
                 <button key={item.ownerId} type="button" className="adm-tr adm-row" onClick={() => onOpenUser?.(item.ownerId)} title="查看逐日用量">
-                  <span className="adm-user"><i>{(item.ownerId || '?').slice(-2).toUpperCase()}</i><b>{String(item.ownerId).slice(0, 18)}</b></span>
+                  <span className="adm-user">
+                    <i>{(item.ownerId || '?').slice(-2).toUpperCase()}</i>
+                    <b>{String(item.ownerId).slice(0, 18)}</b>
+                    {restriction.note ? <small className="adm-note-inline" title={restriction.note}>{restriction.note}</small> : null}
+                  </span>
                   <span>{item.requests}</span>
                   <span>{fmt(item.tokens)}</span>
                   <span className="ui-mono">{String(item.lastActive || '').slice(0, 10) || '—'}</span>
                   <span className="adm-row-actions">
-                    <span className={`adm-status${restriction.status === 'banned' ? ' is-banned' : restriction.status === 'limited' ? ' is-limited' : (active ? ' is-on' : '')}`}>{stateLabel}</span>
+                    <span className={`adm-status${restriction.status === 'banned' ? ' is-banned' : restriction.status === 'limited' ? ' is-limited' : restriction.status === 'warned' ? ' is-warned' : (active ? ' is-on' : '')}`} title={restriction.note || ''}>{stateLabel}</span>
                     <span
                       role="button"
                       tabIndex={0}
@@ -326,6 +407,15 @@ export default function AdminDashboard({
                       onClick={(event) => { event.stopPropagation(); openManage(item) }}
                       onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.stopPropagation(); openManage(item) } }}
                     >管理</span>
+                    {restricted ? (
+                      <span
+                        role="button"
+                        tabIndex={0}
+                        className="adm-mini is-unlock"
+                        onClick={(event) => { event.stopPropagation(); clearRestriction(item.ownerId) }}
+                        onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.stopPropagation(); clearRestriction(item.ownerId) } }}
+                      >解除</span>
+                    ) : null}
                   </span>
                 </button>
               )
@@ -343,6 +433,7 @@ export default function AdminDashboard({
                   <span>状态</span>
                   <select value={manageForm.status} onChange={(event) => setManageForm((form) => ({ ...form, status: event.target.value }))}>
                     <option value="active">正常</option>
+                    <option value="warned">警告（不拦截，仅记录）</option>
                     <option value="limited">限流</option>
                     <option value="banned">封禁</option>
                   </select>
@@ -358,24 +449,30 @@ export default function AdminDashboard({
               </div>
               <div className="adm-action-row">
                 <button type="button" className={`adm-primary${manageForm.status === 'banned' ? ' is-danger' : ''}`} onClick={saveManage} disabled={manageBusy}>
-                  {manageBusy ? '保存中…' : (manageForm.status === 'banned' ? '封禁该用户' : '保存')}
+                  {manageBusy ? '保存中…' : (manageForm.status === 'banned' ? '封禁该用户' : manageForm.status === 'warned' ? '记录警告' : '保存')}
                 </button>
-                <span className="adm-note">封禁后，该账号的对话、专家团与结构化调用会立即被拒绝。</span>
+                {manageForm.status !== 'active' ? (
+                  <button type="button" className="adm-ghost" onClick={() => clearRestriction(manageOwner)} disabled={manageBusy}>解除全部限制</button>
+                ) : null}
+                <span className="adm-note">封禁后，该账号的对话、专家团与结构化调用会立即被拒绝；警告只记录日志并展示备注。</span>
               </div>
             </div>
           ) : null}
         </article>
 
         <article className="adm-card adm-logins">
-          <header><div><h3>最近动态</h3><p>登录、管理与失败事件</p></div></header>
+          <header><div><h3>登录消息</h3><p><LogIn size={11} /> 站长登录成功 / 失败都会记录；其他人看不到。</p></div><span className="adm-badge">{recentLogins.filter((event) => event.failed).length} 次失败</span></header>
           <ul>
             {recentLogins.map((event) => (
               <li key={event.id || `${event.at}-${event.kind}`}>
-                <span className={`adm-dot level-${event.level || 'info'}`} />
-                <div><b>{event.message || event.kind}</b><small>{String(event.at || '').replace('T', ' ').slice(0, 16)} · {event.actorId || 'system'}</small></div>
+                <span className={`adm-dot level-${event.failed ? 'error' : event.level || 'info'}`} />
+                <div>
+                  <b>{event.failed ? '登录失败' : '登录消息'} · {event.message || event.kind}</b>
+                  <small>{String(event.at || '').replace('T', ' ').slice(0, 16)} · {event.actorId || 'system'} · {event.failed ? `拒绝 ${event.status || ''}` : '成功'}</small>
+                </div>
               </li>
             ))}
-            {!recentLogins.length ? <li className="ui-muted">暂无管理日志。</li> : null}
+            {!recentLogins.length ? <li className="ui-muted">暂无登录日志。</li> : null}
           </ul>
         </article>
 
@@ -405,6 +502,51 @@ export default function AdminDashboard({
             <button type="button" className="adm-ghost" onClick={exportLogs}><Download size={12} /> 导出日志</button>
           </div>
           <p className="adm-note"><CalendarDays size={11} /> 全站限流与公共 API 限额同时受此处与站点策略控制。</p>
+        </article>
+        <article className="adm-card adm-diagnose">
+          <header>
+            <div><h3><Stethoscope size={14} /> 全站诊断巡检</h3><p>抽样日志与用量，先给规则结论，再用模型归纳；失败会明确标出。</p></div>
+            <button type="button" className="adm-primary" onClick={runDiagnose} disabled={diagnoseBusy}>
+              {diagnoseBusy ? '巡检中…' : '开始巡检'}
+            </button>
+          </header>
+          {diagnoseErr ? <p className="adm-err" role="alert">{diagnoseErr}</p> : null}
+          {diagnose ? (
+            <div className={`adm-diagnose-result${diagnose.ok ? '' : ' is-error'}`}>
+              <div className="adm-diagnose-head">
+                <b>{diagnose.headline}</b>
+                <small>{String(diagnose.at || '').replace('T', ' ').slice(0, 16)} · 抽样 {diagnose.sampled?.logs || 0} 条日志 / {diagnose.sampled?.users || 0} 个账号 / 今日 {diagnose.sampled?.todayRequests || 0} 次请求</small>
+              </div>
+              <ul>
+                {(diagnose.findings || []).map((item, index) => (
+                  <li key={index} className={`is-${item.level || 'info'}`}>
+                    <span className="adm-finding-dot" />
+                    <div><b>{item.title}</b>{item.detail ? <small>{item.detail}</small> : null}</div>
+                  </li>
+                ))}
+              </ul>
+              {diagnose.ai ? <div className="adm-diagnose-ai"><span className="ui-mono">AI 归纳</span><pre>{diagnose.ai}</pre></div> : null}
+              {diagnose.aiError ? <p className="adm-err" role="alert">{diagnose.aiError}</p> : null}
+            </div>
+          ) : <p className="adm-note">还没有巡检结果。建议在改动限额、封禁或发布前跑一次。</p>}
+        </article>
+
+        <article className="adm-card adm-donate">
+          <header><div><h3><Heart size={14} /> 打赏设置</h3><p>仅站长可见、可改；普通用户只看到二维码与文案。</p></div><span className={`adm-status${donateForm.enabled ? ' is-on' : ''}`}>{donateForm.enabled ? '已开启' : '未开启'}</span></header>
+          <label className="adm-field"><span>标题</span><input value={donateForm.title} maxLength={80} onChange={(event) => setDonateForm((form) => ({ ...form, title: event.target.value }))} placeholder="支持 COISLE" /></label>
+          <label className="adm-field"><span>说明文案</span><input value={donateForm.note} maxLength={300} onChange={(event) => setDonateForm((form) => ({ ...form, note: event.target.value }))} placeholder="扫码打赏完全自愿，不影响任何功能。" /></label>
+          <div className="adm-donate-row">
+            <label className="adm-ghost adm-upload">
+              <Upload size={12} /> {donateForm.qr ? '更换二维码' : '上传二维码'}
+              <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden onChange={onDonateQr} />
+            </label>
+            {donateForm.qr ? <img className="adm-donate-qr" src={donateForm.qr} alt="打赏二维码预览" /> : <span className="adm-note">还没有二维码；开启前必须先上传。</span>}
+          </div>
+          <div className="adm-action-row">
+            <button type="button" className={`adm-ghost${donateForm.enabled ? ' is-on' : ''}`} onClick={() => setDonateForm((form) => ({ ...form, enabled: !form.enabled }))}>{donateForm.enabled ? '入口已开启' : '开启入口'}</button>
+            <button type="button" className="adm-primary" onClick={saveDonation} disabled={donateBusy}>{donateBusy ? '保存中…' : '保存打赏设置'}</button>
+          </div>
+          <p className="adm-note"><CheckCircle2 size={11} /> 普通用户只能看到二维码与文案；设置入口只在站长管理页。</p>
         </article>
       </div>
     </section>

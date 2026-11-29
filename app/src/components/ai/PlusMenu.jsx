@@ -57,6 +57,7 @@ export default function PlusMenu({
   className = '',
 }) {
   const [open, setOpen] = useState(false)
+  const [deck, setDeck] = useState('')
   const [pos, setPos] = useState(null)
   const triggerRef = useRef(null)
   const panelRef = useRef(null)
@@ -165,8 +166,30 @@ export default function PlusMenu({
             </Group>
 
             <Group label="能力">
-              <MenuItem icon={<Plug size={14} />} label="插件" hint="管理已安装插件，或从 README 生成" onClick={() => go('settings', { section: 'plugins' })} />
-              <MenuItem icon={<Sparkles size={14} />} label="技能" hint="创建、启用或停用自定义技能" onClick={() => go('settings', { section: 'skills' })} />
+              <MenuItem icon={<Plug size={14} />} label="插件" hint={deck === 'plugins' ? '收起插件列表' : '在本轮直接启用一个插件'} checked={deck === 'plugins'} onClick={() => setDeck(deck === 'plugins' ? '' : 'plugins')} />
+              {deck === 'plugins' ? (
+                pluginList.length ? pluginList.slice(0, 8).map((plugin) => (
+                  <MenuItem
+                    key={`inline-plugin-${plugin.id || plugin.name}`}
+                    icon={<Puzzle size={13} />}
+                    label={plugin.name}
+                    hint={plugin.description || '本轮启用'}
+                    onClick={() => run(() => onPickTool?.({ type: 'plugin', id: plugin.id || plugin.name, name: plugin.name, description: plugin.description, instructions: plugin.instructions }))}
+                  />
+                )) : <div className="ai-plus-empty">还没有插件；可去设置里从 README 生成。</div>
+              ) : null}
+              <MenuItem icon={<Sparkles size={14} />} label="技能" hint={deck === 'skills' ? '收起技能列表' : '在本轮直接启用一个技能'} checked={deck === 'skills'} onClick={() => setDeck(deck === 'skills' ? '' : 'skills')} />
+              {deck === 'skills' ? (
+                skillList.length ? skillList.slice(0, 8).map((skill) => (
+                  <MenuItem
+                    key={`inline-skill-${skill.id || skill.name}`}
+                    icon={<Sparkles size={13} />}
+                    label={skill.name}
+                    hint={skill.description || '本轮启用'}
+                    onClick={() => run(() => onPickTool?.({ type: 'skill', id: skill.id || skill.name, name: skill.name, description: skill.description, instructions: skill.instructions }))}
+                  />
+                )) : <div className="ai-plus-empty">还没有技能；可去设置里创建或从 GitHub 安装。</div>
+              ) : null}
               <MenuItem icon={<Workflow size={14} />} label="自动化" hint="工作流：把重复步骤串起来" onClick={() => go('workflows')} />
             </Group>
 

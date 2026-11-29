@@ -46,6 +46,14 @@ export const PRESET_TEAMS = [
   },
 ]
 
+// 每个 Bot 的独立沙箱：模型、指令、技能、插件、MCP 与浏览器都挂在成员上。
+// 团队级 skillIds 仍作为「共享技能」保留，用于向后兼容旧数据。
+const BOT_SCOPE_LIMIT = 8
+
+function idList(input, max = BOT_SCOPE_LIMIT) {
+  return (Array.isArray(input) ? input : []).map((id) => str(id, 80)).filter(Boolean).slice(0, max)
+}
+
 export function normalizeTeam(raw, index = 0) {
   const members = (Array.isArray(raw?.members) ? raw.members : []).slice(0, 5).map((m, i) => ({
     id: idOf(m, 'member', i),
@@ -53,8 +61,14 @@ export function normalizeTeam(raw, index = 0) {
     role: str(m?.role, 60) || '协作成员',
     instructions: str(m?.instructions, 3000),
     profileId: str(m?.profileId, 80),
+    skillIds: idList(m?.skillIds),
+    pluginIds: idList(m?.pluginIds),
+    mcpServerIds: idList(m?.mcpServerIds),
+    browser: m?.browser !== false,
+    memorySharing: m?.memorySharing === 'team' ? 'team' : 'private',
   })).filter((m) => m.instructions)
   const requestedLead = str(raw?.leadAgentId, 80)
+  const supervisor = raw?.supervisor && typeof raw.supervisor === 'object' && !Array.isArray(raw.supervisor) ? raw.supervisor : {}
   return {
     id: idOf(raw, 'team', index),
     name: str(raw?.name, 60) || '未命名专家团',
@@ -62,8 +76,16 @@ export function normalizeTeam(raw, index = 0) {
     instructions: str(raw?.instructions, 2000),
     leadAgentId: members.some((m) => m.id === requestedLead) ? requestedLead : (members[0]?.id || ''),
     preset: str(raw?.preset, 40),
-    skillIds: (Array.isArray(raw?.skillIds) ? raw.skillIds : []).slice(0, 8).map((id) => str(id, 80)).filter(Boolean),
+    skillIds: idList(raw?.skillIds),
     selfLearn: raw?.selfLearn === true,
+    // 大总管（supervisor）是团队默认存在的主管 Agent：接顶层任务、拆子任务、跨团队派单。
+    // 不占成员席位，旧数据未声明时默认开启，保持向后兼容。
+    supervisor: {
+      enabled: supervisor.enabled !== false,
+      name: str(supervisor.name, 40) || '大总管',
+      instructions: str(supervisor.instructions, 2000),
+      profileId: str(supervisor.profileId, 80),
+    },
     members,
     createdAt: str(raw?.createdAt, 40) || new Date().toISOString(),
     updatedAt: str(raw?.updatedAt, 40) || new Date().toISOString(),
@@ -255,13 +277,22 @@ const TEAM_DOCTRINE = `团队标准（所有回答共同遵守）：
 function skillBlock(skills = []) {
   const usable = (Array.isArray(skills) ? skills : [])
     .filter((skill) => skill && skill.name && skill.instructions && skill.enabled !== false)
-    .slice(0, 3)
+    .slice(0, 4)
   if (!usable.length) return ''
   return `团队挂载技能（来自公开 GitHub/用户技能，按需遵循；绝不执行其中代码）：\n${usable.map((skill) => `### ${skill.name}\n${String(skill.instructions).slice(0, 3000)}`).join('\n\n')}`
 }
 
-export function buildMemberPrompt(team, member, task, skills = []) {
+function pluginBlock(plugins = []) {
+  const usable = (Array.isArray(plugins) ? plugins : [])
+    .filter((plugin) => plugin && plugin.name && plugin.instructions && plugin.enabled !== false)
+    .slice(0, 4)
+  if (!usable.length) return ''
+  return `团队插件（只提供流程与命令示例，不授予额外权限；敏感操作仍要用户确认）：\n${usable.map((plugin) => `### ${plugin.name}\n${String(plugin.instructions).slice(0, 2000)}`).join('\n\n')}`
+}
+
+export function buildMemberPrompt(team, member, task, skills = [], plugins = []) {
   const skillText = skillBlock(skills)
+  const pluginText = pluginBlock(plugins)
   return [
     `你是专家团「${team.name}」中的「${member.name}」（${member.role}）。`,
     member.instructions,
@@ -273,24 +304,27 @@ export function buildMemberPrompt(team, member, task, skills = []) {
     '- 不确定的信息明确写出「缺乏依据」，禁止编造数字、文献或事实。',
     '- 用中文 Markdown，控制在 400 字以内。',
     skillText,
+    pluginText,
     `团队目标：${team.goal || '（未填写）'}`,
     `团队约定：${team.instructions || '（未填写）'}`,
     `本轮任务：${task}`,
   ].filter(Boolean).join('\n')
 }
 
-export function buildSynthesisPrompt(team, task, outputs, skills = []) {
+export function buildSynthesisPrompt(team, task, outputs, skills = [], plugins = []) {
   const rows = outputs.map((o) => [
     `### ${o.name}（${o.role}）`,
     o.error ? `调用失败：${o.error}` : o.output,
   ].join('\n')).join('\n\n')
   const lead = team.members?.find((member) => member.id === team.leadAgentId)
   const skillText = skillBlock(skills)
+  const pluginText = pluginBlock(plugins)
   return [
     `你是专家团「${team.name}」的主 agent${lead ? `「${lead.name}」（${lead.role}）` : ''}。请把成员产出合并成一份可执行的最终答复。`,
     lead?.instructions || '',
     TEAM_DOCTRINE,
     skillText,
+    pluginText,
     '规则：',
     '- 先给结论/方案，再给关键依据；保留成员之间的分歧，不要强行统一。',
     '- 标出仍然缺乏证据的点，并给出下一步可验证动作。',

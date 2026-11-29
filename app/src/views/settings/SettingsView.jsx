@@ -4,6 +4,7 @@ import {
   Bell, BookOpen, Brain, Camera, Check, Code2, Download, ExternalLink, FolderOpen, KeyRound,
   Package, Palette, Plus, QrCode, RefreshCw, SlidersHorizontal, Sparkles, Trash2, Upload, X,
 } from 'lucide-react'
+import { MEMORY_LAYERS, layerOf, memoryHealth } from '../../lib/memory-system.js'
 import { useApp } from '../../lib/app-context.jsx'
 import {
   apiUrl,
@@ -621,6 +622,19 @@ export default function SettingsView({ payload, onConsumePayload, canAdmin = fal
     return map
   }, [memory])
 
+  const memoryArch = useMemo(() => {
+    const health = memoryHealth(memory || [], { now: Date.now() })
+    const rows = MEMORY_LAYERS.map((layer) => ({
+      ...layer,
+      count: layer.id === 'working' ? null : (health.byLayer[layer.id] || 0),
+    }))
+    const issues = []
+    if (health.duplicates.length) issues.push(`${health.duplicates.length} 组重复`)
+    if (health.stale.length) issues.push(`${health.stale.length} 条 90 天未用`)
+    if (health.lowConfidence.length) issues.push(`${health.lowConfidence.length} 条低置信`)
+    return { health, rows, issues }
+  }, [memory])
+
   const metrics = [
     { label: 'VAULT', caption: '笔记库 · 篇', value: vault?.stats?.notes ?? 0, target: 'vault' },
     { label: 'MEMORY', caption: '记忆 · 条', value: memory?.length ?? 0, target: 'memory' },
@@ -982,6 +996,21 @@ export default function SettingsView({ payload, onConsumePayload, canAdmin = fal
                 desc="记忆是可修正的假设，不是人格标签。只有打开「允许 AI 引用」的条目会进入对话上下文；记忆本身不跨账号共享，经验卡可在知识社区发布。"
                 right={<Btn size="sm" variant="ghost" onClick={() => openMemory()} icon={<Plus size={12} />}>添加记忆</Btn>}
               />
+              <div className="memory-arch" aria-label="记忆架构">
+                {memoryArch.rows.map((layer) => (
+                  <div key={layer.id} className={`memory-arch-card${layer.count ? ' is-on' : ''}`}>
+                    <span className="memory-arch-en">{layer.en}</span>
+                    <b>{layer.count == null ? '—' : layer.count}</b>
+                    <span className="memory-arch-label">{layer.label}</span>
+                    <em>{layer.desc}</em>
+                  </div>
+                ))}
+              </div>
+              <div className={`memory-arch-note${memoryArch.issues.length ? ' is-warn' : ''}`}>
+                {memoryArch.issues.length
+                  ? `体检：${memoryArch.issues.join(' · ')}。重复与陈旧条目会降低检索精度，可合并或归档。`
+                  : `检索按相关性 × 置信度 × 新鲜度排序；没有相关记忆时返回空，不强行注入。工作记忆只存在于本轮对话。`}
+              </div>
               {memory.length ? ['Fact', 'Lesson', 'Pattern'].map((kind) => (
                 memoryByKind[kind]?.length ? (
                   <div key={kind} className="settings-memory-group">
@@ -993,7 +1022,10 @@ export default function SettingsView({ payload, onConsumePayload, canAdmin = fal
                       <div key={m.id} className="memory-row">
                         <div className="memory-text">{m.text}</div>
                         <div className="memory-tools">
-                          <span className="memory-meta">{m.source || '手动'} · 置信度 {Math.round((m.confidence || 0.8) * 100)}%</span>
+                          <span className="memory-meta">
+                            <span className={`memory-layer-tag is-${layerOf(m)}`}>{MEMORY_LAYERS.find((layer) => layer.id === layerOf(m))?.label || '语义记忆'}</span>
+                            {m.source || '手动'} · 置信度 {Math.round((m.confidence || 0.8) * 100)}%
+                          </span>
                           <span className="ui-spacer" />
                           <span className="ui-row settings-memory-toggle">
                             <Switch on={m.quotable !== false} onChange={() => toggleMemory(m, 'quotable')} label="允许 AI 引用" />

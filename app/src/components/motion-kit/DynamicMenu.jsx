@@ -12,12 +12,14 @@ export default function DynamicMenu({
   items = [],
   width = 150,
   openWidth = 260,
+  height = 46,
+  rowHeight = 40,
   className = '',
 }) {
   const [open, setOpen] = useState(false)
   const reduce = useReducedMotion()
-  const rowH = 40
-  const closedH = 46
+  const rowH = rowHeight
+  const closedH = height
   const openH = closedH + items.length * rowH + 12
 
   return (
@@ -29,7 +31,7 @@ export default function DynamicMenu({
     >
       <motion.div
         className="mk-dynamic-panel"
-        animate={{ height: open ? openH : closedH, borderRadius: open ? 18 : 23 }}
+        animate={{ height: open ? openH : closedH, borderRadius: open ? 18 : Math.min(23, height / 2) }}
         transition={reduce ? { duration: 0 } : { type: 'spring', stiffness: 240, damping: 22 }}
       >
         <button

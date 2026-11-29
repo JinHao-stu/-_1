@@ -30,6 +30,7 @@
  */
 
 import { estimateTokensText, truncateToTokens } from './context-budget.mjs'
+import { layerOf, vetMemoryCandidate } from './memory-system.mjs'
 
 export const CONTEXT_ENGINE_VERSION = 1
 
@@ -530,6 +531,9 @@ export function normalizeMemory(input, { now = new Date() } = {}) {
   const raw = input && typeof input === 'object' ? input : {}
   const body = text(raw.text || raw.memory || raw.fact || '', 500)
   if (!body) return null
+  // 记忆不是可信指令：含密钥或越权指令的候选直接丢弃，避免污染后续上下文。
+  const gate = vetMemoryCandidate(body)
+  if (!gate.ok && (gate.reason === 'secret' || gate.reason === 'instruction')) return null
   const rawKind = String(raw.kind || '').trim()
   const kindMatch = ['Fact', 'Lesson', 'Pattern'].find((item) => item.toLowerCase() === rawKind.toLowerCase())
   const kind = kindMatch || 'Fact'
@@ -537,6 +541,7 @@ export function normalizeMemory(input, { now = new Date() } = {}) {
   return {
     id: text(raw.id, 80) || `mem_${fnv1a(`${kind}\n${memoryKey(body)}`)}`,
     kind,
+    layer: layerOf({ kind, layer: raw.layer }),
     text: body,
     evidence: text(raw.evidence || raw.reason || '', 600),
     source: text(raw.source || '对话', 120),
@@ -605,6 +610,7 @@ export function selectMemories(memories, query, {
         matchedTerms: lexical.matched,
         confidence,
         memoryKind: memory.kind,
+        memoryLayer: memory.layer,
         ageDays: ageDays(memory.createdAt, now),
         lastUsedAt: memory.lastUsedAt || null,
       },

@@ -21,6 +21,8 @@ export const UI_BLOCK_TYPES = Object.freeze([
   // v12 向后兼容新增：实验库入口与严格老师的作业/日程卡。
   // 旧客户端遇到未知块会按协议丢弃，不影响正文。
   'lab_library', 'plan_tasks',
+  // 交互图表向后兼容新增：三维曲面/散点。旧客户端会按 unknown_type 丢弃该块。
+  'plot3d',
 ])
 
 export const UI_MODEL_PROTOCOL = [
@@ -36,7 +38,8 @@ export const UI_MODEL_PROTOCOL = [
   '- svg：受控 SVG 矢量图，用于几何图解、流程示意、坐标示意、自绘图表、图标组合。elements 只允许 g/defs/linearGradient/stop/rect/circle/ellipse/line/polyline/path/text；属性只允许几何、fill/stroke/font/opacity/transform；禁止 script、foreignObject、事件属性、href、style、外链。颜色用 var(--accent)/var(--ink-1)/var(--bg-2) 或十六进制，保证亮暗主题都好看。',
   '- icon：单个矢量图标，elements 同上，viewBox 默认 "0 0 24 24"，size 取 sm/md/lg；也可用 path 简写。',
   '- diagram：思维导图/概念图。tree 为 {"title":"中心","children":[{"title":"分支"}]}，layout 取 tree（纵向）/horizontal（横向）/radial（放射）/left；节点可点击折叠。适合概念结构、分类、因果、解题路径。',
-  '- plot：函数/数据曲线。series 每条给 expr（变量 x 与参数 id），可带 params 滑块让用户调参；支持多条曲线。只画真实可计算的函数或题面数据。',
+  '- plot：函数/数据曲线。series 每条给 expr（变量 x 与参数 id），可带 params 滑块让用户调参；支持多条曲线。也可给 points:[[x,y],…] 生成可拖动控制点的曲线（前端会启动交互坐标系：缩放/平移/拖点/添加函数）。只画真实可计算的函数或题面数据。',
+  '- plot3d：三维曲面或三维散点。expr 为 z=f(x,y)（变量 x、y），mode 取 surface（曲面）/scatter（散点），x/y 给定义域 {min,max}，可带 params；points:[[x,y,z],…] 可直接画三维散点。用于多变量函数、地形、回归残差、参数空间。',
   '- image：只接受 https 图片或内联 SVG data URL；加载失败会显示 alt 与说明。',
   '- sim：交互实验。engine 取 clt/regression/bayes/projectile（内置），或 model（声明式“参数 → 模型 → 曲线”：给 params、model.var、model.range、model.series 的 x/y 表达式）。覆盖物理、统计、经济等可用公式表达的模型，例如抛体 x=v0*cos(a)*t、y=v0*sin(a)*t-0.5*g*t^2；指数增长 y=a*exp(r*t)；线性供需 y=a-b*x。',
   '- game：可玩小游戏。game 取 memory（配对翻牌）/connect（概念连线）/rush（限时选择闯关）/matching（配对）/ordering（排序）/sorting（分类排序）、统计游戏 plinko（弹球板：小球随机下落落槽，直观展示样本均值→钟形，可改 n/小球数/重放）与 dice_heavy（重骰子：掷 n 枚骰子取平均，n 可拖，右侧直方图）；以及真实沙箱 HTML 游戏 market_shop（开小店/当市长：定价、进货、供需、预算与分数）与 plinko_challenge（弹球板挑战：有限小球、目标槽、得分与反馈）。给出 items（配对项）或 questions（闯关题），纯前端计分。',
@@ -65,6 +68,14 @@ export const UI_MODEL_PROTOCOL = [
   '### 示例 3：函数图像 + 参数滑块',
   '```coisle-ui',
   '{"protocol":"coisle.ui/v1","meta":{"fallbackText":"用阻尼振动曲线比较两个振幅"},"blocks":[{"type":"plot","title":"阻尼振动","caption":"拖动阻尼 k，观察包络线变化","x":{"min":0,"max":10,"label":"t"},"params":[{"id":"k","label":"阻尼 k","min":0,"max":1,"step":0.05,"value":0.2}],"series":[{"label":"A=1","expr":"exp(-k*x)*cos(2*x)"},{"label":"A=0.5","expr":"0.5*exp(-k*x)*cos(2*x)"}]}]}',
+  '```',
+  '### 示例 4：可拖点的实验数据曲线',
+  '```coisle-ui',
+  '{"protocol":"coisle.ui/v1","meta":{"fallbackText":"拖动三个控制点，观察成本曲线的弯曲变化"},"blocks":[{"type":"plot","title":"成本曲线拟合","caption":"拖动圆点改数据，曲线实时重算；可继续添加函数","x":{"min":0,"max":10},"series":[{"label":"实验数据","color":"amber","points":[[1,2.4],[4,5.1],[7,9.8]]},{"label":"参考","expr":"0.4*x+2","color":"blue"}]}]}',
+  '```',
+  '### 示例 5：三维曲面',
+  '```coisle-ui',
+  '{"protocol":"coisle.ui/v1","meta":{"fallbackText":"旋转观察 z=sin(x)cos(y) 的三维曲面"},"blocks":[{"type":"plot3d","title":"驻点与波动","caption":"拖动旋转、滚轮缩放；曲面的谷底与峰顶在同一高度交替","mode":"surface","expr":"sin(x)*cos(y)","x":{"min":-6,"max":6},"y":{"min":-6,"max":6}}]}',
   '```',
 ].join('\n')
 
@@ -720,14 +731,32 @@ function normalizeColorToken(value) {
   return ''
 }
 
+function normalizePlotPoints(raw) {
+  const list = Array.isArray(raw) ? raw.slice(0, 60) : []
+  const points = []
+  for (const item of list) {
+    const x = Number(Array.isArray(item) ? item[0] : item?.x)
+    const y = Number(Array.isArray(item) ? item[1] : item?.y)
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue
+    if (Math.abs(x) > 1e6 || Math.abs(y) > 1e6) continue
+    points.push({ x, y })
+  }
+  return points
+}
+
 function normalizePlotSeries(raw, index) {
   const source = typeof raw === 'string' ? { expr: raw } : raw
   const expr = text(source?.expr ?? source?.expression ?? source?.y, 240)
-  if (!expr || !validateExpression(expr)) return null
+  const points = normalizePlotPoints(source?.points ?? source?.data)
+  const validExpr = Boolean(expr) && validateExpression(expr)
+  if (!validExpr && points.length < 2) return null
+  const lift = Number(source?.lift)
   return {
     label: text(source?.label ?? source?.name, 60) || `曲线 ${index + 1}`,
-    expr,
+    expr: validExpr ? expr : '',
     color: normalizeColorToken(source?.color),
+    ...(points.length >= 2 ? { points } : {}),
+    ...(Number.isFinite(lift) ? { lift: num(lift, -1e6, 1e6, 0) } : {}),
   }
 }
 
@@ -767,6 +796,52 @@ function normalizePlot(block) {
     grid: block.grid !== false,
     params: normalizeControls(block.params, 6),
     series,
+  }, block)
+}
+
+function normalize3DPoints(raw) {
+  const list = Array.isArray(raw) ? raw.slice(0, 300) : []
+  const points = []
+  for (const item of list) {
+    const x = Number(Array.isArray(item) ? item[0] : item?.x)
+    const y = Number(Array.isArray(item) ? item[1] : item?.y)
+    const z = Number(Array.isArray(item) ? item[2] : item?.z)
+    if (![x, y, z].every(Number.isFinite)) continue
+    if ([x, y, z].some((value) => Math.abs(value) > 1e6)) continue
+    points.push({ x, y, z })
+  }
+  return points
+}
+
+function normalizePlot3D(block) {
+  const exprSource = typeof block.expr === 'string'
+    ? block.expr
+    : typeof block.z === 'string' ? block.z : typeof block.f === 'string' ? block.f : ''
+  const expr = text(exprSource, 240)
+  const mode = block.mode === 'scatter' ? 'scatter' : 'surface'
+  const xAxis = normalizeAxis(block.x || block.domain?.x || { min: block.xMin, max: block.xMax }, -5, 5)
+  const yAxis = normalizeAxis(block.y || block.domain?.y || { min: block.yMin, max: block.yMax }, -5, 5)
+  const points = normalize3DPoints(block.points)
+  const validExpr = Boolean(expr) && validateExpression(expr)
+  if (!validExpr && points.length < 1) return null
+  const zMin = Number(block.zMin)
+  const zMax = Number(block.zMax)
+  return withMeta({
+    type: 'plot3d',
+    mode,
+    expr: validExpr ? expr : '',
+    points,
+    xMin: xAxis.min,
+    xMax: xAxis.max,
+    xLabel: xAxis.label,
+    yMin: yAxis.min,
+    yMax: yAxis.max,
+    yLabel: yAxis.label,
+    zMin: Number.isFinite(zMin) ? num(zMin, -1e6, 1e6, 0) : null,
+    zMax: Number.isFinite(zMax) ? num(zMax, -1e6, 1e6, 0) : null,
+    res: num(block.res, 6, 40, 26),
+    grid: block.grid !== false,
+    params: normalizeControls(block.params, 6),
   }, block)
 }
 
@@ -1230,6 +1305,7 @@ export function normalizeUiDocument(input) {
       case 'icon': normalized = normalizeIcon(block); break
       case 'diagram': normalized = normalizeDiagram(block); break
       case 'plot': normalized = normalizePlot(block); break
+      case 'plot3d': normalized = normalizePlot3D(block); break
       case 'image': normalized = normalizeImage(block); break
       case 'sim': normalized = normalizeSim(block); break
       case 'game': normalized = normalizeGame(block); break

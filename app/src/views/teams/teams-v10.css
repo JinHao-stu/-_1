@@ -1882,3 +1882,72 @@
 .tg10-view :is(input, textarea, [contenteditable="true"]):focus {
   outline: none;
 }
+
+/* 大总管 + 主 agent 双入口：大总管负责顶层拆单，主 agent 负责群内路由。 */
+.tg10-map-leads { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.tg10-node.is-supervisor { border-color: var(--tw-border-strong); }
+.tg10-node.is-quiet { opacity: 0.72; padding-top: 4px; padding-bottom: 4px; }
+.tg10-node.is-quiet:hover { opacity: 1; }
+.tg10-member-row.is-supervisor { background: var(--tw-fill-2); border-radius: var(--tw-r-sm); }
+.tg10-member-row.is-supervisor em { font-style: normal; font-size: 8px; padding: 0 3px; border-radius: 3px; background: var(--tw-text); color: var(--tw-bg); }
+
+/* GrokBot 式输入框：附件 / 斜杠命令 / 模型 chip / 发送与停止 */
+.tg10-slash-icon {
+  display: inline-grid; place-items: center; width: 14px; height: 14px;
+  border-radius: 4px; background: var(--tw-fill); color: var(--tw-text);
+  font-family: var(--tw-font); font-size: 11px; font-weight: 600; line-height: 1;
+}
+.tg10-stop-btn {
+  display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 10px;
+  border: 0.5px solid var(--tw-border); border-radius: var(--tw-r-pill);
+  background: transparent; color: var(--tw-red-text); font-size: 11px; cursor: pointer;
+}
+.tg10-stop-btn:hover { background: var(--tw-red-soft); }
+.tg10-pop-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 9px 4px; font-size: 10px; color: var(--tw-text-4);
+}
+.tg10-pop-head small { color: var(--tw-text-4); }
+.tg10-pop-head button { border: 0; background: transparent; color: var(--tw-text-4); cursor: pointer; display: inline-grid; place-items: center; }
+.tg10-slash-pop { max-height: 280px; overflow: auto; }
+.tg10-slash-pop button { display: flex; flex-direction: column; align-items: stretch; gap: 1px; text-align: left; }
+.tg10-slash-pop button small { color: var(--tw-text-4); font-size: 9.5px; }
+.tg10-slash-label { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--tw-text); }
+.tg10-model-pop { max-height: 300px; overflow: auto; min-width: 240px; }
+.tg10-model-option {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%;
+  padding: 6px 9px; border: 0; border-radius: var(--tw-r-sm); background: transparent; color: var(--tw-text); cursor: pointer; text-align: left;
+}
+.tg10-model-option:hover { background: var(--tw-hover); }
+.tg10-model-option.is-on { background: var(--tw-fill); }
+.tg10-model-option span { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.tg10-model-option b { font-size: 11px; font-weight: 550; }
+.tg10-model-option small { font-size: 9.5px; color: var(--tw-text-4); }
+.tg10-attach-row { display: flex; flex-wrap: wrap; gap: 5px; padding: 4px 0; }
+.tg10-attach {
+  display: inline-flex; align-items: center; gap: 4px; max-width: 220px;
+  padding: 3px 6px; border: 0.5px solid var(--tw-border-soft); border-radius: var(--tw-r-md);
+  background: var(--tw-fill-2); color: var(--tw-text-2); font-size: 10px;
+}
+.tg10-attach b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; }
+.tg10-attach small { color: var(--tw-text-4); flex: none; }
+.tg10-attach button { border: 0; background: transparent; color: var(--tw-text-4); cursor: pointer; display: inline-grid; place-items: center; flex: none; }
+/* 工具来源：检索结果可带链接入库 */
+.tg-tools { gap: 5px; }
+.tg-tool { flex-direction: column; align-items: stretch; gap: 3px; padding: 4px 7px; border-radius: var(--tw-r-md); }
+.tg-tool > span { display: inline-flex; align-items: center; gap: 3px; }
+.tg-tool-source { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 9.5px; }
+.tg-tool-source a { color: var(--tw-text-2); text-decoration: underline; text-underline-offset: 2px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tg-tool-source a:hover { color: var(--tw-text); }
+.tg-tool-source button { border: 0; background: transparent; color: var(--tw-text-3); font-size: 9px; cursor: pointer; padding: 0; flex: none; }
+.tg-tool-source button:hover { color: var(--tw-text); text-decoration: underline; }
+.tg-channel.is-supervisor { background: var(--tw-fill-2); }
+.tg-channel.is-supervisor b em { font-style: normal; font-size: 8px; padding: 0 3px; border-radius: 3px; background: var(--tw-text); color: var(--tw-bg); }
+
+/* 沙箱 / 浏览器面板需要更宽，避免在右侧栏里被裁切。 */
+@media (min-width: 1181px) {
+  .teams-view.is-wide-right { grid-template-columns: 272px minmax(0, 1fr) 420px; }
+}
+@media (max-width: 1180px) {
+  .teams-view.is-wide-right .tg10-right { width: min(470px, 94vw); }
+}

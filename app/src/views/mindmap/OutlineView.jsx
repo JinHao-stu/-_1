@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronRight, GripVertical, MoreHorizontal, Plus, Trash2, X } from 'lucide-react'
+import { ChevronRight, GripVertical, ImageIcon, MoreHorizontal, Paperclip, Plus, Trash2, X } from 'lucide-react'
 import { PortalMenu } from './portal.jsx'
 
 // 幕布式主大纲。结构参数照搬 Transno / 幕布：
@@ -25,6 +25,9 @@ function flatten(tree, collapsed) {
         children: child.children.length,
         collapsed: isCollapsed,
         free: Boolean(child.free),
+        color: child.color || '',
+        hasImage: Boolean(child.image),
+        hasAttachment: Boolean(child.attachment),
       })
       if (hasChildren && !isCollapsed) walk(child, depth + 1)
     }
@@ -68,6 +71,16 @@ export default function OutlineView({
   onMoveMany,
   onPaste,
   onRequestEditable,
+  onEmbedImage,
+  onEmbedDoc,
+  onRemoveEmbed,
+  onSetColor,
+  onCopyText,
+  onExportBranch,
+  onSetCenter,
+  onInsertNote,
+  notes = [],
+  colors = [],
   emptyState,
 }) {
   const rows = useMemo(() => flatten(tree, collapsed), [tree, collapsed])
@@ -78,6 +91,8 @@ export default function OutlineView({
   const [dragIds, setDragIds] = useState([])
   const [rowMenu, setRowMenu] = useState(null)
   const [menuAnchor, setMenuAnchor] = useState(null)
+  const [contextMenu, setContextMenu] = useState(null)
+  const [noteMenu, setNoteMenu] = useState(null)
   const inputRef = useRef(null)
   const rootInputRef = useRef(null)
   const sectionRef = useRef(null)
@@ -496,6 +511,46 @@ export default function OutlineView({
   }
 
   const menuRow = rowMenu ? rows.find((row) => row.id === rowMenu) : null
+  const contextRow = contextMenu ? rows.find((row) => row.id === contextMenu.id) : null
+
+  // 行菜单与右键菜单共用同一套动作；区别只有弹出位置。
+  const renderNodeMenu = (row, close) => {
+    const openNotePicker = () => {
+      const point = contextMenu
+        ? { x: contextMenu.x, y: contextMenu.y }
+        : { x: menuAnchor?.left || 220, y: menuAnchor?.bottom || 220 }
+      close()
+      setNoteMenu({ ...point, nodeId: row.id })
+    }
+    return (
+      <>
+        <div className="mmo2-menu-title">{row.title}</div>
+        <button type="button" onClick={() => { close(); beginEdit(row) }}>编辑标题</button>
+        <button type="button" onClick={() => { close(); const id = onAddChild(row.id); if (id) startEditing(id, '', { fresh: true }) }} disabled={readOnly}>添加子节点</button>
+        <button type="button" onClick={() => { close(); const id = onAddSibling(row.id); if (id) startEditing(id, '', { fresh: true }) }} disabled={readOnly}>添加同级</button>
+        {row.children ? <button type="button" onClick={() => { close(); onToggle(row.id) }}>{row.collapsed ? '展开分支' : '折叠分支'}</button> : null}
+        <div className="mmo2-menu-sep" />
+        <div className="mmo2-menu-label">嵌入</div>
+        <button type="button" onClick={() => { close(); onEmbedImage?.(row.id) }} disabled={readOnly}><ImageIcon size={12} /> 嵌入图片…</button>
+        <button type="button" onClick={() => { close(); onEmbedDoc?.(row.id) }} disabled={readOnly}><Paperclip size={12} /> 嵌入文稿…</button>
+        <button type="button" onClick={openNotePicker} disabled={readOnly || !notes.length}>插入笔记片段…</button>
+        {(row.hasImage || row.hasAttachment) ? <button type="button" onClick={() => { close(); onRemoveEmbed?.(row.id) }} disabled={readOnly}>移除嵌入内容</button> : null}
+        <div className="mmo2-menu-sep" />
+        <div className="mmo2-menu-label">节点颜色</div>
+        <div className="mmo2-colors" role="group" aria-label="节点颜色">
+          <button type="button" className={!row.color ? 'is-on' : ''} onClick={() => { close(); onSetColor?.(row.id, '') }}>默认</button>
+          {colors.map((color) => (
+            <button key={color} type="button" className={row.color === color ? 'is-on' : ''} style={{ background: color }} aria-label={`节点颜色 ${color}`} onClick={() => { close(); onSetColor?.(row.id, color) }} />
+          ))}
+        </div>
+        <button type="button" onClick={() => { close(); onCopyText?.(row.id) }}>复制文字</button>
+        <div className="mmo2-menu-sep" />
+        <button type="button" onClick={() => { close(); onExportBranch?.(row.id) }}>导出分支 Markdown</button>
+        <button type="button" onClick={() => { close(); onSetCenter?.(row.id) }}>设为中心</button>
+        <button type="button" className="is-danger" onClick={() => { close(); onDelete(row.id) }} disabled={readOnly}>删除节点及子级</button>
+      </>
+    )
+  }
 
   const allSelected = rows.length > 0 && selectedIds.size === rows.length
 
@@ -516,7 +571,7 @@ export default function OutlineView({
       ref={sectionRef}
       tabIndex={0}
       onKeyDown={onSectionKeyDown}
-      onClick={() => setRowMenu(null)}
+      onClick={() => { setRowMenu(null); setContextMenu(null) }}
     >
       {readOnly ? (
         <div className="mmo2-readonly" role="status">
@@ -581,6 +636,13 @@ export default function OutlineView({
                     selectRow(row, event)
                   }}
                   onDoubleClick={() => { if (!readOnly) beginEdit(row) }}
+                  onContextMenu={(event) => {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    setRowMenu(null)
+                    setContextMenu({ x: event.clientX, y: event.clientY, id: row.id })
+                    onSelect(row.id)
+                  }}
                   onDragOver={(event) => onRowDragOver(event, row)}
                   onDrop={finishDrop}
                 >
@@ -690,17 +752,42 @@ export default function OutlineView({
         ariaLabel="节点操作"
         align="start"
       >
-        {menuRow ? (
-          <>
-            <div className="mmo2-menu-title">{menuRow.title}</div>
-            <button type="button" onClick={() => { setRowMenu(null); beginEdit(menuRow) }}>编辑标题</button>
-            <button type="button" onClick={() => { setRowMenu(null); const id = onAddChild(menuRow.id); if (id) startEditing(id, '', { fresh: true }) }} disabled={readOnly}>添加子节点</button>
-            <button type="button" onClick={() => { setRowMenu(null); const id = onAddSibling(menuRow.id); if (id) startEditing(id, '', { fresh: true }) }} disabled={readOnly}>添加同级</button>
-            {menuRow.children ? <button type="button" onClick={() => { setRowMenu(null); onToggle(menuRow.id) }}>{menuRow.collapsed ? '展开分支' : '折叠分支'}</button> : null}
-            <div className="mmo2-menu-sep" />
-            <button type="button" className="is-danger" onClick={() => { setRowMenu(null); onDelete(menuRow.id) }} disabled={readOnly}>删除节点及子级</button>
-          </>
-        ) : null}
+        {menuRow ? renderNodeMenu(menuRow, () => { setRowMenu(null); setContextMenu(null) }) : null}
+      </PortalMenu>
+
+      <PortalMenu
+        open={Boolean(contextMenu)}
+        point={contextMenu ? { x: contextMenu.x, y: contextMenu.y } : null}
+        className="mmo2-menu mmo2-context"
+        ariaLabel="节点右键菜单"
+        align="start"
+      >
+        {contextRow ? renderNodeMenu(contextRow, () => { setRowMenu(null); setContextMenu(null) }) : null}
+      </PortalMenu>
+
+      <PortalMenu
+        open={Boolean(noteMenu)}
+        point={noteMenu ? { x: noteMenu.x, y: noteMenu.y } : null}
+        className="mmo2-menu"
+        ariaLabel="插入笔记片段"
+        align="start"
+      >
+        <div className="mmo2-menu-title">插入笔记片段</div>
+        {notes.slice(0, 18).map((note) => (
+          <button
+            key={note.path || note.title}
+            type="button"
+            title={note.path || ''}
+            onClick={() => {
+              const nodeId = noteMenu?.nodeId
+              setNoteMenu(null)
+              if (nodeId) onInsertNote?.(note, nodeId)
+            }}
+          >
+            {note.title || note.name || note.path}
+          </button>
+        ))}
+        {notes.length === 0 ? <div className="mmo2-menu-label">还没有笔记</div> : null}
       </PortalMenu>
     </section>
   )

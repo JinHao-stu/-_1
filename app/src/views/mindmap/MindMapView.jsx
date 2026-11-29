@@ -1,8 +1,8 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
 import {
-  ChevronDown, ChevronLeft, Download, Eye, FileCode2, FolderTree, HelpCircle,
-  LayoutTemplate, ListTree, Maximize2, Menu, MessageSquare, Minimize2, Network, Palette, PenTool, Plus,
+  ChevronDown, ChevronLeft, Columns2, Download, Eye, FileCode2, FilePlus2, FolderTree, HelpCircle,
+  LayoutTemplate, Link2, ListTree, Maximize2, Menu, MessageSquare, Minimize2, Network, Palette, PenTool, Pencil, Plus,
   Redo2, RefreshCw, Search, Sparkles, Trash2, Undo2, X, ZoomIn, ZoomOut,
 } from 'lucide-react'
 import { useApp } from '../../lib/app-context.jsx'
@@ -27,6 +27,11 @@ import ExcalidrawCanvas from './ExcalidrawCanvas.jsx'
 import MermaidStudio from './MermaidStudio.jsx'
 import { Portal, PortalMenu } from './portal.jsx'
 import { MINDMAP_TEMPLATES, buildBlankDoc, buildTemplateDoc } from './mindmap-templates.js'
+import {
+  addDocument, crossLinkDocs, deleteDocument, docDisplayName, loadDocBody, loadLibrary,
+  newDocId, renameDocument, rootIdOf, saveDocBody, saveLibrary, setSplit, touchDocument,
+} from './doc-library.js'
+import SplitView from './SplitView.jsx'
 
 const STORAGE_BASE = 'coisle.mindmap.v1'
 const MODES = [
@@ -44,6 +49,7 @@ const WORKSPACES = [
   { id: 'map', label: '脑图', icon: Network },
   { id: 'free', label: '画布', icon: PenTool },
   { id: 'mermaid', label: 'Mermaid', icon: FileCode2 },
+  { id: 'split', label: '分屏', icon: Columns2 },
 ]
 const MAP_THEMES = [
   { id: 'clean', label: '纯净', desc: '白底细边框、克制的分支色' },
@@ -288,18 +294,31 @@ export default function MindMapView({ onNavigate }) {
   const { canvas, notes, saveCanvas, status } = useApp()
   const [toast, showToast] = useToast()
   const stored = useMemo(readStored, [])
+  // 文档库在第一次渲染时读一次：优先打开上次的文档；老的单一导图先不抢，等服务端 canvas 到了再登记。
+  const bootRef = useRef(null)
+  if (!bootRef.current) {
+    const library = loadLibrary()
+    const active = library.docs.find((item) => item.id === library.activeId) || library.docs[0] || null
+    bootRef.current = {
+      library: active ? { ...library, activeId: active.id } : library,
+      activeId: active?.id || '',
+      body: active ? loadDocBody(active.id) : null,
+      rootId: active?.rootId || String(stored.rootId || ''),
+    }
+  }
+  const boot = bootRef.current
   const [mode, setMode] = useState(() => {
     const requested = stored.mode
     return MODES.some((item) => item.id === requested) ? requested : 'logic'
   })
-  const [workspace, setWorkspace] = useState(() => (['outline', 'map', 'free', 'mermaid'].includes(stored.workspace) ? stored.workspace : 'outline'))
+  const [workspace, setWorkspace] = useState(() => (['outline', 'map', 'free', 'mermaid', 'split'].includes(stored.workspace) ? stored.workspace : 'outline'))
   const [mapTheme, setMapTheme] = useState(() => {
     if (MAP_THEMES.some((item) => item.id === stored.mapTheme)) return stored.mapTheme
     return stored.paper ? 'academic' : 'clean'
   })
   const paper = mapTheme === 'academic'
   const svgTheme = mapTheme === 'academic' ? 'paper' : mapTheme === 'warm' ? 'warm' : currentTheme() === 'dark' ? 'dark' : 'clean'
-  const [rootId, setRootId] = useState(String(stored.rootId || ''))
+  const [rootId, setRootId] = useState(boot.rootId)
   const [collapsed, setCollapsed] = useState(() => new Set(Array.isArray(stored.collapsed) ? stored.collapsed : []))
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState(false)
@@ -310,7 +329,15 @@ export default function MindMapView({ onNavigate }) {
   const [mermaidText, setMermaidText] = useState('mindmap\n  中心主题\n    分支一\n    分支二')
   const [mermaidBusy, setMermaidBusy] = useState(false)
   const [templateOpen, setTemplateOpen] = useState(false)
-  const [doc, setDoc] = useState(() => (canvas?.nodes?.length ? canvas : null))
+  const [doc, setDoc] = useState(() => boot.body || (canvas?.nodes?.length ? canvas : null))
+  const [library, setLibrary] = useState(boot.library)
+  const [docDialog, setDocDialog] = useState(null)
+  const [deleteTarget, setDeleteTarget] = useState(null)
+  const [linkVersion, setLinkVersion] = useState(0)
+  const activeDocIdRef = useRef(boot.activeId)
+  // 从本地文档库恢复时，第一次服务端 canvas 回传只当作旧镜像，不覆盖刚读出来的本地正文；
+  // 之后的 canvas 更新仍然正常同步（CanvasView 等外部修改能进来）。
+  const skipInitialCanvasRef = useRef(Boolean(boot.body?.nodes?.length))
   const [history, setHistory] = useState([])
   const [future, setFuture] = useState([])
   const [zoom, setZoom] = useState(1)
@@ -378,12 +405,17 @@ export default function MindMapView({ onNavigate }) {
   const structureMenuRef = useRef(null)
   const moreMenuRef = useRef(null)
   const exportMenuRef = useRef(null)
+  const docsMenuRef = useRef(null)
   const noteAreaRef = useRef(null)
   const autoPanRef = useRef(null)
   const lastPointerRef = useRef({ x: 0, y: 0 })
   const sizeMeasuredRef = useRef(false)
   const initialFitRef = useRef(false)
   const mapFitPendingRef = useRef(false)
+  const libraryRef = useRef(library)
+  libraryRef.current = library
+  const rootIdRef = useRef(rootId)
+  rootIdRef.current = rootId
 
   useEffect(() => {
     mapFitPendingRef.current = workspace === 'map'
@@ -396,17 +428,57 @@ export default function MindMapView({ onNavigate }) {
   useEffect(() => {
     if (!canvas || !Array.isArray(canvas.nodes)) return
     const json = JSON.stringify(canvas)
-    if (json === lastDocJsonRef.current) return
+    if (json === lastDocJsonRef.current && activeDocIdRef.current) return
+    if (skipInitialCanvasRef.current) { skipInitialCanvasRef.current = false; return }
     if (saveQueue.hasPending()) return
-    lastDocJsonRef.current = json
+    // 已经有文档库：服务端的 canvas 只是「当前文档」的镜像。空 canvas 不覆盖本地文档，
+    // 避免服务端偶发返回空时把用户刚写好的导图清掉。
+    if (activeDocIdRef.current) {
+      if (!canvas.nodes.length) return
+      lastDocJsonRef.current = json
+      docRef.current = canvas
+      setDoc(canvas)
+      return
+    }
     if (!canvas.nodes.length) {
       docRef.current = null
       setDoc(null)
       return
     }
-    docRef.current = canvas
-    setDoc(canvas)
+    // 第一次升级：把老的单一画布登记成「我的导图」，后面的多文档都从它派生。
+    const body = { ...emptyCanvasDoc(), ...canvas }
+    const id = newDocId()
+    saveDocBody(id, body)
+    const nextRoot = rootIdRef.current || rootIdOf(body, '')
+    activeDocIdRef.current = id
+    lastDocJsonRef.current = json
+    setLibrary((current) => addDocument(current, {
+      id,
+      name: docDisplayName(body, '我的导图'),
+      rootId: nextRoot,
+      body,
+    }))
+    if (!rootIdRef.current) setRootId(nextRoot)
+    docRef.current = body
+    setDoc(body)
   }, [canvas, saveQueue])
+
+  // 文档库 / 当前文档 / 根节点各自持久化；三个 effect 互不改对方的依赖，避免来回触发。
+  useEffect(() => { saveLibrary(library) }, [library])
+  useEffect(() => {
+    const id = activeDocIdRef.current
+    if (!id || !doc) return
+    saveDocBody(id, { ...doc, rootId })
+  }, [doc, rootId])
+  useEffect(() => {
+    const id = activeDocIdRef.current
+    if (!id) return
+    setLibrary((current) => {
+      const entry = current.docs.find((item) => item.id === id)
+      if (!entry || entry.rootId === rootId) return current
+      return touchDocument(current, id, { rootId })
+    })
+  }, [rootId])
 
   useEffect(() => {
     mountedRef.current = true
@@ -699,6 +771,20 @@ export default function MindMapView({ onNavigate }) {
     docRef.current = next
     lastDocJsonRef.current = JSON.stringify(next)
     setDoc(next)
+    // 从只读预览 / 示例 / 笔记生成的第一次写入：自动登记成一份文档，
+    // 这样「新建导图」和多文档切换从第一张导图开始就成立。
+    if (!activeDocIdRef.current) {
+      const id = newDocId()
+      const nextRoot = rootIdRef.current || rootIdOf(next, '')
+      activeDocIdRef.current = id
+      saveDocBody(id, next)
+      setLibrary((current) => addDocument(current, {
+        id,
+        name: docDisplayName(next, '我的导图'),
+        rootId: nextRoot,
+        body: next,
+      }))
+    }
     saveQueue.push(next)
     saveQueue.flush().then(() => {
       if (message && !saveQueue.hasPending()) showToast(message, 'success')
@@ -788,6 +874,182 @@ const image = patch.image !== undefined ? String(patch.image || '').slice(0, 2_2
     saveQueue.flush().then(() => {
       if (!saveQueue.hasPending()) showToast('已重做导图操作', 'info')
     })
+  }
+
+
+  // ---------- 多文档：切换 / 新建 / 重命名 / 删除 ----------
+
+  /** 当前文档已经通过 effect 写进本地；切换前再同步写一次，避免 effect 还没跑就切走。 */
+  const flushCurrentDoc = useCallback(() => {
+    const id = activeDocIdRef.current
+    if (id && docRef.current) saveDocBody(id, docRef.current)
+    return id
+  }, [])
+
+  const getDocBody = useCallback((id) => {
+    if (id && id === activeDocIdRef.current && docRef.current) return docRef.current
+    return loadDocBody(id)
+  }, [])
+
+  const resetDocView = () => {
+    setHistory([])
+    setFuture([])
+    setCollapsed(new Set())
+    setQuery('')
+    setFocusId('')
+    setFocusMode(false)
+    setInlineEdit(null)
+    setContextMenu(null)
+    setColorPicker(false)
+    setNotePopup(false)
+    setMenu('')
+    setStartDismissed(true)
+    setFitSignal((value) => value + 1)
+  }
+
+  const switchDocument = (id) => {
+    if (!id) return
+    setMenu('')
+    if (id === activeDocIdRef.current) return
+    flushCurrentDoc()
+    const body = loadDocBody(id)
+    if (!body) {
+      showToast('这份导图读取失败，请刷新后重试', 'warn')
+      return
+    }
+    const entry = libraryRef.current.docs.find((item) => item.id === id)
+    saveQueue.takePending()
+    activeDocIdRef.current = id
+    setLibrary((current) => ({ ...current, activeId: id }))
+    const nextRoot = entry?.rootId && body.nodes.some((node) => node.id === entry.rootId) ? entry.rootId : rootIdOf(body, '')
+    setRootId(nextRoot)
+    docRef.current = body
+    lastDocJsonRef.current = JSON.stringify(body)
+    setDoc(body)
+    saveQueue.push(body)
+    saveQueue.flush().catch(() => {})
+    resetDocView()
+    showToast(`已切换到「${entry?.name || docDisplayName(body)}」`, 'info')
+  }
+
+  const newDocumentFrom = ({ name, templateId = 'blank', silent = false } = {}) => {
+    flushCurrentDoc()
+    const built = templateId === 'blank' ? buildBlankDoc(String(name || '中心主题').trim().slice(0, 60) || '中心主题') : buildTemplateDoc(templateId)
+    if (!built) { showToast('这个模板不存在，请刷新后重试', 'warn'); return '' }
+    const body = {
+      ...emptyCanvasDoc(),
+      rooms: Array.isArray(canvas?.rooms) ? canvas.rooms : [],
+      activeRoomId: canvas?.activeRoomId || null,
+      view: canvas?.view || { x: 0, y: 0, zoom: 1 },
+      nodes: built.nodes,
+      edges: built.edges,
+    }
+    const id = newDocId()
+    saveDocBody(id, body)
+    saveQueue.takePending()
+    activeDocIdRef.current = id
+    setLibrary((current) => {
+      const withDoc = addDocument(current, {
+        id,
+        name: String(name || '').trim() || built.title || docDisplayName(body),
+        rootId: built.rootId,
+        body,
+      })
+      return {
+        ...withDoc,
+        split: { leftId: id, rightId: withDoc.split.rightId && withDoc.split.rightId !== id ? withDoc.split.rightId : (withDoc.docs.find((doc) => doc.id !== id)?.id || id) },
+      }
+    })
+    setRootId(built.rootId)
+    docRef.current = body
+    lastDocJsonRef.current = JSON.stringify(body)
+    setDoc(body)
+    saveQueue.push(body)
+    saveQueue.flush().catch(() => {})
+    resetDocView()
+    if (!silent) showToast('已新建导图，可在标题旁切换', 'success')
+    return id
+  }
+
+  const renameDoc = (id, name) => {
+    const clean = String(name || '').trim().slice(0, 60)
+    if (!id || !clean) return
+    setLibrary((current) => renameDocument(current, id, clean))
+    showToast('导图已重命名', 'success')
+  }
+
+  const removeDocument = (id) => {
+    if (!id) return
+    const currentId = flushCurrentDoc()
+    saveQueue.takePending()
+    const next = deleteDocument(libraryRef.current, id)
+    setLibrary(next)
+    setDeleteTarget(null)
+    if (currentId !== id) { showToast('导图已删除', 'success'); return }
+    const entry = next.docs[0]
+    if (entry) {
+      const body = loadDocBody(entry.id)
+      if (body) {
+        activeDocIdRef.current = entry.id
+        setRootId(entry.rootId || rootIdOf(body, ''))
+        docRef.current = body
+        lastDocJsonRef.current = JSON.stringify(body)
+        setDoc(body)
+        saveQueue.push(body)
+        saveQueue.flush().catch(() => {})
+        resetDocView()
+        showToast(`已删除，并切换到「${entry.name}」`, 'success')
+        return
+      }
+    }
+    activeDocIdRef.current = ''
+    docRef.current = null
+    lastDocJsonRef.current = ''
+    setDoc(null)
+    setRootId('')
+    resetDocView()
+    saveQueue.push(emptyCanvasDoc())
+    saveQueue.flush().catch(() => {})
+    showToast('导图已删除', 'success')
+  }
+
+  /** 分屏：两边各选一个节点，在两份文档里各挂一个互相引用的节点。 */
+  const linkDocuments = ({ leftDocId, rightDocId, leftNodeId, rightNodeId }) => {
+    if (!leftDocId || !rightDocId || leftDocId === rightDocId) {
+      showToast('请选择两份不同的导图', 'info')
+      return
+    }
+    const libraryNow = libraryRef.current
+    const leftEntry = libraryNow.docs.find((doc) => doc.id === leftDocId)
+    const rightEntry = libraryNow.docs.find((doc) => doc.id === rightDocId)
+    const leftBody = getDocBody(leftDocId)
+    const rightBody = getDocBody(rightDocId)
+    if (!leftBody || !rightBody) { showToast('有一份导图读取失败', 'warn'); return }
+    const result = crossLinkDocs(leftBody, rightBody, {
+      leftDocId,
+      rightDocId,
+      leftDocName: leftEntry?.name || '',
+      rightDocName: rightEntry?.name || '',
+      leftNodeId,
+      rightNodeId,
+    })
+    if (!result) { showToast('请分别在两边选择一个节点', 'info'); return }
+    saveDocBody(leftDocId, result.left)
+    saveDocBody(rightDocId, result.right)
+    if (activeDocIdRef.current === leftDocId) applyDoc(result.left, { record: true, message: '已建立跨导图关联' })
+    else if (activeDocIdRef.current === rightDocId) applyDoc(result.right, { record: true, message: '已建立跨导图关联' })
+    setLibrary((current) => ({
+      ...current,
+      links: [
+        ...current.links.filter((link) => !(
+          (link.from.docId === leftDocId && link.from.nodeId === leftNodeId && link.to.docId === rightDocId && link.to.nodeId === rightNodeId)
+          || (link.from.docId === rightDocId && link.from.nodeId === rightNodeId && link.to.docId === leftDocId && link.to.nodeId === leftNodeId)
+        )),
+        result.link,
+      ].slice(-200),
+    }))
+    setLinkVersion((value) => value + 1)
+    showToast('已在两份导图之间建立关联', 'success')
   }
 
   const isDescendant = (candidate, ancestor, edges) => {
@@ -1601,6 +1863,18 @@ const image = patch.image !== undefined ? String(patch.image || '').slice(0, 2_2
       // 离开画布时把位置与新卡片自动带回导图；没有变化时静默跳过。
       try { excalidrawRef.current?.syncToMap?.({ silent: true }) } catch { /* noop */ }
     }
+    if (id === 'split') {
+      flushCurrentDoc()
+      setLibrary((current) => {
+        const active = current.activeId
+        const left = current.split.leftId && current.docs.some((doc) => doc.id === current.split.leftId) ? current.split.leftId : active
+        const fallbackRight = current.docs.find((doc) => doc.id !== left)?.id || left
+        const right = current.split.rightId && current.split.rightId !== left && current.docs.some((doc) => doc.id === current.split.rightId)
+          ? current.split.rightId
+          : fallbackRight
+        return setSplit(current, left, right)
+      })
+    }
     setWorkspace(id)
     setMenu('')
     setContextMenu(null)
@@ -2399,9 +2673,7 @@ const importMermaid = async (source = mermaidText) => {
   }
 
   // 把一篇笔记挂成子节点：标题进节点，正文摘录进备注。
-  const insertNoteSnippet = (note) => {
-    const parentId = snippetMenu?.nodeId
-    setSnippetMenu(null)
+  const insertNoteInto = (note, parentId) => {
     if (!parentId || !note) return
     const title = String(note.title || note.name || '笔记').slice(0, 80)
     const id = addChildTo(parentId, title, { startEdit: false })
@@ -2409,6 +2681,12 @@ const importMermaid = async (source = mermaidText) => {
     const excerpt = String(note.body || note.content || '').slice(0, 600)
     if (excerpt) commitNode(id, { body: excerpt }, { record: true })
     showToast(`已插入「${title}」`, 'success')
+  }
+
+  const insertNoteSnippet = (note) => {
+    const parentId = snippetMenu?.nodeId
+    setSnippetMenu(null)
+    insertNoteInto(note, parentId)
   }
 
   const onPickImage = async (file) => {
@@ -2487,13 +2765,37 @@ const importMermaid = async (source = mermaidText) => {
     setContextMenu(null)
   }
 
-  const setAsCenter = () => {
-    if (!selected) return
-    setRootId(selected.id)
+  const setAsCenterById = (id) => {
+    if (!id) return
+    setRootId(id)
     setCollapsed(new Set())
     setFocusMode(false)
     setFitSignal((value) => value + 1)
     setContextMenu(null)
+  }
+
+  const setAsCenter = () => {
+    if (!selected) return
+    setAsCenterById(selected.id)
+  }
+
+  const copyNodeText = (id) => {
+    const node = docRef.current?.nodes.find((item) => item.id === id) || layout.nodes.find((item) => item.id === id)
+    const title = String(node?.title || '').trim()
+    try { navigator.clipboard?.writeText(title) } catch { /* ignore */ }
+    showToast(title ? '已复制节点文字' : '这个节点还没有文字', title ? 'success' : 'warn')
+  }
+
+  // 大纲右键里的「导出分支 Markdown」：不依赖当前选中态，直接按节点 id 取这一支。
+  const exportBranchById = (id) => {
+    if (!id) return
+    const branch = restrictTreeToBranch(graph.tree, id)
+    if (!branch?.root) return
+    const tree = collapseMindTree(branch, collapsed)
+    const title = branch.root.title || '分支'
+    const safeTitle = title.replace(/[^\p{L}\p{N}_-]+/gu, '_').slice(0, 60) || 'branch'
+    download(`${safeTitle}.md`, mindmapToMarkdown(tree), 'text/markdown;charset=utf-8')
+    showToast('分支 Markdown 已导出', 'success')
   }
 
   const openNodeContextMenu = (event, node) => {
@@ -2550,7 +2852,9 @@ const importMermaid = async (source = mermaidText) => {
   const showMap = workspace === 'map'
   const showOutline = workspace === 'outline'
   const heavyMap = visible.length > 300
-  const docTitle = graph.tree.root?.title || '思维导图'
+  const activeEntry = library.docs.find((item) => item.id === library.activeId) || null
+  const docCount = library.docs.length
+  const docTitle = activeEntry?.name || graph.tree.root?.title || '思维导图'
 
   return (
     <div className={`mindmap-view mm-workspace-${workspace}`}>
@@ -2559,8 +2863,25 @@ const importMermaid = async (source = mermaidText) => {
       <header className="mindmap-head mm-head">
         <div className="mm-head-title">
           <span className="ui-mono">MIND MAP</span>
-          <strong title={docTitle}>{docTitle}</strong>
-          {saving ? <span className="mindmap-saving">保存中…</span> : null}
+          <div className="mm-doc-title-row">
+            <div className="mindmap-menu-wrap" ref={docsMenuRef}>
+              <button
+                type="button"
+                className="mm-doc-title-btn"
+                onClick={() => setMenu(menu === 'docs' ? '' : 'docs')}
+                aria-expanded={menu === 'docs'}
+                aria-label="导图文档"
+                title="切换 / 新建 / 重命名 / 删除导图"
+              >
+                <strong title={docTitle}>{docTitle}</strong>
+                <ChevronDown size={13} />
+              </button>
+            </div>
+            <button type="button" className="mm-doc-new" onClick={() => setDocDialog({ mode: 'new', name: '', templateId: 'blank' })} title="新建导图" aria-label="新建导图">
+              <FilePlus2 size={14} />
+            </button>
+          </div>
+          <span className="mm-doc-meta">{docCount > 0 ? `${docCount} 份导图` : '还没有导图'} · 自动保存{saving ? '中…' : ''}</span>
         </div>
         <div className="mindmap-controls mm-controls">
           <div className="mindmap-workspaces" role="tablist" aria-label="工作模式">
@@ -2665,6 +2986,41 @@ const importMermaid = async (source = mermaidText) => {
           </div>
         </div>
       </header>
+
+      <PortalMenu
+        open={menu === 'docs'}
+        anchorRef={docsMenuRef}
+        align="start"
+        width={320}
+        className="mindmap-menu mm-doc-menu"
+        ariaLabel="导图文档"
+      >
+        <div className="mindmap-menu-label"><FolderTree size={11} /><span>导图文档</span><em className="mm-doc-count">{docCount}</em></div>
+        <div className="mm-doc-list">
+          {library.docs.map((entry) => (
+            <div key={entry.id} className={`mm-doc-row ${entry.id === library.activeId ? 'is-on' : ''}`}>
+              <button
+                type="button"
+                role="menuitemradio"
+                aria-checked={entry.id === library.activeId}
+                className="mm-doc-main"
+                onClick={() => switchDocument(entry.id)}
+                title={entry.name}
+              >
+                <span className="mm-doc-check">{entry.id === library.activeId ? '✓' : ''}</span>
+                <span className="mm-doc-copy"><b>{entry.name}</b><em>{entry.updatedAt ? new Date(entry.updatedAt).toLocaleDateString('zh-CN') : '—'}</em></span>
+              </button>
+              <button type="button" className="mm-doc-act" title="重命名" aria-label={`重命名 ${entry.name}`} onClick={() => { setMenu(''); setDocDialog({ mode: 'rename', id: entry.id, name: entry.name }) }}><Pencil size={11} /></button>
+              <button type="button" className="mm-doc-act is-danger" title="删除" aria-label={`删除 ${entry.name}`} onClick={() => { setMenu(''); setDeleteTarget({ id: entry.id, name: entry.name }) }}><Trash2 size={11} /></button>
+            </div>
+          ))}
+          {library.docs.length === 0 ? <div className="mindmap-context-label">还没有导图，先新建一份</div> : null}
+        </div>
+        <div className="mindmap-menu-sep" />
+        <button type="button" onClick={() => { setMenu(''); setDocDialog({ mode: 'new', name: '', templateId: 'blank' }) }}><FilePlus2 size={12} /><span>新建导图…</span></button>
+        <button type="button" onClick={() => { setMenu(''); switchWorkspace('split') }} disabled={library.docs.length === 0}><Columns2 size={12} /><span>分屏对照两份导图</span></button>
+        <button type="button" onClick={() => { setMenu(''); setDocDialog({ mode: 'new', name: '', templateId: MINDMAP_TEMPLATES[0]?.id }) }}><LayoutTemplate size={12} /><span>从模板新建…</span></button>
+      </PortalMenu>
 
       <PortalMenu
         open={(showMap || showOutline) && Boolean(query.trim())}
@@ -2810,6 +3166,16 @@ const importMermaid = async (source = mermaidText) => {
           onMoveMany={moveNodes}
           onPaste={pasteOutline}
           onRequestEditable={makeEditable}
+          onEmbedImage={(id) => pickEmbed('image', id)}
+          onEmbedDoc={(id) => pickEmbed('doc', id)}
+          onRemoveEmbed={removeEmbed}
+          onSetColor={(id, color) => { if (commitNode(id, { color }, { record: true })) showToast(color ? '已更新节点颜色' : '已恢复默认颜色', 'success') }}
+          onCopyText={copyNodeText}
+          onExportBranch={exportBranchById}
+          onSetCenter={setAsCenterById}
+          onInsertNote={insertNoteInto}
+          notes={notes}
+          colors={ACCENTS}
           emptyState={(
             <EmptyState
               icon={<ListTree size={22} />}
@@ -2850,6 +3216,17 @@ const importMermaid = async (source = mermaidText) => {
             }
           }}
           onRequestFile={() => setMermaidOpen(true)}
+          showToast={showToast}
+        />
+      ) : workspace === 'split' ? (
+        <SplitView
+          library={library}
+          activeId={library.activeId}
+          getDocBody={getDocBody}
+          onSwitch={(id) => switchDocument(id)}
+          onCreate={() => setDocDialog({ mode: 'new', name: '', templateId: 'blank' })}
+          onLink={linkDocuments}
+          onSingle={(id) => { if (id && id !== activeDocIdRef.current) switchDocument(id); setWorkspace('map') }}
           showToast={showToast}
         />
       ) : (
@@ -3396,6 +3773,91 @@ const importMermaid = async (source = mermaidText) => {
           <p className="ui-muted" style={{ marginTop: 12 }}>提示：所有内容修改都会自动保存并进入撤销历史；折叠、缩放、平移属于视图状态，不写入内容历史。离开画布或点「同步回导图」时会把节点位置、标题和新卡片写回同一份导图文档。</p>
         </Modal>
       </Portal>
+      <Portal>
+        <Modal
+          open={Boolean(docDialog)}
+          onClose={() => setDocDialog(null)}
+          title={docDialog?.mode === 'rename' ? '重命名导图' : '新建导图'}
+          subtitle={docDialog?.mode === 'rename' ? '只改文档名，不动导图里的节点。' : '每份导图独立保存；新建后可在标题旁随时切换。'}
+          width={460}
+          footer={(
+            <>
+              <Btn size="sm" variant="ghost" onClick={() => setDocDialog(null)}>取消</Btn>
+              <Btn
+                size="sm"
+                variant="primary"
+                disabled={docDialog?.mode === 'new' ? false : !String(docDialog?.name || '').trim()}
+                onClick={() => {
+                  if (!docDialog) return
+                  if (docDialog.mode === 'rename') renameDoc(docDialog.id, docDialog.name)
+                  else newDocumentFrom({ name: docDialog.name, templateId: docDialog.templateId })
+                  setDocDialog(null)
+                }}
+              >
+                {docDialog?.mode === 'rename' ? '保存名字' : '创建导图'}
+              </Btn>
+            </>
+          )}
+        >
+          <label className="ui-field">
+            <span className="ui-field-label">文档名</span>
+            <input
+              className="ui-input"
+              autoFocus
+              value={docDialog?.name || ''}
+              placeholder={docDialog?.mode === 'rename' ? '导图名字' : '例如：机器学习总览'}
+              maxLength={60}
+              onChange={(event) => setDocDialog((current) => (current ? { ...current, name: event.target.value } : current))}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing) return
+                if (event.key === 'Enter' && docDialog) {
+                  event.preventDefault()
+                  if (docDialog.mode === 'rename') renameDoc(docDialog.id, docDialog.name)
+                  else newDocumentFrom({ name: docDialog.name, templateId: docDialog.templateId })
+                  setDocDialog(null)
+                }
+              }}
+            />
+          </label>
+          {docDialog?.mode === 'new' ? (
+            <div className="mm-doc-template-pick">
+              <span className="ui-field-label">起点</span>
+              <div className="mm-doc-template-grid">
+                {[{ id: 'blank', name: '空白导图', tag: '从一个中心主题开始' }, ...MINDMAP_TEMPLATES].map((template) => (
+                  <button
+                    key={template.id}
+                    type="button"
+                    className={docDialog.templateId === template.id ? 'is-on' : ''}
+                    onClick={() => setDocDialog((current) => (current ? { ...current, templateId: template.id } : current))}
+                  >
+                    <b>{template.name}</b>
+                    <small>{template.tag}</small>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+        </Modal>
+      </Portal>
+
+      <Portal>
+        <Modal
+          open={Boolean(deleteTarget)}
+          onClose={() => setDeleteTarget(null)}
+          title="删除这份导图？"
+          subtitle="导图文档和它的本地副本都会删除；笔记和闪卡不受影响。"
+          width={420}
+          footer={(
+            <>
+              <Btn size="sm" variant="ghost" onClick={() => setDeleteTarget(null)}>取消</Btn>
+              <Btn size="sm" variant="primary" onClick={() => removeDocument(deleteTarget?.id)}>删除</Btn>
+            </>
+          )}
+        >
+          <p className="ui-muted">即将删除「{deleteTarget?.name || '未命名导图'}」。这一步不能用撤销恢复。</p>
+        </Modal>
+      </Portal>
+
       <SwipeToast toast={toast} />
     </div>
   )

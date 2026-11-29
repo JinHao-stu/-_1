@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Highlighter, MessageCircleQuestion, Quote } from 'lucide-react'
+import { GitBranch, Highlighter, MessageCircleQuestion, Quote } from 'lucide-react'
 import './ai.css'
 
 /**
@@ -13,6 +13,7 @@ export default function SelectionToolbar({
   onQuote,
   onAsk,
   onAnnotate,
+  onBranch,
   disabled = false,
 }) {
   const [state, setState] = useState(null)
@@ -115,6 +116,11 @@ export default function SelectionToolbar({
       <button type="button" onClick={() => act(onAnnotate)} title="只保存在本机的批注">
         <Highlighter size={12} /> 批注
       </button>
+      {onBranch ? (
+        <button type="button" onClick={() => act(onBranch)} title="在右侧 AI 里开一个分支继续问">
+          <GitBranch size={12} /> 分枝
+        </button>
+      ) : null}
     </div>,
     document.body,
   )

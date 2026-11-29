@@ -1198,3 +1198,120 @@
 .mindmap-embed-doc-head { font-size: 12px; font-weight: 600; color: var(--ink-1); margin-bottom: 4px; word-break: break-all; }
 .mindmap-embed-doc p { margin: 0 0 8px; font-size: 11.5px; color: var(--ink-2); white-space: pre-wrap; max-height: 160px; overflow: auto; }
 .mindmap-embed-actions { margin-top: 6px; }
+
+/* ===== 多文档：标题旁的文档切换 ===== */
+.mm-doc-title-row { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
+.mm-doc-title-btn {
+  display: inline-flex; align-items: center; gap: 7px; max-width: min(44vw, 460px);
+  border: 0; background: transparent; padding: 2px 6px 2px 2px; border-radius: 10px;
+  color: var(--ink-0); cursor: pointer; transition: background .18s ease;
+}
+.mm-doc-title-btn:hover { background: var(--hover-soft); }
+.mm-doc-title-btn strong { font-family: var(--font-serif, var(--font-sans)); font-weight: 620; font-size: clamp(20px, 1.8vw, 26px); letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mm-doc-title-btn svg { color: var(--ink-3); flex: none; }
+.mm-doc-new {
+  display: grid; place-items: center; width: 28px; height: 28px; flex: none;
+  border: 1px solid var(--line); border-radius: 9px; background: var(--bg-glass);
+  color: var(--ink-2); cursor: pointer; transition: border-color .18s, color .18s, background .18s;
+}
+.mm-doc-new:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.mm-doc-meta { display: block; margin: 2px 0 0 4px; font-size: 10px; letter-spacing: .06em; color: var(--ink-3); }
+
+.mm-doc-menu { width: 320px; }
+.mm-doc-count { margin-left: auto; font-style: normal; color: var(--ink-3); font-size: 10px; }
+.mm-doc-list { display: grid; gap: 2px; max-height: 300px; overflow: auto; padding: 2px 0 4px; }
+.mm-doc-row { display: flex; align-items: center; gap: 2px; border-radius: 10px; padding: 1px 3px 1px 0; }
+.mm-doc-row:hover, .mm-doc-row.is-on { background: color-mix(in srgb, var(--accent) 7%, transparent); }
+.mm-doc-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; border: 0; background: transparent; color: var(--ink-1); text-align: left; padding: 7px 6px; border-radius: 9px; font: inherit; cursor: pointer; }
+.mm-doc-check { width: 12px; flex: none; color: var(--accent); font-size: 11px; }
+.mm-doc-copy { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.mm-doc-copy b { font-size: 12px; font-weight: 580; color: var(--ink-0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mm-doc-copy em { font-style: normal; font-size: 9.5px; color: var(--ink-3); letter-spacing: .04em; }
+.mm-doc-act { width: 24px; height: 24px; display: grid; place-items: center; border: 0; border-radius: 7px; background: transparent; color: var(--ink-3); cursor: pointer; opacity: .46; transition: opacity .16s, background .16s, color .16s; }
+.mm-doc-row:hover .mm-doc-act, .mm-doc-act:focus-visible { opacity: 1; }
+.mm-doc-act:hover { background: var(--bg-1); color: var(--accent); }
+.mm-doc-act.is-danger:hover { color: var(--danger, #b4453b); }
+
+.mm-doc-template-pick { margin-top: 14px; display: grid; gap: 8px; }
+.mm-doc-template-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; max-height: 220px; overflow: auto; }
+.mm-doc-template-grid button { display: flex; flex-direction: column; gap: 3px; align-items: flex-start; padding: 9px 11px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg-glass); color: var(--ink-1); text-align: left; font: inherit; cursor: pointer; }
+.mm-doc-template-grid button:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.mm-doc-template-grid button.is-on { border-color: var(--accent); background: var(--accent-soft); }
+.mm-doc-template-grid b { font-size: 12px; font-weight: 600; color: var(--ink-0); }
+.mm-doc-template-grid small { font-size: 10px; color: var(--ink-3); line-height: 1.5; }
+
+/* ===== 分屏对照 ===== */
+.mm-split {
+  display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 10px;
+  min-height: 0; margin: 0 18px 18px; padding: 0;
+  border: 1px solid var(--line); border-radius: 20px; overflow: hidden;
+  background: linear-gradient(170deg, color-mix(in srgb, var(--accent) 4%, var(--bg-1)), var(--bg-1));
+}
+.mm-split-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.mm-split-title { display: flex; align-items: center; gap: 9px; color: var(--ink-0); }
+.mm-split-title div { display: flex; flex-direction: column; gap: 1px; }
+.mm-split-title strong { font-size: 13px; font-family: var(--font-serif, var(--font-sans)); font-weight: 600; }
+.mm-split-title span { font-size: 10.5px; color: var(--ink-3); }
+.mm-split-bar-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.mm-split-pick { display: inline-flex; align-items: center; gap: 5px; font-size: 10px; color: var(--ink-3); }
+.mm-split-pick select, .mm-split-node select {
+  max-width: 190px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg-1);
+  color: var(--ink-1); font: inherit; font-size: 11px; padding: 5px 7px; outline: none;
+}
+.mm-split-pick select:focus, .mm-split-node select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.mm-split-arrow { color: var(--ink-3); }
+.mm-split-link, .mm-split-new {
+  display: inline-flex; align-items: center; gap: 5px; border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: var(--accent-soft); color: var(--accent); border-radius: 999px; padding: 5px 11px; font: inherit; font-size: 11px; font-weight: 600; cursor: pointer;
+}
+.mm-split-link:hover:not(:disabled), .mm-split-new:hover { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.mm-split-link:disabled { opacity: .38; cursor: not-allowed; }
+.mm-split-new { border-color: var(--line); background: var(--bg-glass); color: var(--ink-2); font-weight: 500; }
+.mm-split-close { width: 28px; height: 28px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 50%; background: var(--bg-glass); color: var(--ink-3); cursor: pointer; }
+.mm-split-close:hover { color: var(--ink-0); border-color: var(--line-strong); }
+.mm-split-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; min-height: 0; padding: 0 12px; }
+.mm-split-panel { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-height: 0; border: 1px solid var(--line); border-radius: 16px; overflow: hidden; background: var(--bg-0); }
+.mm-split-panel.is-active { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); box-shadow: 0 0 0 3px var(--accent-soft); }
+.mm-split-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 11px; border-bottom: 1px solid var(--line); background: var(--bg-glass); }
+.mm-split-name { display: flex; align-items: baseline; gap: 7px; min-width: 0; }
+.mm-split-name .ui-mono { font-size: 8.5px; letter-spacing: .16em; color: var(--ink-3); }
+.mm-split-name strong { font-family: var(--font-serif, var(--font-sans)); font-weight: 600; font-size: 13px; color: var(--ink-0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mm-split-badge { font-size: 9px; color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); border-radius: 999px; padding: 0 6px; }
+.mm-split-tools button { border: 0; background: none; color: var(--ink-3); font: inherit; font-size: 10.5px; cursor: pointer; padding: 3px 6px; border-radius: 7px; }
+.mm-split-tools button:hover { background: var(--hover-soft); color: var(--accent); }
+.mm-split-preview { min-height: 220px; overflow: auto; display: grid; place-items: center; padding: 8px; background: color-mix(in srgb, var(--bg-1) 60%, transparent); }
+.mm-split-preview img { display: block; max-width: 100%; height: auto; border-radius: 10px; }
+.mm-split-empty { font-size: 11px; color: var(--ink-3); }
+.mm-split-node { display: flex; align-items: center; gap: 8px; padding: 7px 11px; border-top: 1px solid var(--line); font-size: 10px; color: var(--ink-3); }
+.mm-split-node select { flex: 1; min-width: 0; max-width: none; }
+.mm-split-foot { display: flex; align-items: flex-start; gap: 12px; padding: 9px 16px 12px; border-top: 1px solid var(--line); flex-wrap: wrap; }
+.mm-split-foot-title { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; letter-spacing: .08em; color: var(--ink-3); padding-top: 2px; }
+.mm-split-foot-title button { border: 0; background: none; color: var(--ink-3); cursor: pointer; display: grid; place-items: center; }
+.mm-split-foot-title button:hover { color: var(--accent); }
+.mm-split-links { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; flex: 1; }
+.mm-split-links li { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border: 1px solid var(--line); border-radius: 999px; background: var(--bg-glass); font-size: 10.5px; color: var(--ink-1); }
+.mm-split-links li span { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mm-split-links li small { color: var(--ink-3); font-size: 9.5px; }
+.mm-split-hint { margin: 0; font-size: 10.5px; color: var(--ink-3); }
+.mm-split-empty-state { grid-row: 1 / -1; display: grid; place-items: center; align-content: center; gap: 8px; padding: 48px 24px; text-align: center; color: var(--ink-2); }
+.mm-split-empty-state h2 { margin: 0; font-family: var(--font-serif, var(--font-sans)); font-weight: 600; font-size: 20px; color: var(--ink-0); }
+.mm-split-empty-state p { margin: 0; font-size: 12px; color: var(--ink-3); }
+.mm-split-empty-state svg { color: var(--accent); }
+
+@media (max-width: 900px) {
+  .mm-split { margin: 0 10px 78px; }
+  .mm-split-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(260px, 1fr) minmax(260px, 1fr); }
+  .mm-split-pick select { max-width: 120px; }
+  .mm-doc-title-btn strong { font-size: 19px; }
+}
+
+/* 大纲右键：完整节点菜单（与行尾「更多」共用） */
+.mmo2-menu-label { padding: 5px 9px 3px; color: var(--ink-3); font-size: 9.5px; letter-spacing: .1em; }
+.mmo2-menu .mmo2-colors { display: flex; align-items: center; gap: 5px; padding: 1px 9px 6px; }
+.mmo2-menu .mmo2-colors button {
+  width: 22px; height: 22px; min-width: 22px; padding: 0; flex: none;
+  border: 1px solid var(--line); border-radius: 50%; font-size: 9px; justify-content: center;
+}
+.mmo2-menu .mmo2-colors button:first-child { width: auto; padding: 0 9px; border-radius: 999px; font-size: 10px; color: var(--ink-2); }
+.mmo2-menu .mmo2-colors button.is-on { box-shadow: 0 0 0 2px var(--accent-soft), 0 0 0 1px var(--accent); }
+.mmo2-context { width: 216px; }

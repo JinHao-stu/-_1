@@ -32,7 +32,7 @@ function parseRouteJson(raw) {
 }
 
 /** Shared cloud/local team execution. Persistence and provider credentials stay with the caller. */
-export async function executeTeam({ profile, profileFor, team, task, callProvider, timeout, skills = [] }) {
+export async function executeTeam({ profile, profileFor, team, task, callProvider, timeout, skills = [], skillsFor, pluginsFor }) {
   if (typeof callProvider !== 'function') throw new Error('专家团执行缺少模型调用器')
   let siteUsed = Boolean(profile?.site)
   const resolve = (member) => {
@@ -41,6 +41,8 @@ export async function executeTeam({ profile, profileFor, team, task, callProvide
     if (chosen?.site) siteUsed = true
     return chosen
   }
+  const skillsOf = (member) => (typeof skillsFor === 'function' ? skillsFor(member) : skills)
+  const pluginsOf = (member) => (typeof pluginsFor === 'function' ? pluginsFor(member) : [])
   const lead = team.members.find((member) => member.id === team.leadAgentId) || team.members[0]
 
   // 1) 点名 / @everyone 优先；2) 否则让主 agent 选人；3) 任何一级失败都回落到全员。
@@ -76,7 +78,8 @@ export async function executeTeam({ profile, profileFor, team, task, callProvide
   }
 
   const outputs = await Promise.all(targets.map(async (member) => {
-    const prompt = buildMemberPrompt(team, member, task, skills)
+    // 每个 Bot 的模型、技能与插件相互独立；产物仍汇总到同一条 run 与群聊。
+    const prompt = buildMemberPrompt(team, member, task, skillsOf(member), pluginsOf(member))
     try {
       const text = await callProvider(resolve(member), {
         messages: [{ role: 'user', content: prompt }],
@@ -95,7 +98,7 @@ export async function executeTeam({ profile, profileFor, team, task, callProvide
   let synthesis = ''
 
   if (usable.length) {
-    const prompt = buildSynthesisPrompt(team, task, outputs, skills)
+    const prompt = buildSynthesisPrompt(team, task, outputs, skillsOf(lead), pluginsOf(lead))
     try {
       synthesis = String(await callProvider(resolve(lead), {
         messages: [{ role: 'user', content: prompt }],

@@ -94,8 +94,12 @@ export function normalizeReview(raw) {
 export function normalizeMemory(raw) {
   if (!isRecord(raw)) return null
   return {
-    ...copyTextFields(raw, ['id', 'kind', 'text', 'source', 'evidence', 'createdAt', 'teamId', 'memberId']),
+    ...copyTextFields(raw, ['id', 'kind', 'layer', 'text', 'source', 'evidence', 'createdAt', 'updatedAt', 'lastUsedAt', 'archivedAt', 'status', 'teamId', 'memberId']),
     ...('confidence' in raw ? { confidence: number(raw.confidence) } : {}),
+    ...('useCount' in raw ? { useCount: number(raw.useCount) } : {}),
+    ...('pinned' in raw ? { pinned: raw.pinned === true } : {}),
+    ...('quotable' in raw ? { quotable: raw.quotable !== false } : {}),
+    ...('shared' in raw ? { shared: raw.shared === true } : {}),
   }
 }
 
@@ -164,12 +168,24 @@ const member = (raw) => ({
   id: text(raw.id),
   name: text(raw.name),
   instructions: text(raw.instructions),
+  profileId: text(raw.profileId),
   ...('role' in raw ? { role: text(raw.role) } : {}),
+  skillIds: strings(raw.skillIds).slice(0, 8),
+  pluginIds: strings(raw.pluginIds).slice(0, 8),
+  mcpServerIds: strings(raw.mcpServerIds).slice(0, 8),
+  browser: raw.browser !== false,
+  memorySharing: raw.memorySharing === 'team' ? 'team' : 'private',
 })
 
 const team = (raw) => ({
   ...copyTextFields(raw, ['id', 'name', 'goal', 'instructions', 'leadAgentId', 'preset', 'createdAt', 'updatedAt']),
   ...(Array.isArray(raw.skillIds) ? { skillIds: raw.skillIds.map((id) => text(id)).filter(Boolean).slice(0, 50) } : {}),
+  supervisor: isRecord(raw.supervisor) ? {
+    enabled: raw.supervisor.enabled !== false,
+    name: text(raw.supervisor.name) || '大总管',
+    instructions: text(raw.supervisor.instructions),
+    profileId: text(raw.supervisor.profileId),
+  } : { enabled: true, name: '大总管', instructions: '', profileId: '' },
   members: records(raw.members).map(member),
 })
 

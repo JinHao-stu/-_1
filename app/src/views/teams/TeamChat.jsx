@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  AlertTriangle, Archive, ArchiveRestore, ArrowDown, ArrowLeft, AtSign, BookOpen, Bot, Brain,
+  AlertTriangle, Archive, ArchiveRestore, ArrowDown, ArrowLeft, AtSign, BookOpen, Bot, Brain, Check,
   ChevronDown, CornerDownLeft, FilePlus2, Github, Globe2, Info, MessageCircle, PanelRight, Paperclip, Pause, Pin, Play, Plus, Reply, RotateCcw,
   Search, Sparkles, Square, Wrench, X,
 } from 'lucide-react'
@@ -11,7 +11,7 @@ import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
 import { useToast } from '../shared.js'
 import { useApp } from '../../lib/app-context.jsx'
 import { buildMentionCatalog, buildMentionTask, prepareMentionRoute } from '../../lib/mentions.js'
-import { addTeamTaskApi, clearTeamChat, deleteTeamTaskApi, getTeamChat, getTeamTasks, patchTeamChatMeta, patchTeamTaskApi, sendTeamChat, streamTeamChat } from '../../lib/api.js'
+import { addTeamSourceApi, addTeamTaskApi, clearTeamChat, deleteTeamTaskApi, getTeamChat, getTeamTasks, patchTeamChatMeta, patchTeamTaskApi, sendTeamChat, streamTeamChat } from '../../lib/api.js'
 import { OutputActions } from './team-cards.jsx'
 import { ArtifactBlock } from './team-files.jsx'
 import ResearchDesk from './ResearchDesk.jsx'
@@ -24,10 +24,23 @@ import '../../components/bits/bits.css'
 import '../../styles/plan-teams.css'
 import './teams.css'
 
+const SUPERVISOR_ID = 'supervisor'
 const THREAD_STORE_KEY = 'coisle.teamThreads.v1'
 const MUTE_STORE_KEY = 'coisle.teamMuted.v1'
 const TASK_STATUS_LABEL = { pending: '待审批', approved: '已批准', running: '执行中', done: '已完成', failed: '失败', rejected: '已拒绝' }
 const threadStoreKey = (teamId, memberId = '') => `${teamId}::${memberId || 'group'}`
+
+function supervisorOf(team) {
+  if (team?.supervisor?.enabled === false) return null
+  return {
+    id: SUPERVISOR_ID,
+    name: team?.supervisor?.name || '大总管',
+    role: '主管 Agent · 顶层任务拆解与派单',
+    instructions: team?.supervisor?.instructions || '你只做三件事：拆顶层任务、按团队与成员派单、汇总回执。',
+    supervisor: true,
+    virtual: true,
+  }
+}
 
 function readThreadStore() {
   try {
@@ -124,11 +137,14 @@ function TeamChat({
   team, chatSummary, canChat, onBack, onRefresh, onNavigate, runs = [],
   initialPrompt = '', initialMemberId = '', initialNotice = '', initialDmMemberId = '',
   embedded = false, threadSignal = null, promptSignal = null,
-  onActiveMemberChange, onRuntime, onOpenInspector, onPromptConsumed,
+  onActiveMemberChange, onRuntime, onOpenInspector, onPromptConsumed, onOpenBrowser,
 }) {
-  const { conversations, teams: teamsData, loadConversation, skills = [], config, memory = [], addMemory, deleteMemory, createNote, vault } = useApp()
+  const { conversations, teams: teamsData, loadConversation, skills = [], plugins = [], mcp, config, memory = [], addMemory, deleteMemory, createNote, vault, updateTeam } = useApp()
   const [dmMember, setDmMember] = useState(() => (
-    initialDmMemberId ? team.members.find((member) => member.id === initialDmMemberId) || null : null
+    initialDmMemberId
+      ? (team.members.find((member) => member.id === initialDmMemberId)
+        || (initialDmMemberId === SUPERVISOR_ID ? supervisorOf(team) : null))
+      : null
   ))
   const activeMemberId = dmMember?.id || ''
   const [messages, setMessages] = useState([])
@@ -158,6 +174,14 @@ function TeamChat({
   const [muted, setMuted] = useState(() => readMuted(team.id))
   const [pane, setPane] = useState('stream')
   const [composerMenu, setComposerMenu] = useState('')
+  const [slashOpen, setSlashOpen] = useState(false)
+  const [slashQuery, setSlashQuery] = useState('')
+  const [attachments, setAttachments] = useState([])
+  const [attachBusy, setAttachBusy] = useState(false)
+  const [modelOpen, setModelOpen] = useState(false)
+  const [modelBusy, setModelBusy] = useState('')
+  const [sourceBusy, setSourceBusy] = useState('')
+  const attachRef = useRef(null)
   const [mentionOpen, setMentionOpen] = useState(false)
   const [notePicker, setNotePicker] = useState(false)
   const [noteQuery, setNoteQuery] = useState('')
@@ -230,7 +254,8 @@ function TeamChat({
   useEffect(() => {
     if (!threadSignal?.id) return
     const next = threadSignal.dm && threadSignal.memberId
-      ? team.members.find((member) => member.id === threadSignal.memberId) || null
+      ? (team.members.find((member) => member.id === threadSignal.memberId)
+        || (threadSignal.memberId === SUPERVISOR_ID ? supervisorOf(team) : null))
       : null
     setDmMember(next)
     setPane('stream')
@@ -412,7 +437,13 @@ function TeamChat({
       .slice(0, 8)
   }, [vault, noteQuery])
 
-  const roundSuggestions = dmMember
+  const roundSuggestions = dmMember?.supervisor
+    ? [
+      { label: '安排其他团队', text: '请把这个顶层任务拆给其他团队并行推进，每个团队只做自己那部分；最后给 5 行回执。' },
+      { label: '拆成子任务', text: '先把任务拆成可独立验收的子任务，写清交付物、验收标准和负责人。' },
+      { label: '只要回执', text: '不要展开过程，只给 5 行回执：任务 / 派单 / 产出 / 证据与来源 / 下一步。' },
+    ]
+    : dmMember
     ? [
       { label: '诊断我的缺口', text: '先判断我现在最该补的是什么，再给我一个最小验证题。' },
       { label: '拆成三步', text: '把这个问题拆成今天能完成的三步，并说明每一步的完成标准。' },
@@ -462,7 +493,7 @@ function TeamChat({
   }
 
   const send = async (overrideText = null) => {
-    const text = String(overrideText ?? input).trim()
+    let text = String(overrideText ?? input).trim()
     if (!text) return false
     setComposerMenu('')
     setNotePicker(false)
@@ -474,7 +505,25 @@ function TeamChat({
       showToast('已加入跟进队列，当前回复结束后自动发送', 'info')
       return false
     }
-    if (!canChat) { showToast('先在设置里配置一个模型，专家团才能群聊', 'warn'); return false }
+    if (!canChat) { showToast('先在这个团队的沙箱里选一个模型，再开始群聊', 'warn'); return false }
+    // 附件先落成团队来源，再发一条带名称的消息；这样后续轮次仍能检索到，不只是一次性上下文。
+    const pendingAttachments = overrideText ? [] : attachments
+    if (pendingAttachments.length) {
+      const saved = []
+      for (const file of pendingAttachments) {
+        try {
+          await addTeamSourceApi(team.id, {
+            title: file.name,
+            text: file.text,
+            memberId: dmMember?.supervisor ? '' : dmMember?.id || '',
+          })
+          saved.push(file.name)
+        } catch {
+          showToast(`${file.name} 入库失败，将只发送文件名`, 'warn')
+        }
+      }
+      if (saved.length) text = `${text}\n\n【附件已入库，可用检索读取】${saved.join('、')}`.slice(0, 1980)
+    }
     if (paused) setPaused(false)
     let success = false
     sendingRef.current = true
@@ -556,6 +605,7 @@ function TeamChat({
         }
         if (activeMemberRef.current === sentMemberId) setMessages(data.chat?.messages || [])
         success = true
+        if (pendingAttachments.length) setAttachments([])
         const failed = (data.messages || []).filter((m) => m.role === 'system')
         if (failed.length) showToast(failed[0].content, 'warn')
         onRefresh?.()
@@ -609,6 +659,111 @@ function TeamChat({
   const leadName = (team.members.find((m) => m.id === team.leadAgentId) || team.members[0] || {}).name || '未指定'
   const leadId = team.leadAgentId || team.members[0]?.id || ''
   const teamSkills = (team.skillIds || []).map((id) => (skills || []).find((skill) => skill.id === id)).filter(Boolean)
+  const memberSkills = (dmMember?.skillIds || []).map((id) => (skills || []).find((skill) => skill.id === id)).filter(Boolean)
+  const availableSkills = [...new Map([...teamSkills, ...memberSkills].map((skill) => [skill.id, skill])).values()]
+  const availableMcp = (mcp?.servers || []).filter((server) => server.enabled !== false && (!(dmMember?.mcpServerIds || []).length || dmMember.mcpServerIds.includes(server.id)))
+  const availablePlugins = (dmMember?.pluginIds || []).map((id) => (plugins || []).find((plugin) => plugin.id === id)).filter(Boolean)
+  const slashItems = [
+    { id: 'attach', label: '/attach', hint: '上传附件并入库', run: () => { setSlashOpen(false); attachRef.current?.click() } },
+    { id: 'model', label: '/model', hint: '切换当前 Bot 的模型', run: () => { setSlashOpen(false); setModelOpen(true) } },
+    { id: 'clear', label: '/clear', hint: '清空输入框', run: () => { setSlashOpen(false); updateInput('') } },
+    ...availableSkills.map((skill) => ({
+      id: `skill_${skill.id}`,
+      label: `/skill ${skill.name}`,
+      hint: skill.description || '让当前 Bot 使用这个技能',
+      run: () => {
+        updateInput(`${input.replace(/(?:^|\s)\/[^\s/]*$/, '')}${input.trim() && !/\s$/.test(input) ? ' ' : ''}请使用技能「${skill.name}」：`)
+        setSlashOpen(false)
+        inputRef.current?.focus()
+      },
+    })),
+    ...availableMcp.map((server) => ({
+      id: `mcp_${server.id}`,
+      label: `/mcp ${server.name}`,
+      hint: `${server.transport || 'http'} · 让当前 Bot 调用这个 MCP`,
+      run: () => {
+        updateInput(`${input.replace(/(?:^|\s)\/[^\s/]*$/, '')}${input.trim() && !/\s$/.test(input) ? ' ' : ''}请使用 MCP「${server.name}」：`)
+        setSlashOpen(false)
+        inputRef.current?.focus()
+      },
+    })),
+    ...availablePlugins.map((plugin) => ({
+      id: `plugin_${plugin.id}`,
+      label: `/plugin ${plugin.name}`,
+      hint: plugin.description || '按插件流程执行',
+      run: () => {
+        updateInput(`${input.replace(/(?:^|\s)\/[^\s/]*$/, '')}${input.trim() && !/\s$/.test(input) ? ' ' : ''}请按插件「${plugin.name}」的流程执行：`)
+        setSlashOpen(false)
+        inputRef.current?.focus()
+      },
+    })),
+  ]
+  const slashFiltered = slashItems.filter((item) => !slashQuery || item.label.toLowerCase().includes(slashQuery.toLowerCase()) || item.hint.includes(slashQuery))
+  const activeModelMember = dmMember || team.members.find((member) => member.id === team.leadAgentId) || team.members[0] || null
+  const changeModel = async (profileId) => {
+    if (modelBusy) return
+    setModelBusy(profileId || 'default')
+    try {
+      if (dmMember?.supervisor) {
+        await updateTeam(team.id, { supervisor: { ...(team.supervisor || {}), profileId } })
+      } else if (activeModelMember?.id) {
+        await updateTeam(team.id, {
+          members: team.members.map((member) => (member.id === activeModelMember.id ? { ...member, profileId } : member)),
+        })
+      }
+      await onRefresh?.()
+      setModelOpen(false)
+      showToast(profileId ? '已切换这个 Bot 的模型' : '已恢复跟随团队默认模型', 'success')
+    } catch (err) {
+      showToast(err.message || '切换模型失败', 'warn')
+    } finally {
+      setModelBusy('')
+    }
+  }
+  const onAttachFiles = async (event) => {
+    const files = [...(event.target.files || [])]
+    if (event.target) event.target.value = ''
+    if (!files.length) return
+    setAttachBusy(true)
+    try {
+      const next = []
+      for (const file of files.slice(0, 5)) {
+        if (file.size > 300 * 1024) throw new Error(`${file.name} 超过 300KB；大文件请先在资料库导入`)
+        const text = await file.text()
+        if (!text.trim() || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(text.slice(0, 2000))) {
+          throw new Error(`${file.name} 不是可读文本；PDF/图片请先用资料库导入`)
+        }
+        next.push({ id: `${Date.now()}_${next.length}`, name: file.name.slice(0, 120), size: file.size, text: text.slice(0, 120000) })
+      }
+      setAttachments((current) => [...current, ...next].slice(0, 5))
+      showToast('附件已加入；发送时会先入库，团队可检索', 'info')
+      inputRef.current?.focus()
+    } catch (err) {
+      showToast(err.message || '读取附件失败', 'warn')
+    } finally {
+      setAttachBusy(false)
+    }
+  }
+  const saveMessageSource = async (source) => {
+    if (!source?.url) return
+    const key = source.url
+    if (sourceBusy) return
+    setSourceBusy(key)
+    try {
+      await addTeamSourceApi(team.id, {
+        title: source.title || source.url,
+        url: source.url,
+        text: String(source.snippet || '').slice(0, 4000),
+        memberId: dmMember?.supervisor ? '' : dmMember?.id || '',
+      })
+      showToast('来源已加入团队资料，后续轮次可检索', 'success')
+      await onRefresh?.()
+    } catch (err) {
+      showToast(err.message || '来源入库失败', 'warn')
+    } finally {
+      setSourceBusy('')
+    }
+  }
   const insertPrompt = (text) => {
     updateInput(text)
     inputRef.current?.focus()
@@ -625,7 +780,9 @@ function TeamChat({
     if (labels.length > 1) return `混合模型 ×${labels.length}`
     return labels[0] || ''
   })()
-  const activeSubtitle = dmMember
+  const activeSubtitle = dmMember?.supervisor
+    ? `大总管 · ${historyCount} 条消息 · 顶层任务拆解与跨团队派单${activeModelLabel ? ` · ${activeModelLabel}` : ''}`
+    : dmMember
     ? `私聊 · ${historyCount} 条消息 · 独立上下文${activeModelLabel ? ` · ${activeModelLabel}` : ''}`
     : `群聊 · ${historyCount} 条消息 · ${team.members.length} 位专家${activeModelLabel ? ` · ${activeModelLabel}` : ''}`
 
@@ -788,6 +945,17 @@ function TeamChat({
     })
   }, [team.members, teamRuns, messages, activeSpeakers, muted, sending, failedErrorAt, nowTick, durations])
 
+  const toolActivity = useMemo(() => messages
+    .flatMap((message) => (message.toolCalls || []).map((tool) => ({
+      name: message.name || 'Bot',
+      tool: tool.tool,
+      query: tool.query,
+      hits: tool.hits,
+      sources: tool.sources || [],
+      at: message.at,
+    })))
+    .slice(-30), [messages])
+
   const board = useMemo(() => buildBoard({
     messages,
     runs: activeMemberId ? [] : teamRuns,
@@ -911,6 +1079,7 @@ function TeamChat({
       memberStats,
       partialRound,
       failedNames,
+      toolActivity,
       controls: controlsRef.current,
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1058,7 +1227,17 @@ function TeamChat({
             {message.toolCalls?.length ? (
               <div className="tg-tools">
                 {message.toolCalls.map((tool, index) => (
-                  <span key={index} className="tg-tool"><Search size={9} /> {tool.tool === 'search_knowledge' ? '检索知识库' : tool.tool}：{tool.query} · {tool.hits} 条</span>
+                  <div key={index} className="tg-tool">
+                    <span><Search size={9} /> {tool.tool === 'search_knowledge' ? '检索知识库' : tool.tool === 'search_literature' ? '文献检索' : tool.tool === 'read_web' ? '读页' : tool.tool}：{tool.query} · {tool.hits} 条</span>
+                    {(tool.sources || []).map((source) => (
+                      <span key={`${source.url}_${source.title}`} className="tg-tool-source">
+                        <a href={source.url} target="_blank" rel="noreferrer" title={source.url}>{source.title || source.url}</a>
+                        <button type="button" onClick={() => saveMessageSource(source)} disabled={Boolean(sourceBusy)} title="加入团队资料，后续轮次可检索">
+                          {sourceBusy === source.url ? '入库中…' : '入库'}
+                        </button>
+                      </span>
+                    ))}
+                  </div>
                 ))}
               </div>
             ) : null}
@@ -1317,8 +1496,8 @@ function TeamChat({
           <button
             type="button"
             className="tg-chip"
-            title="在站内浏览器查资料；需要登录/验证时由你接管"
-            onClick={() => onNavigate?.('browser', { url: `https://www.bing.com/search?q=${encodeURIComponent(`${team.name} ${team.goal || ''}`.trim())}` })}
+            title="在当前团队的 Bot 浏览器里查资料；可带回群聊"
+            onClick={() => onOpenBrowser?.(`${team.name} ${team.goal || ''}`.trim())}
           >
             <Globe2 size={10} /> 查资料
           </button>
@@ -1356,6 +1535,16 @@ function TeamChat({
             </span>
             {chatSummary?.unread ? <span className="tg-unread-pill">{chatSummary.unread > 9 ? '9+' : chatSummary.unread}</span> : null}
           </button>
+          {supervisorOf(team) ? (
+            <button type="button" className={`tg-channel is-supervisor${activeMemberId === SUPERVISOR_ID ? ' is-on' : ''}`} onClick={() => openDm(supervisorOf(team))} title="和大总管对话：拆顶层任务、安排其他团队干活">
+              <AgentAvatar name={supervisorOf(team).name} role="主管 Agent" size={26} status="online" />
+              <span className="tg-channel-id">
+                <b>{supervisorOf(team).name} <em>总</em></b>
+                <small>主管 Agent · 拆单 / 跨团队派单</small>
+              </span>
+              {summaryFor(SUPERVISOR_ID)?.unread ? <span className="tg-unread-pill">{summaryFor(SUPERVISOR_ID).unread > 9 ? '9+' : summaryFor(SUPERVISOR_ID).unread}</span> : null}
+            </button>
+          ) : null}
           <div className="tg-rail-sep" />
           {orderedMembers.map((member) => memberRow(member))}
           {archivedMembers.length ? (
@@ -1470,12 +1659,22 @@ function TeamChat({
             ) : dmMember ? (
               <div className="tg-empty-chat">
                 <AgentAvatar name={dmMember.name} role={dmMember.role} size={54} status="online" />
-                <b>和 {dmMember.name} 私聊</b>
-                <p>{dmMember.role}。这是一条独立线程，只有你和 {dmMember.name}，不会读入其他 Bot 的私聊。</p>
+                <b>{dmMember.supervisor ? `和${dmMember.name}对话` : `和 ${dmMember.name} 私聊`}</b>
+                <p>{dmMember.supervisor
+                  ? '直接说顶层任务。大总管会拆成子任务、按团队与成员派单，结果回到这条对话；也可以只让它回答，不派单。'
+                  : `${dmMember.role}。这是一条独立线程，只有你和 ${dmMember.name}，不会读入其他 Bot 的私聊。`}</p>
                 <div className="tg-empty-prompts">
-                  <button type="button" onClick={() => insertPrompt('先判断我现在最该补的是什么，再给我一个最小验证题。')}>诊断我的缺口</button>
-                  <button type="button" onClick={() => insertPrompt('把这个问题拆成今天能完成的三步，并说明每一步的完成标准。')}>拆成三步</button>
-                  <button type="button" onClick={() => insertPrompt('指出你刚才结论里仍然缺乏依据的部分，并给出可验证的下一步。')}>检查证据缺口</button>
+                  {(dmMember.supervisor ? [
+                    ['安排其他团队并行推进', '请把这个顶层任务拆给其他团队并行推进，每个团队只做自己那部分；最后给 5 行回执。'],
+                    ['先拆单，不改内容', '先把任务拆成可独立验收的子任务，写清交付物、验收标准和负责人，不要替成员写内容。'],
+                    ['只要 5 行回执', '不要展开过程，只给 5 行回执：任务 / 派单 / 产出 / 证据与来源 / 下一步。'],
+                  ] : [
+                    ['诊断我的缺口', '先判断我现在最该补的是什么，再给我一个最小验证题。'],
+                    ['拆成三步', '把这个问题拆成今天能完成的三步，并说明每一步的完成标准。'],
+                    ['检查证据缺口', '指出你刚才结论里仍然缺乏依据的部分，并给出可验证的下一步。'],
+                  ]).map(([label, text]) => (
+                    <button key={label} type="button" onClick={() => insertPrompt(text)}>{label}</button>
+                  ))}
                 </div>
               </div>
             ) : (
@@ -1587,8 +1786,14 @@ function TeamChat({
 
           {composerMenu === 'plus' ? (
             <div className="tg10-pop" role="menu" aria-label="消息工具">
+              <button type="button" role="menuitem" onClick={() => { attachRef.current?.click(); setComposerMenu('') }}>
+                <Paperclip size={12} /><span><b>上传附件</b><small>文本类附件先入库，团队后续仍可检索</small></span>
+              </button>
               <button type="button" role="menuitem" onClick={() => { setNotePicker(true); setComposerMenu('') }}>
-                <Paperclip size={12} /><span><b>引用笔记</b><small>插入 [[笔记]]，由本地检索读取</small></span>
+                <BookOpen size={12} /><span><b>引用笔记</b><small>插入 [[笔记]]，由本地检索读取</small></span>
+              </button>
+              <button type="button" role="menuitem" onClick={() => { setSlashOpen(true); setSlashQuery(''); setComposerMenu(''); inputRef.current?.focus() }}>
+                <span className="tg10-slash-icon">/</span><span><b>斜杠命令</b><small>/skill · /mcp · /plugin · /model</small></span>
               </button>
               {!dmMember ? (
                 <button type="button" role="menuitem" onClick={() => { mentionEveryone(); setComposerMenu('') }}>
@@ -1658,6 +1863,53 @@ function TeamChat({
             </div>
           ) : null}
 
+          {slashOpen ? (
+            <div className="tg10-pop tg10-slash-pop" role="listbox" aria-label="斜杠命令">
+              <div className="tg10-pop-head"><span>命令</span><small>/skill · /mcp · /plugin · /model</small></div>
+              {slashFiltered.slice(0, 10).map((item) => (
+                <button key={item.id} type="button" role="option" aria-selected="false" onClick={item.run}>
+                  <span className="tg10-slash-label">{item.label}</span>
+                  <small>{item.hint}</small>
+                </button>
+              ))}
+              {!slashFiltered.length ? <div className="tg10-pop-empty">没有匹配的命令或技能。</div> : null}
+            </div>
+          ) : null}
+
+          {modelOpen ? (
+            <div className="tg10-pop tg10-model-pop" role="dialog" aria-label="切换当前 Bot 模型">
+              <div className="tg10-pop-head"><span>{dmMember?.supervisor ? '大总管的模型' : `${activeModelMember?.name || 'Bot'} 的模型`}</span><button type="button" onClick={() => setModelOpen(false)} aria-label="关闭模型选择"><X size={10} /></button></div>
+              <button type="button" className={`tg10-model-option${!activeModelMember?.profileId && !dmMember?.supervisor ? ' is-on' : ''}`} onClick={() => changeModel('')} disabled={Boolean(modelBusy)}>
+                <span><b>跟随团队默认</b><small>{config?.profiles?.find((p) => p.id === config?.activeProfileId)?.name || '当前默认模型'}</small></span>
+                {modelBusy === 'default' ? <Spinner size={11} /> : null}
+              </button>
+              {(config?.profiles || []).map((profile) => {
+                const current = dmMember?.supervisor ? team.supervisor?.profileId === profile.id : activeModelMember?.profileId === profile.id
+                return (
+                  <button key={profile.id} type="button" className={`tg10-model-option${current ? ' is-on' : ''}`} onClick={() => changeModel(profile.id)} disabled={Boolean(modelBusy)}>
+                    <span><b>{profile.name}</b><small>{profile.model}{profile.hasKey ? '' : ' · 无 Key'}</small></span>
+                    {modelBusy === profile.id ? <Spinner size={11} /> : current ? <Check size={11} /> : null}
+                  </button>
+                )
+              })}
+              {!(config?.profiles || []).length ? <div className="tg10-pop-empty">还没有模型配置。先在团队沙箱里添加或选择一个模型。</div> : null}
+            </div>
+          ) : null}
+
+          {attachments.length ? (
+            <div className="tg10-attach-row" aria-label="待发送附件">
+              {attachments.map((file) => (
+                <span key={file.id} className="tg10-attach">
+                  <Paperclip size={9} />
+                  <b>{file.name}</b>
+                  <small>{Math.max(1, Math.round(file.size / 1024))}KB</small>
+                  <button type="button" onClick={() => setAttachments((list) => list.filter((item) => item.id !== file.id))} aria-label={`移除 ${file.name}`}><X size={9} /></button>
+                </span>
+              ))}
+            </div>
+          ) : null}
+          <input ref={attachRef} type="file" multiple accept=".txt,.md,.csv,.json,.html,.xml,.js,.ts,.jsx,.tsx,.py,.tex,.log,.yml,.yaml,text/*" hidden onChange={onAttachFiles} />
+
           <div className="tg10-composer-input">
             <textarea
               ref={inputRef}
@@ -1665,12 +1917,21 @@ function TeamChat({
               rows={2}
               value={input}
               onChange={(e) => {
-                updateInput(e.target.value)
-                if (/(?:^|\s)@[^\s@]{0,20}$/.test(e.target.value)) setMentionOpen(true)
+                const value = e.target.value
+                updateInput(value)
+                if (/(?:^|\s)@[^\s@]{0,20}$/.test(value)) setMentionOpen(true)
+                const slash = value.match(/(?:^|\s)\/([^\s/]*)$/)
+                setSlashOpen(Boolean(slash))
+                setSlashQuery(slash ? slash[1] : '')
               }}
               onFocus={() => setComposerMenu('')}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send() }
+                if (e.key === 'Escape') { setSlashOpen(false); setModelOpen(false); setMentionOpen(false); return }
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault()
+                  if (slashOpen && slashFiltered[0]) { slashFiltered[0].run(); return }
+                  send()
+                }
               }}
               placeholder={dmMember
                 ? `继续和 ${dmMember.name} 私聊；Enter 发送。`
@@ -1690,13 +1951,33 @@ function TeamChat({
               </button>
               <button
                 type="button"
+                className="tg10-tool-btn"
+                onClick={() => attachRef.current?.click()}
+                disabled={attachBusy}
+                title="上传附件（文本类；PDF/图片请先导入资料库）"
+              >
+                {attachBusy ? <Spinner size={12} /> : <Paperclip size={13} />}
+                <span className="tg10-tool-label">附件</span>
+              </button>
+              <button
+                type="button"
                 className={`tg10-tool-btn${notePicker ? ' is-on' : ''}`}
                 onClick={() => { setNotePicker((value) => !value); setComposerMenu(''); setSuggestOpen(false) }}
                 title="引用笔记（把笔记链接插入消息）"
                 aria-expanded={notePicker}
               >
-                <Paperclip size={13} />
+                <BookOpen size={13} />
                 <span className="tg10-tool-label">引用笔记</span>
+              </button>
+              <button
+                type="button"
+                className={`tg10-tool-btn${slashOpen ? ' is-on' : ''}`}
+                onClick={() => { setSlashOpen((value) => !value); setSlashQuery(''); setComposerMenu(''); setSuggestOpen(false); inputRef.current?.focus() }}
+                title="斜杠命令：/skill · /mcp · /plugin · /model"
+                aria-expanded={slashOpen}
+              >
+                <span className="tg10-slash-icon">/</span>
+                <span className="tg10-tool-label">命令</span>
               </button>
               {!dmMember ? (
                 <button
@@ -1712,9 +1993,9 @@ function TeamChat({
               {activeModelLabel ? (
                 <button
                   type="button"
-                  className="tg10-model-chip"
-                  onClick={() => onNavigate?.('settings', { section: 'models' })}
-                  title={`当前模型：${activeModelLabel} · 在设置中管理`}
+                  className={`tg10-model-chip${modelOpen ? ' is-on' : ''}`}
+                  onClick={() => { setModelOpen((value) => !value); setSlashOpen(false); setComposerMenu('') }}
+                  title={`当前模型：${activeModelLabel} · 在团队页内切换`}
                 >
                   <Bot size={10} />
                   <span>{activeModelLabel.length > 24 ? `${activeModelLabel.slice(0, 24)}…` : activeModelLabel}</span>
@@ -1723,7 +2004,12 @@ function TeamChat({
             </div>
             <div className="tg10-composer-actions">
               {queue.length ? <span className="tg10-queue-hint">{queue.length} 条跟进</span> : null}
-              <button type="submit" className="tg10-send-btn" disabled={!input.trim()} title="发送（Enter）">
+              {sending ? (
+                <button type="button" className="tg10-stop-btn" onClick={stopAll} title="停止本轮并清空跟进队列">
+                  <Square size={10} /> 停止
+                </button>
+              ) : null}
+              <button type="submit" className="tg10-send-btn" disabled={!input.trim()} title={sending ? '加入跟进队列（Enter）' : '发送（Enter）'}>
                 <span>{sending ? '加入队列' : '发送'}</span>
                 <CornerDownLeft size={12} />
               </button>
@@ -1753,7 +2039,7 @@ function TeamChat({
 
       <SwipeToast toast={toast} />
 
-      {dmMember ? (
+      {dmMember && !dmMember.supervisor ? (
         <ResearchDesk
           open={deskOpen}
           team={team}

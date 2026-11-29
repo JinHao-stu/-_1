@@ -130,3 +130,50 @@
 .adm-manage-grid input, .adm-manage-grid select { border: 1px solid var(--line); background: var(--bg-1); border-radius: 8px; padding: 6px 8px; font-size: 11px; color: var(--ink-0); outline: none; }
 .adm-primary.is-danger { background: #c0392b; }
 @media (max-width: 720px) { .adm-manage-grid { grid-template-columns: 1fr; } }
+
+/* 诊断巡检 / 打赏设置 / 警告状态 / 解除限制 */
+.adm-note-inline { display: block; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 9.5px; color: var(--ink-3); }
+.adm-status.is-warned { background: var(--sem-warn-soft); color: var(--sem-warn); }
+.adm-mini.is-unlock { color: var(--sem-mastered); }
+.adm-badge { font-size: 10px; padding: 2px 7px; border-radius: 999px; background: var(--bg-2); color: var(--ink-3); }
+.adm-diagnose { grid-column: span 2; }
+.adm-diagnose .adm-primary { height: 30px; padding: 0 12px; border: 0; border-radius: 999px; background: var(--ink-0); color: var(--bg-0); font: inherit; font-size: 11.5px; cursor: pointer; }
+.adm-diagnose-result { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+.adm-diagnose-result.is-error { border-left: 2px solid var(--sem-warn); padding-left: 10px; }
+.adm-diagnose-head b { display: block; font-size: 13px; color: var(--ink-0); }
+.adm-diagnose-head small { display: block; margin-top: 2px; font-size: 10px; color: var(--ink-3); }
+.adm-diagnose-result ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+.adm-diagnose-result li { display: flex; align-items: flex-start; gap: 7px; padding: 6px 8px; border-radius: 9px; background: var(--bg-1); }
+.adm-diagnose-result li b { display: block; font-size: 11.5px; font-weight: 550; color: var(--ink-1); }
+.adm-diagnose-result li small { display: block; margin-top: 1px; font-size: 10px; line-height: 1.55; color: var(--ink-3); }
+.adm-finding-dot { width: 6px; height: 6px; border-radius: 999px; margin-top: 5px; flex: none; background: var(--ink-3); }
+.adm-diagnose-result li.is-error .adm-finding-dot { background: var(--sem-warn); }
+.adm-diagnose-result li.is-warn .adm-finding-dot { background: var(--sem-warn); }
+.adm-diagnose-result li.is-ok .adm-finding-dot { background: var(--sem-mastered); }
+.adm-diagnose-ai { padding: 8px 10px; border-radius: 10px; background: var(--bg-2); }
+.adm-diagnose-ai span { font-size: 9.5px; color: var(--ink-3); }
+.adm-diagnose-ai pre { margin: 4px 0 0; white-space: pre-wrap; font: inherit; font-size: 11px; line-height: 1.65; color: var(--ink-1); }
+.adm-donate-row { display: flex; align-items: center; gap: 10px; margin: 4px 0 8px; }
+.adm-upload { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.adm-donate-qr { width: 64px; height: 64px; object-fit: contain; border-radius: 8px; border: 0.5px solid var(--line); background: #fff; }
+.adm-donate .adm-ghost.is-on { border-color: var(--sem-mastered); color: var(--sem-mastered); }
+.adm-err { margin: 8px 0 0; color: var(--sem-warn); font-size: 11px; line-height: 1.6; }
+@media (max-width: 900px) {
+  .adm-diagnose { grid-column: span 1; }
+}
+
+/* 统一管理页上下风格：把旧的内联方块卡片收敛到与仪表盘同一套圆角/边框/间距。 */
+.admin-view .ui-card {
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  background: var(--bg-1);
+  box-shadow: 0 12px 26px -26px rgba(30, 24, 34, .4);
+  padding: 14px;
+}
+.admin-view .ui-section-label { letter-spacing: .06em; color: var(--ink-3); }
+.admin-view .ui-stack { gap: 14px; }
+.admin-view .admin-log-list { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.admin-view .admin-log-row { padding: 7px 10px; font-size: 11px; }
+.admin-view .admin-owner-row { border-radius: 10px; }
+.admin-view .side-kv { padding: 4px 0; border-bottom: 1px solid var(--line-soft, var(--line)); }
+.admin-view .side-kv:last-child { border-bottom: 0; }

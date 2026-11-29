@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
-  ArrowLeft, ArrowRight, ChevronDown, Compass, ExternalLink, History, PanelRightClose,
+  ArrowLeft, ArrowRight, ChevronDown, ClipboardList, Compass, ExternalLink, History, PanelRightClose,
   Plus, RotateCw, Search, Sparkles, Star, Wand2, X,
 } from 'lucide-react'
 import PageFrame from './PageFrame.jsx'
 import CompanionPanel from './CompanionPanel.jsx'
+import TaskMode from './TaskMode.jsx'
 import { AiBrowseBar, HistoryPanel, SearchHome, SearchResults } from './SearchView.jsx'
 import { useApp } from '../../lib/app-context.jsx'
 import { readUrlApi, streamChat, webSearchApi } from '../../lib/api.js'
@@ -147,6 +148,7 @@ export default function BrowserView({ payload, onConsumePayload, onNavigate }) {
   const [historyOpen, setHistoryOpen] = useState(false)
   const [plusOpen, setPlusOpen] = useState(false)
   const [panelOpen, setPanelOpen] = useState(false)
+  const [taskOpen, setTaskOpen] = useState(false)
   const [selectedText, setSelectedText] = useState('')
   const [isMobile, setIsMobile] = useState(() => typeof window !== 'undefined' && window.matchMedia(MOBILE_QUERY).matches)
   const [mobilePane, setMobilePane] = useState('page')
@@ -1216,6 +1218,15 @@ export default function BrowserView({ payload, onConsumePayload, onNavigate }) {
           <div className="browser-actions">
             <button
               type="button"
+              className={`browser-icon-btn browser-task-btn${taskOpen ? ' is-on' : ''}`}
+              onClick={() => setTaskOpen(true)}
+              title="任务模式：查完、读完，排成可执行的下一步"
+              aria-label="打开浏览器任务模式"
+            >
+              <ClipboardList size={14} />
+            </button>
+            <button
+              type="button"
               className="browser-icon-btn browser-ai-btn"
               onClick={askAiAboutPage}
               disabled={!active?.url || watchBusy}
@@ -1324,6 +1335,13 @@ export default function BrowserView({ payload, onConsumePayload, onNavigate }) {
           </div>
         ) : null}
       </div>
+
+      <TaskMode
+        open={taskOpen}
+        onClose={() => setTaskOpen(false)}
+        onNavigate={onNavigate}
+        showToast={showToast}
+      />
 
       {showCompanion ? (
         <CompanionPanel

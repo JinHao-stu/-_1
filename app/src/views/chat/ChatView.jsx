@@ -463,6 +463,8 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
   const [planMode, setPlanMode] = useState(false)
   const [toolChips, setToolChips] = useState([])
   const [streaming, setStreaming] = useState(false)
+  const [savedFlash, setSavedFlash] = useState(false)
+  const savedFlashTimerRef = useRef(null)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [loadingConv, setLoadingConv] = useState(false)
   const [showSetup, setShowSetup] = useState(false)
@@ -495,6 +497,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
   const [archivedIds, setArchivedIds] = useState(readArchived)
   const [undoNotice, setUndoNotice] = useState(null)
   const [sideOpen, setSideOpen] = useState(false)
+  const [sideSeed, setSideSeed] = useState('')
   const [sideCollapsed, setSideCollapsed] = useState(readSideCollapsed)
   const [focusMode, setFocusMode] = useState(false)
   const [focusMinutes, setFocusMinutes] = useState(25)
@@ -632,9 +635,9 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
 
   const sideStatusStates = useMemo(() => [
     { id: 'idle', label: streaming ? '生成中' : '空闲', value: streaming ? '' : `${messages.length} 条`, color: streaming ? 'var(--accent-2)' : 'var(--sem-mastered)', width: streaming ? 148 : 132 },
-    { id: 'saved', label: '已在本机保存', value: conversationId ? '✓' : '', color: 'var(--sem-mastered)', width: 158 },
+    { id: 'saved', label: '已保存 · 本机', value: '', color: 'var(--sem-mastered)', width: 126 },
     { id: 'focus', label: focusMode ? '专注模式' : '普通模式', value: focusMode ? '开' : '关', color: focusMode ? 'var(--accent)' : 'var(--ink-3)', width: 142 },
-  ], [streaming, messages.length, conversationId, focusMode])
+  ], [streaming, messages.length, focusMode])
 
   const contextBudgetItems = useMemo(() => [
     { id: 'quotes', name: '引用段落', value: quotes.length, unit: '段', file: { name: quotes[0]?.source || '尚未引用', detail: '发送时作为【引用上下文】注入' }, hint: '来自划词或历史对话', actionLabel: '清空引用' },
@@ -1317,6 +1320,11 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
         setStreaming(false)
         abortRef.current = null
         if (liveRef.current?.token === token) liveRef.current = null
+        if (status === 'succeeded') {
+          setSavedFlash(true)
+          clearTimeout(savedFlashTimerRef.current)
+          savedFlashTimerRef.current = setTimeout(() => setSavedFlash(false), 2600)
+        }
       }
     }
   }, [activeProfile, config, mode, notes, seedNotes, contextUsage, cards.items, memory, skills, plugins, toolChips, planMode, experiences, agent, strict, createdAt, currentConcept, saveConversation, logRunQuietly, refreshConversations, showToast, commitMessages, updateMessage, runLiteratureTool, runTimerTool, runSediment, teamsData])
@@ -3189,7 +3197,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
           <MorphIsland
             className="chat-topbar-island"
             states={sideStatusStates}
-            active={streaming ? 'idle' : focusMode ? 'focus' : conversationId ? 'saved' : 'idle'}
+            active={streaming ? 'idle' : focusMode ? 'focus' : savedFlash ? 'saved' : 'idle'}
             onSelect={() => setSideOpen(true)}
           />
           <span className="ui-spacer" />
@@ -3201,8 +3209,10 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
           <DynamicMenu
             className="chat-topbar-more"
             label="更多"
-            width={78}
-            openWidth={188}
+            width={72}
+            openWidth={208}
+            height={34}
+            rowHeight={36}
             items={[
               { id: 'share', label: '分享这段对话', hint: '链接', icon: Share2, run: () => setShareOpen(true) },
               { id: 'focus', label: focusMode ? '退出专注' : '专注模式', hint: focusMode ? '关' : '开', icon: MoonStar, run: toggleFocus },
@@ -3284,6 +3294,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
                 onQuote={quoteSelection}
                 onAsk={askSelection}
                 onAnnotate={annotateSelection}
+                onBranch={(text) => { setSideSeed(`关于这段：${String(text || '').slice(0, 500)}\n\n`); setSideOpen(true) }}
                 disabled={showHome}
               />
             </div>
@@ -3587,6 +3598,8 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
           offline={offline}
           notes={notes}
           cards={cards?.items || []}
+          seedText={sideSeed}
+          onSeedConsumed={() => setSideSeed('')}
           onInsertQuote={(quote) => { pushQuote(quote); setSideOpen(false) }}
         />
 
@@ -3728,7 +3741,18 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
       />
 
       <CommandPalette open={commandsOpen} onClose={() => setCommandsOpen(false)} commands={commands} />
-      <AnnotationsDialog open={annotationsOpen} onClose={() => setAnnotationsOpen(false)} />
+      <AnnotationsDialog
+          open={annotationsOpen}
+          onClose={() => setAnnotationsOpen(false)}
+          onQuote={(item) => pushQuote({ text: item.text, source: item.source || '本机批注', role: 'annotation' })}
+          onAskSide={(item) => { setSideSeed(`这条批注：${String(item.text || '').slice(0, 500)}\n\n${item.note ? `我的意见：${item.note}\n\n` : ''}`); setSideOpen(true) }}
+          onSaveNote={async (item) => {
+            try {
+              await createNote?.({ title: `批注：${String(item.text || '').slice(0, 30)}`, folder: '收件箱', content: `# 批注\n\n> ${item.text || ''}\n\n${item.note || ''}\n` })
+              showToast('批注已存为笔记 · 收件箱', 'success')
+            } catch (err) { showToast(err?.message || '保存失败', 'warn') }
+          }}
+        />
 
       {lessonConcept ? (
         <div className="lesson-overlay" role="dialog" aria-modal="true" aria-label="掌握检查">

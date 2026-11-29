@@ -472,6 +472,7 @@ function renderBlock(block, { onQuiz, onEvent }) {
     case 'icon': return <IconBlock block={block} />
     case 'diagram': return <DiagramBlock block={block} />
     case 'plot': return <PlotBlock block={block} />
+    case 'plot3d': return <PlotBlock block={block} />
     case 'image': return <ZoomFrame label={block.title || block.alt || '图片'}><ImageBlock block={block} /></ZoomFrame>
     case 'sim':
       if (block.engine === 'model') return <SimModelBlock block={block} />

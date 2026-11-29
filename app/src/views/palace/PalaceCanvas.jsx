@@ -15,6 +15,7 @@ import { Moon } from './Moon.jsx'
 import { iconOf } from './icons.js'
 import { Arcs } from './Arcs.jsx'
 import { nextFreeRoot, newGroupId, usePalaceLayout } from './store.js'
+import { contentSummary, useOutlines, usePalaceContent } from './content.js'
 import { delta, matrixOf, project, spreadDrop, spreadLayout, unproject } from './projection.js'
 import './palace.css'
 
@@ -139,6 +140,25 @@ function NamingDialog({ group, onSubmit, onClose }) {
 
 export default function PalaceCanvas({ model, onNavigate }) {
   const [layout, setLayout] = usePalaceLayout(model)
+  const [content, setContent] = usePalaceContent()
+  const outlines = useOutlines(model)
+  // 阅读进度 / 卡片数来自知栖自己的轻量内容层；没有记录时继续沿用原来的闪卡进度。
+  const contentSummaries = useMemo(() => {
+    const map = new Map()
+    for (const cell of model.cells) {
+      if (cell.kind === 'note' || cell.kind === 'course') {
+        map.set(cell.id, contentSummary(content, cell.id, outlines.get(cell.id)))
+      }
+    }
+    return map
+  }, [content, model.cells, outlines])
+  const summaryFor = useCallback((id) => {
+    const base = model.summaries[id]
+    const extra = contentSummaries.get(id)
+    if (!extra) return base
+    const percent = extra.readPercent !== undefined ? extra.readPercent : base?.percent
+    return { ...base, ...extra, percent }
+  }, [contentSummaries, model.summaries])
   const rootRef = useRef(null)
   const worldRef = useRef(null)
   const patternRef = useRef(null)
@@ -698,11 +718,11 @@ export default function PalaceCanvas({ model, onNavigate }) {
   const groupPercent = useMemo(() => {
     const map = new Map()
     for (const g of cells.filter(c => c.kind === 'group')) {
-      const percents = cells.filter(c => c.parentId === g.id).map(c => model.summaries[c.id]?.percent)
+      const percents = cells.filter(c => c.parentId === g.id).map(c => summaryFor(c.id)?.percent)
       if (percents.length > 0 && percents.every(p => p !== undefined)) map.set(g.id, percents.reduce((a, b) => a + b, 0) / percents.length)
     }
     return map
-  }, [cells, model.summaries])
+  }, [cells, summaryFor])
 
   const covered = (c) => openGroupCell !== undefined && gsize !== undefined
     && c.col >= openGroupCell.col && c.col < openGroupCell.col + gsize.cols
@@ -747,12 +767,12 @@ export default function PalaceCanvas({ model, onNavigate }) {
           }}
           onPointerEnter={() => setHover(c.id)} onPointerLeave={() => setHover(h => (h === c.id ? undefined : h))}
           onPointerDown={e => onCellDown(e, c)}>
-          <CellFace cell={c} summary={model.summaries[c.id]} count={childCount.get(c.id) ?? 0} groupPercent={groupPercent.get(c.id)} onOpen={openCell} />
+          <CellFace cell={c} summary={summaryFor(c.id)} count={childCount.get(c.id) ?? 0} groupPercent={groupPercent.get(c.id)} onOpen={openCell} />
         </div>
       )
     }
     return spreading ? cells.map(c => renderCell(c)) : roots.filter(c => !covered(c)).map(c => renderCell(c))
-  }, [cells, model.summaries, childCount, groupPercent, spreading, proj.spread, openGroup, gp, settling, dragging, cam?.scale]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [cells, summaryFor, childCount, groupPercent, spreading, proj.spread, openGroup, gp, settling, dragging, cam?.scale]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const orbView = (() => {
     if (cam === undefined || size.w === 0) return undefined
@@ -823,7 +843,7 @@ export default function PalaceCanvas({ model, onNavigate }) {
               const c = openGroupCell
               return (
                 <div key={`g-${c.id}`} className="mp-cell mp-group" style={{ left: c.col * B, top: c.row * B, width: B, height: B, opacity: 1 - gp, pointerEvents: 'none' }}>
-                  <CellFace cell={c} summary={model.summaries[c.id]} count={childCount.get(c.id) ?? 0} groupPercent={groupPercent.get(c.id)} onOpen={openCell} />
+                  <CellFace cell={c} summary={summaryFor(c.id)} count={childCount.get(c.id) ?? 0} groupPercent={groupPercent.get(c.id)} onOpen={openCell} />
                 </div>
               )
             })()}
@@ -841,7 +861,7 @@ export default function PalaceCanvas({ model, onNavigate }) {
                   style={{ left: w.col * B + dx, top: w.row * B + dy, width: B, height: B, opacity: Math.min(1, (gp - 0.3) / 0.6), pointerEvents: gp > 0.999 ? undefined : 'none' }}
                   onPointerEnter={() => setHover(c.id)} onPointerLeave={() => setHover(h => (h === c.id ? undefined : h))}
                   onPointerDown={e => onCellDown(e, c)}>
-                  <CellFace cell={c} summary={model.summaries[c.id]} count={childCount.get(c.id) ?? 0} groupPercent={groupPercent.get(c.id)} onOpen={openCell} />
+                  <CellFace cell={c} summary={summaryFor(c.id)} count={childCount.get(c.id) ?? 0} groupPercent={groupPercent.get(c.id)} onOpen={openCell} />
                 </div>
               )
             })}
@@ -894,16 +914,20 @@ export default function PalaceCanvas({ model, onNavigate }) {
 
       {roomOpen && roomRect !== undefined && roomCell !== undefined && (
         <div className={`mp-room-layer ${roomReady ? 'is-open' : ''} ${exiting ? 'is-closing' : ''}`}>
-          <RoomTabs tab={tab} onTab={setTab} style={{ left: roomRect.x + roomRect.w / 2, top: 14, opacity: roomReady ? 1 : 0 }} />
+          <RoomTabs tab={tab} onTab={setTab} style={{ left: roomRect.x + roomRect.w / 2, top: 14, opacity: roomReady ? 1 : 0 }}
+            counts={{ cards: contentSummaries.get(roomCell.id)?.cardCount || 0, inspirations: contentSummaries.get(roomCell.id)?.inspirationCount || 0 }} />
           <div className={`mp-room ${roomReady ? 'mp-settled' : ''}`}
             style={{ left: roomRect.x, top: roomRect.y, width: roomRect.w, height: roomRect.h }}>
             <Room
               key={roomCell.id}
               cell={roomCell}
-              summary={model.summaries[roomCell.id]}
+              summary={summaryFor(roomCell.id)}
               note={roomCell.kind === 'note' ? model.notesByPath.get(roomCell.path) : undefined}
               course={roomCell.kind === 'course' ? model.coursesById.get(roomCell.id) : undefined}
               cards={roomCell.kind === 'note' ? (model.cardsByPath.get(roomCell.path) || []) : []}
+              content={content}
+              outline={outlines.get(roomCell.id)}
+              onContent={setContent}
               tab={tab}
               onClose={closeRoom}
               onAsk={ask}

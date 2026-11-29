@@ -1,13 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Brain, Camera, Copy, Layers, Pencil, ReceiptText, ShieldCheck, Sparkles,
-  Star, Trash2, Trophy, TrendingUp,
+  Trash2, Trophy, TrendingUp,
 } from 'lucide-react'
 import SpotlightCard from '../../components/bits/comp/SpotlightCard.jsx'
 import CircularText from '../../components/bits/text/CircularText.jsx'
 import Counter from '../../components/Counter.jsx'
-import HoloCard from '../../components/bits/comp/HoloCard.jsx'
-import { CARD_SKINS, writeCardSkin } from '../../lib/card-skins.js'
 import ParallaxTicket from '../../motion/ParallaxTicket.jsx'
 import CardNav from '../../components/bits/comp/CardNav.jsx'
 import { Btn, Spinner, Tag } from '../../components/ui/ui.jsx'
@@ -15,6 +13,7 @@ import Modal from '../../components/ui/Modal.jsx'
 import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
 import LanyardProfile from '../../components/LanyardProfile.jsx'
 import TwinPanel from '../../components/TwinPanel.jsx'
+import AchievementWall from './AchievementWall.jsx'
 import SocialStrip from '../../components/SocialStrip.jsx'
 import Stepper from '../../components/Stepper.jsx'
 import UsageDashboard from '../../components/UsageDashboard.jsx'
@@ -171,16 +170,6 @@ export default function ProfileView({ onNavigate }) {
     conversations: conversations.length,
   }), [vault.stats, cards.stats, cards.reviews, runs.length, memory.length, conversations.length])
 
-  const achievements = useMemo(() => [
-    { id: 'a1', title: '第一篇笔记', desc: '在 COISLE 写下第一行 Markdown', done: stats.notes >= 1, rare: false },
-    { id: 'a2', title: '第一张闪卡', desc: '把一个知识点拆成问答', done: stats.cards >= 1, rare: false },
-    { id: 'a3', title: '第一次主动回忆', desc: '完成一次闪卡评分', done: stats.reviews >= 1, rare: false },
-    { id: 'a4', title: '第一次真实对话', desc: '接入模型并完成一次流式回答', done: stats.runs >= 1, rare: false },
-    { id: 'a5', title: '连接模型', desc: '配置至少一个 API', done: (config?.profiles || []).length >= 1, rare: false },
-    { id: 'a6', title: '复习 10 次', desc: '十次主动回忆，不是十次重读', done: stats.reviews >= 10, rare: true },
-    { id: 'a7', title: '十篇笔记', desc: '知识库开始形成网络', done: stats.notes >= 10, rare: true },
-    { id: 'a8', title: '记忆 5 条', desc: '把有效的经验写进长期记忆', done: stats.memory >= 5, rare: false },
-  ], [stats, config])
 
   const recentRuns = runs.slice(0, 6)
   const recentReviews = cards.reviews.slice(-6).reverse()
@@ -460,41 +449,7 @@ export default function ProfileView({ onNavigate }) {
         </section>
 
         <section id="p-wall" ref={(el) => { refs.current['p-wall'] = el }} style={{ scrollMarginTop: 16 }}>
-          <div className="ui-between" style={{ marginBottom: 12 }}>
-            <span className="serif-display" style={{ fontSize: 21, color: 'var(--ink-0)' }}>里程碑</span>
-            <span className="ui-mono">{achievements.filter((a) => a.done).length} / {achievements.length} 已达成</span>
-          </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: 14 }}>
-            {achievements.map((a) => (
-              <HoloCard key={a.id} collectible>
-                <div style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: 8, minHeight: 128, opacity: a.done ? 1 : 0.55 }}>
-                  <div className="ui-between">
-                    <Star size={14} color={a.rare ? 'var(--sem-unverified)' : 'var(--accent-2)'} fill={a.done ? (a.rare ? 'var(--sem-unverified)' : 'var(--accent-2)') : 'none'} />
-                    <Tag tone={a.done ? 'mastered' : 'outline'}>{a.done ? '已达成' : '未达成'}</Tag>
-                  </div>
-                  <div className="serif-display" style={{ fontSize: 16, color: 'var(--ink-0)', lineHeight: 1.4 }}>{a.title}</div>
-                  <div className="ui-muted" style={{ flex: 1 }}>{a.desc}</div>
-                  {(() => {
-                    const reward = CARD_SKINS.find((skin) => skin.unlock === a.id)
-                    if (!reward) return null
-                    return (
-                      <button
-                        type="button"
-                        className={`ach-reward${a.done ? ' is-ready' : ''}`}
-                        disabled={!a.done}
-                        onClick={() => writeCardSkin(reward.id)}
-                        title={a.done ? '把这张卡面设成闪卡外观' : '达成后自动解锁'}
-                      >
-                        <i className={`is-skin-${reward.id}`} aria-hidden="true" />
-                        <span>卡面 · {reward.name}</span>
-                        <em>{a.done ? '使用' : '未解锁'}</em>
-                      </button>
-                    )
-                  })()}
-                </div>
-              </HoloCard>
-            ))}
-          </div>
+          <AchievementWall />
         </section>
 
         <section id="p-history" ref={(el) => { refs.current['p-history'] = el }} style={{ scrollMarginTop: 16 }}>

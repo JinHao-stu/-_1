@@ -923,6 +923,166 @@ export function importMindmapFromMermaid(source, options = {}) {
     }
     return { nodes, edges, truncated, rootId: nodes[0]?.id || '' }
   }
+  const firstLine = lines.find((line) => line.trim() && !line.trim().startsWith('%%'))
+  const diagramType = String(firstLine || '').trim().split(/\s+/u)[0].toLowerCase()
+  const titleOf = (fallback) => {
+    const titleLine = lines.find((line) => /^\s*title\s+/iu.test(line))
+    return cleanText(titleLine ? titleLine.replace(/^\s*title\s+/iu, '') : fallback, 80)
+  }
+  const link = (parent, child, label = '', type = 'related') => {
+    if (!parent || !child || parent.id === child.id) return
+    edges.push({ id: uniqueId('mm_edge'), from: parent.id, to: child.id, label: cleanText(label, 60), type, bidirectional: false })
+  }
+  const addUnder = (parent, title, body = '') => {
+    const node = ensure(`auto_${nodes.length + 1}_${hashTitle(title)}`, cleanMermaidLabel(title))
+    if (!node) return null
+    if (body && !node.body) node.body = cleanText(body, 600)
+    link(parent, node, '', 'contains')
+    return node
+  }
+  const hashTitle = (value) => {
+    let h = 2166136261
+    const source = String(value || '')
+    for (let i = 0; i < source.length; i += 1) h = Math.imul(h ^ source.charCodeAt(i), 16777619)
+    return (h >>> 0).toString(36)
+  }
+
+  // 常用图类型：都转成「一个带类型的根 + 可读的层级」，保证导入后是一棵树而不是散点。
+  if (['sequencediagram', 'classdiagram', 'statediagram', 'statediagram-v2', 'erdiagram', 'gantt', 'journey', 'pie', 'gitgraph', 'timeline', 'quadrantchart', 'xychart-beta', 'kanban', 'block-beta', 'requirementdiagram'].includes(diagramType)) {
+    const labels = {
+      sequencediagram: '时序图', classdiagram: '类图', statediagram: '状态图', 'statediagram-v2': '状态图',
+      erdiagram: 'ER 图', gantt: '甘特图', journey: '旅程图', pie: '饼图', gitgraph: 'Git 图',
+      timeline: '时间线', quadrantchart: '象限图', 'xychart-beta': '图表', kanban: '看板',
+      'block-beta': '块图', requirementdiagram: '需求图',
+    }
+    const root = ensure('typed_root', titleOf(labels[diagramType] || 'Mermaid 图'))
+    if (!root) return { nodes, edges, truncated, rootId: '' }
+
+    if (diagramType === 'sequencediagram') {
+      for (const raw of lines) {
+        const line = raw.trim()
+        const message = line.match(/^([^\s:]+?)\s*(-->>|->>|-->|->|--\)|-\))\s*([^\s:]+?)\s*:\s*(.+)$/u)
+        if (message) addUnder(root, `${cleanMermaidLabel(message[1])} → ${cleanMermaidLabel(message[3])}`, message[4])
+      }
+    } else if (diagramType === 'classdiagram' || diagramType === 'erdiagram') {
+      const classNodes = new Map()
+      const ensureClass = (name) => {
+        const clean = cleanMermaidLabel(name)
+        if (!classNodes.has(clean)) classNodes.set(clean, addUnder(root, clean))
+        return classNodes.get(clean)
+      }
+      for (const raw of lines) {
+        const line = raw.trim()
+        const cls = line.match(/^class\s+([^\s{]+)/iu)
+        if (cls) { ensureClass(cls[1]); continue }
+        const entity = diagramType === 'erdiagram' ? line.match(/^([^\s{}]+)\s*\{/u) : null
+        if (entity) { ensureClass(entity[1]); continue }
+        const relation = line.match(/^([^\s:{}]+)\s+(?:"[^"]*"\s+)?([<|o*>+.\-]{2,})\s+(?:"[^"]*"\s+)?([^\s:{}]+)\s*:?\s*(.*)$/u)
+        if (!relation) continue
+        const from = ensureClass(relation[1])
+        const to = ensureClass(relation[3])
+        link(from, to, relation[4] || relation[2])
+      }
+    } else if (diagramType === 'statediagram' || diagramType === 'statediagram-v2') {
+      const stateNodes = new Map()
+      const state = (name) => {
+        const clean = cleanMermaidLabel(name === '[*]' ? '开始 / 结束' : name)
+        if (!stateNodes.has(clean)) stateNodes.set(clean, addUnder(root, clean))
+        return stateNodes.get(clean)
+      }
+      for (const raw of lines) {
+        const line = raw.trim()
+        const transition = line.match(/^([^\s:]+)\s*-->\s*([^\s:]+)\s*:?\s*(.*)$/u)
+        if (!transition) continue
+        link(state(transition[1]), state(transition[2]), transition[3])
+      }
+    } else if (diagramType === 'gantt' || diagramType === 'journey') {
+      let section = null
+      for (const raw of lines) {
+        const line = raw.trim()
+        if (!line || /^(?:gantt|journey|title|dateFormat|axisFormat|section\b)/iu.test(line) && !/^section\s+/iu.test(line)) continue
+        const sectionMatch = line.match(/^section\s+(.+)$/iu)
+        if (sectionMatch) { section = addUnder(root, sectionMatch[1]); continue }
+        const task = line.match(/^([^:]+?)\s*:\s*(.+)$/u)
+        if (!task || /^(?:title|dateFormat|axisFormat)\b/iu.test(line)) continue
+        addUnder(section || root, task[1].trim(), task[2].replace(/,/gu, ' · '))
+      }
+    } else if (diagramType === 'pie') {
+      for (const raw of lines) {
+        const slice = raw.trim().match(/^"([^"]+)"\s*:\s*([\d.]+)$/u)
+        if (slice) addUnder(root, slice[1], `占比 ${slice[2]}`)
+      }
+    } else if (diagramType === 'timeline') {
+      let period = null
+      for (const raw of lines) {
+        const line = raw.trim()
+        if (!line || /^title\b/iu.test(line) || /^timeline$/iu.test(line)) continue
+        if (!line.includes(':')) { period = addUnder(root, line); continue }
+        const parts = line.split(':').map((part) => part.trim()).filter(Boolean)
+        const parent = period || root
+        addUnder(parent, parts[0], parts.slice(1).join(' · '))
+      }
+    } else if (diagramType === 'quadrantchart') {
+      for (const raw of lines) {
+        const point = raw.trim().match(/^([^:]+?)\s*:\s*\[\s*([\d.]+)\s*,\s*([\d.]+)\s*\]$/u)
+        if (point) addUnder(root, point[1], `x ${point[2]} · y ${point[3]}`)
+      }
+    } else if (diagramType === 'xychart-beta') {
+      const axis = lines.find((line) => /^\s*x-axis\s+/iu.test(line))
+      const categories = axis ? (axis.replace(/^\s*x-axis\s+/iu, '').match(/[^\[\],]+/gu) || []).map((item) => item.trim().replace(/^["']|["']$/gu, '')).filter(Boolean) : []
+      for (const raw of lines) {
+        const series = raw.trim().match(/^(bar|line)\s*(?:\[([^\]]*)\]|"([^"]+)"\s*:?\s*(.*))$/u)
+        if (!series) continue
+        const node = addUnder(root, series[3] || series[1])
+        const values = (series[2] || series[4] || '').split(',').map((item) => item.trim()).filter(Boolean)
+        values.forEach((value, index) => { if (node) addUnder(node, categories[index] || `第 ${index + 1} 项`, value) })
+      }
+    } else if (diagramType === 'kanban') {
+      let column = null
+      for (const raw of lines) {
+        if (!raw.trim() || /^kanban$/iu.test(raw.trim())) continue
+        const indent = raw.match(/^\s*/u)[0].replace(/\t/gu, '  ').length
+        const title = raw.trim().replace(/^\[([^\]]*)\]\s*/u, '$1').replace(/^["']|["']$/gu, '')
+        if (indent <= 2) column = addUnder(root, title)
+        else addUnder(column || root, title)
+      }
+    } else if (diagramType === 'gitgraph') {
+      for (const raw of lines) {
+        const line = raw.trim()
+        if (/^commit/iu.test(line)) {
+          const message = line.match(/id\s*:\s*"([^"]+)"/u)?.[1] || ''
+          addUnder(root, message ? `提交：${message}` : '提交')
+        } else if (/^branch/iu.test(line)) addUnder(root, `分支 ${line.replace(/^branch\s*/iu, '')}`)
+        else if (/^merge/iu.test(line)) addUnder(root, `合并 ${line.replace(/^merge\s*/iu, '')}`)
+      }
+    } else if (diagramType === 'requirementdiagram') {
+      for (const raw of lines) {
+        const requirement = raw.trim().match(/^requirement\s+([^{]+)/iu)
+        if (requirement) addUnder(root, requirement[1].trim())
+      }
+    } else if (diagramType === 'block-beta') {
+      for (const raw of lines) {
+        const line = raw.trim()
+        if (/^columns\b/iu.test(line)) continue
+        const arrow = line.match(/^([A-Za-z0-9_]+)\s*-->\s*([A-Za-z0-9_]+)$/u)
+        if (arrow) { link(ensure(arrow[1], arrow[1]), ensure(arrow[2], arrow[2])); continue }
+        const blockRe = /([A-Za-z0-9_\u4e00-\u9fa5]+)\s*\["([^"]*)"\]/gu
+        let block = blockRe.exec(line)
+        if (block) {
+          while (block) {
+            ensure(block[1], cleanMermaidLabel(block[2] || block[1]))
+            block = blockRe.exec(line)
+          }
+          continue
+        }
+        const bare = line.match(/^([A-Za-z0-9_]+)$/u)
+        if (bare) ensure(bare[1], bare[1])
+      }
+      for (const node of nodes) if (node.id !== root.id && !edges.some((edge) => edge.to === node.id)) link(root, node, '', 'contains')
+    }
+    return { nodes, edges, truncated, rootId: root.id }
+  }
+
   for (const raw of lines) {
     const line = raw.trim()
     if (!line || /^(?:graph|flowchart)\b/iu.test(line) || line.startsWith('%%')) continue

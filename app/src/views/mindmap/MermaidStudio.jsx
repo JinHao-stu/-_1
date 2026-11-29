@@ -147,6 +147,91 @@ const DIAGRAMS = [
       做项目`,
   },
   {
+    id: 'pie',
+    label: '饼图',
+    hint: 'pie',
+    code: `pie title 复习时间分配
+  "概念理解" : 35
+  "练习与错题" : 30
+  "整理卡片" : 20
+  "回顾导图" : 15`,
+  },
+  {
+    id: 'gitgraph',
+    label: 'Git 图',
+    hint: 'gitGraph',
+    code: `gitGraph
+  commit id: "初始版本"
+  branch 导图分支
+  checkout 导图分支
+  commit id: "加入大纲"
+  commit id: "补充卡片"
+  checkout main
+  merge 导图分支
+  commit id: "发布"`,
+  },
+  {
+    id: 'timeline',
+    label: '时间线',
+    hint: 'timeline',
+    code: `timeline
+  title 从输入到输出
+  第 1 周 : 选主题 : 建导图
+  第 2 周 : 读材料 : 记卡片
+  第 3 周 : 写初稿 : 自测
+  第 4 周 : 复盘 : 讲给别人`,
+  },
+  {
+    id: 'quadrant',
+    label: '象限图',
+    hint: 'quadrantChart',
+    code: `quadrantChart
+  title 学习任务优先级
+  x-axis 低投入 --> 高投入
+  y-axis 低价值 --> 高价值
+  quadrant-1 优先做
+  quadrant-2 值得投入
+  quadrant-3 先放一放
+  quadrant-4 有空再做
+  整理错题: [0.75, 0.86]
+  精读论文: [0.82, 0.7]
+  刷短视频: [0.2, 0.15]
+  抄写笔记: [0.4, 0.3]`,
+  },
+  {
+    id: 'xychart',
+    label: '折线柱图',
+    hint: 'xychart-beta',
+    code: `xychart-beta
+  title 每周复习次数
+  x-axis [第1周, 第2周, 第3周, 第4周]
+  y-axis "次数" 0 --> 20
+  bar [6, 9, 12, 15]
+  line [6, 9, 12, 15]`,
+  },
+  {
+    id: 'kanban',
+    label: '看板',
+    hint: 'kanban',
+    code: `kanban
+  待读
+    [反脆弱]
+    [思考，快与慢]
+  在读
+    [学习之道]
+  完成
+    [如何阅读一本书]`,
+  },
+  {
+    id: 'block',
+    label: '块图',
+    hint: 'block-beta',
+    code: `block-beta
+  columns 2
+  输入["输入：阅读 / 课程"] 加工["加工：卡片 / 导图"]
+  输出["输出：讲给别人"] 复盘["复盘：自测 / 错题"]`,
+  },
+  {
     id: 'journey',
     label: '旅程图',
     hint: 'journey',
@@ -301,7 +386,7 @@ export default function MermaidStudio({ tree, readOnly, busy, onImportSource, on
           <FileCode2 size={15} />
           <div>
             <strong>Mermaid 工作台</strong>
-            <span>官方 mermaid 11 · 8 种图 · 左侧源码 / 右侧实时渲染 · COISLE 色板</span>
+            <span>官方 mermaid 11 · {DIAGRAMS.length} 种图 · 左侧源码 / 右侧实时渲染 · COISLE 色板</span>
           </div>
         </div>
         <div className="mms-actions">

@@ -1043,3 +1043,30 @@
 .usage-series-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 .usage-series-dot.is-site { background: var(--accent); }
 .usage-series-dot.is-own { background: #4d7fb5; }
+
+/* 记忆架构：四层 + 体检 */
+.memory-arch { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; margin: 2px 0 8px; }
+.memory-arch-card {
+  position: relative;
+  display: grid;
+  gap: 1px;
+  padding: 10px 11px 11px;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  background: color-mix(in srgb, var(--bg-1) 92%, var(--bg-0));
+  overflow: hidden;
+}
+.memory-arch-card.is-on { border-color: color-mix(in srgb, var(--accent) 30%, var(--line)); background: radial-gradient(120% 100% at 100% 0%, var(--accent-soft), transparent 70%), var(--bg-1); }
+.memory-arch-card::after { content: ''; position: absolute; right: -14px; top: -18px; width: 56px; height: 56px; border-radius: 50%; background: radial-gradient(circle, color-mix(in srgb, var(--accent) 14%, transparent), transparent 68%); opacity: .5; }
+.memory-arch-en { font-family: var(--font-mono); font-size: 8px; letter-spacing: .12em; color: var(--ink-3); text-transform: uppercase; }
+.memory-arch-card b { font-family: var(--font-mono); font-size: 20px; font-weight: 500; color: var(--ink-0); line-height: 1.2; }
+.memory-arch-card.is-on b { color: var(--accent); }
+.memory-arch-label { font-size: 10.5px; color: var(--ink-1); }
+.memory-arch-card em { margin-top: 3px; font-style: normal; font-size: 9px; line-height: 1.45; color: var(--ink-3); }
+.memory-arch-note { margin: 0 0 12px; padding: 7px 10px; border: 1px dashed var(--line); border-radius: 11px; font-size: 9.5px; line-height: 1.6; color: var(--ink-3); }
+.memory-arch-note.is-warn { border-color: color-mix(in srgb, var(--sem-warn) 38%, var(--line)); background: var(--sem-warn-soft); color: var(--sem-warn); }
+.memory-layer-tag { display: inline-flex; align-items: center; height: 16px; padding: 0 6px; border-radius: 999px; border: 1px solid var(--line); color: var(--ink-2); font-size: 8.5px; }
+.memory-layer-tag.is-semantic { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 30%, var(--line)); }
+.memory-layer-tag.is-procedural { color: var(--sem-mastered); border-color: color-mix(in srgb, var(--sem-mastered) 30%, var(--line)); }
+.memory-layer-tag.is-episodic { color: var(--sem-unverified); border-color: color-mix(in srgb, var(--sem-unverified) 30%, var(--line)); }
+@media (max-width: 520px) { .memory-arch { grid-template-columns: 1fr; } .memory-arch-card em { display: none; } }

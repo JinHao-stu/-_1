@@ -22,6 +22,7 @@ const STORE_VERSION = 1
 export const ACHIEVEMENTS = [
   {
     id: 'first-note',
+    metric: 'notes', target: 1,
     title: '第一篇笔记',
     desc: '在 COISLE 写下第一行 Markdown。',
     rare: false,
@@ -31,6 +32,7 @@ export const ACHIEVEMENTS = [
   },
   {
     id: 'first-card',
+    metric: 'cards', target: 1,
     title: '第一张闪卡',
     desc: '把一个知识点拆成可主动回忆的问答。',
     rare: false,
@@ -40,6 +42,7 @@ export const ACHIEVEMENTS = [
   },
   {
     id: 'first-review',
+    metric: 'reviews', target: 1,
     title: '第一次主动回忆',
     desc: '完成一次闪卡评分，而不是重读。',
     rare: false,
@@ -49,6 +52,7 @@ export const ACHIEVEMENTS = [
   },
   {
     id: 'first-run',
+    metric: 'runs', target: 1,
     title: '第一次真实对话',
     desc: '接入模型并留下一条真实运行记录。',
     rare: false,
@@ -58,6 +62,7 @@ export const ACHIEVEMENTS = [
   },
   {
     id: 'api-ready',
+    metric: 'apiReady', target: 1,
     title: '连接模型',
     desc: '至少配置一个可用的模型 API。',
     rare: false,
@@ -67,6 +72,7 @@ export const ACHIEVEMENTS = [
   },
   {
     id: 'reviews-10',
+    metric: 'reviews', target: 10,
     title: '复习十次',
     desc: '十次主动回忆，不是十次重读。',
     rare: true,
@@ -76,6 +82,7 @@ export const ACHIEVEMENTS = [
   },
   {
     id: 'notes-10',
+    metric: 'notes', target: 10,
     title: '十篇笔记',
     desc: '知识库开始形成自己的网络。',
     rare: true,
@@ -85,6 +92,7 @@ export const ACHIEVEMENTS = [
   },
   {
     id: 'memory-5',
+    metric: 'memory', target: 5,
     title: '记忆五条',
     desc: '把五条有效经验写进长期记忆。',
     rare: false,
@@ -94,6 +102,7 @@ export const ACHIEVEMENTS = [
   },
   {
     id: 'first-experience',
+    metric: 'experiences', target: 1,
     title: '第一张经验卡',
     desc: '沉淀一条可被复用的经验，而不是只留在对话里。',
     rare: false,
@@ -106,6 +115,13 @@ export const ACHIEVEMENTS = [
 function safeCount(value) {
   const n = Number(value)
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0
+}
+
+export function achievementProgress(achievement, stats) {
+  const raw = achievement?.metric ? stats?.[achievement.metric] : null
+  const value = raw === true ? 1 : (raw === false || raw == null ? 0 : safeCount(raw))
+  const target = Math.max(1, Number(achievement?.target) || 1)
+  return { value: Math.min(value, target), target, pct: Math.min(100, Math.round((value / target) * 100)) }
 }
 
 export function achievementStatsFromApp(app) {

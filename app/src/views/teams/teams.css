@@ -28,10 +28,11 @@
   --tw-border: rgba(28, 28, 28, 0.11);
   --tw-border-soft: rgba(28, 28, 28, 0.08);
   --tw-border-strong: rgba(28, 28, 28, 0.2);
-  --tw-accent: #1680f3;
-  --tw-accent-hover: #126fd4;
-  --tw-accent-text: #0b6dd3;
-  --tw-accent-soft: rgba(30, 134, 252, 0.1);
+  /* 去掉参考产品的蓝色强调框：主强调改用墨色，只保留状态色（绿/橙/红）表达运行状态。 */
+  --tw-accent: #1c1c1c;
+  --tw-accent-hover: #333333;
+  --tw-accent-text: #1c1c1c;
+  --tw-accent-soft: rgba(28, 28, 28, 0.08);
   --tw-green: #10ab61;
   --tw-green-text: #00854a;
   --tw-green-soft: rgba(20, 193, 111, 0.1);
@@ -82,10 +83,10 @@
   --tw-border: rgba(245, 245, 245, 0.12);
   --tw-border-soft: rgba(245, 245, 245, 0.08);
   --tw-border-strong: rgba(245, 245, 245, 0.22);
-  --tw-accent: #71aeff;
-  --tw-accent-hover: #8cc0ff;
-  --tw-accent-text: #8cc0ff;
-  --tw-accent-soft: rgba(113, 174, 255, 0.14);
+  --tw-accent: #f5f5f5;
+  --tw-accent-hover: #ffffff;
+  --tw-accent-text: #f5f5f5;
+  --tw-accent-soft: rgba(245, 245, 245, 0.1);
   --tw-green: #41cb7e;
   --tw-green-text: #5fd99a;
   --tw-green-soft: rgba(65, 203, 126, 0.14);
@@ -157,9 +158,10 @@
 .tg-page :is(button, a, input, textarea, summary):focus-visible,
 .tg-console :is(button, a, textarea, summary):focus-visible,
 .tg-run :is(button, a, summary):focus-visible {
-  outline: 2px solid var(--tw-accent);
+  outline: 1.5px solid var(--tw-border-strong);
   outline-offset: 2px;
   border-radius: var(--tw-r-sm);
+  box-shadow: none;
 }
 
 .tg-page button,
@@ -434,8 +436,8 @@
   transition: border-color var(--tw-t) var(--tw-ease), box-shadow var(--tw-t) var(--tw-ease);
 }
 .tg-search:focus-within {
-  border-color: var(--tw-accent);
-  box-shadow: 0 0 0 3px var(--tw-accent-soft);
+  border-color: var(--tw-border-strong);
+  box-shadow: none;
 }
 .tg-search svg { flex: none; }
 .tg-search input {

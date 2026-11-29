@@ -266,3 +266,77 @@
   .mp-empty-title { font-size: 20px; }
   .mp-room-open .mp-wordmark, .mp-room-open .mp-masthead .mp-eyebrow { display: none; }
 }
+/* ==========================================================================
+   阅览室 · 阅读进度 / 卡片 / 灵感（2026-11 恢复 dsh-palace 的核心交互）
+   仍是同一套纸感与细线描边，不引入新的方块控件。
+   ========================================================================== */
+
+/* 阅读旅程 */
+.mp-journey { display: flex; align-items: flex-end; justify-content: space-between; gap: 22px; padding: 16px 18px; border: 1px solid var(--line); border-radius: var(--r-card); background: linear-gradient(160deg, color-mix(in srgb, var(--accent) 6%, var(--bg-1)), color-mix(in srgb, var(--accent-2) 4%, var(--bg-1))); }
+.mp-journey-main { min-width: 0; }
+.mp-pct { margin: 6px 0 4px; font-family: var(--mp-serif); font-size: 30px; line-height: 1.1; letter-spacing: -.02em; color: var(--mp-ink); }
+.mp-journey-main small { display: block; font-size: 11px; line-height: 1.7; color: var(--mp-quiet); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mp-target { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; font-size: 10px; letter-spacing: .08em; color: var(--mp-quiet); text-align: right; }
+.mp-target input { width: 132px; border: 0; border-bottom: 1px solid var(--line-strong); background: transparent; padding: 3px 0; font-family: var(--mp-serif); font-size: 15px; color: var(--mp-ink); outline: none; text-align: right; }
+.mp-target input:focus { border-color: var(--accent); }
+.mp-target small { font-size: 10px; letter-spacing: 0; color: var(--mp-quiet); }
+
+/* 目录 */
+.mp-outline { border: 1px solid var(--line); border-radius: var(--r-card); padding: 12px 16px; background: var(--bg-glass); }
+.mp-outline-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 2px 0 8px; font-size: 11px; letter-spacing: .12em; color: var(--mp-quiet); border-bottom: 1px solid var(--line); }
+.mp-outline-head .mp-room-note { margin: 0; font-size: 10px; letter-spacing: 0; }
+.mp-outline-chapter { padding: 10px 0 4px; }
+.mp-outline-chapter + .mp-outline-chapter { border-top: 1px dashed var(--line); }
+.mp-outline-chapter h4 { display: flex; align-items: baseline; justify-content: space-between; margin: 0 0 5px; font-family: var(--mp-serif); font-weight: 400; font-size: 14px; color: var(--mp-ink); }
+.mp-outline-chapter h4 small { font-size: 10px; color: var(--mp-quiet); letter-spacing: .04em; }
+.mp-outline-row { display: flex; align-items: center; gap: 8px; min-height: 27px; padding: 1px 0 1px 8px; border-radius: 8px; }
+.mp-outline-row:hover { background: var(--hover-soft); }
+.mp-outline-row input[type='checkbox'] { width: 13px; height: 13px; accent-color: var(--accent); flex: none; cursor: pointer; }
+.mp-outline-title { flex: 1; min-width: 0; text-align: left; font-size: 12px; line-height: 1.55; color: var(--mp-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mp-outline-row.is-done .mp-outline-title { color: var(--mp-quiet); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--mp-quiet) 50%, transparent); }
+.mp-outline-row.is-current .mp-outline-title { color: var(--accent); font-weight: 600; }
+.mp-outline-upto { opacity: 0; width: 22px; height: 22px; border-radius: 50%; font-size: 11px; color: var(--mp-quiet); transition: opacity .18s ease, background .18s ease; }
+.mp-outline-row:hover .mp-outline-upto, .mp-outline-upto:focus-visible { opacity: 1; }
+.mp-outline-upto:hover { background: var(--accent-soft); color: var(--accent); }
+.mp-outline-foot { display: flex; align-items: center; gap: 14px; padding-top: 9px; margin-top: 4px; border-top: 1px solid var(--line); font-size: 10px; color: var(--mp-quiet); }
+
+/* 卡片撰写 */
+.mp-compose { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--bg-glass); }
+.mp-compose-types, .mp-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.mp-compose-types button, .mp-chips button { border: 1px solid var(--line); border-radius: var(--r-pill); background: transparent; padding: 3px 11px; font-size: 11px; color: var(--mp-quiet); cursor: pointer; transition: border-color .18s, color .18s, background .18s; }
+.mp-compose-types button:hover, .mp-chips button:hover { color: var(--accent); border-color: var(--accent); }
+.mp-compose-types button.is-on, .mp-chips button.is-on { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 42%, transparent); color: var(--accent); font-weight: 600; }
+.mp-input { width: 100%; border: 1px solid var(--line-strong); border-radius: var(--r-squircle); background: var(--bg-1); color: var(--mp-ink); padding: 9px 12px; font-size: 13px; outline: none; }
+.mp-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+
+/* 卡片列表 */
+.mp-card-item { position: relative; }
+.mp-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 7px; }
+.mp-card-kind { font-size: 10px; letter-spacing: .12em; color: var(--accent); }
+.mp-card-date { font-size: 10px; color: var(--mp-quiet); letter-spacing: .04em; }
+.mp-card-quote { margin: 0 0 7px; padding: 2px 0 2px 11px; border-left: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); font-family: var(--mp-serif); font-size: 13.5px; line-height: 1.8; color: var(--mp-ink); white-space: pre-wrap; }
+.mp-card-thought { border-left: 2px solid color-mix(in srgb, var(--accent) 30%, transparent); }
+.mp-card-mistake { border-color: color-mix(in srgb, var(--sem-warn) 30%, var(--line)); background: color-mix(in srgb, var(--sem-warn) 4%, var(--bg-glass)); }
+.mp-card-item.is-mastered { opacity: .62; }
+.mp-card-answer { margin: 0 0 7px; padding: 8px 10px; border-radius: 8px; background: var(--bg-2); font-size: 12px; line-height: 1.75; color: var(--mp-ink); white-space: pre-wrap; }
+.mp-answer-toggle { margin: 0 0 6px; }
+.mp-card-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 13px; margin-top: 9px; padding-top: 8px; border-top: 1px solid var(--line); }
+.mp-card-actions .mp-text-btn { font-size: 11px; }
+.mp-card-srs b { font-weight: 600; }
+
+/* 灵感 */
+.mp-inspiration-compose { display: flex; flex-direction: column; gap: 8px; padding: 13px 15px; border: 1px solid var(--line); border-radius: var(--r-card); background: linear-gradient(150deg, color-mix(in srgb, var(--accent-2) 6%, var(--bg-1)), var(--bg-glass)); }
+.mp-inspiration-list { display: flex; flex-direction: column; gap: 10px; }
+.mp-inspiration { border: 1px solid var(--line); border-radius: var(--r-card); padding: 13px 16px; background: var(--bg-glass); }
+.mp-inspiration-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 7px; }
+.mp-inspiration-head h3 { margin: 0; font-family: var(--mp-serif); font-weight: 400; font-size: 17px; line-height: 1.4; color: var(--mp-ink); }
+.mp-inspiration-body { margin: 0 0 8px; font-size: 12.5px; line-height: 1.9; color: var(--mp-ink-2, var(--mp-quiet)); white-space: pre-wrap; }
+.mp-inspiration-chat { display: flex; flex-direction: column; gap: 8px; padding-top: 4px; border-top: 1px dashed var(--line); }
+
+@media (max-width: 760px) {
+  .mp-journey { flex-direction: column; align-items: stretch; gap: 12px; padding: 13px 14px; }
+  .mp-target { align-items: flex-start; text-align: left; }
+  .mp-target input { text-align: left; }
+  .mp-pct { font-size: 24px; }
+  .mp-card-actions { gap: 10px; }
+}

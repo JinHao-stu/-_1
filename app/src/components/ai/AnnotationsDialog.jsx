@@ -1,5 +1,5 @@
 import React from 'react'
-import { Trash2 } from 'lucide-react'
+import { ArrowUpRight, MessageSquarePlus, NotebookPen, Trash2 } from 'lucide-react'
 import Modal from '../ui/Modal.jsx'
 import { clearAnnotations, removeAnnotation, updateAnnotation, useAnnotations } from './annotations.js'
 import { MarkerQuote, HoldButton } from '../motion-kit/index.js'
@@ -17,7 +17,7 @@ const fmt = (iso) => {
  * 本机批注查看 / 编辑 / 删除。批注只存在 localStorage（coisle.annotations），
  * 不写笔记正文。引用文本使用全站 MarkerText 的手绘批注质感（R27）。
  */
-export default function AnnotationsDialog({ open, onClose }) {
+export default function AnnotationsDialog({ open, onClose, onQuote, onAskSide, onSaveNote }) {
   const items = useAnnotations()
   return (
     <Modal
@@ -55,6 +55,9 @@ export default function AnnotationsDialog({ open, onClose }) {
               <div className="ai-annotation-meta">
                 <span>{fmt(item.createdAt)}</span>
                 <span className="ui-spacer" />
+                {onQuote ? <button type="button" className="ai-annotation-action" onClick={() => { onQuote(item); onClose?.() }}><ArrowUpRight size={12} /> 引用</button> : null}
+                {onAskSide ? <button type="button" className="ai-annotation-action" onClick={() => { onAskSide(item); onClose?.() }}><MessageSquarePlus size={12} /> 侧栏问</button> : null}
+                {onSaveNote ? <button type="button" className="ai-annotation-action" onClick={() => onSaveNote(item)}><NotebookPen size={12} /> 存笔记</button> : null}
                 <button
                   type="button"
                   className="ai-annotation-delete"

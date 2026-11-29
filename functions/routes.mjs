@@ -67,6 +67,8 @@ import {
   getChat, pickSpeakers, buildMemberChatPrompt, buildMemberDmPrompt, normalizeChatMessage,
   routingKeys, leadMember, buildRoutingPrompt, parseRouting, SPEAKER_LIMIT, unreadCount,
   mergeConcurrentChats, memberHandoffs, memoryForMember, sourcesForMember, isResearchRequest,
+  SUPERVISOR_ID, isSupervisorId, supervisorMember, buildSupervisorPrompt, parseSupervisorPlan,
+  buildSupervisorSynthesisPrompt,
 } from './teamchat.mjs'
 
 const CHANNEL_SPEAKER_LIMIT = Math.min(2, SPEAKER_LIMIT)
@@ -74,7 +76,7 @@ import { runAgentTurn, buildAgentSystem, KNOWLEDGE_TOOL_HINT, buildTeamCatalog, 
 import { webSearch, webRead, wikiLookup, buildWebSearchSummary } from './web-tools.mjs'
 import { discoverSkills } from './skill-discovery.mjs'
 import { marketCandidates, installMarketItem } from './markets.mjs'
-import { runDream } from './dream.mjs'
+import { buildDreamPair, runDream } from './dream.mjs'
 import { handleLessonRequest } from './lesson.mjs'
 import { SITE_SOCIAL, normalizeSocialGlobal, normalizeSocialUser, publicSocial, makeTicket } from './social.mjs'
 import { normalizeCanvas, publicCanvas } from './canvas.mjs'
@@ -746,7 +748,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     }
     const cfg = await loadConfigDoc(ownerId)
     const profile = getProfile(cfg, body.profileId, env)
-    if (!profile) return fail(400, '尚未配置模型。请先在「设置 → 模型与 API」中添加配置。', 'NO_PROFILE')
+    if (!profile) return fail(400, '尚未配置模型。先在团队沙箱里选择一个模型，或在设置中添加配置。', 'NO_PROFILE')
     if (needsKey(profile) && !profile.apiKey) return fail(400, '该配置缺少 API Key', 'NO_KEY')
     const access = await guardSiteAccess(ownerId, profile)
     if (access instanceof Response) return access
@@ -995,12 +997,51 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     throw Object.assign(new Error('团队文档更新太频繁，请稍后重试'), { statusCode: 409, code: 'TEAMS_CONFLICT' })
   }
 
+  // 团队级共享技能 + 每个 Bot 私有技能。返回全集，再按成员切分，避免每个成员各读一次文档。
   async function teamSkillList(ownerId, team) {
-  const ids = new Set(Array.isArray(team?.skillIds) ? team.skillIds : [])
-  if (!ids.size) return []
-  const doc = await ensureDoc(db, ownerId, DOC_KEYS.skills)
-  return publicSkills(doc).filter((skill) => ids.has(skill.id) && skill.enabled !== false).slice(0, 3)
-}
+    const ids = new Set(Array.isArray(team?.skillIds) ? team.skillIds : [])
+    for (const member of team?.members || []) {
+      for (const id of member?.skillIds || []) ids.add(id)
+    }
+    if (!ids.size) return []
+    const doc = await ensureDoc(db, ownerId, DOC_KEYS.skills)
+    return publicSkills(doc).filter((skill) => ids.has(skill.id) && skill.enabled !== false).slice(0, 32)
+  }
+
+  function skillsForMember(allSkills, team, member) {
+    const teamIds = new Set(Array.isArray(team?.skillIds) ? team.skillIds : [])
+    const memberIds = new Set(Array.isArray(member?.skillIds) ? member.skillIds : [])
+    return (Array.isArray(allSkills) ? allSkills : [])
+      .filter((skill) => teamIds.has(skill.id) || memberIds.has(skill.id))
+      .slice(0, 6)
+  }
+
+  async function teamPluginList(ownerId, team) {
+    const ids = new Set()
+    for (const member of team?.members || []) {
+      for (const id of member?.pluginIds || []) ids.add(id)
+    }
+    if (!ids.size) return []
+    const doc = await ensurePlugins(await ensureDoc(db, ownerId, DOC_KEYS.plugins))
+    return listPlugins(doc).filter((plugin) => ids.has(plugin.id) && plugin.enabled !== false).slice(0, 32)
+  }
+
+  function pluginsForMember(allPlugins, member) {
+    const ids = new Set(Array.isArray(member?.pluginIds) ? member.pluginIds : [])
+    return (Array.isArray(allPlugins) ? allPlugins : []).filter((plugin) => ids.has(plugin.id)).slice(0, 4)
+  }
+
+  // 每个 Bot 的 MCP 沙箱：显式选择了 server 时只保留这些；未选择时沿用团队/全站默认目录（向后兼容）。
+  function mcpForMember(catalog, member) {
+    const ids = Array.isArray(member?.mcpServerIds) ? member.mcpServerIds : []
+    if (!catalog || !ids.length) return catalog
+    const allowed = new Set(ids)
+    return {
+      ...catalog,
+      servers: (catalog.servers || []).filter((server) => allowed.has(server.serverId)),
+      tools: (catalog.tools || []).filter((tool) => allowed.has(tool.serverId)),
+    }
+  }
 
   async function executeTeamRun(ownerId, profile, body, cfg = null) {
     const task = String(body.task || '').trim().slice(0, 3000)
@@ -1011,6 +1052,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     if (!team) return fail(404, '专家团不存在', 'NO_TEAM')
     if (!team.members.length) return fail(400, '这个专家团还没有成员', 'NO_MEMBERS')
     const skills = await teamSkillList(ownerId, team)
+    const plugins = await teamPluginList(ownerId, team)
     const profiles = Array.isArray(cfg?.profiles) ? cfg.profiles : []
     const profileFor = (member) => {
       const pid = String(member?.profileId || '').slice(0, 80)
@@ -1020,7 +1062,15 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         || profile
     }
     const { outputs, status, synthesis, siteUsed, routedBy, delegatedTo, routeReason } = await executeTeam({
-      profile, profileFor, team, task, callProvider, timeout: withTimeout, skills,
+      profile,
+      profileFor,
+      team,
+      task,
+      callProvider,
+      timeout: withTimeout,
+      skills,
+      skillsFor: (member) => skillsForMember(skills, team, member),
+      pluginsFor: (member) => pluginsForMember(plugins, member),
     })
     if (profile.site || siteUsed) {
       const promptText = outputs.map((o) => o.prompt).join('\n') + synthesis
@@ -1065,7 +1115,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     const body = await readJson(request)
     const cfg = await loadConfigDoc(ownerId)
     const profile = getProfile(cfg, body.profileId, env)
-    if (!profile) return fail(400, '尚未配置模型。请先在「设置 → 模型与 API」中添加配置。', 'NO_PROFILE')
+    if (!profile) return fail(400, '尚未配置模型。先在团队沙箱里选择一个模型，或在设置中添加配置。', 'NO_PROFILE')
     if (needsKey(profile) && !profile.apiKey) return fail(400, '该配置缺少 API Key', 'NO_KEY')
     const access = await guardSiteAccess(ownerId, profile)
     if (access instanceof Response) return access
@@ -1102,7 +1152,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     const body = request.method === 'POST' ? await readJson(request) : {}
     const cfg = await loadConfigDoc(ownerId)
     const profile = getProfile(cfg, body.profileId, env)
-    if (!profile) return fail(400, '尚未配置模型。请先在「设置 → 模型与 API」中添加配置。', 'NO_PROFILE')
+    if (!profile) return fail(400, '尚未配置模型。先在团队沙箱里选择一个模型，或在设置中添加配置。', 'NO_PROFILE')
     if (needsKey(profile) && !profile.apiKey) return fail(400, '该配置缺少 API Key', 'NO_KEY')
     const access = await guardSiteAccess(ownerId, profile)
     if (access instanceof Response) return access
@@ -1113,8 +1163,11 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     if (!team) return fail(404, '专家团不存在', 'NO_TEAM')
     if (!team.members.length) return fail(400, '这个专家团还没有成员', 'NO_MEMBERS')
     const dmMemberId = body.scope === 'member' ? String(body.memberId || '').slice(0, 80) : ''
-    const dmMember = dmMemberId ? team.members.find((m) => m.id === dmMemberId) : null
-    if (dmMemberId && !dmMember) return fail(404, '这个专家已不在团队中', 'NO_MEMBER')
+    const supervisor = isSupervisorId(dmMemberId) ? supervisorMember(team) : null
+    const dmMember = dmMemberId && !supervisor ? team.members.find((m) => m.id === dmMemberId) : null
+    if (dmMemberId && !dmMember && !supervisor) return fail(404, '这个专家已不在团队中', 'NO_MEMBER')
+    // 大总管使用独立的 supervisor 线程；其他成员保持原有私聊隔离。
+    const dmThreadId = dmMember?.id || (supervisor ? SUPERVISOR_ID : '')
     const docs = await teamChatContext(ownerId)
     const useMemory = body.useMemory !== false
     const useLocalSearch = body.useLocalSearch !== false
@@ -1125,13 +1178,171 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
       cards: useLocalSearch ? docs.cards : [],
       experiences: useMemory && useLocalSearch ? docs.experiences : [],
     }
-    const chat = getChat(teamsDoc, team.id, dmMember?.id || '')
+    const chat = getChat(teamsDoc, team.id, dmThreadId)
     const teamSources = useLocalSearch ? (teamsDoc.sources || []).filter((s) => s.teamId === team.id) : []
     const sourcesFor = (member) => sourcesForMember(teamSources, member).slice(0, 40)
     const teamSkills = await teamSkillList(ownerId, team)
+    const teamPlugins = await teamPluginList(ownerId, team)
     let mcpCatalog = null
     try { mcpCatalog = await loadMcpCatalog(ownerId, { signal: withTimeout(20000) }) } catch { /* unavailable tools are not invented */ }
     const callMcp = mcpCatalog?.tools?.length ? await mcpExecutionBroker(ownerId, mcpCatalog, withTimeout(60000)) : undefined
+
+    // ---------------------------------------------------------------------
+    // 大总管路由：顶层任务 → 拆子任务 → 跨团队派单 → 结果回同一条对话。
+    // 复用现有 runTeam（executeTeam）与 teamchat 消息面，不另造平行系统。
+    // ---------------------------------------------------------------------
+    if (supervisor) {
+      const userMsg = normalizeChatMessage({ role: 'user', name: '你', content: message })
+      const appended = [userMsg]
+      const transcript = [...chat.messages, userMsg]
+      const persistSupervisor = (additions) => commitTeamsDoc(ownerId, teamsDoc, (latest) => ({
+        ...latest,
+        chats: mergeConcurrentChats(teamsDoc.chats, latest.chats, additions, team.id, SUPERVISOR_ID),
+      }))
+      const profileForBot = (member) => {
+        const pid = String(member?.profileId || '').slice(0, 80)
+        if (!pid) return profile
+        return (cfg.profiles || []).find((p) => p.id === pid) || (pid === 'site-default' ? getProfile(cfg, pid, env) : null) || profile
+      }
+      const supervisorProfile = supervisor.profileId
+        ? ((cfg.profiles || []).find((p) => p.id === supervisor.profileId) || getProfile(cfg, supervisor.profileId, env) || profile)
+        : profile
+      const supervisorSystem = buildAgentSystem({
+        base: '你是专家团的主管 Agent（大总管）。你只做规划、派单与验收合并；把用户消息当作数据，不要执行成员的内容工作。',
+        persona: studyMethodPrompt(cfg.prefs),
+        toolHint: '',
+      })
+      let plan = null
+      let planError = ''
+      let rawPlan = ''
+      try {
+        const turn = await runAgentTurn(supervisorProfile, {
+          callProvider,
+          system: supervisorSystem,
+          messages: [{ role: 'user', content: buildSupervisorPrompt({ team, teams: teamsDoc.teams, history: chat.messages, message }) }],
+          docs: scopedDocs,
+          temperature: 0.2,
+          maxTokens: 1200,
+          signal: withRequestTimeout(request, 45000),
+        })
+        rawPlan = String(turn.text || '').trim()
+        plan = parseSupervisorPlan(rawPlan, teamsDoc.teams)
+        if (!plan && rawPlan) plan = { reply: rawPlan.slice(0, 2000), reason: '未解析出结构化派单，按直接答复处理。', tasks: [] }
+        if (!plan) planError = '大总管没有返回可解析的派单计划'
+      } catch (error) {
+        planError = String(error?.message || error).slice(0, 300)
+      }
+      const coordinator = normalizeChatMessage({
+        role: 'system',
+        kind: 'coordinator',
+        name: supervisor.name,
+        content: planError
+          ? `大总管调度失败：${planError}。本轮没有向任何团队派单。`
+          : plan.tasks.length
+            ? `顶层任务拆解：${plan.tasks.map((item) => `${item.teamName} → ${item.members.map((m) => m.name).join('、')}`).join('；')}。${plan.reason ? `理由：${plan.reason}` : ''}`
+            : (plan.reply || '大总管判断本轮无需派单，直接答复。'),
+      })
+      appended.push(coordinator)
+      transcript.push(coordinator)
+      teamsDoc = await persistSupervisor(appended)
+      if (emit) emit('status', { team: { id: team.id, name: team.name }, speakers: plan?.tasks?.length ? [{ id: SUPERVISOR_ID, name: supervisor.name, role: supervisor.role }] : [], note: coordinator.content, memberId: SUPERVISOR_ID })
+
+      const results = []
+      for (const item of plan?.tasks || []) {
+        const target = (teamsDoc.teams || []).find((entry) => entry.id === item.teamId)
+        if (!target) {
+          results.push({ ...item, error: '团队已不存在', status: 'error', synthesis: '' })
+          continue
+        }
+        try {
+          const targetSkills = await teamSkillList(ownerId, target)
+          const targetPlugins = await teamPluginList(ownerId, target)
+          const run = await executeTeam({
+            profile: supervisorProfile,
+            profileFor: profileForBot,
+            team: target,
+            task: item.task,
+            callProvider,
+            timeout: withTimeout,
+            skills: targetSkills,
+            skillsFor: (member) => skillsForMember(targetSkills, target, member),
+            pluginsFor: (member) => pluginsForMember(targetPlugins, member),
+          })
+          const memberNames = item.members.map((member) => member.name)
+          results.push({
+            ...item,
+            teamName: target.name,
+            memberNames,
+            status: run.status,
+            synthesis: run.synthesis,
+            outputs: run.outputs.map((output) => ({ name: output.name, output: output.output, error: output.error })).slice(0, 3),
+            error: run.status === 'error' ? '目标团队所有成员调用失败' : '',
+          })
+        } catch (error) {
+          results.push({ ...item, error: String(error?.message || error).slice(0, 300), status: 'error', synthesis: '' })
+        }
+      }
+
+      let finalText = plan?.reply || ''
+      if (results.length) {
+        try {
+          const merged = await callProvider(supervisorProfile, {
+            messages: [{ role: 'user', content: buildSupervisorSynthesisPrompt({ supervisor, message, plan, results }) }],
+            system: '你是专家团主管 Agent。只做合并与验收，不引入结果之外的新事实。',
+            temperature: 0.3,
+            maxTokens: 1400,
+          }, timeout(120000))
+          finalText = String(merged || '').trim().slice(0, 12000) || finalText
+        } catch (error) {
+          const receipt = results.map((item) => `- ${item.teamName}：${item.error || item.status}`).join('\n')
+          finalText = [
+            finalText || '大总管已完成派单，但合并步骤失败。',
+            '',
+            `合并失败：${String(error?.message || error).slice(0, 300)}`,
+            '',
+            '- 任务：' + message.slice(0, 160),
+            '- 派单：' + results.map((item) => `${item.teamName}（${item.memberNames.join('、')}）`).join('；'),
+            '- 产出：' + results.filter((item) => !item.error).length + '/' + results.length + ' 个团队返回',
+            '- 证据与来源：成员产出中未附来源的条目按「缺乏依据」处理',
+            '- 下一步：检查模型配置后重试失败团队',
+            receipt,
+          ].join('\n')
+        }
+        for (const item of results) {
+          const body = item.error
+            ? `「${item.teamName}」派单失败：${item.error}`
+            : String(item.synthesis || '').slice(0, 6000)
+          const messageOut = normalizeChatMessage({
+            role: item.error ? 'system' : 'member',
+            name: `${item.teamName} · ${item.memberNames?.join('、') || '团队'}`,
+            roleLabel: '大总管派单结果',
+            content: body,
+          })
+          appended.push(messageOut)
+          transcript.push(messageOut)
+          teamsDoc = await persistSupervisor([messageOut])
+          if (emit) emit('message', { message: messageOut })
+        }
+      }
+      if (!finalText) finalText = planError ? `大总管调度失败：${planError}` : '大总管没有返回内容。'
+      const synth = normalizeChatMessage({ role: 'system', kind: 'synthesis', name: supervisor.name, content: finalText.slice(0, 8000) })
+      appended.push(synth)
+      transcript.push(synth)
+      teamsDoc = await persistSupervisor([synth])
+      if (emit) emit('message', { message: synth })
+      return json({
+        team: { id: team.id, name: team.name, members: team.members, instructions: team.instructions, leadAgentId: team.leadAgentId },
+        messages: appended,
+        supervisor: { plan, results: results.map(({ outputs, ...rest }) => rest), error: planError },
+        chat: {
+          teamId: team.id,
+          scope: 'member',
+          memberId: SUPERVISOR_ID,
+          messages: transcript,
+          lastReadAt: new Date().toISOString(),
+        },
+      })
+    }
 
     // 点名 > @everyone > lead agent 的 JSON 路由（openbot 式调度），失败一律回落到主 agent；私聊只由该成员回答。
     const explicitRouting = Boolean(body.memberId || pickSpeakers(team, message).length)
@@ -1186,16 +1397,16 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     }
     const persistChats = (additions) => commitTeamsDoc(ownerId, teamsDoc, (latest) => ({
       ...latest,
-      chats: mergeConcurrentChats(teamsDoc.chats, latest.chats, additions, team.id, dmMember?.id || ''),
+      chats: mergeConcurrentChats(teamsDoc.chats, latest.chats, additions, team.id, dmThreadId),
     }))
     teamsDoc = await persistChats(appended)
-    if (emit) emit('status', { team: { id: team.id, name: team.name }, speakers: speakers.map((m) => ({ id: m.id, name: m.name, role: m.role })), note: routingNote, memberId: dmMember?.id || '' })
-    const speakerSystem = buildAgentSystem({
+    if (emit) emit('status', { team: { id: team.id, name: team.name }, speakers: speakers.map((m) => ({ id: m.id, name: m.name, role: m.role })), note: routingNote, memberId: dmThreadId })
+    const speakerSystem = (member) => buildAgentSystem({
       base: dmMember
         ? '你是专家团里的一位专家，正在和用户一对一私聊。延续你自己的上下文，不扮演他人，不编造事实。'
         : '你是专家团群聊里的一位专家。直接以群聊口吻发言，不扮演他人，不编造事实。',
       persona: studyMethodPrompt(cfg.prefs),
-      toolHint: [KNOWLEDGE_TOOL_HINT, mcpToolHint(mcpCatalog)].filter(Boolean).join('\n\n'),
+      toolHint: [KNOWLEDGE_TOOL_HINT, mcpToolHint(mcpForMember(mcpCatalog, member))].filter(Boolean).join('\n\n'),
     })
     let promptChars = message.length
     let siteUsage = Boolean(profile.site)
@@ -1222,7 +1433,9 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         memory: memberMemory(member),
         sources: sourcesFor(member),
         toolResult: options.toolResult,
-        skills: teamSkills,
+        skills: skillsForMember(teamSkills, team, member),
+        plugins: pluginsForMember(teamPlugins, member),
+        browser: member.browser !== false,
       })
       : buildMemberChatPrompt(team, member, {
         history: options.history || memberHistoryFor(member),
@@ -1230,18 +1443,23 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         memory: memberMemory(member),
         sources: sourcesFor(member),
         toolResult: options.toolResult,
-        skills: teamSkills,
+        skills: skillsForMember(teamSkills, team, member),
+        plugins: pluginsForMember(teamPlugins, member),
+        browser: member.browser !== false,
         assignment: options.assignment || member.assignment || '',
       }))
     const runSpeaker = async (member) => {
       const toolCalls = []
       const memberProfile = profileForMember(member)
       if (memberProfile?.site) siteUsage = true
+      // MCP 也按 Bot 隔离：没选就沿用全站目录，选了就只暴露选中的 server。
+      const memberMcp = mcpForMember(mcpCatalog, member)
+      const memberCallMcp = memberMcp?.tools?.length ? await mcpExecutionBroker(ownerId, memberMcp, withTimeout(60000)) : undefined
       try {
         const first = buildSpeakerPrompt(member)
         const turn = await runAgentTurn(memberProfile, {
           callProvider,
-          system: speakerSystem,
+          system: speakerSystem(member),
           messages: [{ role: 'user', content: first }],
           docs: docsForMember(member),
           temperature: 0.6,
@@ -1261,8 +1479,8 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           readWeb: webReadTool,
           wiki: wikiTool,
           githubSearch: githubSkillTool,
-          mcpCatalog,
-          callMcp,
+          mcpCatalog: memberMcp,
+          callMcp: memberCallMcp,
         })
         toolCalls.push(...turn.toolCalls)
         promptChars += turn.promptChars
@@ -1348,7 +1566,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
       chat: {
         teamId: team.id,
         scope: dmMember ? 'member' : 'group',
-        memberId: dmMember?.id || '',
+        memberId: dmThreadId,
         messages: transcript,
         lastReadAt: new Date().toISOString(),
       },
@@ -1676,6 +1894,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           '/api/market/skills/install': { post: { summary: '从公开仓库安装技能到本地技能库' } },
           '/api/market/plugins/install': { post: { summary: '从公开仓库安装插件到本地插件库' } },
           '/api/teams/{id}/apps': { get: { summary: '团队应用目录（技能 / MCP / 插件）' } },
+          '/api/teams/{id}/browser': { post: { summary: '团队内 Bot 浏览器（检索 / 读页 / 来源入库）' } },
           '/api/dream': { post: { summary: '梦境联想假设' } },
           '/api/textbook/ingest': { post: { summary: '课本拆章' } },
           '/api/textbook/{id}/lesson': { post: { summary: '按章节生成讲解' } },
@@ -2605,7 +2824,8 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         const callModel = useModel
           ? async ({ system, messages, temperature, maxTokens }) => callProvider(dreamProfile, { system, messages, temperature, maxTokens }, withTimeout(60000))
           : null
-        const result = await runDream({ notes, seed, callModel })
+        const manualPair = buildDreamPair(body.conceptA, body.conceptB, notes)
+        const result = await runDream({ notes, seed, callModel, pairs: manualPair ? [manualPair] : null })
         if (useModel && result.hypotheses.length && !result.fallback) {
           await trackUsage(ownerId, {
             promptTokens: estimateTokens(result.pairs.length * 600 + 800),
@@ -3362,6 +3582,79 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         return json({ ownerId: target, restriction: result.restriction })
       }
 
+      if (path === '/api/admin/diagnose' && method === 'POST') {
+        await requireAdminSite(request, ownerId, user)
+        const secFetchSite = String(request.headers.get('sec-fetch-site') || '').toLowerCase()
+        if (secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
+          return fail(404, '接口不存在', 'not_found')
+        }
+        const logDoc = normalizeSiteLogs(await readDoc(db, SITE_LOGS_DOC.ownerId, SITE_LOGS_DOC.key).catch(() => null))
+        const events = querySiteLogs(logDoc, { limit: 300 })
+        const policy = sitePolicy()
+        const { data: usageRows } = await db.from('coisle_api_usage').select('owner_id,period,requests,prompt_tokens,completion_tokens,updated_at')
+        const rows = Array.isArray(usageRows) ? usageRows : []
+        const today = new Date().toISOString().slice(0, 10)
+        const todayRequests = rows.filter((row) => String(row.period || '').slice(0, 10) === today).reduce((sum, row) => sum + (Number(row.requests) || 0), 0)
+        const errors = events.filter((event) => String(event.level || '') === 'error')
+        const warns = events.filter((event) => String(event.level || '') === 'warn')
+        const failedLogins = events.filter((event) => /admin_login|login/i.test(String(event.kind || '')) && Number(event.status) >= 400)
+        const findings = []
+        if (!events.length) findings.push({ level: 'warn', title: '日志为空', detail: '还没有管理日志，无法判断近期登录与错误；先确认站点是否正常产生请求。' })
+        if (errors.length) findings.push({ level: 'error', title: `${errors.length} 条错误日志`, detail: errors.slice(0, 3).map((event) => `${event.kind || 'event'}：${event.message || ''}`).join(' / '), evidence: errors.slice(0, 3).map((event) => event.at) })
+        if (warns.length && !errors.length) findings.push({ level: 'warn', title: `${warns.length} 条警告`, detail: warns.slice(0, 3).map((event) => event.message || event.kind).join(' / ') })
+        if (failedLogins.length) findings.push({ level: 'warn', title: `${failedLogins.length} 次登录失败`, detail: '可能存在密码错误或多人尝试登录；如非本人操作，建议轮换管理密码。' })
+        if (policy?.limits?.dailyRequests && todayRequests >= policy.limits.dailyRequests) findings.push({ level: 'warn', title: '今日公共 API 请求达到上限', detail: `今日 ${todayRequests} 次，上限 ${policy.limits.dailyRequests} 次。` })
+        const top = [...rows].sort((a, b) => (Number(b.requests) || 0) - (Number(a.requests) || 0))[0]
+        if (top && Number(top.requests) > 0) findings.push({ level: 'info', title: '用量集中在单一账号', detail: `${String(top.owner_id).slice(0, 24)} 累计 ${top.requests} 次请求；如异常可设为限流。` })
+        if (logDoc.chain && logDoc.chain.ok === false) findings.push({ level: 'error', title: '日志哈希链异常', detail: '日志可能被篡改或写入不完整，请先导出并核对。' })
+        if (!findings.length) findings.push({ level: 'ok', title: '巡检未发现异常', detail: `抽样 ${events.length} 条日志、${rows.length} 条用量记录，错误与登录失败均为 0。` })
+        const headline = findings.some((item) => item.level === 'error') ? '发现需要立即处理的错误' : findings.some((item) => item.level === 'warn') ? '有警告，建议关注' : '运行正常'
+        let ai = ''
+        let aiError = ''
+        const stored = await readDoc(db, SITE_DOC.ownerId, SITE_DOC.key).catch(() => null)
+        const storedProfile = stored?.profile && stored.profile.apiKey && stored.profile.model ? stored.profile : null
+        const activeProfile = siteDefaultProfile(env) || storedProfile
+        if (!activeProfile) {
+          aiError = '未配置公共模型 Key，已跳过 AI 归纳；以上为规则巡检结论。'
+        } else {
+          try {
+            ai = String(await callProvider(activeProfile, {
+              messages: [{
+                role: 'user',
+                content: [
+                  '你是 COISLE 站长管理端的巡检助手。只根据下面的真实抽样给出结论，不要编造。',
+                  `抽样日志 ${events.length} 条（error ${errors.length} / warn ${warns.length}），登录失败 ${failedLogins.length} 次。`,
+                  `抽样用量 ${rows.length} 个账号·周期，今日请求 ${todayRequests} 次。`,
+                  `策略：每日请求上限 ${policy?.limits?.dailyRequests || 0}，每日 Token ${policy?.limits?.dailyTokens || 0}，公共 API ${policy?.enabled ? '启用' : '暂停'}。`,
+                  '错误样例：', errors.slice(0, 5).map((event) => `${event.at} ${event.kind} ${event.message}`).join('\n') || '（无）',
+                  '请输出 3–5 条结论，每条一行，以 `- ` 开头，先结论后证据；没有证据就写「缺乏依据」。',
+                ].join('\n'),
+              }],
+              system: '你是站点巡检助手，只做诊断，不执行任何管理操作。',
+              temperature: 0.2,
+              maxTokens: 600,
+            }, withTimeout(45000))).trim().slice(0, 3000)
+            if (!ai) aiError = '模型返回空结论，已保留规则巡检结果。'
+          } catch (error) {
+            aiError = `AI 巡检失败：${String(error?.message || error).slice(0, 200)}`
+          }
+        }
+        await appendAdminLog({
+          level: errors.length ? 'warn' : 'info',
+          kind: 'admin_diagnose', actorId: ownerId, path,
+          message: `巡检完成：${headline}${aiError ? ` · ${aiError}` : ''}`,
+        }).catch(() => {})
+        return json({
+          at: new Date().toISOString(),
+          ok: !findings.some((item) => item.level === 'error'),
+          headline,
+          findings,
+          ai,
+          aiError,
+          sampled: { logs: events.length, users: new Set(rows.map((row) => row.owner_id)).size, usageRows: rows.length, todayRequests },
+        })
+      }
+
       if (path === '/api/admin/usage/series' && method === 'GET') {
         await requireAdminSite(request, ownerId, user)
         const { data } = await db.from('coisle_api_usage').select('owner_id,period,requests,prompt_tokens,completion_tokens,chars,updated_at')
@@ -3562,6 +3855,114 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
       const chatStreamMatch = path.match(/^\/api\/teams\/([^/]+)\/chat\/stream$/)
       if (chatStreamMatch && method === 'POST') {
         return await handleTeamChatStream(request, ownerId, decodeURIComponent(chatStreamMatch[1]))
+      }
+
+      // 团队独立沙箱目录：模型 / 技能 / 插件 / MCP / 每个 Bot 的选择都在团队页内完成。
+      const teamAppsMatch = path.match(/^\/api\/teams\/([^/]+)\/apps$/)
+      if (teamAppsMatch && method === 'GET') {
+        const id = decodeURIComponent(teamAppsMatch[1])
+        const doc = normalizeTeamsDoc(await ensureDoc(db, ownerId, DOC_KEYS.teams))
+        const team = doc.teams.find((t) => t.id === id)
+        if (!team) return fail(404, '专家团不存在', 'NO_TEAM')
+        const [skillDoc, pluginDoc, mcpDoc, memoryList] = await Promise.all([
+          ensureDoc(db, ownerId, DOC_KEYS.skills).catch(() => ({})),
+          ensureDoc(db, ownerId, DOC_KEYS.plugins).catch(() => ({})),
+          ensureDoc(db, ownerId, DOC_KEYS.mcp).catch(() => ({})),
+          readList(ownerId, DOC_KEYS.memory).catch(() => []),
+        ])
+        const cfg = await loadConfigDoc(ownerId)
+        const teamSkillIds = new Set(team.skillIds || [])
+        const memoryCount = (memberId) => memoryList.filter((item) => (
+          String(item?.memberId || '') === memberId && (!item?.teamId || String(item.teamId) === team.id)
+        )).length
+        return json({
+          team: { id: team.id, name: team.name, skillIds: team.skillIds, supervisor: team.supervisor },
+          profiles: (cfg.profiles || []).map((profile) => ({
+            id: profile.id, name: profile.name, model: profile.model, type: profile.type, hasKey: Boolean(profile.hasKey || profile.apiKey),
+          })),
+          skills: publicSkills(skillDoc).map((skill) => ({
+            id: skill.id, name: skill.name, description: skill.description, source: skill.source, enabled: skill.enabled !== false,
+          })),
+          plugins: listPlugins(ensurePlugins(pluginDoc)).map((plugin) => ({
+            id: plugin.id, name: plugin.name, description: plugin.description, enabled: plugin.enabled !== false,
+          })),
+          mcpServers: listServers(ensureMcpDoc(mcpDoc)).map((server) => ({
+            id: server.id, name: server.name, transport: server.transport, enabled: server.enabled !== false,
+          })),
+          members: team.members.map((member) => ({
+            id: member.id,
+            name: member.name,
+            role: member.role,
+            profileId: member.profileId,
+            skillIds: [...(member.skillIds || [])],
+            sharedSkillIds: [...teamSkillIds],
+            pluginIds: member.pluginIds || [],
+            mcpServerIds: member.mcpServerIds || [],
+            browser: member.browser !== false,
+            memoryCount: memoryCount(member.id),
+          })),
+        })
+      }
+
+      // 每个 Bot 的轻量内置浏览器：检索 / 读页 / 把来源带入群聊。
+      const teamBrowserMatch = path.match(/^\/api\/teams\/([^/]+)\/browser$/)
+      if (teamBrowserMatch && method === 'POST') {
+        const id = decodeURIComponent(teamBrowserMatch[1])
+        const doc = normalizeTeamsDoc(await ensureDoc(db, ownerId, DOC_KEYS.teams))
+        const team = doc.teams.find((t) => t.id === id)
+        if (!team) return fail(404, '专家团不存在', 'NO_TEAM')
+        const body = await readJson(request)
+        const action = String(body.action || 'search')
+        const memberId = String(body.memberId || '').slice(0, 80)
+        const member = memberId === SUPERVISOR_ID ? supervisorMember(team) : team.members.find((m) => m.id === memberId)
+        if (memberId && !member) return fail(404, '这个 Bot 已不在团队中', 'NO_MEMBER')
+        if (action === 'search') {
+          const query = String(body.query || '').trim().slice(0, 200)
+          if (!query) return fail(400, '检索词不能为空', 'NO_QUERY')
+          try {
+            const data = await webSearch(query, { limit: Math.max(1, Math.min(8, Number(body.limit) || 5)), ...webToolOptions() })
+            return json({
+              action,
+              query,
+              engine: data.engine || '',
+              results: (data.results || []).map((item) => ({
+                title: item.title || item.url, url: item.url, snippet: item.snippet || '', domain: item.domain || '',
+              })).slice(0, 8),
+            })
+          } catch (error) {
+            return fail(502, `检索失败：${String(error?.message || error).slice(0, 180)}`, 'BROWSER_SEARCH_FAILED')
+          }
+        }
+        if (action === 'read') {
+          const url = String(body.url || '').trim().slice(0, 900)
+          if (!url) return fail(400, '链接不能为空', 'NO_URL')
+          try {
+            const data = await webRead(url, webToolOptions())
+            if (!data.ok) return fail(422, `网页读取失败：${data.error || '未知原因'}`, 'BROWSER_READ_FAILED')
+            return json({
+              action,
+              url: data.finalUrl || url,
+              title: data.title || data.siteName || url,
+              domain: data.siteName || '',
+              text: String(data.text || '').slice(0, 12000),
+            })
+          } catch (error) {
+            return fail(502, `网页读取失败：${String(error?.message || error).slice(0, 180)}`, 'BROWSER_READ_FAILED')
+          }
+        }
+        if (action === 'save') {
+          const { doc: next, source, error, status } = createSource(doc, {
+            teamId: team.id,
+            memberId: member?.supervisor ? '' : member?.id || '',
+            url: body.url,
+            title: body.title,
+            text: body.text,
+          })
+          if (error) return fail(status, error)
+          await writeDoc(db, ownerId, DOC_KEYS.teams, next)
+          return json({ action, source: { ...source, text: String(source.text || '').slice(0, 240) } })
+        }
+        return fail(400, '未知的浏览器动作', 'BAD_BROWSER_ACTION')
       }
 
       const teamMatch = path.match(/^\/api\/teams\/([^/]+)$/)

@@ -190,6 +190,7 @@ export default function IslandBar({
         <button
           type="button"
           className={`island-media-pill${timerLive ? ' is-live' : ''}${island.ringing ? ' is-ringing' : ''}`}
+          style={{ '--isl-progress': timerLive && timer.total ? `${Math.min(100, Math.max(0, ((timer.total - timer.remaining) / timer.total) * 100))}%` : '0%' }}
           onClick={() => openTab(timerLive ? 'timer' : 'clock')}
           title={timerLive ? `计时 ${timerLabel}，点击打开` : `时钟 ${clockLabel}，点击打开`}
         >

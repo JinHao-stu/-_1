@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { application } from '../functions/routes.mjs'
-import { pickSpeakers, parseToolCall, executeTool, parseRouting, routingKeys, leadMember, buildRoutingPrompt, mergeConcurrentChats, memberHandoffs, buildMemberChatPrompt, buildMemberDmPrompt, normalizeChats, chatScope, getChat, memoryForMember, sourcesForMember } from '../functions/teamchat.mjs'
+import { pickSpeakers, parseToolCall, executeTool, parseRouting, routingKeys, leadMember, buildRoutingPrompt, mergeConcurrentChats, memberHandoffs, buildMemberChatPrompt, buildMemberDmPrompt, normalizeChats, chatScope, getChat, memoryForMember, sourcesForMember, normalizeChatMessage, supervisorMember, buildSupervisorPrompt, parseSupervisorPlan, buildSupervisorSynthesisPrompt, SUPERVISOR_ID } from '../functions/teamchat.mjs'
 import { normalizeTeam, buildMemberPrompt, buildSynthesisPrompt } from '../functions/teams.mjs'
 import { matchIntent, parseAction, runIntentKey } from '../app/src/lib/intents.js'
 import { interleaveCards, selectReviewCards } from '../app/src/lib/review-scope.js'
@@ -235,6 +235,12 @@ results.push({
 await check('admin site usage', '/api/admin/site', { user, headers: adminHeaders }, 200, (d) => d.usage?.daily?.requests >= 2 && d.usage?.top?.length >= 1)
 await check('admin logs visible', '/api/admin/logs', { user, headers: adminHeaders }, 200, (d) => d.events.some((event) => event.kind === 'admin_bootstrap' && event.actorId === 'u1'))
 await check('cache clear is authorized', '/api/admin/cache/clear', { user, method: 'POST', headers: adminHeaders, body: {} }, 200, (d) => d.ok === true && d.cleared.includes('site_profile_cache'))
+await check('admin warns a member with a note', '/api/admin/users/u2/restriction', { user, method: 'PUT', headers: adminHeaders, body: { status: 'warned', note: '连续触发公共 API 限额' } }, 200, (d) => d.restriction?.status === 'warned' && d.restriction?.note.includes('限额'))
+await check('admin restrictions list shows warning and note', '/api/admin/restrictions', { user, headers: adminHeaders }, 200, (d) => d.restrictions.some((item) => item.ownerId === 'u2' && item.status === 'warned' && item.note.includes('限额')))
+await check('admin can lift a restriction', '/api/admin/users/u2/restriction', { user, method: 'PUT', headers: adminHeaders, body: { status: 'active', dailyRequests: 0, note: '' } }, 200, (d) => d.restriction?.status === 'active')
+await check('admin restrictions list clears lifted member', '/api/admin/restrictions', { user, headers: adminHeaders }, 200, (d) => !d.restrictions.some((item) => item.ownerId === 'u2'))
+await check('admin diagnose samples logs and returns explicit conclusion', '/api/admin/diagnose', { user, method: 'POST', headers: adminHeaders, body: {} }, 200, (d) => Array.isArray(d.findings) && d.findings.length > 0 && typeof d.headline === 'string' && d.sampled?.logs >= 1 && (typeof d.ai === 'string' || typeof d.aiError === 'string'))
+
 
 await check('plan seeded', '/api/plan', { user }, 200, (d) => Array.isArray(d.courses) && Array.isArray(d.assignments) && d.today?.date)
 await check('plan save', '/api/plan', {
@@ -321,6 +327,15 @@ const teamsForChat = await check('teams for chat', '/api/teams', { user }, 200, 
 const chatTeamId = teamsForChat?.teams?.[0]?.id || ''
 await check('team chat empty', `/api/teams/${encodeURIComponent(chatTeamId)}/chat`, { user }, 200, (d) => Array.isArray(d.chat?.messages) && d.chat.messages.length === 0)
 await check('team chat empty message rejected', `/api/teams/${encodeURIComponent(chatTeamId)}/chat`, { user, method: 'POST', body: { message: '' } }, 400, (d) => d.code === 'NO_MESSAGE')
+const sandboxMemberId = teamsForChat?.teams?.[0]?.members?.[0]?.id || ''
+const teamApps = await check('team apps expose per-bot sandbox catalog', `/api/teams/${encodeURIComponent(chatTeamId)}/apps`, { user }, 200, (d) => d.team?.supervisor?.enabled !== false && Array.isArray(d.profiles) && Array.isArray(d.members) && d.members.length > 0 && Array.isArray(d.mcpServers) && Array.isArray(d.skills))
+results.push({ name: 'team apps keep bot scope fields', status: 200, expected: 200, ok: Boolean(teamApps?.members?.every((member) => Array.isArray(member.skillIds) && Array.isArray(member.pluginIds) && Array.isArray(member.mcpServerIds) && typeof member.browser === 'boolean')) })
+await check('team browser rejects empty search', `/api/teams/${encodeURIComponent(chatTeamId)}/browser`, { user, method: 'POST', body: { action: 'search', memberId: sandboxMemberId } }, 400, (d) => d.code === 'NO_QUERY')
+await check('team browser rejects unknown action', `/api/teams/${encodeURIComponent(chatTeamId)}/browser`, { user, method: 'POST', body: { action: 'nope', memberId: sandboxMemberId } }, 400, (d) => d.code === 'BAD_BROWSER_ACTION')
+const savedBrowserSource = await check('team browser saves a source for one bot', `/api/teams/${encodeURIComponent(chatTeamId)}/browser`, { user, method: 'POST', body: { action: 'save', memberId: sandboxMemberId, url: 'https://example.org/browser-source', title: '浏览器来源', text: '这是一段可核对的正文。' } }, 200, (d) => d.source?.id && d.source?.memberId === sandboxMemberId && d.source?.url === 'https://example.org/browser-source')
+await check('saved browser source is team-searchable', `/api/teams/${encodeURIComponent(chatTeamId)}/sources`, { user }, 200, (d) => d.sources.some((source) => source.id === savedBrowserSource?.source?.id && source.memberId === sandboxMemberId))
+await check('supervisor thread is scoped independently', `/api/teams/${encodeURIComponent(chatTeamId)}/chat?memberId=${encodeURIComponent(SUPERVISOR_ID)}`, { user }, 200, (d) => d.chat?.scope === 'member' && d.chat?.memberId === SUPERVISOR_ID)
+
 await writeDoc(db, user.id, 'teams', { teams: teamsForChat.teams, chats: [{ teamId: chatTeamId, messages: [{ id: 'failed-message', role: 'system', content: '成员调用失败', at: new Date().toISOString() }] }] })
 await check('focus session records and lists', '/api/focus/session', { user, method: 'POST', body: { id: 'focus_test_1', task: '读论文', minutes: 25, completed: true } }, 200, (d) => d.session?.id === 'focus_test_1' && d.session.completed === true)
 await check('focus sessions are scoped to the user', '/api/focus/session', { user }, 200, (d) => Array.isArray(d.sessions) && d.sessions.some((session) => session.id === 'focus_test_1'))
@@ -480,6 +495,63 @@ results.push({ name: 'assistant llm action protocol', status: 200, expected: 200
       && memberPrompt.includes('文献精读法') && !memberPrompt.includes('禁用技能')
       && synthesis.includes('文献精读法')
       && chat.includes('文献精读法') && !chat.includes('禁用技能')
+  })
+
+  checkPure('per-bot sandbox keeps model, skill, plugin, mcp and browser scope', () => {
+    const team = normalizeTeam({
+      name: '沙箱组',
+      goal: '独立配置',
+      instructions: '保留分歧',
+      leadAgentId: 'm1',
+      members: [{ id: 'm1', name: '甲', role: '精读', instructions: '只读方法', profileId: 'p2', skillIds: ['s2'], pluginIds: ['pl1'], mcpServerIds: ['srv1'], browser: false }],
+    })
+    const member = team.members[0]
+    const prompt = buildMemberChatPrompt(team, member, {
+      history: [],
+      message: '继续',
+      memory: [],
+      skills: [{ id: 's2', name: '私有技能', instructions: '只做这一步', enabled: true }],
+      plugins: [{ id: 'pl1', name: '私有插件', instructions: '按这个流程', enabled: true }],
+      browser: member.browser !== false,
+    })
+    return member.profileId === 'p2' && member.skillIds[0] === 's2' && member.pluginIds[0] === 'pl1'
+      && member.mcpServerIds[0] === 'srv1' && member.browser === false
+      && prompt.includes('私有技能') && prompt.includes('私有插件') && !prompt.includes('内置浏览器')
+  })
+  checkPure('supervisor defaults exist and parse only valid team/member ids', () => {
+    const teams = [
+      { id: 't1', name: '甲组', goal: 'A', members: [{ id: 'm1', name: '甲', role: 'a' }] },
+      { id: 't2', name: '乙组', goal: 'B', members: [{ id: 'm2', name: '乙', role: 'b' }] },
+    ]
+    const team = { ...teams[0], supervisor: { enabled: true, name: '大总管', instructions: '' } }
+    const supervisor = supervisorMember(team)
+    const prompt = buildSupervisorPrompt({ team, teams, history: [], message: '安排两个团队' })
+    const parsed = parseSupervisorPlan(JSON.stringify({
+      reply: '好',
+      reason: '分工',
+      tasks: [
+        { teamId: 't1', memberIds: ['m1', 'ghost'], task: '检索' },
+        { teamId: 'ghost', memberIds: ['m2'], task: '不应存在' },
+        { teamId: 't2', memberIds: [], task: '没有成员' },
+      ],
+    }), teams)
+    const invalid = parseSupervisorPlan('不是 JSON', teams)
+    const synthesis = buildSupervisorSynthesisPrompt({ supervisor, message: '安排', plan: parsed, results: [{ teamName: '甲组', memberNames: ['甲'], task: '检索', synthesis: '结果' }] })
+    return supervisor?.id === SUPERVISOR_ID && supervisor?.name === '大总管'
+      && prompt.includes('teamId=t1') && prompt.includes('5 个 tasks') === false && prompt.includes('最多 3 个 tasks')
+      && parsed?.tasks.length === 1 && parsed.tasks[0].memberIds.length === 1 && parsed.tasks[0].task === '检索'
+      && invalid === null && synthesis.includes('5 行回执')
+  })
+  checkPure('tool calls keep source links for team browser and citation', () => {
+    const message = normalizeChatMessage({
+      role: 'member',
+      name: '甲',
+      content: '结论',
+      toolCalls: [{ tool: 'search_literature', query: 'PM2.5', hits: 2, sources: [{ title: '论文 A', url: 'https://example.org/a', snippet: '摘要' }, { title: '', url: '' }] }],
+    })
+    return message.toolCalls.length === 1 && message.toolCalls[0].sources.length === 1
+      && message.toolCalls[0].sources[0].url === 'https://example.org/a'
+      && message.toolCalls[0].sources[0].title === '论文 A'
   })
 
   const items = [

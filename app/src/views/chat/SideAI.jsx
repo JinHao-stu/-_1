@@ -54,6 +54,8 @@ export default function SideAI({
   offline = false,
   notes = [],
   cards = [],
+  seedText = '',
+  onSeedConsumed,
   onInsertQuote,
 }) {
   const reduce = useReducedMotion()
@@ -83,6 +85,15 @@ export default function SideAI({
     const timer = setTimeout(() => inputRef.current?.focus?.(), 200)
     return () => clearTimeout(timer)
   }, [open])
+
+  useEffect(() => {
+    if (!open || !seedText) return
+    setInput(seedText)
+    setGhost('')
+    onSeedConsumed?.()
+    const timer = setTimeout(() => inputRef.current?.focus?.(), 120)
+    return () => clearTimeout(timer)
+  }, [seedText, open, onSeedConsumed])
 
   useEffect(() => {
     try { localStorage.setItem(STORE, JSON.stringify(store)) } catch { /* ignore */ }

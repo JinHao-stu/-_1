@@ -27,6 +27,7 @@ import { addAnnotation, useAnnotations } from './ai/annotations.js'
 import { useChatStyle, readReasoningEffort } from './ai/chat-prefs.js'
 import { appendTranscript } from '../lib/speech.js'
 import { focusTimer } from '../lib/focus-timer.js'
+import { addReminder, formatReminder, parseReminder } from '../lib/reminders.js'
 import { islandStore } from './island/island-store.js'
 import './agent/agent.css'
 import './assistant.css'
@@ -201,6 +202,51 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
     onNavigate?.(target, payload)
   }
 
+  // SuperAgent 的非跳转动作：计时、老师模式、提醒。返回 true 表示已处理。
+  const runSuperIntent = (intent) => {
+    if (!intent) return false
+    if (intent.target === 'focus') {
+      if (intent.payload?.stop) {
+        focusTimer.pause()
+        const state = focusTimer.getSnapshot?.() || {}
+        focusTimer.reset(state.minutes || 25)
+        pushThread({ role: 'assistant', text: '> 已停止专注计时；本次不计入完成。' })
+      } else {
+        const minutes = Math.max(1, Math.min(180, Number(intent.payload?.minutes) || 25))
+        focusTimer.start(minutes)
+        pushThread({ role: 'assistant', text: `> 已开始 ${minutes} 分钟专注。计时在灵动岛里走，结束会响铃；随时可以点停止。` })
+      }
+      return true
+    }
+    if (intent.target === 'teach') {
+      const topic = String(intent.payload?.topic || '').trim()
+      if (!topic) return false
+      navigateWithHandoff('chat', {
+        prompt: `请当我的老师，从零开始教我「${topic}」。假设我完全不懂这个领域：先用一个生活里能看到的例子建立直觉，再给定义，再分两步演示，最后出一道只考一个关键步骤的小题（先不要公布答案）。不要一上来堆术语，也不要直接给我完整答案。`,
+        contextSummary: `老师模式 · ${topic}`,
+      })
+      pushThread({ role: 'assistant', text: `> 已切到老师模式：从零讲「${topic}」，先例子后定义，最后用一道小题检验。` })
+      return true
+    }
+    if (intent.target === 'reminder') {
+      const raw = String(intent.payload?.text || '').trim()
+      const parsed = parseReminder(raw)
+      if (!parsed) {
+        pushThread({ role: 'assistant', text: `> 还差一个时间。可以这样说：「20:30 背单词」「30 分钟后喝水」「明天 9 点交作业」。` })
+        return true
+      }
+      const result = addReminder({ text: parsed.text, at: parsed.at, source: 'global' })
+      pushThread({
+        role: 'assistant',
+        text: result.ok
+          ? `> 已设置本机提醒：${parsed.text} · ${formatReminder(result.reminder)}。应用开着时，到点灵动岛会响铃；关闭浏览器不会后台推送。`
+          : `> 提醒没有保存：${result.error}`,
+      })
+      return true
+    }
+    return false
+  }
+
   // `/` 面板：复用现有 skills / plugins 数据与本机 chat-prefs，不新增后端。
   // 技能/插件只在本轮注入说明，不静默启用；选中后显示为可移除 chip。
   const slashItems = useMemo(() => {
@@ -220,6 +266,14 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
       {
         id: 'cmd:rest', kind: 'command', name: '休息 2 分钟', label: '/休息', hint: '开始 2 分钟起身活动计时', icon: Activity,
         run: () => { focusTimer.start(2); islandStore.markBreak(); pushThread({ role: 'assistant', text: '> 已开始 2 分钟休息计时；岛的计时器会走完并响铃。' }) },
+      },
+      {
+        id: 'cmd:focus', kind: 'command', name: '专注 25 分钟', label: '/专注', hint: '直接开始 25 分钟计时，不跳页', icon: Activity,
+        run: () => { focusTimer.start(25); pushThread({ role: 'assistant', text: '> 已开始 25 分钟专注；计时在灵动岛里走，结束会响铃。' }) },
+      },
+      {
+        id: 'cmd:review', kind: 'command', name: '开始复习', label: '/复习', hint: '进入今日待复习闪卡', icon: Layers,
+        run: () => { navigateWithHandoff('cards', { review: true }); dismiss() },
       },
       {
         id: 'cmd:clear', kind: 'command', name: '清空历史', label: '/清空', hint: '清空全局 AI 的本机历史', icon: Trash2,
@@ -455,6 +509,7 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
       if (routing.kind === 'model' && !routing.parsed.mentions.length) {
         const intent = matchIntent(text)
         if (intent) {
+          if (runSuperIntent(intent)) return
           navigateWithHandoff(intent.target, intent.payload)
           setThread((prev) => [...prev, { role: 'assistant', text: `> 已执行：${intent.label}` }])
           setOpen(false)
@@ -605,8 +660,12 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
           if (url) done = runIntentKey(action.key, url)
         }
         if (done) {
-          navigateWithHandoff(done.target, done.payload)
-          reply = `${action.rest ? `${action.rest}\n\n` : ''}> 已执行：${done.label}`
+          if (runSuperIntent(done)) {
+            reply = action.rest || `> 已执行：${done.label}`
+          } else {
+            navigateWithHandoff(done.target, done.payload)
+            reply = `${action.rest ? `${action.rest}\n\n` : ''}> 已执行：${done.label}`
+          }
         } else {
           reply = action.rest || '这个操作暂时不可用，可以换一种说法。'
         }

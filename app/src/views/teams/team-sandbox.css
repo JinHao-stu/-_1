@@ -1,0 +1,64 @@
+/* 专家团独立沙箱：每一张 Bot 卡是一套独立设置 */
+.tgs { display: flex; flex-direction: column; gap: 10px; }
+.tgs-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.tgs-head h3 { margin: 3px 0 0; font-size: 14px; font-weight: 600; color: var(--tw-text); }
+.tgs-head p { margin: 4px 0 0; max-width: 460px; font-size: 10.5px; line-height: 1.6; color: var(--tw-text-3); }
+.tgs-kicker { font-size: 9.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--tw-text-4); }
+.tgs-supervisor { border: 0.5px solid var(--tw-border); border-radius: var(--tw-r-lg); padding: 10px; background: var(--tw-pane); display: flex; flex-direction: column; gap: 8px; }
+.tgs-supervisor-head { display: flex; align-items: flex-start; gap: 8px; }
+.tgs-supervisor-mark { display: inline-grid; place-items: center; width: 26px; height: 26px; flex: none; border-radius: 7px; background: var(--tw-fill); color: var(--tw-text); }
+.tgs-supervisor-head > div { flex: 1; min-width: 0; }
+.tgs-supervisor-head b { display: block; font-size: 12.5px; color: var(--tw-text); }
+.tgs-supervisor-head small { display: block; font-size: 10.5px; line-height: 1.5; color: var(--tw-text-3); }
+.tgs-supervisor-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.tgs-mcp-add { border-top: 0.5px solid var(--tw-border-soft); padding-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.tgs-mcp-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.tgs-mcp-row input { flex: 1 1 140px; }
+.tgs-mcp-row input { flex: 1; min-width: 0; height: 28px; padding: 0 8px; border: 0.5px solid var(--tw-border); border-radius: var(--tw-r-md); background: var(--tw-pane); color: var(--tw-text); font: inherit; font-size: 11px; }
+.tgs-bots { display: flex; flex-direction: column; gap: 10px; }
+.tgs-bot { border: 0.5px solid var(--tw-border-soft); border-radius: var(--tw-r-lg); padding: 10px; background: var(--tw-pane); display: flex; flex-direction: column; gap: 8px; }
+.tgs-bot.is-dirty { border-color: var(--tw-border-strong); }
+.tgs-bot-head { display: flex; align-items: center; gap: 7px; }
+.tgs-bot-id { flex: 1; min-width: 0; }
+.tgs-bot-id b { display: block; font-size: 12.5px; color: var(--tw-text); }
+.tgs-bot-id small { display: block; font-size: 10px; color: var(--tw-text-3); }
+.tgs-mini { display: inline-flex; align-items: center; gap: 3px; padding: 2px 6px; border: 0.5px solid var(--tw-border-soft); border-radius: var(--tw-r-pill); background: transparent; color: var(--tw-text-3); font-size: 9.5px; cursor: pointer; }
+.tgs-mini:hover { color: var(--tw-text); background: var(--tw-hover); }
+.tgs-bot-state { font-size: 9.5px; color: var(--tw-text-4); }
+.tgs-bot-state.is-dirty { color: var(--tw-orange-text); }
+.tgs-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; }
+.tgs-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.tgs-field > span { font-size: 9.5px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--tw-text-4); }
+.tgs-field input, .tgs-field select, .tgs-field textarea {
+  width: 100%; border: 0.5px solid var(--tw-border); border-radius: var(--tw-r-md);
+  background: var(--tw-pane); color: var(--tw-text); font: inherit; font-size: 11px; padding: 6px 7px;
+  resize: vertical;
+}
+.tgs-field textarea { line-height: 1.55; }
+.tgs-switch {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  height: 28px; padding: 0 8px; border: 0.5px solid var(--tw-border); border-radius: var(--tw-r-md);
+  background: transparent; color: var(--tw-text-3); font-size: 10.5px; cursor: pointer;
+}
+.tgs-switch.is-on { background: var(--tw-fill-2); color: var(--tw-text); }
+.tgs-group { display: flex; flex-direction: column; gap: 5px; }
+.tgs-group-head { display: flex; align-items: center; justify-content: space-between; font-size: 10px; color: var(--tw-text-3); }
+.tgs-group-head > span { display: inline-flex; align-items: center; gap: 4px; color: var(--tw-text-2); }
+.tgs-group-head small { color: var(--tw-text-4); font-size: 9.5px; }
+.tgs-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.tgs-chip {
+  display: inline-flex; align-items: center; gap: 3px; padding: 3px 7px;
+  border: 0.5px solid var(--tw-border-soft); border-radius: var(--tw-r-pill);
+  background: transparent; color: var(--tw-text-3); font-size: 10px; cursor: pointer; line-height: 1.4;
+}
+.tgs-chip:hover { border-color: var(--tw-border); color: var(--tw-text); }
+.tgs-chip.is-on { background: var(--tw-text); color: var(--tw-bg); border-color: transparent; }
+.tgs-chip.is-shared { opacity: 0.75; cursor: default; }
+.tgs-chip em { font-style: normal; font-size: 8.5px; opacity: 0.6; }
+.tgs-muted { font-size: 10px; line-height: 1.5; color: var(--tw-text-4); }
+.tgs-bot-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-top: 0.5px solid var(--tw-border-soft); padding-top: 7px; }
+.tgs-empty { display: flex; align-items: center; gap: 6px; padding: 14px; border: 0.5px dashed var(--tw-border); border-radius: var(--tw-r-lg); color: var(--tw-text-3); font-size: 11px; }
+@media (max-width: 720px) {
+  .tgs-grid { grid-template-columns: minmax(0, 1fr); }
+  .tgs-mcp-row { flex-wrap: wrap; }
+}
