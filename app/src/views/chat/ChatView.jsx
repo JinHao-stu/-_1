@@ -17,7 +17,7 @@ import SedimentCard from '../../components/chat/SedimentCard.jsx'
 import { focusTimer } from '../../lib/focus-timer.js'
 import { eventQueue, logEvent } from '../../lib/event-log.js'
 import { summarizeThread } from '../../../../functions/context-engine.mjs'
-import { chooseStance, decide, listen, proposeMoves, rankMoves } from '../../lib/director.js'
+import { chooseStance, decide, listen, proposeMoves, rankMoves, readLearnerState } from '../../lib/director.js'
 import { parseUiDocument } from '../../lib/ui-protocol.js'
 import UiDocument from '../../components/ui/UiDocument.jsx'
 import { buildPersona, loadProfileSettings, personaPrompt } from '../../components/personalization.js'
@@ -80,11 +80,11 @@ const STANCE_PROMPTS = {
   probe: '先问一个能改变下一步的关键问题（本轮最多一个），不要连续追问；问完就停。',
   pushback: '用户的想法里有绝对化或可疑前提。先指出一个反例或边界，再给建设性的替代；对事不对人。',
   uncertain: '证据不足时明确说不确定，并给出核验路径；不要为了顺从而编造。',
-  support: '用户可能受挫或连续答错。先降低负担：把问题拆小，给一个能立刻完成的小步骤。',
+  support: '用户可能受挫、回避或连续答错。先用一句人话接住情绪，不评判；然后只给两个选择：做一个 2 分钟就能完成的最小动作，或者先休息一下。不要讲大道理，也不要继续堆内容。',
   acknowledge: '用户指出你错了。先接受并修正，不要辩解；修正后再继续。',
 }
 const STANCE_LABELS = { encourage: '鼓励', probe: '追问', pushback: '反驳', uncertain: '承认不确定', support: '陪伴', acknowledge: '接受纠正' }
-const MOVE_LABELS = { explain: '讲解', ask: '提问', research: '检索', simulate: '实验', quiz: '测验', note: '记笔记', capture_seed: '记下想法', retrieve: '补先修', plan: '排计划' }
+const MOVE_LABELS = { explain: '讲解', ask: '提问', research: '检索', simulate: '实验', quiz: '测验', note: '记笔记', capture_seed: '记下想法', retrieve: '补先修', plan: '排计划', rest: '先休息 / 最小一步' }
 
 const uid = () => `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
 
@@ -465,6 +465,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
   const [toolChips, setToolChips] = useState([])
   const [streaming, setStreaming] = useState(false)
   const [savedFlash, setSavedFlash] = useState(false)
+  const [tutorNudge, setTutorNudge] = useState(null)
   const savedFlashTimerRef = useRef(null)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [loadingConv, setLoadingConv] = useState(false)
@@ -759,6 +760,28 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
     try { removeScoped('coisle.lastConv') } catch { /* ignore */ }
   }, [flushLive, pendingPrompt, commitMessages])
 
+  // 主对话分枝：从任意一条消息切开，复制到新对话；原对话完全保留。
+  const branchFrom = useCallback((message) => {
+    const index = messages.findIndex((item) => item.id === message?.id)
+    if (index < 0) return
+    abortRef.current?.abort()
+    flushLive()
+    const slice = messages.slice(0, index + 1)
+    if (!slice.length) return
+    const token = threadsRef.current.beginThread()
+    const id = `conv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
+    const title = `${conversationTitle || '对话'} · 分枝`
+    const at = new Date().toISOString()
+    commitMessages(slice, token)
+    setConversationId(id)
+    setConversationTitle(title)
+    setCreatedAt(at)
+    convMetaRef.current = { id, title, createdAt: at }
+    saveConversation({ id, title, createdAt: at, messages: toSaved(slice) }).catch(() => {})
+    refreshConversations?.()
+    showToast('已从这条消息分枝；原对话保留', 'success')
+  }, [messages, conversationTitle, commitMessages, saveConversation, refreshConversations, showToast])
+
   useEffect(() => {
     const onKey = (e) => {
       // ⌘K 交给全局命令面板（全站搜索 + 命令）；新建对话改为 ⌘⇧O。
@@ -968,8 +991,18 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
       `本轮用户手动启用${chip.type === 'plugin' ? '插件' : '技能'}「${chip.name}」。请优先并完整遵循其说明：\n${String(chip.instructions || chip.description || '').slice(0, 4000)}`
     ))
     const directorSignals = listen(question)
-    const directorTwin = { mastery: Number(learningConcept?.mastery) || 0, dueCards: dueCards.length, confidence: Number(learningConcept?.mastery) || 0.5 }
+    const learnerState = readLearnerState({ messages: prior, concept: learningConcept })
+    const directorTwin = {
+      mastery: Number(learningConcept?.mastery) || 0,
+      dueCards: dueCards.length,
+      confidence: Number(learningConcept?.mastery) || 0.5,
+      motivation: learnerState.motivation,
+      recentErrors: learnerState.recentErrors,
+    }
     const directorStance = chooseStance(directorSignals, directorTwin)
+    setTutorNudge(directorStance.stance === 'support' && (learnerState.motivation === 'low' || directorSignals.frustration)
+      ? { reason: directorStance.reason, evidence: learnerState.evidence }
+      : null)
     const directorMoves = proposeMoves(directorSignals, directorStance.stance, directorTwin, { budget: 10 })
     const directorDecision = decide(rankMoves(directorMoves, { stance: directorStance.stance, twin: directorTwin, budget: 10 }))
     const directionPrompt = `## 本轮姿态（内部判断，不要把标签说给用户）\n${STANCE_PROMPTS[directorStance.stance] || ''}${directorDecision.move ? `\n本轮优先动作：${MOVE_LABELS[directorDecision.move] || directorDecision.move}。` : ''}`
@@ -1102,7 +1135,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
           contextManifest,
           profileId: activeProfile.id,
           temperature: config?.prefs?.temperature,
-          maxTokens: config?.prefs?.maxTokens,
+          maxTokens: Math.max(4096, Number(config?.prefs?.maxTokens) || 2048),
           reasoningEffort: readReasoningEffort(),
         }, streamHandlers)
       } catch (streamError) {
@@ -2866,6 +2899,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
             <MessageActions
               role="user"
               onCopy={() => copyText(msg.display || msg.content || '')}
+              onBranch={() => branchFrom(msg)}
             />
           </div>
         </motion.div>
@@ -3085,6 +3119,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
                   preview={previewId === msg.id}
                   onTogglePreview={() => setPreviewId((current) => (current === msg.id ? null : msg.id))}
                   onRetry={() => regenerate(msg)}
+                  onBranch={() => branchFrom(msg)}
                   busy={streaming}
                 />
                 <details className="ai-msg-more">
@@ -3234,8 +3269,19 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
 
         <FocusBar />
 
+        {tutorNudge ? (
+          <div className="chat-tutor-nudge" role="status">
+            <span className="chat-tutor-nudge-label">老师</span>
+            <p>先不用硬撑。只做 2 分钟，或者现在停一下都行；停了不扣分。</p>
+            <div className="chat-tutor-nudge-actions">
+              <button type="button" onClick={() => { focusTimer.start(2); setTutorNudge(null) }}>做 2 分钟</button>
+              <button type="button" onClick={() => setTutorNudge(null)}>先歇会</button>
+            </div>
+          </div>
+        ) : null}
+
         {showHome ? (
-          <div className="chat-scroll">
+        <div className="chat-scroll">
             <ChatHome
               input={input}
               onInputChange={setInput}
@@ -3260,6 +3306,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
               onTimer={() => window.dispatchEvent(new CustomEvent('coisle:focus-open'))}
               planMode={planMode}
               onTogglePlan={() => setPlanMode((v) => !v)}
+              mcp={mcp}
               toolChips={toolChips}
               onAddToolChip={(chip) => setToolChips((list) => (list.some((c) => c.type === chip.type && c.id === chip.id) ? list : [...list, chip]))}
               onRemoveToolChip={(chip) => setToolChips((list) => list.filter((c) => !(c.type === chip.type && c.id === chip.id)))}
@@ -3346,6 +3393,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
                 onTogglePlan={() => setPlanMode((v) => !v)}
                 skills={skills}
                 plugins={plugins}
+                mcp={mcp}
                 onResearch={openResearch}
                 onLab={openLab}
                 onTimer={() => window.dispatchEvent(new CustomEvent('coisle:focus-open'))}

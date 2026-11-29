@@ -446,6 +446,12 @@ export function usePalaceContent() {
     setContent((current) => (typeof mutate === 'function' ? mutate(current) : mutate))
   }, [])
 
+  useEffect(() => {
+    const onRefresh = () => setContent(loadContent(getOwnerScope()))
+    window.addEventListener('coisle:palace-refresh', onRefresh)
+    return () => window.removeEventListener('coisle:palace-refresh', onRefresh)
+  }, [])
+
   return [content, update]
 }
 

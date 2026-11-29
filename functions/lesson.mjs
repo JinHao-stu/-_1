@@ -1557,6 +1557,7 @@ function makeLabLibraryBlock(selected = '') {
     labs: [
       'clt', 'regression', 'bayes', 'projectile', 'economics-supply-demand', 'custom-learning-curve',
       'market_shop', 'mayor', 'plinko_challenge',
+      'open_2048', 'open_hanoi', 'open_nim', 'open_life',
     ],
     selected,
   }
@@ -1636,6 +1637,28 @@ function simEngineFor(concept) {
 // ------------------------------------------------------------------
 // 模态补全
 // ------------------------------------------------------------------
+
+/**
+ * 先玩再看：把第一个交互实验/游戏提到最前面（结论句、实验库之后）。
+ * 不改变块内容，只调整顺序；用户先预测/动手，再读讲解。
+ */
+export function frontloadExperiment(blocks) {
+  const list = Array.isArray(blocks) ? [...blocks] : []
+  const head = []
+  if (list[0]?.type === 'prose' && list[0].variant === 'summary') head.push(list.shift())
+  const labIndex = list.findIndex((block) => block.type === 'lab_library')
+  if (labIndex >= 0) head.push(...list.splice(labIndex, 1))
+  const order = ['game', 'sim', 'plot']
+  let picked = -1
+  let pickedType = ''
+  for (const type of order) {
+    const index = list.findIndex((block) => block.type === type)
+    if (index >= 0) { picked = index; pickedType = type; break }
+  }
+  if (picked < 0) return [...head, ...list]
+  const [experiment] = list.splice(picked, 1)
+  return [...head, experiment, ...list]
+}
 
 function ensureModalities(draft, { concept = '', outline = null, question = '', plan = null, now = new Date() } = {}) {
   let blocks = [...draft.ui.blocks]
@@ -1746,6 +1769,8 @@ function ensureModalities(draft, { concept = '', outline = null, question = '', 
   }
   // 上限/分段：块数过多时保住所有必选模态，单块正文已按段落切开。
   blocks = capLessonBlocks(blocks)
+  // 交互实验前置：先玩/先预测，再读讲解。
+  blocks = frontloadExperiment(blocks)
   meta.experiment = {
     engine: experiment.engine,
     labId: experiment.labId,

@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react'
 import { motion, useReducedMotion } from 'framer-motion'
 import { Check, Lock, Sparkles, Star, Trophy } from 'lucide-react'
-import { ACHIEVEMENTS, achievementProgress, useAchievements } from '../../components/AchievementLayer.jsx'
+import { achievementProgress, useAchievements } from '../../components/AchievementLayer.jsx'
 import { CARD_SKINS, writeCardSkin } from '../../lib/card-skins.js'
 import './achievement-wall.css'
 
@@ -28,6 +28,7 @@ export default function AchievementWall() {
   const reduce = useReducedMotion()
   const { stats, achievements, unlockedCount, total, collect } = useAchievements()
   const [filter, setFilter] = useState('all')
+  const [seriesFilter, setSeriesFilter] = useState('all')
 
   const rows = useMemo(() => achievements.map((item) => ({
     ...item,
@@ -35,11 +36,25 @@ export default function AchievementWall() {
     reward: CARD_SKINS.find((skin) => skin.unlock === item.id) || null,
   })), [achievements, stats])
 
+  const seriesGroups = useMemo(() => {
+    const map = new Map()
+    for (const item of rows) {
+      if (!item.series) continue
+      const group = map.get(item.series) || { id: item.series, label: item.seriesLabel, total: 0, done: 0 }
+      group.total += 1
+      if (item.unlocked) group.done += 1
+      map.set(item.series, group)
+    }
+    return [...map.values()]
+  }, [rows])
+
   const shown = useMemo(() => {
-    if (filter === 'done') return rows.filter((item) => item.unlocked)
-    if (filter === 'doing') return rows.filter((item) => !item.unlocked)
-    return rows
-  }, [rows, filter])
+    let list = rows
+    if (seriesFilter !== 'all') list = list.filter((item) => item.series === seriesFilter)
+    if (filter === 'done') return list.filter((item) => item.unlocked)
+    if (filter === 'doing') return list.filter((item) => !item.unlocked)
+    return list
+  }, [rows, filter, seriesFilter])
 
   const pct = total ? Math.round((unlockedCount / total) * 100) : 0
   const next = rows.filter((item) => !item.unlocked).sort((a, b) => b.progress.pct - a.progress.pct)[0] || null
@@ -79,6 +94,26 @@ export default function AchievementWall() {
         </div>
       </div>
 
+      {seriesGroups.length ? (
+        <div className="achv-series" role="tablist" aria-label="里程碑系列">
+          <button type="button" role="tab" aria-selected={seriesFilter === 'all'} className={seriesFilter === 'all' ? 'is-on' : ''} onClick={() => setSeriesFilter('all')}>
+            全部系列 <em>{unlockedCount}/{total}</em>
+          </button>
+          {seriesGroups.map((group) => (
+            <button
+              key={group.id}
+              type="button"
+              role="tab"
+              aria-selected={seriesFilter === group.id}
+              className={seriesFilter === group.id ? 'is-on' : ''}
+              onClick={() => setSeriesFilter((current) => (current === group.id ? 'all' : group.id))}
+            >
+              {group.label} <em>{group.done}/{group.total}</em>
+            </button>
+          ))}
+        </div>
+      ) : null}
+
       <div className="achv-grid">
         {shown.map((item, index) => {
           const Icon = item.Icon || Star
@@ -86,7 +121,7 @@ export default function AchievementWall() {
           return (
             <motion.article
               key={item.id}
-              className={`achv-card${item.unlocked ? ' is-on' : ''}${item.rare ? ' is-rare' : ''}`}
+              className={`achv-card${item.unlocked ? ' is-on' : ''}${item.rare ? ' is-rare' : ''}${item.legendary ? ' is-legend' : ''}`}
               initial={reduce ? false : { opacity: 0, y: 14 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.32, delay: Math.min(index, 6) * 0.035, ease: [0.22, 1, 0.36, 1] }}
@@ -97,7 +132,8 @@ export default function AchievementWall() {
                   {item.unlocked ? <Icon size={19} strokeWidth={1.7} /> : <Lock size={15} strokeWidth={1.8} />}
                 </span>
                 <span className="achv-flags">
-                  {item.rare ? <span className="achv-flag is-rare"><Trophy size={9} /> 稀有</span> : null}
+                  {item.series ? <span className={`achv-flag is-series${item.legendary ? ' is-legend' : ''}`}>{item.seriesLabel} · 第 {item.tier} 阶</span> : null}
+                  {item.rare ? <span className="achv-flag is-rare"><Trophy size={9} /> {item.legendary ? '传说' : '稀有'}</span> : null}
                   {item.unlocked && !item.collected ? (
                     <button type="button" className="achv-flag is-new" onClick={() => collect(item.id)}>
                       <Sparkles size={9} /> 收下
@@ -162,5 +198,9 @@ function unitOf(item) {
   if (item.metric === 'runs') return '次对话'
   if (item.metric === 'memory') return '条'
   if (item.metric === 'experiences') return '张'
+  if (item.metric === 'masteryAttempts') return '次作答'
+  if (item.metric === 'focusMinutes') return '分钟'
+  if (item.metric === 'focusSessions') return '次专注'
+  if (item.metric === 'teachRuns') return '节'
   return '项'
 }

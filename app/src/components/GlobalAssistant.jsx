@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Activity, CalendarDays, ChevronRight, CornerDownLeft, GraduationCap, Highlighter, History, Layers, ListTodo,
+  Activity, Bot, CalendarDays, ChevronRight, CornerDownLeft, GraduationCap, Highlighter, History, Layers, ListTodo,
   Plug, Sparkles, SquarePen, Trash2, Users, Wrench, X,
 } from 'lucide-react'
 import Markdown from '../lib/markdown.jsx'
@@ -205,6 +205,12 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
   // SuperAgent 的非跳转动作：计时、老师模式、提醒。返回 true 表示已处理。
   const runSuperIntent = async (intent) => {
     if (!intent) return false
+    if (intent.target === 'supervisor') {
+      window.dispatchEvent(new Event('coisle:supervisor-open'))
+      pushThread({ role: 'assistant', text: '> 已打开全局大总管。你只告诉它要做什么，它会决定派给哪个团队或哪几位 Bot。' })
+      setOpen(false)
+      return true
+    }
     if (intent.target === 'focus') {
       if (intent.payload?.stop) {
         focusTimer.pause()
@@ -279,6 +285,10 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
       {
         id: 'cmd:browser', kind: 'command', name: '内置浏览器', label: '/浏览器', hint: '打开内置浏览器（可搜索）', icon: ChevronRight,
         run: () => { navigateWithHandoff('browser'); dismiss() },
+      },
+      {
+        id: 'cmd:supervisor', kind: 'command', name: '大总管', label: '/大总管', hint: '唯一调度入口：由它决定派给哪个团队或 Bot', icon: Bot,
+        run: () => { window.dispatchEvent(new Event('coisle:supervisor-open')); dismiss() },
       },
       {
         id: 'cmd:teams', kind: 'command', name: '专家团', label: '/专家团', hint: '把当前问题交给专家团接力', icon: Users,
@@ -609,7 +619,8 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
       const baseSystem = [
         '你是 COISLE 的全局控制助理：能解释页面、直接操作应用，也能联网检索、查文献、发现技能与发起专家团。',
         '基于用户提供的真实数据与联网结果回答，不编造课程、作业、文献、DOI 或链接。',
-        '回答用中文 Markdown；完整但不啰嗦。涉及讲解时按「先结论一句 → 例子 → 直觉 → 形式化 → 反例/边界 → 检查理解」；涉及科研时必须给 DOI/URL 与证据等级，查不到就说查不到。',
+        '回答用中文 Markdown；默认详细。涉及讲解时按正常获取知识的顺序：先具体问题/现象 → 先猜笨办法 → 猜不通在哪 → 引入工具/定义 → 解决 → 换场景验证；再按「结论一句 → 例子 → 直觉 → 形式化 → 反例/边界 → 检查理解」。',
+        '讲题必须列已知/未知/目标，给出笨办法与卡点，逐步推导，每步写「做什么/为什么/得到什么」，不跳代数、不写「显然/易得」，最后代数字验算并给迁移题。涉及科研时必须给 DOI/URL 与证据等级，查不到就说查不到。',
         '外部事实（推荐/最新/有哪些/值不值得/现在怎么样）必须先联网并给来源；没有联网结果就明说。',
         COMMAND_HELP,
         '执行界面操作时只选一行 ACTION，参数写清楚；不需要操作时不要输出 ACTION。',
@@ -650,7 +661,7 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
             context: agentContext,
             message: task,
             temperature: 0.4,
-            maxTokens: 1200,
+            maxTokens: 3200,
             allowTools: true,
             reasoningEffort: readReasoningEffort(),
           },
@@ -669,7 +680,7 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
           system: `${baseSystem}\n${personaPrompt(livePersona)}${webBlock ? `\n\n${webBlock}` : ''}`,
           messages: [{ role: 'user', content: `${agentContext}\n\n用户：${task}` }],
           temperature: 0.4,
-          maxTokens: 1200,
+          maxTokens: 3200,
           reasoningEffort: readReasoningEffort(),
         })
         replyText = data?.text

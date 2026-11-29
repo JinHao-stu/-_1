@@ -233,3 +233,14 @@
   .achv-card, .achv-shine, .achv-flag.is-new { transition: none; animation: none; }
   .achv-card:hover { transform: none; }
 }
+/* 可无限延伸的系列：系列筛选 + 传说阶 */
+.achv-series { display: flex; gap: 5px; flex-wrap: wrap; margin-top: -4px; }
+.achv-series button { display: inline-flex; align-items: center; gap: 4px; height: 23px; padding: 0 9px; border: 1px solid var(--line); border-radius: 999px; background: var(--bg-1); color: var(--ink-3); font-size: 9.5px; cursor: pointer; }
+.achv-series button em { font-style: normal; font-family: var(--font-mono); font-size: 8.5px; color: var(--ink-3); }
+.achv-series button:hover { color: var(--ink-0); border-color: var(--line-strong); }
+.achv-series button.is-on { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 36%, var(--line)); background: var(--accent-soft); }
+.achv-series button.is-on em { color: var(--accent); }
+.achv-flag.is-series { color: var(--ink-3); font-size: 8px; }
+.achv-flag.is-series.is-legend { color: var(--sem-unverified); border-color: color-mix(in srgb, var(--sem-unverified) 40%, var(--line)); }
+.achv-card.is-legend.is-on { border-color: color-mix(in srgb, var(--sem-unverified) 55%, var(--line)); box-shadow: 0 18px 34px -30px color-mix(in srgb, var(--sem-unverified) 70%, transparent); }
+.achv-card.is-legend.is-on .achv-medal { background: linear-gradient(145deg, #e0b25c, #9b5f2a); }

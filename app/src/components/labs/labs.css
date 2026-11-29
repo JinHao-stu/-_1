@@ -1075,3 +1075,7 @@
   color: var(--ink-3, #b3adc7);
   margin-right: 2px;
 }
+.lab-library-license { font-family: var(--font-mono); font-size: 8.5px; color: var(--sem-unverified, #a06a2e); letter-spacing: .02em; }
+.lab-library-source { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin: 6px 0 8px; font-size: 9.5px; color: var(--ink-3, #8a8194); }
+.lab-library-source a { color: var(--accent, #a8446a); text-decoration: none; border-bottom: 1px dotted currentColor; }
+.lab-library-source em { font-style: normal; flex: 1; min-width: 180px; line-height: 1.5; }

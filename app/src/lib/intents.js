@@ -57,6 +57,11 @@ export function matchIntent(raw) {
     if (kw) return { target: 'vault', payload: { search: true, q: kw }, label: `搜索笔记「${kw}」` }
   }
 
+  // 全局大总管：唯一调度入口
+  if (/^(?:请|帮我)?\s*(?:找|叫|打开|唤醒|问问)?\s*(?:全局)?大总管[。!！]?$/.test(q)) {
+    return { target: 'supervisor', payload: {}, label: '打开全局大总管' }
+  }
+
   // 专注计时（岛内真实计时，不是跳页）
   m = q.match(/^(?:请|帮我)?\s*(?:开始|来|进入|开个|开一个)?\s*(\d{1,3})\s*分钟(?:的)?\s*(?:专注|计时|番茄|学习|工作)/)
   if (m) {
@@ -142,6 +147,7 @@ export const INTENT_BY_KEY = {
     const kw = String(arg || '').trim().slice(0, 60)
     return kw ? { target: 'vault', payload: { search: true, q: kw }, label: `搜索笔记「${kw}」` } : null
   },
+  open_supervisor: () => ({ target: 'supervisor', payload: {}, label: '打开全局大总管' }),
   start_focus: (arg) => {
     const minutes = Math.max(1, Math.min(180, Number(String(arg || '').replace(/[^0-9]/g, '')) || 25))
     return { target: 'focus', payload: { minutes }, label: `开始 ${minutes} 分钟专注` }
@@ -226,7 +232,7 @@ export const COMMAND_HELP = [
   '可用操作（需要执行时，回复第一行必须是 ACTION: key | 参数，第二行起才写说明）：',
   'new_note | 标题；search_notes | 关键词；add_todo | 内容；add_todos | 多条待办，用 ;; 分隔；add_assignment | 标题；',
   'review_cards；add_card；create_team；create_workflow；import_schedule；',
-  'start_focus | 分钟数；stop_focus；teach_me | 主题（老师模式，从零讲起）；add_reminder | 自然语言时间+内容，例如「20:30 背单词」；',
+  'start_focus | 分钟数；stop_focus；teach_me | 主题（老师模式，从零讲起）；add_reminder | 自然语言时间+内容，例如「20:30 背单词」；open_supervisor；',
   'open_page | chat|vault|canvas|mindmap|workflows|cards|plan|teams|commons|community|receipt|settings|profile',
   'open_browser | 完整网址（打开内置浏览器并加载，例如视频/B 站/YouTube/AI 找到的答案页）；play_video | 视频地址（一键交给内置浏览器播放）',
 ].join('\n')

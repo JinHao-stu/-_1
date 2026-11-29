@@ -28,7 +28,7 @@
 | V13-22 | 专家团：模型/MCP/skill 设置不要跳页；Bot 独立沙箱；Bot 浏览器；大总管派单；对齐 GrokBot | 已修复 | 团队内联沙箱（模型/MCP/技能/插件/浏览器/角色指令）、每 Bot 私有记忆与浏览器、大总管跨团队派单；构建 + harness 246/246（TeamSandbox.jsx / TeamBrowser.jsx / teamchat.mjs / team-runner.mjs / routes.mjs） |
 | V13-23 | 管理端功能少：警告/封禁/风控/巡检 AI/登录消息/风格统一 | 已修复 | 管理端警告/限制/封禁/解除、备注与日志、诊断巡检 AI（无模型时明确 aiError）、登录消息、站长打赏卡与统一样式（AdminDashboard.jsx / site-admin.mjs / routes.mjs） |
 | V13-24 | 全局 AI 要 SuperAgent：规划/提醒/强制老师/操控全站；/ 不要只跳 | 已修复 | SuperAgent 真实动作：专注开始/停止、老师模式、本机提醒、批量待办写入计划（自然语言与 ACTION:add_todos）、/专注 /复习；多步计划以单轮动作执行，不做无人值守连续操作（intents.js / reminders.js / GlobalAssistant.jsx） |
-| V13-25 | 教学仍高高在上，要当学生什么都不懂；小游戏/视频内嵌/开源游戏素材 | 部分 | 课程提示词新增强制「零基础契约」：开头说明不需要会什么、需要先备就用生活例子补、禁止「显然/众所周知」；已有 7 类游戏、实验库、分步样例与真实视频建议；开源游戏素材未逐一引入（lesson-prompt.mjs） |
+| V13-25 | 教学仍高高在上，要当学生什么都不懂；小游戏/视频内嵌/开源游戏素材 | 已修复 | 课程强制零基础契约 + 详细讲解链；4 款开源游戏逐一接入（2048/汉诺塔/Nim/生命游戏，含许可证/来源/概念映射）；实验前置；已有 7 类游戏、实验库、真实视频建议（lesson-prompt.mjs / lesson.mjs / open-source.js / ExperimentLibrary.jsx） |
 | V13-26 | 思维导图大纲要对齐幕布全部功能；Mermaid 官方全功能自由编辑 | 已修复 | 大纲右键完整、Mermaid 15 类图表与导入解析扩展、图片/文稿嵌入、分屏；mindmap 7/7 + canvas 58/58（MindMapView.jsx / MermaidStudio.jsx / mindmap.js） |
 | V13-27 | 记忆架构参考“参考思路”与 archify，补齐模型记忆 | 已修复（v1） | 新增四层记忆（工作/语义/情景/程序）、写入闸（密钥/越权指令拒绝、去重合并）、衰减检索、归档/体检；上下文引擎接入层级与安全过滤；设置页显示四层与体检（memory-system.mjs / context-engine.mjs / SettingsView.jsx） |
 | V13-28 | 专家团能力与主站互通，但各自沙箱；主管可安排团队 | 已修复 | 专家团能力与主站互通、各自沙箱；主管可安排团队并回同一条对话（teams.mjs / teamchat.mjs / TeamsView.jsx） |

@@ -30,16 +30,9 @@ const MUTE_STORE_KEY = 'coisle.teamMuted.v1'
 const TASK_STATUS_LABEL = { pending: '待审批', approved: '已批准', running: '执行中', done: '已完成', failed: '失败', rejected: '已拒绝' }
 const threadStoreKey = (teamId, memberId = '') => `${teamId}::${memberId || 'group'}`
 
-function supervisorOf(team) {
-  if (team?.supervisor?.enabled === false) return null
-  return {
-    id: SUPERVISOR_ID,
-    name: team?.supervisor?.name || '大总管',
-    role: '主管 Agent · 顶层任务拆解与派单',
-    instructions: team?.supervisor?.instructions || '你只做三件事：拆顶层任务、按团队与成员派单、汇总回执。',
-    supervisor: true,
-    virtual: true,
-  }
+// 团队内不再有独立“大总管”；唯一调度入口是全局大总管（Shell 挂载）。
+function supervisorOf() {
+  return null
 }
 
 function readThreadStore() {

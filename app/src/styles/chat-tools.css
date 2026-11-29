@@ -997,3 +997,11 @@ input:focus { outline: none; }
 /* 顶栏「更多」与侧栏尺寸收敛 */
 .chat-topbar-more { font-size: 11px; }
 .chat-topbar-more .mk-dynamic-head { height: 28px; }
+/* 老师的跨轮提醒：只在检测到回避/挫败时出现，可立刻做 2 分钟或休息 */
+.chat-tutor-nudge { display: flex; align-items: center; gap: 9px; margin: 6px 14px 0; padding: 8px 11px; border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line)); border-radius: 13px; background: color-mix(in srgb, var(--accent-soft) 70%, var(--bg-1)); }
+.chat-tutor-nudge-label { flex: none; font-family: var(--font-mono); font-size: 8.5px; letter-spacing: .08em; color: var(--accent); }
+.chat-tutor-nudge p { flex: 1; margin: 0; font-size: 11px; line-height: 1.5; color: var(--ink-1); }
+.chat-tutor-nudge-actions { display: inline-flex; gap: 5px; flex: none; }
+.chat-tutor-nudge-actions button { height: 24px; padding: 0 9px; border: 1px solid var(--line); border-radius: 999px; background: var(--bg-1); color: var(--ink-2); font-size: 10px; cursor: pointer; }
+.chat-tutor-nudge-actions button:first-child { border-color: var(--accent); background: var(--accent); color: #fff; }
+@media (max-width: 640px) { .chat-tutor-nudge { flex-wrap: wrap; margin: 5px 8px 0; } .chat-tutor-nudge-actions { width: 100%; } }

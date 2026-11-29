@@ -2,8 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
-  BookOpen, Brain, Check, Compass, FileText, Flame, Layers, MessageSquare,
-  Sparkles, Star, Trophy, Zap,
+  BookOpen, Brain, Check, Clock3, Compass, FileText, Flame, GraduationCap, Layers, MessageSquare,
+  Sparkles, Star, Target, Trophy, Zap,
 } from 'lucide-react'
 import HoloCard from './bits/comp/HoloCard.jsx'
 import { Btn } from './ui/ui.jsx'
@@ -112,6 +112,113 @@ export const ACHIEVEMENTS = [
   },
 ]
 
+// ============================================================
+// 可无限延伸的里程碑：不是固定 9 张卡，而是按真实计数不断长出新的一阶。
+// 每一阶都用同一个确定规则生成，达到阈值即自动解锁；下一阶永远存在。
+// ============================================================
+const SERIES = [
+  {
+    id: 'reviews', label: '主动回忆', icon: Brain, metric: 'reviews', unit: '次',
+    thresholds: [25, 50, 100, 250, 500, 1000, 2000, 3650],
+    title: (n) => `回忆 ${n.toLocaleString('zh-CN')} 次`,
+    desc: (n) => `累计完成 ${n.toLocaleString('zh-CN')} 次主动回忆。不是重读，是从记忆里把答案拉出来。`,
+  },
+  {
+    id: 'notes', label: '知识花园', icon: BookOpen, metric: 'notes', unit: '篇',
+    thresholds: [25, 50, 100, 200, 365, 500, 1000],
+    title: (n) => `${n} 篇笔记`,
+    desc: (n) => `知识库长到 ${n} 篇。下一步不是继续堆，而是把重复的概念合并成一条主线。`,
+  },
+  {
+    id: 'cards', label: '闪卡', icon: Layers, metric: 'cards', unit: '张',
+    thresholds: [10, 25, 50, 100, 250, 500, 1000],
+    title: (n) => `${n} 张闪卡`,
+    desc: (n) => `把 ${n} 个知识点拆成了可主动回忆的问答。`,
+  },
+  {
+    id: 'runs', label: '真实对话', icon: MessageSquare, metric: 'runs', unit: '次',
+    thresholds: [5, 25, 50, 100, 250, 500, 1000],
+    title: (n) => `${n} 次真实对话`,
+    desc: (n) => `完成 ${n} 次真实模型运行；每一次都留下了可回看的回执。`,
+  },
+  {
+    id: 'memory', label: '长期记忆', icon: Sparkles, metric: 'memory', unit: '条',
+    thresholds: [10, 25, 50, 100, 200],
+    title: (n) => `${n} 条长期记忆`,
+    desc: (n) => `有 ${n} 条被确认过的经验进入长期记忆，之后的回答会更贴近你。`,
+  },
+  {
+    id: 'mastery', label: '掌握度', icon: Target, metric: 'masteryAttempts', unit: '次作答',
+    thresholds: [10, 25, 50, 100, 250, 500, 1000],
+    title: (n) => `${n} 次掌握度作答`,
+    desc: (n) => `累计 ${n} 次带判定的作答；掌握度只由真实作答更新，不由打开页面增加。`,
+  },
+  {
+    id: 'focus', label: '专注', icon: Clock3, metric: 'focusMinutes', unit: '分钟',
+    thresholds: [25, 60, 180, 600, 1500, 3000, 6000, 12000],
+    title: (n) => `专注 ${n >= 60 ? `${Math.round(n / 60)} 小时` : `${n} 分钟`}`,
+    desc: (n) => `累计完成 ${n} 分钟专注计时。中途停下不算完成，也不扣分。`,
+  },
+  {
+    id: 'teach', label: '被教', icon: GraduationCap, metric: 'teachRuns', unit: '节',
+    thresholds: [1, 5, 10, 25, 50, 100],
+    title: (n) => `${n} 节老师模式`,
+    desc: (n) => `让老师从零讲起 ${n} 次。真正学会的证据，是之后能自己做出来。`,
+  },
+]
+
+function extendThresholds(list, value) {
+  const out = [...list]
+  const ceiling = Math.max(Number(value) || 0, out[out.length - 1] || 1) * 2
+  let last = out[out.length - 1] || 1
+  while (out.length < 12 && last < ceiling) {
+    last *= 2
+    out.push(last)
+  }
+  return out.slice(0, 12)
+}
+
+export function dynamicMilestones(stats = {}) {
+  const rows = []
+  for (const series of SERIES) {
+    const value = Math.max(0, Number(stats[series.metric]) || 0)
+    const thresholds = extendThresholds(series.thresholds, value)
+    thresholds.forEach((threshold, index) => {
+      const tier = index + 1
+      const rare = tier >= 3
+      rows.push({
+        id: `dyn:${series.id}:${threshold}`,
+        series: series.id,
+        seriesLabel: series.label,
+        tier,
+        rare,
+        legendary: tier >= 6,
+        metric: series.metric,
+        target: threshold,
+        title: series.title(threshold),
+        desc: series.desc(threshold),
+        Icon: series.icon,
+        check: () => value >= threshold,
+        proof: () => `${series.label} ${value.toLocaleString('zh-CN')} / ${threshold.toLocaleString('zh-CN')} ${series.unit}`,
+      })
+    })
+  }
+  return rows
+}
+
+function readFocusStats() {
+  try {
+    const list = JSON.parse(localStorage.getItem('coisle.focus.sessions.v1') || '[]')
+    if (!Array.isArray(list)) return { sessions: 0, minutes: 0 }
+    return {
+      sessions: list.length,
+      minutes: list.reduce((sum, item) => sum + Math.max(0, Number(item?.minutes) || 0), 0),
+    }
+  } catch {
+    return { sessions: 0, minutes: 0 }
+  }
+}
+
 function safeCount(value) {
   const n = Number(value)
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0
@@ -127,15 +234,23 @@ export function achievementProgress(achievement, stats) {
 export function achievementStatsFromApp(app) {
   const notes = Math.max(safeCount(app?.vault?.stats?.notes), safeCount(app?.notes?.length))
   const cards = Math.max(safeCount(app?.cards?.stats?.total), safeCount(app?.cards?.items?.length))
+  const focus = readFocusStats()
+  const concepts = Array.isArray(app?.plan?.mastery?.concepts) ? app.plan.mastery.concepts : []
+  const runs = Array.isArray(app?.runs) ? app.runs : []
   return {
     notes,
     cards,
     reviews: safeCount(app?.cards?.reviews?.length),
-    runs: safeCount(app?.runs?.length),
+    runs: safeCount(runs.length),
     memory: safeCount(app?.memory?.length),
     experiences: safeCount(app?.experiences?.length),
     profiles: safeCount(app?.config?.profiles?.length),
     apiReady: Boolean(app?.canChat),
+    masteryAttempts: concepts.reduce((sum, item) => sum + safeCount(item?.attempts), 0),
+    masteryConcepts: concepts.filter((item) => safeCount(item?.attempts) > 0).length,
+    teachRuns: runs.filter((run) => ['teach', 'lesson', 'tutor'].includes(String(run?.mode || ''))).length,
+    focusSessions: focus.sessions,
+    focusMinutes: focus.minutes,
   }
 }
 
@@ -196,6 +311,12 @@ function sameUnlocked(a, b) {
  */
 export function useAchievements() {
   const app = useApp()
+  const [focusTick, setFocusTick] = useState(0)
+  useEffect(() => {
+    const onFocus = () => setFocusTick((value) => value + 1)
+    window.addEventListener('coisle:focus-complete', onFocus)
+    return () => window.removeEventListener('coisle:focus-complete', onFocus)
+  }, [])
   const stats = useMemo(
     () => achievementStatsFromApp(app),
     [
@@ -209,8 +330,12 @@ export function useAchievements() {
       app?.experiences?.length,
       app?.config?.profiles?.length,
       app?.canChat,
+      app?.plan?.mastery?.concepts,
+      app?.runs,
+      focusTick,
     ],
   )
+  const allAchievements = useMemo(() => [...ACHIEVEMENTS, ...dynamicMilestones(stats)], [stats])
   const [store, setStore] = useState(() => readAchievements())
   const [queue, setQueue] = useState([])
   const primedRef = useRef(false)
@@ -221,7 +346,7 @@ export function useAchievements() {
     const unlocked = { ...live.unlocked }
     const now = new Date().toISOString()
     const fresh = []
-    for (const achievement of ACHIEVEMENTS) {
+    for (const achievement of allAchievements) {
       if (!achievement.check(stats)) continue
       if (unlocked[achievement.id]) continue
       unlocked[achievement.id] = { unlockedAt: now, collected: false, collectedAt: null }
@@ -242,7 +367,7 @@ export function useAchievements() {
       setStore((prev) => (sameUnlocked(prev, live) ? prev : live))
     }
     primedRef.current = true
-  }, [stats, app?.status])
+  }, [stats, app?.status, allAchievements])
 
   const collect = useCallback((id) => {
     setStore((prev) => {
@@ -263,7 +388,7 @@ export function useAchievements() {
 
   const dismiss = useCallback(() => setQueue([]), [])
 
-  const achievements = useMemo(() => ACHIEVEMENTS.map((achievement) => {
+  const achievements = useMemo(() => allAchievements.map((achievement) => {
     const entry = store.unlocked[achievement.id] || null
     return {
       ...achievement,
@@ -272,18 +397,18 @@ export function useAchievements() {
       collected: Boolean(entry?.collected),
       collectedAt: entry?.collectedAt || null,
     }
-  }), [store])
+  }), [store, allAchievements])
 
   const unlockedCount = useMemo(
-    () => ACHIEVEMENTS.filter((achievement) => store.unlocked[achievement.id]).length,
-    [store],
+    () => allAchievements.filter((achievement) => store.unlocked[achievement.id]).length,
+    [store, allAchievements],
   )
 
   return {
     stats,
     achievements,
     unlockedCount,
-    total: ACHIEVEMENTS.length,
+    total: allAchievements.length,
     queue,
     collect,
     dismiss,

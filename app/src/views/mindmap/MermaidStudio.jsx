@@ -247,6 +247,83 @@ const DIAGRAMS = [
     记下易错点: 4: 学生
     安排下次: 5: 学生`,
   },
+  {
+    id: 'sankey',
+    label: '桑基图',
+    hint: 'sankey-beta',
+    code: `sankey-beta
+
+Reading,Notes,6
+Reading,Forgetting,3
+Notes,Flashcards,4
+Notes,Mindmap,2
+Flashcards,LongTerm,3
+Mindmap,LongTerm,1`,
+  },
+  {
+    id: 'packet',
+    label: '报文图',
+    hint: 'packet-beta',
+    code: `packet-beta
+title TCP 握手
+0-15: "源端口"
+16-31: "目标端口"
+32-63: "序列号"
+64-95: "确认号"
+96-99: "数据偏移"
+100-105: "保留"
+106-111: "标志位"`,
+  },
+  {
+    id: 'architecture',
+    label: '架构图',
+    hint: 'architecture-beta',
+    code: `architecture-beta
+  group api(cloud)[API]
+  service db(database)[数据库] in api
+  service server(server)[服务器] in api
+  service disk1(disk)[存储] in api
+  db:L -- R:server
+  server:L -- R:disk1`,
+  },
+  {
+    id: 'radar',
+    label: '雷达图',
+    hint: 'radar-beta',
+    code: `radar-beta
+  title 学习能力画像
+  axis a["概念"], b["计算"], c["迁移"], d["表达"], e["复习"]
+  curve self["现在"]{4,3,2,4,3}
+  curve goal["目标"]{5,4,4,5,5}
+  max 5`,
+  },
+  {
+    id: 'treemap',
+    label: '矩形树图',
+    hint: 'treemap-beta',
+    code: `treemap-beta
+"课程"
+    "微积分": 40
+    "统计": 30
+    "编程": 20
+    "写作": 10`,
+  },
+  {
+    id: 'requirement',
+    label: '需求图',
+    hint: 'requirementDiagram',
+    code: `requirementDiagram
+  requirement Reviewable {
+    id: 1
+    text: every card must be actively recallable
+    risk: high
+    verifymethod: test
+  }
+  element FlashcardSystem {
+    type: software
+  }
+  FlashcardSystem - satisfies -> Reviewable`,
+  },
 ]
 
 const COISLE_THEME = {

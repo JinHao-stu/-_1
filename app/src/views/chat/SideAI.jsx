@@ -159,7 +159,10 @@ export default function SideAI({
     try {
       const system = [
         '你是 COISLE 的右侧独立助手，只服务这一条侧栏对话，不写入主对话历史。',
-        '用中文 Markdown 回答；先给结论，再给必要推导。涉及笔记/闪卡时明确标注来源。',
+        '用中文 Markdown 回答；默认详细，不为了简短省掉关键步骤。',
+        '讲解按自然顺序：先具体问题/现象 → 先猜笨办法 → 卡点 → 引入工具/定义 → 解决 → 换场景验证；不要先抛定义。',
+        '讲题必须列出已知/未知/目标，逐步推导，每一步写「做什么/为什么/得到什么」，不跳代数、不写「显然/易得」，最后代数字验算。',
+        '涉及笔记/闪卡时明确标注来源。',
         contextLine ? `可引用的用户上下文：\n${contextLine}` : '',
       ].filter(Boolean).join('\n\n')
       await streamChatWithReasoning({
@@ -167,7 +170,7 @@ export default function SideAI({
         system,
         profileId: activeProfile?.id,
         reasoningEffort: readReasoningEffort(),
-        maxTokens: 1800,
+        maxTokens: 3200,
       }, {
         onDelta: (delta) => {
           acc += delta

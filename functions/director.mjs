@@ -11,7 +11,7 @@
 
 export const STANCES = Object.freeze(['encourage', 'probe', 'pushback', 'uncertain', 'support', 'acknowledge'])
 
-export const MOVES = Object.freeze(['explain', 'ask', 'research', 'simulate', 'quiz', 'note', 'capture_seed', 'retrieve', 'plan'])
+export const MOVES = Object.freeze(['explain', 'ask', 'research', 'simulate', 'quiz', 'note', 'capture_seed', 'retrieve', 'plan', 'rest'])
 
 export const MOVE_COST = Object.freeze({
   explain: 1,
@@ -23,6 +23,7 @@ export const MOVE_COST = Object.freeze({
   capture_seed: 1,
   retrieve: 1,
   plan: 2,
+  rest: 0,
 })
 
 const CONFUSION = /不懂|不会|卡住|卡在|搞混|迷糊|听不懂|看不明白|还是不明白|没懂|晕/
@@ -31,7 +32,9 @@ const ABSOLUTE = /一定|必然|所有|从来|永远|绝对|肯定|完全/
 const CORRECTION = /不对|错了|不是这样|你说错|搞错/
 const FACTUAL = /是什么|为什么|怎么|多少|区别|定义|证明|推导|原理/
 const TASK = /作业|截止|考试|复习|明天|今天|周[一二三四五六日]|deadline|ddl/i
-const FRUSTRATION = /烦|累|焦虑|崩溃|不想学|学不下去|来不及/
+const FRUSTRATION = /烦|累|焦虑|崩溃|不想学|学不下去|来不及|受不了|没动力|摆烂|放弃/
+const AVOIDANCE = /随便|都行|不知道|无所谓|不想|不想动|学不动|没意思|无聊|休息|明天再说|刷手机|刷会|逃避|太难了|好难|算了/
+const POSITIVE = /懂了|明白了|原来如此|会了|有点意思|有用|继续|再来|谢谢|清楚了/
 
 const clamp01 = (value) => Math.max(0, Math.min(1, Number(value) || 0))
 
@@ -57,14 +60,56 @@ export function listen(input) {
 }
 
 /**
+ * 跨轮读状态：不是只看这一句，而是看最近几条用户消息、概念作答历史。
+ * 只用于调整讲法，不给用户贴“懒/笨”的标签，也不写进画像。
+ */
+export function readLearnerState({ messages = [], concept = null, now = Date.now() } = {}) {
+  const recent = (Array.isArray(messages) ? messages : [])
+    .filter((message) => message?.role === 'user' && message?.content)
+    .slice(-8)
+  const texts = recent.map((message) => String(message.content || '').trim()).filter(Boolean)
+  const frustrationCount = texts.filter((text) => FRUSTRATION.test(text)).length
+  const avoidanceCount = texts.filter((text) => AVOIDANCE.test(text)).length
+  const positiveCount = texts.filter((text) => POSITIVE.test(text)).length
+  const shortCount = texts.filter((text) => text.length <= 4).length
+  const history = Array.isArray(concept?.history) ? concept.history : []
+  let recentErrors = 0
+  for (let index = history.length - 1; index >= 0; index -= 1) {
+    if (history[index]?.correct === true) break
+    recentErrors += 1
+  }
+  const motivation = (avoidanceCount >= 2 || frustrationCount >= 2)
+    ? 'low'
+    : positiveCount >= 2 ? 'high' : 'ok'
+  return {
+    motivation,
+    frustrationCount,
+    avoidanceCount,
+    positiveCount,
+    shortCount,
+    recentErrors,
+    evidence: [
+      avoidanceCount ? `回避表达 ${avoidanceCount} 次` : '',
+      frustrationCount ? `挫败表达 ${frustrationCount} 次` : '',
+      positiveCount ? `正反馈 ${positiveCount} 次` : '',
+      recentErrors ? `连续答错 ${recentErrors} 次` : '',
+      shortCount >= 3 ? '连续短回复' : '',
+    ].filter(Boolean),
+    at: new Date(now).toISOString(),
+  }
+}
+
+/**
  * 理解：把信号叠加到学习者状态上，得到「此刻该用什么姿态」。
  * 规则优先、可解释；后续可换成模型判断，但必须保留 reason。
  */
 export function chooseStance(signals, twin = {}) {
   const recentErrors = Number(twin?.recentErrors) || 0
   const confidence = clamp01(twin?.confidence)
+  const motivation = String(twin?.motivation || '')
   if (signals.correction) return { stance: 'acknowledge', reason: '用户指出错误，先接受并修正' }
-  if (signals.frustration || recentErrors >= 3) return { stance: 'support', reason: '情绪信号或连续出错，先降低负担' }
+  if (signals.frustration || motivation === 'low' || recentErrors >= 3) return { stance: 'support', reason: motivation === 'low' ? '最近多次回避/挫败，先接住情绪并降低门槛' : '情绪信号或连续出错，先降低负担' }
+  if (motivation === 'high' && !signals.confusion) return { stance: 'encourage', reason: '最近连续正反馈，先肯定再加深一点' }
   if (signals.idea && signals.absolute) return { stance: 'pushback', reason: '想法里有绝对化表述，需要给反例' }
   if (signals.idea) return { stance: 'encourage', reason: '用户提出自己的想法，先肯定再展开' }
   if (signals.confusion) return { stance: 'probe', reason: '说了不懂，但还不知道卡在哪一层' }
@@ -88,6 +133,10 @@ export function proposeMoves(signals, stance, twin = {}, { budget = 10 } = {}) {
 
   if (signals.correction) add('note', '把纠正后的说法记下来，避免下次再错', 1.2)
   if (signals.frustration) add('ask', '先确认最卡的一步，不继续堆内容', 1.2)
+  if (signals.frustration || twin?.motivation === 'low') {
+    add('rest', '允许先停一下，给一个 2 分钟就能完成的最小动作', 1.3)
+    add('quiz', '只做一道最小题，重建“我能做出来”的感觉', 1.1)
+  }
   if (signals.confusion) {
     add('explain', '直接给一个更小的例子，换一种讲法', 1.1)
     add('quiz', '用一道最小题定位卡在哪', 1.0)
@@ -128,7 +177,7 @@ export function rankMoves(candidates, { stance, twin = {}, budget = 10 } = {}) {
     probe: { ask: 1.25, quiz: 1.15, explain: 0.95 },
     pushback: { explain: 1.2, research: 1.05, note: 1.0 },
     uncertain: { research: 1.2, explain: 0.95 },
-    support: { ask: 1.2, explain: 1.1, quiz: 0.9 },
+    support: { rest: 1.35, quiz: 1.05, ask: 1.1, explain: 1.0 },
     acknowledge: { note: 1.25, explain: 1.05 },
   }[stance] || {}
   return candidates

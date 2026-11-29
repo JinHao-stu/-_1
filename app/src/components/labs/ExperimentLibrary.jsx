@@ -86,9 +86,10 @@ export default function ExperimentLibrary({
             onClick={() => setActive({ kind: 'game', id: game.id })}
             aria-pressed={active.kind === 'game' && active.id === game.id}
           >
-            <span className="lab-library-kind">游戏 · {game.concept}</span>
+            <span className="lab-library-kind">{game.openSource ? '开源素材 · ' : '游戏 · '}{game.concept}</span>
             <strong>{game.title}</strong>
             <span className="lab-library-desc">{game.subtitle}</span>
+            {game.openSource ? <span className="lab-library-license">{game.license} · {game.author.split('；')[0]}</span> : null}
             <span className="lab-library-cta">{active.kind === 'game' && active.id === game.id ? '正在试玩' : '试玩 →'}</span>
           </button>
         ))}
@@ -107,7 +108,15 @@ export default function ExperimentLibrary({
             <div className="lab-library-game-head">
               <span className="lab-badge is-accent">沙箱 HTML</span>
               <span className="lab-badge">allow-scripts · 无网络</span>
+              {activeGame.openSource ? <span className="lab-badge">{activeGame.license}</span> : null}
             </div>
+            {activeGame.openSource ? (
+              <div className="lab-library-source">
+                <span>开源素材 · {activeGame.author}</span>
+                <a href={activeGame.source} target="_blank" rel="noreferrer">来源</a>
+                <em>{activeGame.why}</em>
+              </div>
+            ) : null}
             <SandboxFrame
               html={getGameHtml(activeGame.id, { mode: activeGame.defaultMode })}
               title={`沙箱小游戏：${activeGame.title}`}

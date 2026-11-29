@@ -57,6 +57,7 @@ function ensureTicker() {
       timer = { ...value, running: false, done: true, remaining: 0, updatedAt: Date.now() }
       clearInterval(interval)
       interval = null
+      recordSession(timer.minutes)
       emit()
       if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('coisle:focus-complete', { detail: { task: timer.task, minutes: timer.minutes } }))
       return
@@ -66,6 +67,16 @@ function ensureTicker() {
       emit()
     }
   }, 1000)
+}
+
+function recordSession(minutes) {
+  try {
+    const key = 'coisle.focus.sessions.v1'
+    const list = JSON.parse(localStorage.getItem(key) || '[]')
+    const next = Array.isArray(list) ? list : []
+    next.push({ at: new Date().toISOString(), minutes: Math.max(1, Math.round(Number(minutes) || 25)) })
+    localStorage.setItem(key, JSON.stringify(next.slice(-800)))
+  } catch { /* ignore */ }
 }
 
 export const focusTimer = {

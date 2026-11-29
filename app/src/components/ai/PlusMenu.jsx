@@ -53,6 +53,7 @@ export default function PlusMenu({
   onLab,
   onTimer,
   onMcp,
+  mcp = null,
   onCommands,
   className = '',
 }) {
@@ -122,6 +123,7 @@ export default function PlusMenu({
   const run = (fn) => { setOpen(false); fn?.() }
   const go = (view, payload) => run(() => onNavigate?.(view, payload))
 
+  const mcpServers = (Array.isArray(mcp?.servers) ? mcp.servers : []).filter((server) => server && server.enabled !== false && server.name)
   const skillList = (Array.isArray(skills) ? skills : []).filter((skill) => skill?.name)
   const pluginList = (Array.isArray(plugins) ? plugins : []).filter((plugin) => plugin?.name)
 
@@ -214,7 +216,30 @@ export default function PlusMenu({
               <MenuItem icon={<BookOpen size={14} />} label="查文献" hint="Crossref / OpenAlex / S2 / arXiv" onClick={() => run(onResearch)} />
               <MenuItem icon={<FlaskConical size={14} />} label="交互实验" hint="内嵌可调参数的实验卡" onClick={() => run(onLab)} />
               <MenuItem icon={<Clock3 size={14} />} label="专注计时" hint="番茄钟与短专注" onClick={() => run(onTimer)} />
-              <MenuItem icon={<FileText size={14} />} label="MCP Server" hint="配置与测试远程工具" onClick={() => run(onMcp)} />
+              <MenuItem
+                icon={<FileText size={14} />}
+                label="MCP Server"
+                hint={mcpServers.length ? (deck === 'mcp' ? '收起 MCP 列表' : '本轮直接启用一个远程工具') : '配置与测试远程工具'}
+                checked={deck === 'mcp'}
+                onClick={() => { if (!mcpServers.length) { run(onMcp); return } setDeck(deck === 'mcp' ? '' : 'mcp') }}
+              />
+              {deck === 'mcp' ? (
+                mcpServers.length ? mcpServers.slice(0, 8).map((server) => (
+                  <MenuItem
+                    key={`inline-mcp-${server.name}`}
+                    icon={<FileText size={13} />}
+                    label={server.name}
+                    hint={`${Array.isArray(server.tools) ? server.tools.length : 0} 个工具 · 本轮启用`}
+                    onClick={() => run(() => onPickTool?.({
+                      type: 'mcp',
+                      id: `mcp:${server.name}`,
+                      name: server.name,
+                      description: `MCP Server · ${Array.isArray(server.tools) ? server.tools.length : 0} tools`,
+                      instructions: `本轮启用 MCP Server「${server.name}」；只有在需要其工具时才调用，不要编造工具结果。`,
+                    }))}
+                  />
+                )) : <MenuItem icon={<FileText size={13} />} label="还没有 MCP" hint="去设置里添加一个" onClick={() => run(onMcp)} />
+              ) : null}
             </Group>
 
             {skillList.length || pluginList.length ? (

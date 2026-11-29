@@ -90,7 +90,7 @@ function writeLocal(payload) {
 function offlineDefaults() {
   return {
     config: {
-      version: 'offline', profiles: [], activeProfileId: null, vaultPath: '', prefs: { defaultMode: 'guide', style: 'balanced', explainStyle: 'auto', sttProfileId: '', sttModel: 'whisper-1', temperature: 0.7, maxTokens: 2048 },
+      version: 'offline', profiles: [], activeProfileId: null, vaultPath: '', prefs: { defaultMode: 'guide', style: 'balanced', explainStyle: 'auto', sttProfileId: '', sttModel: 'whisper-1', temperature: 0.7, maxTokens: 4096 },
       dataDir: '(未连接本地服务)', vaultRoot: '(本地降级数据)', versionLabel: 'offline',
     },
     notes: fallbackNotes,

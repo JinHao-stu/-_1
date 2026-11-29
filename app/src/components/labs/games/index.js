@@ -6,8 +6,12 @@
 
 import { MARKET_GAME_HTML } from './market.js'
 import { PLINKO_CHALLENGE_HTML } from './plinko.js'
+import { OPEN_SOURCE_GAMES } from './open-source.js'
+
+const OPEN_GAME_MAP = Object.fromEntries(OPEN_SOURCE_GAMES.map((game) => [game.id, game]))
 
 export const GAME_CATALOG = Object.freeze({
+  ...OPEN_GAME_MAP,
   market_shop: {
     id: 'market_shop',
     title: '开小店：定价、进货、利润',

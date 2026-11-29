@@ -348,7 +348,7 @@
 .island-volume-line { display: flex; align-items: center; gap: 7px; color: var(--isl-muted); }
 .island-volume-line input[type='range'] { flex: 1; min-width: 0; accent-color: var(--isl-warm); height: 3px; }
 
-.island-music { display: grid; gap: 8px; padding: 10px; border-radius: 14px; background: var(--isl-surface); border: 1px solid var(--isl-line); }
+.island-music-pane { display: flex; flex-direction: column; gap: 8px; width: 100%; padding: 10px; border-radius: 14px; background: var(--isl-surface); border: 1px solid var(--isl-line); }
 .island-source-tabs { display: flex; align-items: center; gap: 3px; flex-wrap: wrap; }
 .island-source-tabs button {
   height: 25px;
@@ -554,7 +554,7 @@
 }
 /* 声音面板：单列、禁止文字竖排/覆盖（修复导入块压住环境声磁贴） */
 .island-sound-pane { display: flex; flex-direction: column; gap: 12px; }
-.island-ambient, .island-music { position: relative; z-index: 1; }
+.island-ambient, .island-music-pane { position: relative; z-index: 1; }
 .island-source-body { display: flex; flex-direction: column; gap: 8px; width: 100%; }
 .island-drop {
   display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -651,3 +651,7 @@
   .island-media-pill.is-live svg, .island-eq i, .island-panel-body > *, .island-agent .island-live { animation: none; }
   .island-bar button:active, .island-panel button:active { transform: none; }
 }
+/* 音乐面板与顶栏音乐按钮同名会造成尺寸互串：面板单独成块，占满宽度 */
+.island-sound-pane .island-music-pane { height: auto; min-height: 120px; }
+.island-sound-pane .island-music-pane .island-source-tabs { flex-wrap: wrap; }
+.island-sound-pane .island-music-pane .island-source-hint { flex-basis: 100%; margin-left: 0; }

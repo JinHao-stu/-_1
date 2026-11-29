@@ -153,7 +153,7 @@ export default function SoundPane({ onOpenBrowser, showToast }) {
         </div>
       </section>
 
-      <section className="island-music">
+      <section className="island-music-pane">
         <div className="island-sound-head">
           <div className="ui-mono island-kicker"><Music2 size={11} /> MUSIC · 音乐</div>
           <span className="island-sound-count">{music.tracks.length} 首</span>

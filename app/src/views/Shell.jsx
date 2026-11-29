@@ -19,6 +19,7 @@ import IslandBar, { DEFAULT_AGENTS } from './IslandBar.jsx'
 import { islandStore } from '../components/island/island-store.js'
 import { dueReminders, markFired } from '../lib/reminders.js'
 import { readShareFromLocation, sharePrompt, stripShareFromLocation } from '../lib/share-link.js'
+import SupervisorChat from '../components/SupervisorChat.jsx'
 import ChatView from './chat/ChatView.jsx'
 const VaultView = React.lazy(() => import('./vault/VaultView.jsx'))
 const PalaceView = React.lazy(() => import('./palace/PalaceView.jsx'))
@@ -89,6 +90,17 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
   const strictLocked = lock.status === 'active' && lock.level === 'strict'
   const commitLocked = lock.status === 'active' && lock.level === 'commit'
 
+  useEffect(() => {
+    const open = () => setSupervisorOpen(true)
+    const close = () => setSupervisorOpen(false)
+    window.addEventListener('coisle:supervisor-open', open)
+    window.addEventListener('coisle:supervisor-close', close)
+    return () => {
+      window.removeEventListener('coisle:supervisor-open', open)
+      window.removeEventListener('coisle:supervisor-close', close)
+    }
+  }, [])
+
   // 站内分享：链接片段里带着摘要；导入后立即从地址栏移除，避免刷新重复发送。
   useEffect(() => {
     const data = readShareFromLocation()
@@ -137,6 +149,7 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
   const [morphGone, setMorphGone] = useState(false)
   const [assistantSignal, setAssistantSignal] = useState(0)
   const [chatPrompt, setChatPrompt] = useState(null)
+  const [supervisorOpen, setSupervisorOpen] = useState(false)
 
   useEffect(() => {
     // 某些浏览器在聚焦离屏按钮时会把 overflow:hidden 的窗口横向滚动，强制归零
@@ -726,6 +739,12 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
 <RuntimeBoundary label="全局助手" variant="card">
         <GlobalAssistant view={view} onNavigate={navigate} openSignal={assistantSignal} />
       </RuntimeBoundary>
+
+      <SupervisorChat
+        open={supervisorOpen}
+        onClose={() => setSupervisorOpen(false)}
+        onNavigateTeam={(teamId) => { setSupervisorOpen(false); navigate('teams', { teamId }) }}
+      />
     </div>
   )
 }

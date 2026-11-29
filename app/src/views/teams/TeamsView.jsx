@@ -60,7 +60,7 @@ function StatusDot({ tone = 'idle', label = '' }) {
 
 function TeamMapCard({ team, status, lastRun, unread = 0, chatCount = 0, runCount = 0, onOpenTeam, onOpenMember, onOpenSupervisor }) {
   const lead = team.members.find((member) => member.id === team.leadAgentId) || team.members[0]
-  const supervisor = team.supervisor?.enabled === false ? null : { id: 'supervisor', name: team.supervisor?.name || '大总管', role: '主管 Agent' }
+  const supervisor = null // 全局大总管是唯一调度入口；团队内只保留主 agent 路由。
   const memberTone = (member) => {
     const output = lastRun?.agentOutputs?.find((item) => item.name === member.name)
     if (output?.error) return 'error'
@@ -303,12 +303,8 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
   const activeTeam = liveChatTeam
   const activeMemberId = activeTeam && chatRoute?.teamId === activeTeam.id && chatRoute?.dm ? chatRoute.memberId : ''
   const activeSupervisor = activeTeam?.supervisor?.enabled !== false
-  const supervisorOf = (team) => (team?.supervisor?.enabled === false ? null : {
-    id: 'supervisor',
-    name: team?.supervisor?.name || '大总管',
-    role: '主管 Agent · 顶层任务拆解与派单',
-    virtual: true,
-  })
+  // 每个团队不再单独暴露“大总管”；统一走全局大总管。
+  const supervisorOf = () => null
 
   useEffect(() => {
     let alive = true
@@ -932,9 +928,9 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
           </div>
           <div className="tg10-fact-row"><span>主 agent</span><b>{lead?.name || '未指定'}</b><small>负责路由与合并</small></div>
           <div className="tg10-fact-row">
-            <span>大总管</span>
-            <b>{team.supervisor?.enabled === false ? '已停用' : (team.supervisor?.name || '大总管')}</b>
-            <small>{team.supervisor?.enabled === false ? '在沙箱里重新启用' : '顶层任务拆解 · 跨团队派单 · 5 行回执'}</small>
+            <span>调度</span>
+            <b>全局大总管</b>
+            <small><button type="button" className="tg10-inline-link" onClick={() => window.dispatchEvent(new Event('coisle:supervisor-open'))}>打开统一调度入口</button> · 由它决定派给哪个团队</small>
           </div>
           <div className="tg10-fact-row"><span>协作</span><b>{runStats.get(team.id)?.count || 0} 次</b><small>{last ? `最近 ${relativeTime(last.at) || '刚刚'}` : '还没有协作记录'}</small></div>
           <details className="tg10-more">
@@ -1319,7 +1315,8 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
           <PanelRight size={12} /> 详情
         </button>
         <Btn size="sm" variant="ghost" onClick={createAgentTeam} icon={<Sparkles size={12} />}>主 Agent 建群</Btn>
-        <Btn size="sm" variant="primary" onClick={() => { setDraft(emptyTeam()); setEditOpen(true) }} icon={<Plus size={12} />}>新建团队</Btn>
+        <Btn size="sm" variant="primary" onClick={() => window.dispatchEvent(new Event('coisle:supervisor-open'))} icon={<Bot size={12} />}>找大总管</Btn>
+        <Btn size="sm" variant="ghost" onClick={() => { setDraft(emptyTeam()); setEditOpen(true) }} icon={<Plus size={12} />}>新建团队</Btn>
       </div>
     </header>
   )

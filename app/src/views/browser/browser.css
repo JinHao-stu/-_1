@@ -1585,3 +1585,19 @@
 .taskmode-followups > span { color: var(--ink-3); font-size: 9px; margin-right: 2px; }
 .taskmode-followups button { height: 24px; padding: 0 9px; border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--line)); border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 10px; cursor: pointer; }
 .taskmode-followups button:hover { background: var(--accent); color: #fff; }
+.taskmode-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 10px; color: var(--ink-2); }
+.taskmode-controls label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.taskmode-controls input { accent-color: var(--accent); }
+.taskmode-controls select { height: 24px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg-1); color: var(--ink-2); font: inherit; font-size: 10px; padding: 0 6px; }
+.taskmode-controls-hint { flex: 1; min-width: 180px; color: var(--ink-3); font-size: 9px; line-height: 1.45; }
+.taskmode-stop { border: 1px solid color-mix(in srgb, var(--sem-warn) 40%, var(--line)); background: var(--sem-warn-soft); color: var(--sem-warn); border-radius: 999px; height: 24px; padding: 0 10px; font-size: 10px; cursor: pointer; }
+.taskmode-round { display: flex; align-items: center; gap: 8px; padding: 6px 9px; border-radius: 10px; background: var(--bg-2); border: 1px dashed var(--line); font-size: 10px; color: var(--ink-2); }
+.taskmode-round b { font-weight: 500; color: var(--ink-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.taskmode-log { display: flex; flex-direction: column; gap: 3px; margin: 0; padding: 0; list-style: none; max-height: 128px; overflow: auto; }
+.taskmode-log li { display: flex; align-items: baseline; gap: 6px; font-family: var(--font-mono); font-size: 9.5px; color: var(--ink-3); line-height: 1.5; }
+.taskmode-log li span { width: 5px; height: 5px; flex: none; border-radius: 50%; background: var(--ink-3); transform: translateY(-1px); }
+.taskmode-log li.is-search span { background: var(--accent); }
+.taskmode-log li.is-open span { background: var(--accent-2); }
+.taskmode-log li.is-decide span { background: var(--sem-unverified); }
+.taskmode-log li.is-done span { background: var(--sem-mastered); }
+.taskmode-error.is-paused { background: var(--accent-soft); color: var(--accent); }

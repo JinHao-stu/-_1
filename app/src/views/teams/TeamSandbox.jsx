@@ -128,7 +128,7 @@ export default function TeamSandbox({
 }) {
   const [drafts, setDrafts] = useState({})
   const [saving, setSaving] = useState('')
-  const [supervisorDraft, setSupervisorDraft] = useState(() => team.supervisor || { enabled: true, name: '大总管', instructions: '', profileId: '' })
+  const [supervisorDraft, setSupervisorDraft] = useState(() => team.supervisor || { enabled: true, name: '团队主管', instructions: '', profileId: '' })
   const [supervisorSaving, setSupervisorSaving] = useState(false)
   const [mcpName, setMcpName] = useState('')
   const [mcpUrl, setMcpUrl] = useState('')
@@ -142,7 +142,7 @@ export default function TeamSandbox({
       pluginIds: [...(member.pluginIds || [])],
       mcpServerIds: [...(member.mcpServerIds || [])],
     }])))
-    setSupervisorDraft(team.supervisor || { enabled: true, name: '大总管', instructions: '', profileId: '' })
+    setSupervisorDraft(team.supervisor || { enabled: true, name: '团队主管', instructions: '', profileId: '' })
   }, [team])
 
   const members = useMemo(() => team.members || [], [team.members])
@@ -177,12 +177,12 @@ export default function TeamSandbox({
       await onUpdateTeam(team.id, {
         supervisor: {
           enabled: supervisorDraft.enabled !== false,
-          name: String(supervisorDraft.name || '').trim().slice(0, 40) || '大总管',
+          name: String(supervisorDraft.name || '').trim().slice(0, 40) || '团队主管',
           instructions: String(supervisorDraft.instructions || '').slice(0, 2000),
           profileId: supervisorDraft.profileId || '',
         },
       })
-      onToast?.('大总管设置已保存', 'success')
+      onToast?.('团队主管设置已保存', 'success')
     } catch (error) {
       onToast?.(error?.message || '保存失败', 'warn')
     } finally {
@@ -223,8 +223,8 @@ export default function TeamSandbox({
         <div className="tgs-supervisor-head">
           <span className="tgs-supervisor-mark"><Bot size={13} /></span>
           <div>
-            <b>{supervisorDraft.name || '大总管'} · 主管 Agent</b>
-            <small>接顶层任务、拆子任务、跨团队派单；结果回同一条对话。</small>
+            <b>{supervisorDraft.name || '团队主管'} · 团队内领队</b>
+            <small>只在本团队内拆单与收口；跨团队任务统一交给全局大总管。</small>
           </div>
           <button type="button" className={`tgs-switch${supervisorDraft.enabled !== false ? ' is-on' : ''}`} onClick={() => setSupervisorDraft({ ...supervisorDraft, enabled: supervisorDraft.enabled === false })}>
             {supervisorDraft.enabled !== false ? '已启用' : '已停用'}
@@ -249,7 +249,7 @@ export default function TeamSandbox({
         </label>
         <div className="tgs-supervisor-foot">
           <span className="tgs-muted">执行链沿用 runTeam / teamchat；不会另起一套并行系统。</span>
-          <Btn size="sm" variant="ghost" onClick={saveSupervisor} disabled={supervisorSaving} icon={supervisorSaving ? <Spinner size={11} /> : <Save size={11} />}>{supervisorSaving ? '保存中…' : '保存大总管'}</Btn>
+          <Btn size="sm" variant="ghost" onClick={saveSupervisor} disabled={supervisorSaving} icon={supervisorSaving ? <Spinner size={11} /> : <Save size={11} />}>{supervisorSaving ? '保存中…' : '保存团队主管'}</Btn>
         </div>
       </section>
 

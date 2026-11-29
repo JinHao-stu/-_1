@@ -1,5 +1,5 @@
 import React from 'react'
-import { Code2, Copy, Eye, RotateCcw } from 'lucide-react'
+import { Code2, Copy, Eye, GitBranch, RotateCcw } from 'lucide-react'
 import './ai.css'
 
 /**
@@ -11,6 +11,7 @@ export default function MessageActions({
   preview = false,
   onTogglePreview,
   onRetry,
+  onBranch,
   retryLabel = '重试',
   busy = false,
   className = '',
@@ -30,6 +31,11 @@ export default function MessageActions({
         >
           {preview ? <Eye size={12} /> : <Code2 size={12} />}
           {preview ? '渲染' : '原文'}
+        </button>
+      ) : null}
+      {onBranch ? (
+        <button type="button" className="ai-msg-action" onClick={onBranch} title="从这里开一条新对话，原对话保留">
+          <GitBranch size={12} /> 分枝
         </button>
       ) : null}
       {role === 'assistant' && onRetry ? (

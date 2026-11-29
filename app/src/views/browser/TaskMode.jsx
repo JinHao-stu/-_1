@@ -17,7 +17,7 @@ const TASK_SYSTEM = [
   '你是 COISLE 的浏览器任务代理。用户给一个任务，你只根据下面提供的检索结果与正文，产出可执行结果。',
   '不许编造来源、数字、链接或机构；来源不足就在 caveats 里说明。',
   '只输出 JSON，不要 Markdown 代码块。结构：',
-  '{"goal":"一句话重述任务","findings":[{"point":"结论","evidence":"原文依据（≤60字）","source":1}],"steps":[{"title":"动作","detail":"具体怎么做","why":"为什么"}],"caveats":["限制或不确定"],"followups":["接下来可以问的问题"]}',
+  '{"goal":"一句话重述任务","findings":[{"point":"结论","evidence":"原文依据（≤60字）","source":1}],"steps":[{"title":"动作","detail":"具体怎么做","why":"为什么"}],"caveats":[],"followups":["下一步可以继续检索的自然语言问题（不要代码、JSON 或函数名）"]}',
   'findings 2–4 条，steps 3–5 条，每条都必须能在给定材料里找到依据或明确标为推断。',
 ].join('\n')
 
@@ -30,6 +30,15 @@ function safeJson(text) {
     try { return JSON.parse(raw.slice(start, end + 1)) } catch { /* ignore */ }
   }
   return null
+}
+
+function isSearchQuery(value) {
+  const q = String(value || '').trim()
+  if (q.length < 4 || q.length > 120) return false
+  if (q.includes('[object Object]')) return false
+  if (/[{}"`<>]|=>|Object\.|Array\.|function\s|console\.|__|\|\|/.test(q)) return false
+  if (!/[\u4e00-\u9fa5]/.test(q) && !/[A-Za-z]{3,}/.test(q)) return false
+  return true
 }
 
 function normalize(result, sources) {
@@ -56,7 +65,7 @@ function normalize(result, sources) {
     steps,
     caveats: (Array.isArray(result.caveats) ? result.caveats : []).map((item) => String(item).slice(0, 200)).slice(0, 5),
     followups: (Array.isArray(result.followups) ? result.followups : []).map((item) => String(item).slice(0, 160)).slice(0, 4),
-    sources: sources.slice(0, 5),
+    sources: sources.slice(0, 12),
   }
 }
 
@@ -70,6 +79,10 @@ export default function TaskMode({ open, onClose, onNavigate, showToast }) {
   const [result, setResult] = useState(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [auto, setAuto] = useState(true)
+  const [maxRounds, setMaxRounds] = useState(2)
+  const [log, setLog] = useState([])
+  const [roundInfo, setRoundInfo] = useState({ index: 1, query: '' })
   const runRef = useRef(0)
   const inputRef = useRef(null)
 
@@ -92,82 +105,140 @@ export default function TaskMode({ open, onClose, onNavigate, showToast }) {
     setResult(null)
     setError('')
     setStepIndex(-1)
+    setLog([])
+    setRoundInfo({ index: 1, query: '' })
   }
+
+  const pushLog = (entry) => setLog((current) => [...current.slice(-11), { id: `log_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`, ...entry }])
+
+  const readRound = async (query, token, round, carryFindings) => {
+    pushLog({ kind: 'search', text: `检索：${query}` })
+    setRoundInfo({ index: round + 1, query })
+    const search = await webSearchApi({ query, limit: 6 })
+    if (runRef.current !== token) return null
+    const found = (search?.results || []).filter((item) => item?.url)
+    if (!found.length) throw new Error(`第 ${round + 1} 轮检索没有返回可用来源；换一种说法再试。`)
+    const picked = found.slice(0, 3)
+    pushLog({ kind: 'open', text: `打开 ${picked.length} 个页面：${picked.map((item) => item.domain || item.url).join(' · ')}` })
+    setStepIndex(1)
+    const pages = await Promise.all(picked.map(async (item) => {
+      try {
+        const data = await readUrlApi(item.url)
+        return {
+          ...item,
+          title: data?.source?.title || item.title,
+          text: String(data?.source?.text || item.snippet || '').slice(0, 7000),
+        }
+      } catch {
+        return { ...item, text: String(item.snippet || '') }
+      }
+    }))
+    if (runRef.current !== token) return null
+    setStepIndex(2)
+    pushLog({ kind: 'read', text: `读完 ${pages.filter((item) => item.text).length} 页，开始对照` })
+    const sources = pages.map((item, index) => ({
+      index: index + 1,
+      title: item.title || item.url,
+      url: item.url,
+      domain: item.domain || '',
+      snippet: String(item.snippet || '').slice(0, 240),
+    }))
+    const material = pages.map((item, index) => (
+      `【来源 ${index + 1}】${item.title}\n${item.url}\n${item.text.slice(0, 5000)}`
+    )).join('\n\n')
+    const carry = carryFindings.length
+      ? `\n\n上一轮已经确认（可以复用，但不要当作新证据）：\n${carryFindings.map((item) => `- ${item.point}${item.evidence ? `（${item.evidence}）` : ''}`).join('\n')}`
+      : ''
+    setStepIndex(3)
+    let parsed = null
+    try {
+      const data = await getJson({
+        system: TASK_SYSTEM,
+        messages: [{ role: 'user', content: `任务：${valueOfTask()}\n当前检索词：${query}\n\n材料：\n${material}${carry}` }],
+        profileId: activeProfile?.id,
+        temperature: 0.25,
+        maxTokens: 1800,
+        task: 'json',
+      })
+      parsed = safeJson(data?.text || data?.message || data)
+    } catch {
+      parsed = null
+    }
+    if (runRef.current !== token) return null
+    if (!parsed) {
+      parsed = {
+        goal: query,
+        findings: pages.map((item) => ({ point: item.title, evidence: String(item.snippet || '').slice(0, 120), source: pages.indexOf(item) + 1 })),
+        steps: [
+          { title: '先读第一条来源', detail: '确认它是否真的回答了任务，而不是标题相似。', why: '来源质量决定结论。' },
+          { title: '对照第二条来源', detail: '找出两篇说法不一致的地方，优先保留有数据的一篇。', why: '避免只摘一段就下结论。' },
+          { title: '把结论写成自己的话', detail: '关掉页面后复述一次，卡住的地方就是还没懂的地方。', why: '主动回忆比重读有效。' },
+        ],
+        caveats: ['模型未返回结构化结果，以上为按检索结果生成的保守清单。'],
+        followups: [],
+      }
+    }
+    return { parsed: normalize(parsed, sources), sources }
+  }
+
+  let taskValue = ''
+  const valueOfTask = () => taskValue
 
   const run = async (nextTask) => {
     const value = String(nextTask ?? task).trim()
     if (!value) { inputRef.current?.focus(); return }
     if (busy) return
+    taskValue = value
     const token = runRef.current + 1
     runRef.current = token
     setBusy(true)
     setError('')
     setResult(null)
+    setLog([])
     setPhase('running')
     setStepIndex(0)
+    setRoundInfo({ index: 1, query: value })
     try {
-      const search = await webSearchApi({ query: value, limit: 6 })
-      if (runRef.current !== token) return
-      const found = (search?.results || []).filter((item) => item?.url)
-      if (!found.length) throw new Error('检索没有返回可用来源；换一种说法或直接打开具体网页再试。')
-      setStepIndex(1)
-      const picked = found.slice(0, 3)
-      const pages = await Promise.all(picked.map(async (item) => {
-        try {
-          const data = await readUrlApi(item.url)
-          return {
-            ...item,
-            title: data?.source?.title || item.title,
-            text: String(data?.source?.text || item.snippet || '').slice(0, 7000),
-          }
-        } catch {
-          return { ...item, text: String(item.snippet || '') }
+      let query = value
+      let aggregateSources = []
+      let aggregateFindings = []
+      let last = null
+      const rounds = auto ? Math.max(1, Math.min(4, Number(maxRounds) || 2)) : 1
+      for (let round = 0; round < rounds; round += 1) {
+        if (runRef.current !== token) return
+        const out = await readRound(query, token, round, aggregateFindings)
+        if (!out) return
+        const offset = aggregateSources.length
+        const localSources = out.sources.map((item) => ({ ...item, index: item.index + offset }))
+        aggregateSources = [...aggregateSources, ...localSources].slice(0, 10)
+        aggregateFindings = [...aggregateFindings, ...out.parsed.findings.map((item) => ({
+          ...item,
+          source: item.source ? item.source + offset : null,
+        }))].slice(0, 8)
+        last = out.parsed
+        const followup = (out.parsed.followups || [])[0]
+        if (!auto || round >= rounds - 1 || !followup) break
+        if (!isSearchQuery(followup)) {
+          pushLog({ kind: 'decide', text: '自动继续已停止：模型给的追问不是可检索的自然语言' })
+          break
         }
-      }))
-      if (runRef.current !== token) return
-      setStepIndex(2)
-      const sources = pages.map((item, index) => ({
-        index: index + 1,
-        title: item.title || item.url,
-        url: item.url,
-        domain: item.domain || '',
-        snippet: String(item.snippet || '').slice(0, 240),
-      }))
-      const material = pages.map((item, index) => (
-        `【来源 ${index + 1}】${item.title}\n${item.url}\n${item.text.slice(0, 5000)}`
-      )).join('\n\n')
-      setStepIndex(3)
-      let parsed = null
-      try {
-        const data = await getJson({
-          system: TASK_SYSTEM,
-          messages: [{ role: 'user', content: `任务：${value}\n\n材料：\n${material}` }],
-          profileId: activeProfile?.id,
-          temperature: 0.25,
-          maxTokens: 1600,
-          task: 'json',
-        })
-        parsed = safeJson(data?.text || data?.message || data)
-      } catch {
-        parsed = null
+        query = followup
+        pushLog({ kind: 'decide', text: `自动继续 · ${followup}` })
+        await new Promise((resolve) => setTimeout(resolve, 280))
+        if (runRef.current !== token) return
       }
-      if (runRef.current !== token) return
-      if (!parsed) {
-        parsed = {
-          goal: value,
-          findings: pages.map((item) => ({ point: item.title, evidence: String(item.snippet || '').slice(0, 120), source: pages.indexOf(item) + 1 })),
-          steps: [
-            { title: '先读第一条来源', detail: '确认它是否真的回答了任务，而不是标题相似。', why: '来源质量决定结论。' },
-            { title: '对照第二条来源', detail: '找出两篇说法不一致的地方，优先保留有数据的一篇。', why: '避免只摘一段就下结论。' },
-            { title: '把结论写成自己的话', detail: '关掉页面后复述一次，卡住的地方就是还没懂的地方。', why: '主动回忆比重读有效。' },
-          ],
-          caveats: ['模型未返回结构化结果，以上为按检索结果生成的保守清单。'],
-          followups: [`把「${value}」整理成一张思维导图`],
-        }
+      if (!last) throw new Error('任务没有产生结果')
+      const final = {
+        ...last,
+        findings: aggregateFindings,
+        sources: aggregateSources,
+        followups: (last.followups || []).filter((item) => isSearchQuery(item) && !aggregateFindings.some((finding) => finding.point === item)).slice(0, 3),
+        caveats: [...new Set([...(last.caveats || []), ...(aggregateSources.length > 6 ? ['来源超过 6 条，只保留了最相关的一批。'] : [])])],
       }
-      setResult(normalize(parsed, sources))
+      setResult(final)
       setStepIndex(STEPS.length)
       setPhase('done')
+      pushLog({ kind: 'done', text: `完成：${aggregateSources.length} 个来源 · ${aggregateFindings.length} 条结论` })
     } catch (err) {
       if (runRef.current !== token) return
       setError(err?.message || '任务没有完成，请稍后再试')
@@ -175,6 +246,14 @@ export default function TaskMode({ open, onClose, onNavigate, showToast }) {
     } finally {
       if (runRef.current === token) setBusy(false)
     }
+  }
+
+  const stopAuto = () => {
+    if (!busy) return
+    runRef.current += 1
+    setBusy(false)
+    setPhase('paused')
+    setError('已接管：自动执行已停止。你可以改任务重跑，或点“继续”从当前任务再走一轮。')
   }
 
   const copy = async () => {
@@ -271,10 +350,24 @@ export default function TaskMode({ open, onClose, onNavigate, showToast }) {
                 onKeyDown={(event) => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) run() }}
                 disabled={busy}
               />
-              <button type="button" className="taskmode-run" onClick={run} disabled={busy || !task.trim()}>
+              <button type="button" className="taskmode-run" onClick={() => run()} disabled={busy || !task.trim()}>
                 {busy ? <Loader2 size={15} className="ui-spin" /> : <Play size={15} />}
                 {busy ? '执行中' : '开始'}
               </button>
+            </div>
+
+            <div className="taskmode-controls">
+              <label>
+                <input type="checkbox" checked={auto} onChange={(event) => setAuto(event.target.checked)} disabled={busy} />
+                自动连续执行
+              </label>
+              <select value={maxRounds} onChange={(event) => setMaxRounds(Number(event.target.value))} disabled={busy || !auto} aria-label="最多自动轮数">
+                <option value={2}>最多 2 轮</option>
+                <option value={3}>最多 3 轮</option>
+                <option value={4}>最多 4 轮</option>
+              </select>
+              <span className="taskmode-controls-hint">自动检索、打开、读取、判断；跨站页面内点击受浏览器同源策略限制</span>
+              {busy ? <button type="button" className="taskmode-stop" onClick={stopAuto}>停止自动</button> : null}
             </div>
 
             {phase !== 'idle' ? (
@@ -296,7 +389,20 @@ export default function TaskMode({ open, onClose, onNavigate, showToast }) {
               </div>
             )}
 
-            {error ? <div className="taskmode-error">{error}</div> : null}
+            {busy ? (
+              <div className="taskmode-round">
+                <span className="ui-mono">AUTO · 第 {roundInfo.index}/{auto ? maxRounds : 1} 轮</span>
+                <b>{roundInfo.query}</b>
+              </div>
+            ) : null}
+            {log.length ? (
+              <ol className="taskmode-log" aria-live="polite">
+                {log.map((item) => (
+                  <li key={item.id} className={`is-${item.kind}`}><span />{item.text}</li>
+                ))}
+              </ol>
+            ) : null}
+            {error ? <div className={`taskmode-error${phase === 'paused' ? ' is-paused' : ''}`}>{error}</div> : null}
 
             {result ? (
               <div className="taskmode-result">

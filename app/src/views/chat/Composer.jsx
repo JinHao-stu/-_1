@@ -53,6 +53,7 @@ export default function Composer({
   onTogglePlan,
   skills = [],
   plugins = [],
+  mcp = null,
   onResearch,
   onLab,
   onTimer,
@@ -506,6 +507,7 @@ export default function Composer({
           onLab={onLab}
           onTimer={onTimer}
           onMcp={() => onNavigate?.('settings', { section: 'mcp' })}
+          mcp={mcp}
         />
         <button
           type="button"

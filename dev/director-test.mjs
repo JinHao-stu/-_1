@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { chooseStance, createEpisode, decide, listen, proposeMoves, rankMoves, tick } from '../functions/director.mjs'
+import { chooseStance, createEpisode, decide, listen, proposeMoves, rankMoves, readLearnerState, tick } from '../functions/director.mjs'
 
 test('listen extracts stance-relevant signals', () => {
   assert.equal(listen('这里我一直搞不懂').confusion, true)
@@ -71,4 +71,14 @@ test('tick without runMove still returns a decision (no classification step)', a
   assert.equal(output, null)
   assert.equal(typeof decision.move, 'string')
   assert.equal('route' in decision, false)
+})
+test('readLearnerState detects sustained avoidance across turns', () => {
+  const messages = [
+    { role: 'user', content: '我不想学了' },
+    { role: 'assistant', content: '先歇一下' },
+    { role: 'user', content: '算了，明天再说' },
+  ]
+  const state = readLearnerState({ messages })
+  assert.equal(state.motivation, 'low')
+  assert.ok(state.avoidanceCount >= 2)
 })
