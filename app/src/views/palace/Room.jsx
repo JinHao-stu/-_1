@@ -81,7 +81,8 @@ export function Room({ cell, summary, note, cards = [], course, tab, onClose, on
     const prompt = isCourse
       ? `请和我一起想我的课程「${title}」。\n\n我的问题：${topic}\n\n课程信息：${meta.map(([k, v]) => `${k} ${v}`).join(' · ')}`
       : `请和我一起想《${title}》这篇笔记。\n\n我的问题：${topic}\n\n笔记摘录：\n${excerpt || '（笔记正文还没加载，请先根据标题和目录判断。）'}`
-    onAsk?.(prompt)
+    if (typeof onAsk === 'function') onAsk(prompt)
+    else onNavigate?.('chat', { prompt })
   }
 
   return (

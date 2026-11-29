@@ -8,8 +8,8 @@ import {
 } from '../lib/api.js'
 import { useApp } from '../lib/app-context.jsx'
 import Modal from './ui/Modal.jsx'
-import AdminOverview from './admin/AdminOverview.jsx'
 import PasswordStrength from '../motion/PasswordStrength.jsx'
+import AdminDashboard from './admin/AdminDashboard.jsx'
 import { Btn, Spinner, Switch, Tag } from './ui/ui.jsx'
 
 const CONFIG_EXPORT_PROTOCOL = 'coisle.config-export/v1'
@@ -655,14 +655,19 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
         <Tag tone="outline"><ShieldAlert size={10} /> 服务端权限校验</Tag>
       </div>
 
-      <AdminOverview
-        owners={owners}
-        logs={logs}
-        limits={policyForm?.limits || {}}
-        site={site || null}
-        cloud={cloud}
+<AdminDashboard
+        site={site}
         users={users}
-        onSaveLimits={(next) => savePolicy({ ...policyForm, limits: { ...policyForm.limits, ...next } })}
+        logs={logs}
+        policyForm={policyForm}
+        setPolicyForm={setPolicyForm}
+        onSavePolicy={savePolicy}
+        policyBusy={policyBusy}
+        policyErr={policyErr}
+        onRefresh={() => Promise.all([loadHealth(), loadSite(), loadOwners(), loadLogs(), loadUsers()])}
+        onOpenUser={openUser}
+        onClearCache={clearCache}
+        showToast={showToast}
       />
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: 12 }}>

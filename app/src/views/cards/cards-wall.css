@@ -1,0 +1,133 @@
+/* 闪卡展示墙：可拖拽卡堆 + 缩略墙 + 可撕角 */
+.wall { max-width: 1000px; margin: 0 auto; }
+.wall-stage {
+  position: relative;
+  height: 320px;
+  margin: 6px auto 14px;
+  max-width: 460px;
+  perspective: 1200px;
+}
+.wall-card {
+  position: absolute;
+  inset: 0;
+  border-radius: 22px;
+  background:
+    radial-gradient(120% 80% at 20% 0%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 60%),
+    linear-gradient(160deg, var(--bg-1), var(--bg-0));
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line));
+  box-shadow: 0 30px 60px -40px rgba(30, 18, 28, .55), 0 2px 0 rgba(255, 255, 255, .5) inset;
+  cursor: grab;
+  overflow: hidden;
+  will-change: transform;
+}
+.wall-card:active { cursor: grabbing; }
+.wall-card.is-layer-1 { transform: translateY(12px) scale(.955); opacity: .72; pointer-events: none; }
+.wall-card.is-layer-2 { transform: translateY(24px) scale(.91); opacity: .42; pointer-events: none; }
+.wall-card-inner {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: 18px 20px 14px;
+  position: relative;
+}
+.wall-card-inner::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(120deg, transparent 30%, rgba(255, 255, 255, .28) 46%, transparent 62%);
+  transform: translateX(-120%);
+  transition: transform .8s ease;
+  pointer-events: none;
+}
+.wall-card:hover .wall-card-inner::after { transform: translateX(120%); }
+.wall-tag {
+  align-self: flex-start;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: .16em;
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
+  padding: 2px 7px;
+  border-radius: 99px;
+}
+.wall-text {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  font-size: 20px;
+  line-height: 1.55;
+  color: var(--ink-0);
+  text-align: center;
+  padding: 10px 4px;
+  overflow: auto;
+}
+.wall-text small { font-size: 10px; color: var(--ink-3); font-family: var(--font-mono); }
+.wall-text .md-body, .wall-text p { font-size: 15px; line-height: 1.7; text-align: left; }
+.wall-hint { font-size: 9.5px; color: var(--ink-3); text-align: center; }
+.wall-empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--ink-3); font-size: 12px; }
+.wall-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.wall-controls button {
+  border: 1px solid var(--line);
+  background: var(--bg-1);
+  color: var(--ink-2);
+  border-radius: 10px;
+  padding: 6px 13px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.wall-controls button:hover { border-color: var(--accent); color: var(--accent); }
+.wall-controls button:disabled { opacity: .4; cursor: default; }
+.wall-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(178px, 1fr));
+  gap: 10px;
+}
+.wall-tile {
+  position: relative;
+  text-align: left;
+  border: 1px solid var(--line);
+  background: linear-gradient(170deg, var(--bg-1), var(--bg-0));
+  border-radius: 14px;
+  padding: 12px 12px 10px;
+  min-height: 108px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: pointer;
+  overflow: hidden;
+  transition: transform .2s ease, border-color .2s ease, box-shadow .2s ease;
+}
+.wall-tile:hover { transform: translateY(-2px); border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); box-shadow: 0 16px 30px -24px rgba(30, 18, 28, .5); }
+.wall-tile.is-on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.wall-tile b { font-size: 12.5px; line-height: 1.5; font-weight: 500; color: var(--ink-0); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.wall-tile small { font-size: 9.5px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wall-tile em { margin-top: auto; font-style: normal; font-size: 9px; color: var(--ink-3); font-family: var(--font-mono); }
+.wall-tile-peel {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 22px;
+  height: 22px;
+  background: linear-gradient(135deg, transparent 48%, color-mix(in srgb, var(--accent) 20%, var(--bg-2)) 50%);
+  border-top-left-radius: 8px;
+  transition: width .22s ease, height .22s ease;
+}
+.wall-tile:hover .wall-tile-peel { width: 30px; height: 30px; }
+@media (max-width: 520px) {
+  .wall-stage { height: 280px; }
+  .wall-text { font-size: 17px; }
+  .wall-grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+  .wall-controls { gap: 8px; }
+  .wall-controls button { padding: 6px 10px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wall-card, .wall-tile, .wall-tile-peel { transition: none; }
+}

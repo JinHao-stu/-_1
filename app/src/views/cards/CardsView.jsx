@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { motion } from 'framer-motion'
 import {
   ArrowRight, CalendarCheck, Flame, Layers, Pencil, Plus,
   Search, Sparkles, Trash2, Trophy, Wand2, X,
@@ -23,6 +24,7 @@ import HoloCard from '../../components/bits/comp/HoloCard.jsx'
 import ReflectCard from '../../components/ReflectCard.jsx'
 import { useToast } from '../shared.js'
 import '../../styles/polish.css'
+import './cards-wall.css'
 
 const WEEK = 7
 const DAYS = 84
@@ -51,6 +53,8 @@ function levelOf(count) {
 export default function CardsView({ onNavigate, payload, onConsumePayload }) {
   const { cards, notes, vault, runs, memory, experiences, addCards, reviewCard, updateCard, deleteCard, loadNoteContent, canChat, offline, config } = useApp()
   const [tab, setTab] = useState('review')
+  const [wallIdx, setWallIdx] = useState(0)
+  const [wallBack, setWallBack] = useState(false)
   const [deck, setDeck] = useState({ type: 'all', value: '' })
   const [query, setQuery] = useState('')
   const [visibleCount, setVisibleCount] = useState(80)
@@ -111,7 +115,11 @@ export default function CardsView({ onNavigate, payload, onConsumePayload }) {
   const current = queue.length && !done ? cards.items.find((c) => c.id === queue[idx]) : null
   const heat = useMemo(() => heatmapDays(cards.stats.heatmap), [cards.stats.heatmap])
 
-  useEffect(() => { setVisibleCount(80) }, [deck.type, deck.value, query])
+  useEffect(() => {
+    setVisibleCount(80)
+    setWallIdx(0)
+    setWallBack(false)
+  }, [deck.type, deck.value, query])
 
   useEffect(() => {
     if (tab === 'review' && queue.length && !done && !current) {
@@ -465,6 +473,96 @@ export default function CardsView({ onNavigate, payload, onConsumePayload }) {
     )
   }
 
+  const wallCurrent = scoped[Math.min(wallIdx, Math.max(0, scoped.length - 1))]
+  const wallStack = scoped.slice(wallIdx, wallIdx + 3)
+  const goWall = (delta) => {
+    setWallBack(false)
+    setWallIdx((value) => Math.max(0, Math.min(scoped.length - 1, value + delta)))
+  }
+
+  const renderWall = () => (
+    <div className="wall">
+      <div className="ui-between" style={{ marginBottom: 12, flexWrap: 'wrap', gap: 10 }}>
+        <div>
+          <div className="serif-display" style={{ fontSize: 25, color: 'var(--ink-0)' }}>卡片墙</div>
+          <div className="ui-muted">{scoped.length} 张 · 拖动或左右切换；点一下翻面。这里只看不评分。</div>
+        </div>
+        <div className="ui-row">
+          <Btn size="sm" variant="ghost" onClick={() => setWallIdx(scoped.length ? Math.floor(Math.random() * scoped.length) : 0)} icon={<Sparkles size={12} />}>随机抽一张</Btn>
+          <Btn size="sm" variant="primary" onClick={() => startReviewFor(dueCards)} disabled={!dueCards.length} icon={<ArrowRight size={12} />}>去复习</Btn>
+        </div>
+      </div>
+
+      {scoped.length ? (
+        <>
+          <div className="wall-stage" aria-label="卡片展示">
+            {wallStack.map((card, layer) => {
+              const isTop = layer === 0
+              return (
+                <motion.div
+                  key={card.id}
+                  className={`wall-card is-layer-${layer}${wallBack && isTop ? ' is-back' : ''}`}
+                  style={{ zIndex: 3 - layer }}
+                  drag={isTop ? 'x' : false}
+                  dragConstraints={{ left: 0, right: 0 }}
+                  dragElastic={0.24}
+                  onDragEnd={isTop ? (_, info) => {
+                    if (info.offset.x < -80) goWall(1)
+                    else if (info.offset.x > 80) goWall(-1)
+                  } : undefined}
+                  onClick={isTop ? () => setWallBack((value) => !value) : undefined}
+                  whileTap={isTop ? { scale: 0.985 } : undefined}
+                >
+                  <div className="wall-card-inner">
+                    <span className="wall-tag">{wallBack ? 'BACK' : 'FRONT'}</span>
+                    <div className="wall-text">
+                      {wallBack
+                        ? <Markdown text={String(card.back || '')} />
+                        : <><MathText text={card.front || ''} />{card.notePath ? <small>{noteTitle(card.notePath)}</small> : null}</>}
+                    </div>
+                    <span className="wall-hint">{isTop ? (wallBack ? '点一下回到正面' : '点一下翻面 · 左右拖动换卡') : ''}</span>
+                  </div>
+                </motion.div>
+              )
+            })}
+            {!wallCurrent ? <div className="wall-empty">这一组还没有卡片。</div> : null}
+          </div>
+
+          <div className="wall-controls">
+            <button type="button" onClick={() => goWall(-1)} disabled={wallIdx <= 0}>上一张</button>
+            <span className="ui-mono">{scoped.length ? `${Math.min(wallIdx + 1, scoped.length)} / ${scoped.length}` : '0 / 0'}</span>
+            <button type="button" onClick={() => setWallBack((value) => !value)}>翻面</button>
+            <button type="button" onClick={() => goWall(1)} disabled={wallIdx >= scoped.length - 1}>下一张</button>
+          </div>
+
+          <div className="wall-grid" aria-label="卡片墙缩略">
+            {scoped.slice(0, visibleCount).map((card, index) => (
+              <button
+                key={card.id}
+                type="button"
+                className={`wall-tile${index === wallIdx ? ' is-on' : ''}`}
+                onClick={() => { setWallIdx(index); setWallBack(false) }}
+                title="点开这张卡"
+              >
+                <span className="wall-tile-peel" aria-hidden="true" />
+                <b><MathText text={card.front || ''} /></b>
+                <small>{card.notePath ? noteTitle(card.notePath) : (card.tags || []).slice(0, 2).join(' · ') || '无标签'}</small>
+                <em>{isDue(card) ? '待复习' : dueLabel(card)}</em>
+              </button>
+            ))}
+          </div>
+          {scoped.length > visibleCount ? (
+            <div className="ui-row" style={{ justifyContent: 'center', padding: 10 }}>
+              <Btn size="sm" variant="ghost" onClick={() => setVisibleCount((count) => count + 80)}>再显示 80 张</Btn>
+            </div>
+          ) : null}
+        </>
+      ) : (
+        <EmptyState icon={<Layers size={22} />} title="墙还是空的" desc="从笔记生成一组卡，或手写第一张；它们会出现在这面墙上。" />
+      )}
+    </div>
+  )
+
   const renderLibrary = () => (
     <div>
       <div className="ui-between" style={{ marginBottom: 12, flexWrap: 'wrap', gap: 10 }}>
@@ -559,7 +657,7 @@ export default function CardsView({ onNavigate, payload, onConsumePayload }) {
           <div className="ui-row">
             <PillNav
               id="cards-tabs"
-              options={[{ id: 'review', label: '复习' }, { id: 'library', label: '卡片库' }]}
+              options={[{ id: 'review', label: '复习' }, { id: 'wall', label: '卡片墙' }, { id: 'library', label: '卡片库' }]}
               value={tab}
               onChange={(next) => setTab(next)}
             />
@@ -571,7 +669,7 @@ export default function CardsView({ onNavigate, payload, onConsumePayload }) {
         </div>
         <div className="cards-scroll">
           <div style={{ maxWidth: 1000, margin: '0 auto' }}>
-            {tab === 'review' ? renderReview() : renderLibrary()}
+            {tab === 'review' ? renderReview() : tab === 'wall' ? renderWall() : renderLibrary()}
           </div>
         </div>
       </section>

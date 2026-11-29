@@ -778,7 +778,10 @@ export default function PalaceCanvas({ model, onNavigate }) {
     '--mp-ground-scale': String(1 + 0.1 * proj.amount),
   }
 
-  const ask = (prompt) => onNavigate?.('chat', { prompt })
+  const ask = (prompt) => {
+    const text = String(prompt || '').trim() || '请和我聊聊这张卡片：它和我正在学的东西有什么联系？'
+    if (typeof onNavigate === 'function') onNavigate('chat', { prompt: text })
+  }
   const roomCell = selected !== undefined ? cells.find(c => c.id === selected) : undefined
 
   return (

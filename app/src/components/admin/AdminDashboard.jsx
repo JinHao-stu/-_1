@@ -1,0 +1,332 @@
+import React, { useEffect, useMemo, useState } from 'react'
+import {
+  Activity, AlertTriangle, ArrowUpRight, CalendarDays, Download, Gauge, KeyRound,
+  RefreshCw, Search, ShieldCheck, Users,
+} from 'lucide-react'
+import { getAdminUsageSeries } from '../../lib/api.js'
+import './admin-dashboard.css'
+
+const DAY = 86400000
+const fmt = (value) => {
+  const n = Number(value) || 0
+  if (n >= 1000000) return `${(n / 1000000).toFixed(1)}M`
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`
+  return String(Math.round(n))
+}
+const dayKey = (date) => date.toISOString().slice(0, 10)
+
+function lastDays(count) {
+  const out = []
+  const now = Date.now()
+  for (let i = count - 1; i >= 0; i -= 1) out.push(dayKey(new Date(now - i * DAY)))
+  return out
+}
+
+function Sparkline({ values = [], width = 82, height = 26 }) {
+  const data = values.length ? values : [0, 0]
+  const max = Math.max(1, ...data)
+  const step = width / Math.max(1, data.length - 1)
+  const points = data.map((value, index) => `${(index * step).toFixed(1)},${(height - (value / max) * (height - 4) - 2).toFixed(1)}`).join(' ')
+  return (
+    <svg className="adm-spark" width={width} height={height} viewBox={`0 0 ${width} ${height}`} aria-hidden="true">
+      <polyline points={points} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+function LineChart({ series, height = 210 }) {
+  const width = 760
+  const pad = { left: 34, right: 14, top: 14, bottom: 24 }
+  const max = Math.max(1, ...series.map((item) => item.requests))
+  const innerW = width - pad.left - pad.right
+  const innerH = height - pad.top - pad.bottom
+  const xOf = (index) => pad.left + (series.length <= 1 ? 0 : (index / (series.length - 1)) * innerW)
+  const yOf = (value) => pad.top + innerH - (value / max) * innerH
+  const path = series.map((item, index) => `${index === 0 ? 'M' : 'L'}${xOf(index).toFixed(1)} ${yOf(item.requests).toFixed(1)}`).join(' ')
+  const area = `${path} L${xOf(series.length - 1).toFixed(1)} ${pad.top + innerH} L${pad.left} ${pad.top + innerH} Z`
+  const labels = series.filter((_, index) => index % Math.ceil(series.length / 6) === 0 || index === series.length - 1)
+  return (
+    <svg className="adm-line" viewBox={`0 0 ${width} ${height}`} role="img" aria-label="最近使用趋势">
+      {[0.25, 0.5, 0.75, 1].map((ratio) => (
+        <line key={ratio} x1={pad.left} x2={width - pad.right} y1={pad.top + innerH * (1 - ratio)} y2={pad.top + innerH * (1 - ratio)} className="adm-grid-line" />
+      ))}
+      <path d={area} className="adm-line-area" />
+      <path d={path} className="adm-line-path" />
+      {series.map((item, index) => (
+        <circle key={item.date} cx={xOf(index)} cy={yOf(item.requests)} r="2.6" className="adm-line-dot">
+          <title>{`${item.date} · ${item.requests} 次 · ${fmt(item.tokens)} tokens`}</title>
+        </circle>
+      ))}
+      {labels.map((item) => {
+        const index = series.findIndex((entry) => entry.date === item.date)
+        return (
+          <text key={item.date} x={xOf(index)} y={height - 6} textAnchor="middle" className="adm-axis-label">
+            {item.date.slice(5)}
+          </text>
+        )
+      })}
+    </svg>
+  )
+}
+
+function Donut({ items }) {
+  const total = items.reduce((sum, item) => sum + item.value, 0) || 1
+  let offset = 0
+  const colors = ['#5b6ee1', '#8b7cf6', '#63b3ed', '#f6ad55', '#68d391']
+  return (
+    <div className="adm-donut">
+      <svg viewBox="0 0 120 120" width="120" height="120" role="img" aria-label="Token 用量构成">
+        <circle cx="60" cy="60" r="46" fill="none" stroke="var(--line)" strokeWidth="12" />
+        {items.map((item, index) => {
+          const fraction = item.value / total
+          const dash = fraction * 2 * Math.PI * 46
+          const el = (
+            <circle
+              key={item.id}
+              cx="60" cy="60" r="46" fill="none"
+              stroke={colors[index % colors.length]}
+              strokeWidth="12"
+              strokeDasharray={`${dash} ${2 * Math.PI * 46 - dash}`}
+              strokeDashoffset={-offset}
+              strokeLinecap="butt"
+              transform="rotate(-90 60 60)"
+            />
+          )
+          offset += dash
+          return el
+        })}
+        <text x="60" y="58" textAnchor="middle" className="adm-donut-total">{fmt(total)}</text>
+        <text x="60" y="72" textAnchor="middle" className="adm-donut-cap">tokens</text>
+      </svg>
+      <ul>
+        {items.map((item, index) => (
+          <li key={item.id}>
+            <i style={{ background: colors[index % colors.length] }} />
+            <span title={item.id}>{item.label}</span>
+            <b>{Math.round((item.value / total) * 100)}%</b>
+          </li>
+        ))}
+        {!items.length ? <li className="ui-muted">暂无用量</li> : null}
+      </ul>
+    </div>
+  )
+}
+
+/**
+ * 站长仪表盘：按参考图的“欢迎 + 统计卡 + 趋势 + 用量构成 + 成员表 + 登录/限额”布局。
+ * 数据全部来自真实 /api/admin/users、/api/admin/usage/series、/api/admin/site、/api/admin/logs。
+ */
+export default function AdminDashboard({
+  site, users = [], logs = [], policyForm, setPolicyForm, onSavePolicy, policyBusy,
+  policyErr, onRefresh, onOpenUser, onClearCache, showToast,
+}) {
+  const [series, setSeries] = useState([])
+  const [range, setRange] = useState(14)
+  const [query, setQuery] = useState('')
+  const [loading, setLoading] = useState(false)
+
+  useEffect(() => {
+    let alive = true
+    setLoading(true)
+    getAdminUsageSeries()
+      .then((payload) => { if (alive) setSeries(Array.isArray(payload?.rows) ? payload.rows : []) })
+      .catch(() => { if (alive) setSeries([]) })
+      .finally(() => { if (alive) setLoading(false) })
+    return () => { alive = false }
+  }, [])
+
+  const daily = useMemo(() => {
+    const keys = lastDays(range)
+    const map = new Map(keys.map((key) => [key, { date: key, requests: 0, tokens: 0 }]))
+    for (const row of series) {
+      const key = String(row.period || '').slice(0, 10)
+      const target = map.get(key)
+      if (!target) continue
+      target.requests += Number(row.requests) || 0
+      target.tokens += (Number(row.prompt_tokens) || 0) + (Number(row.completion_tokens) || 0)
+    }
+    return keys.map((key) => map.get(key))
+  }, [series, range])
+
+  const today = dayKey(new Date())
+  const todayRow = daily.find((item) => item.date === today) || { requests: 0, tokens: 0 }
+  const yesterday = daily[daily.length - 2] || { requests: 0 }
+  const delta = yesterday.requests ? Math.round(((todayRow.requests - yesterday.requests) / yesterday.requests) * 100) : 0
+  const requestsToday = todayRow.requests || Number(site?.usage?.daily?.requests) || 0
+  const errorsToday = useMemo(() => logs.filter((event) => event.level === 'error' && String(event.at || '').slice(0, 10) === today).length, [logs, today])
+  const quotaRequests = Number(policyForm?.limits?.dailyRequests) || 0
+  const quotaTokens = Number(policyForm?.limits?.dailyTokens) || 0
+  const usedRequests = Number(site?.usage?.daily?.requests) || requestsToday
+  const usedTokens = Number(site?.usage?.daily?.tokens) || todayRow.tokens
+
+  const topUsers = useMemo(() => [...users].sort((a, b) => (b.tokens || 0) - (a.tokens || 0)).slice(0, 5), [users])
+  const donutItems = topUsers.map((item) => ({
+    id: item.ownerId,
+    label: String(item.ownerId).slice(-12),
+    value: Number(item.tokens) || 0,
+  }))
+  const filteredUsers = users.filter((item) => !query.trim() || String(item.ownerId).toLowerCase().includes(query.trim().toLowerCase()))
+  const recentLogins = useMemo(() => {
+    const auth = logs.filter((event) => /auth|login|session/i.test(`${event.kind} ${event.message}`))
+    return (auth.length ? auth : logs).slice(0, 5)
+  }, [logs])
+
+  const exportLogs = () => {
+    try {
+      const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), logs }, null, 2)], { type: 'application/json' })
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = `coisle-admin-logs-${today}.json`
+      anchor.click()
+      setTimeout(() => URL.revokeObjectURL(url), 2000)
+      showToast?.('日志已导出', 'success')
+    } catch {
+      showToast?.('导出失败', 'warn')
+    }
+  }
+
+  return (
+    <section className="adm-dash" aria-label="站长仪表盘">
+      <header className="adm-hello">
+        <div>
+          <div className="adm-kicker"><ShieldCheck size={12} /> SITE ADMIN · OWNER ONLY</div>
+          <h2>欢迎回来，站长</h2>
+          <p>{new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })} · 这是站点今天的运行情况。</p>
+        </div>
+        <div className="adm-hello-actions">
+          <label className="adm-search">
+            <Search size={14} />
+            <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索成员 ID…" aria-label="搜索成员" />
+          </label>
+          <button type="button" className="adm-icon-btn" onClick={onRefresh} title="刷新数据" aria-label="刷新数据">
+            <RefreshCw size={15} className={loading ? 'adm-spin' : ''} />
+          </button>
+          <span className="adm-avatar" aria-label="站长头像">{(users[0]?.ownerId || 'S').slice(-2).toUpperCase()}</span>
+        </div>
+      </header>
+
+      <div className="adm-stats">
+        <article className="adm-stat">
+          <span className="adm-stat-icon is-blue"><Users size={16} /></span>
+          <small>成员</small>
+          <b>{users.length}</b>
+          <em><ArrowUpRight size={11} /> 按真实用量聚合</em>
+          <Sparkline values={daily.map((item) => item.requests)} />
+        </article>
+        <article className="adm-stat">
+          <span className="adm-stat-icon is-violet"><Activity size={16} /></span>
+          <small>今日请求</small>
+          <b>{fmt(requestsToday)}</b>
+          <em className={delta >= 0 ? 'is-up' : 'is-down'}>{delta >= 0 ? '↑' : '↓'} {Math.abs(delta)}% <span>较昨日</span></em>
+          <Sparkline values={daily.map((item) => item.requests)} />
+        </article>
+        <article className="adm-stat">
+          <span className="adm-stat-icon is-amber"><AlertTriangle size={16} /></span>
+          <small>今日错误</small>
+          <b>{errorsToday}</b>
+          <em>{errorsToday ? '见最近日志' : '运行正常'}</em>
+          <Sparkline values={daily.map((item) => item.tokens)} />
+        </article>
+        <article className="adm-stat">
+          <span className="adm-stat-icon is-green"><Gauge size={16} /></span>
+          <small>公共配额 · 今日</small>
+          <b>{quotaRequests ? `${usedRequests}/${quotaRequests}` : '未启用'}</b>
+          <em>{quotaTokens ? `${fmt(usedTokens)} / ${fmt(quotaTokens)} tokens` : '未配置限额'}</em>
+          <div className="adm-quota"><i style={{ width: `${quotaRequests ? Math.min(100, (usedRequests / quotaRequests) * 100) : 0}%` }} /></div>
+        </article>
+      </div>
+
+      <div className="adm-grid">
+        <article className="adm-card adm-trend">
+          <header>
+            <div>
+              <h3>使用趋势</h3>
+              <p>请求与 Token 按天聚合，数据来自 coisle_api_usage。</p>
+            </div>
+            <div className="adm-segment" role="group" aria-label="时间范围">
+              {[7, 14, 30].map((days) => (
+                <button key={days} type="button" className={range === days ? 'is-on' : ''} onClick={() => setRange(days)}>{days} 天</button>
+              ))}
+            </div>
+          </header>
+          <LineChart series={daily} />
+          <div className="adm-trend-legend">
+            <span><i className="is-blue" /> 请求</span>
+            <span className="ui-muted">今日 {requestsToday} 次 · {fmt(todayRow.tokens)} tokens</span>
+          </div>
+        </article>
+
+        <article className="adm-card adm-usage">
+          <header><div><h3>用量构成</h3><p>Token 占比 · 前 {topUsers.length} 位成员</p></div></header>
+          <Donut items={donutItems} />
+          {!users.length ? <p className="ui-muted">还没有成员用量；等第一位成员开始对话后这里会出现。</p> : null}
+        </article>
+
+        <article className="adm-card adm-members">
+          <header>
+            <div><h3>成员与用量</h3><p>只显示账号 ID 与聚合用量，不展示任何笔记内容。</p></div>
+            <button type="button" className="adm-link" onClick={onRefresh}>刷新 <RefreshCw size={11} /></button>
+          </header>
+          <div className="adm-table" role="table" aria-label="成员用量">
+            <div className="adm-tr adm-th" role="row"><span>成员</span><span>请求</span><span>Token</span><span>最后活跃</span><span>状态</span></div>
+            {filteredUsers.slice(0, 8).map((item) => {
+              const active = item.lastActive && (Date.now() - Date.parse(item.lastActive) < 7 * DAY)
+              return (
+                <button key={item.ownerId} type="button" className="adm-tr adm-row" onClick={() => onOpenUser?.(item.ownerId)} title="查看逐日用量">
+                  <span className="adm-user"><i>{(item.ownerId || '?').slice(-2).toUpperCase()}</i><b>{String(item.ownerId).slice(0, 18)}</b></span>
+                  <span>{item.requests}</span>
+                  <span>{fmt(item.tokens)}</span>
+                  <span className="ui-mono">{String(item.lastActive || '').slice(0, 10) || '—'}</span>
+                  <span className={`adm-status${active ? ' is-on' : ''}`}>{active ? '活跃' : '静默'}</span>
+                </button>
+              )
+            })}
+            {!filteredUsers.length ? <div className="adm-empty">还没有成员用量记录。</div> : null}
+          </div>
+        </article>
+
+        <article className="adm-card adm-logins">
+          <header><div><h3>最近动态</h3><p>登录、管理与失败事件</p></div></header>
+          <ul>
+            {recentLogins.map((event) => (
+              <li key={event.id || `${event.at}-${event.kind}`}>
+                <span className={`adm-dot level-${event.level || 'info'}`} />
+                <div><b>{event.message || event.kind}</b><small>{String(event.at || '').replace('T', ' ').slice(0, 16)} · {event.actorId || 'system'}</small></div>
+              </li>
+            ))}
+            {!recentLogins.length ? <li className="ui-muted">暂无管理日志。</li> : null}
+          </ul>
+        </article>
+
+        <article className="adm-card adm-actions">
+          <header><div><h3>限流与快捷操作</h3><p>保存后立即生效，站长账号可绕过。</p></div></header>
+          <label className="adm-field">
+            <span>每日请求上限</span>
+            <input type="number" min="0" value={policyForm?.limits?.dailyRequests ?? 0}
+              onChange={(event) => setPolicyForm((form) => ({ ...form, limits: { ...form.limits, dailyRequests: Number(event.target.value) || 0 } }))} />
+          </label>
+          <label className="adm-field">
+            <span>每日 Token 上限</span>
+            <input type="number" min="0" value={policyForm?.limits?.dailyTokens ?? 0}
+              onChange={(event) => setPolicyForm((form) => ({ ...form, limits: { ...form.limits, dailyTokens: Number(event.target.value) || 0 } }))} />
+          </label>
+          <label className="adm-field">
+            <span>每月 Token 上限</span>
+            <input type="number" min="0" value={policyForm?.limits?.monthlyTokens ?? 0}
+              onChange={(event) => setPolicyForm((form) => ({ ...form, limits: { ...form.limits, monthlyTokens: Number(event.target.value) || 0 } }))} />
+          </label>
+          {policyErr ? <p className="adm-err">{policyErr}</p> : null}
+          <div className="adm-action-row">
+            <button type="button" className="adm-primary" onClick={onSavePolicy} disabled={policyBusy}>
+              {policyBusy ? '保存中…' : '保存限额'}
+            </button>
+            <button type="button" className="adm-ghost" onClick={onClearCache}><KeyRound size={12} /> 清缓存</button>
+            <button type="button" className="adm-ghost" onClick={exportLogs}><Download size={12} /> 导出日志</button>
+          </div>
+          <p className="adm-note"><CalendarDays size={11} /> 全站限流与公共 API 限额同时受此处与站点策略控制。</p>
+        </article>
+      </div>
+    </section>
+  )
+}
