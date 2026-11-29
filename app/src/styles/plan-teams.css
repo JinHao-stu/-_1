@@ -1488,3 +1488,86 @@
   backdrop-filter: blur(14px) saturate(1.2);
   -webkit-backdrop-filter: blur(14px) saturate(1.2);
 }
+
+/* ============ 授课面板：课堂化改造 ============ */
+/* 之前就是一摞 flex 子元素塞在圆角框里。这里把它变成一间"教室"：
+   顶部一条阶段轨道（带中文标签），中间是限宽的阅读栏，底部固定操作条。 */
+.lesson-session {
+  position: relative;
+  padding: 22px 24px 18px;
+  border-radius: 22px;
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line));
+  background:
+    radial-gradient(120% 60% at 50% -10%, color-mix(in srgb, var(--accent) 8%, transparent), transparent 70%),
+    linear-gradient(180deg, var(--bg-1), color-mix(in srgb, var(--bg-2) 70%, var(--bg-1)));
+  box-shadow: var(--shadow-float);
+  gap: 16px;
+}
+.lesson-session::before {
+  content: ''; position: absolute; inset: 0 0 auto 0; height: 3px;
+  border-radius: 22px 22px 0 0;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2), var(--sem-info));
+  opacity: .75;
+}
+
+/* 阶段轨道：把 9 个点变成带标签的步骤条 */
+.lesson-session-progress { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
+.lesson-session-progress i {
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 22px; padding: 0 9px 0 7px; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--bg-1);
+  font-style: normal; font-size: 10.5px; color: var(--ink-3);
+  font-family: var(--font-sans); letter-spacing: .02em;
+  transition: color .2s ease, border-color .2s ease, background .2s ease;
+}
+.lesson-session-progress i::before {
+  content: ''; width: 5px; height: 5px; border-radius: 50%;
+  background: currentColor; opacity: .55;
+}
+.lesson-session-progress i:nth-child(1)::after { content: '诊断'; }
+.lesson-session-progress i:nth-child(2)::after { content: '卡片'; }
+.lesson-session-progress i:nth-child(3)::after { content: '讲解'; }
+.lesson-session-progress i:nth-child(4)::after { content: '出题'; }
+.lesson-session-progress i:nth-child(5)::after { content: '练习'; }
+.lesson-session-progress i:nth-child(6)::after { content: '评分'; }
+.lesson-session-progress i:nth-child(7)::after { content: '记录'; }
+.lesson-session-progress i:nth-child(8)::after { content: '反馈'; }
+.lesson-session-progress i:nth-child(9)::after { content: '完成'; }
+.lesson-session-progress i.is-on {
+  color: var(--accent); border-color: var(--accent);
+  background: var(--accent-soft); font-weight: 600;
+}
+.lesson-session-progress i.is-on::before { opacity: 1; box-shadow: 0 0 0 3px var(--accent-soft); }
+
+/* 阅读栏：讲解正文限宽、加大行距，像讲义而不是聊天记录 */
+.lesson-session-lesson {
+  max-width: 68ch; margin: 0 auto; width: 100%;
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 18px 20px;
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  background: var(--bg-1);
+}
+.lesson-session-lesson > .ui-mono { font-size: 10.5px; color: var(--ink-3); letter-spacing: .06em; }
+.lesson-session-lesson h3 {
+  margin: 2px 0 4px; font-family: var(--font-serif);
+  font-size: clamp(19px, 2.4vw, 24px); line-height: 1.35; color: var(--ink-0);
+}
+.lesson-session-lesson .md-body p,
+.lesson-session-lesson p { line-height: 1.85; font-size: 14.5px; color: var(--ink-1); }
+.lesson-session-lesson .md-body h4 { margin: 12px 0 4px; font-size: 14px; color: var(--ink-0); }
+
+/* 复述框：像一个"口述给你听"的输入区，而不是普通 textarea */
+.lesson-recap {
+  max-width: 68ch; margin: 0 auto; width: 100%;
+  padding: 14px 16px; border-radius: 16px;
+  border: 1px dashed color-mix(in srgb, var(--accent) 40%, var(--line));
+  background: color-mix(in srgb, var(--accent) 4%, var(--bg-1));
+}
+.lesson-recap-label { display: block; font-size: 12.5px; color: var(--ink-0); font-weight: 600; margin-bottom: 8px; }
+.lesson-recap .ui-textarea { background: var(--bg-1); }
+.lesson-recap-foot { margin-top: 8px; }
+
+/* 头部：标题与元信息层次拉开 */
+.lesson-session-head h2 { letter-spacing: -0.01em; }
+.lesson-session-head .plan-path-overline { color: var(--accent); }

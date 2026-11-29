@@ -3,8 +3,8 @@ import {
   Check, Download, Globe2, KeyRound, Lock, RefreshCw, ScrollText, ShieldAlert, Upload, X,
 } from 'lucide-react'
 import {
-  clearAdminCache, disableAdminSite, disableAdminTotp, enableAdminTotp, getAdminAuth, getAdminLogs, getAdminOwners, getAdminSite, getAdminUser, getAdminUsers, getHealth,
-  loginAdmin, rotateAdminPassword, setupAdminTotp, saveAdminSite, saveAdminSitePolicy, setAdminToken, testAdminSite,
+  addAdminOwner, clearAdminCache, disableAdminSite, disableAdminTotp, enableAdminTotp, getAdminAuth, getAdminLogs, getAdminOwners, getAdminSite, getAdminUser, getAdminUsers, getHealth,
+  loginAdmin, removeAdminOwner, rotateAdminPassword, setupAdminTotp, saveAdminSite, saveAdminSitePolicy, setAdminToken, testAdminSite,
 } from '../lib/api.js'
 import { useApp } from '../lib/app-context.jsx'
 import Modal from './ui/Modal.jsx'
@@ -101,6 +101,36 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
   const [siteErr, setSiteErr] = useState('')
   const [siteResult, setSiteResult] = useState(null)
   const [policyForm, setPolicyForm] = useState(POLICY_DEFAULT)
+  // 成员管理：站长名单的增删。后端接口一直存在，但界面此前只有一个只读展示。
+  const [ownerIdInput, setOwnerIdInput] = useState('')
+  const [ownerNameInput, setOwnerNameInput] = useState('')
+  const [ownerBusy, setOwnerBusy] = useState(false)
+  const addOwner = async () => {
+    const id = ownerIdInput.trim()
+    if (!id || ownerBusy) return
+    setOwnerBusy(true)
+    try {
+      const payload = await addAdminOwner({ id, name: ownerNameInput.trim() || id })
+      setOwners(Array.isArray(payload?.owners) ? payload.owners : owners)
+      setOwnerIdInput('')
+      setOwnerNameInput('')
+      showToast('已加入站长名单', 'success')
+    } catch (err) {
+      showToast(err?.message || '添加失败', 'warn')
+    } finally { setOwnerBusy(false) }
+  }
+  const removeOwner = async (id) => {
+    if (!id || ownerBusy) return
+    setOwnerBusy(true)
+    try {
+      const payload = await removeAdminOwner(id)
+      setOwners(Array.isArray(payload?.owners) ? payload.owners : owners.filter((o) => o.id !== id))
+      showToast('已移出站长名单', 'success')
+    } catch (err) {
+      showToast(err?.message || '移除失败', 'warn')
+    } finally { setOwnerBusy(false) }
+  }
+
   const [policyBusy, setPolicyBusy] = useState(false)
   const [policyErr, setPolicyErr] = useState('')
   const [importPreview, setImportPreview] = useState(null)
@@ -951,14 +981,41 @@ export default function AdminPanel({ showToast = () => {}, children = null }) {
           </div>
           <Tag tone="outline">仅所有者</Tag>
         </div>
-        {owners[0] ? (
-          <div className="admin-owner-list" aria-label="站长账号">
-            <div className="admin-owner-row">
-              <span className="ui-mono" title={owners[0].id}>{owners[0].name || owners[0].id}</span>
-              <span className="ui-muted">站点所有者</span>
+        <div className="admin-owner-list" aria-label="站长账号">
+          {owners.length ? owners.map((owner, index) => (
+            <div className="admin-owner-row" key={owner.id}>
+              <span className="ui-mono" title={owner.id}>{owner.name || owner.id}</span>
+              <span className="ui-muted">{index === 0 ? '站点所有者' : '协管'}</span>
+              {index === 0 ? <span className="ui-mono" style={{ fontSize: 10, color: 'var(--ink-3)' }}>不可移除</span> : (
+                <button
+                  type="button"
+                  className="admin-owner-remove"
+                  onClick={() => removeOwner(owner.id)}
+                  disabled={ownerBusy}
+                >
+                  移除
+                </button>
+              )}
             </div>
-          </div>
-        ) : null}
+          )) : <div className="ui-muted">还没有站长账号。</div>}
+        </div>
+        <div className="admin-owner-add">
+          <input
+            className="ui-input"
+            value={ownerIdInput}
+            onChange={(event) => setOwnerIdInput(event.target.value)}
+            placeholder="Qoder 账号 ID"
+            aria-label="要加入的 Qoder 账号 ID"
+          />
+          <input
+            className="ui-input"
+            value={ownerNameInput}
+            onChange={(event) => setOwnerNameInput(event.target.value)}
+            placeholder="备注名（可选）"
+            aria-label="成员备注名"
+          />
+          <Btn size="sm" variant="ghost" onClick={addOwner} disabled={ownerBusy || !ownerIdInput.trim()}>加入名单</Btn>
+        </div>
         <div className="ui-row" style={{ marginTop: 10, flexWrap: 'wrap' }}>
           <Btn size="sm" variant="ghost" onClick={changePassword} disabled={authBusy || password.length < 8} icon={<KeyRound size={12} />}>轮换管理密码</Btn>
           <Btn size="sm" variant="ghost" onClick={unlockSession} icon={<Lock size={12} />}>退出管理会话</Btn>

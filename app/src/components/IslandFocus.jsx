@@ -197,15 +197,28 @@ export default function IslandFocus() {
           >
             <header>
               <div>
-                <span className="ui-mono">FOCUS · TUTOR</span>
-                <b>{state.task || '专注计时'}</b>
+                <span className="ui-mono">FOCUS · 专注</span>
+                <b>{state.task || (state.running ? '正在专注' : state.done ? '这一轮结束了' : '准备开始')}</b>
               </div>
               <button type="button" onClick={() => setOpen(false)} aria-label="收起计时器"><X size={13} /></button>
             </header>
-            <div className="island-focus-clock">
-              <span className="ui-mono">{mm}:{ss}</span>
-              <small>{Math.round(state.pct)}%</small>
+
+            {/* 环形进度：比一个大数字更像"在走"的计时器 */}
+            <div className="focus-dial" role="img" aria-label={`剩余 ${mm} 分 ${ss} 秒，已完成 ${Math.round(state.pct)}%`}>
+              <svg viewBox="0 0 120 120" aria-hidden="true">
+                <circle className="focus-dial-track" cx="60" cy="60" r="52" />
+                <circle
+                  className={`focus-dial-arc${state.running ? ' is-running' : ''}${state.done ? ' is-done' : ''}`}
+                  cx="60" cy="60" r="52"
+                  style={{ strokeDasharray: 2 * Math.PI * 52, strokeDashoffset: 2 * Math.PI * 52 * (1 - Math.min(1, Math.max(0, state.pct / 100))) }}
+                />
+              </svg>
+              <div className="focus-dial-center">
+                <span className="focus-dial-time">{mm}:{ss}</span>
+                <span className="focus-dial-sub">{state.done ? '完成' : state.running ? `还剩 ${Math.round(state.pct)}% 的进度` : `共 ${state.minutes} 分钟`}</span>
+              </div>
             </div>
+
             <div className="island-focus-presets">
               <PillNav
                 options={presetOptions}
