@@ -876,8 +876,12 @@ export default function PalaceCanvas({ model, onNavigate }) {
       )}
 
       <header className="mp-masthead">
-        <span className="mp-eyebrow">WISDOM NOOK</span>
-        <span className="mp-wordmark">知栖</span>
+        {openGroupCell === undefined ? (
+          <>
+            <span className="mp-eyebrow">WISDOM NOOK</span>
+            <span className="mp-wordmark">知栖</span>
+          </>
+        ) : null}
         {roomOpen && <button type="button" className="mp-back" aria-label="回到宫殿" onPointerDown={e => e.stopPropagation()} onClick={closeRoom}><span /></button>}
         {openGroupCell !== undefined && !roomOpen && (
           <GroupBar group={openGroupCell} empty={children.length === 0} onBack={closeGroup}

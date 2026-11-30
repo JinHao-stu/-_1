@@ -74,6 +74,7 @@ import {
 const CHANNEL_SPEAKER_LIMIT = Math.min(2, SPEAKER_LIMIT)
 import { runAgentTurn, buildAgentSystem, KNOWLEDGE_TOOL_HINT, buildTeamCatalog, buildTeamActionHint, parseGlobalTeamAction, settleAgentOutput, shouldSuggestTeam } from './agent-runtime.mjs'
 import { webSearch, webRead, wikiLookup, buildWebSearchSummary } from './web-tools.mjs'
+import { videoMeta } from './video-meta.mjs'
 import { discoverSkills } from './skill-discovery.mjs'
 import { marketCandidates, installMarketItem } from './markets.mjs'
 import { buildDreamPair, runDream } from './dream.mjs'
@@ -2753,6 +2754,17 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           return fail(unsafe ? 400 : 422, result.error || '网页读取失败', result.code || 'WEB_READ_FAILED')
         }
         return json(result)
+      }
+
+      if (path === '/api/palace/video-meta' && method === 'POST') {
+        const body = await readJson(request)
+        const url = String(body.url || '').trim().slice(0, 900)
+        if (!url) return fail(400, '链接不能为空', 'NO_URL')
+        try {
+          return json(await videoMeta(url))
+        } catch (err) {
+          return fail(err.status || 422, String(err.message || '读取视频信息失败').slice(0, 300), err.code || 'VIDEO_META_FAILED')
+        }
       }
 
       if (path === '/api/wiki' && (method === 'POST' || method === 'GET')) {

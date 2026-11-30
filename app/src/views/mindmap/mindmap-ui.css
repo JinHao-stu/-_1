@@ -1315,3 +1315,13 @@
 .mmo2-menu .mmo2-colors button:first-child { width: auto; padding: 0 9px; border-radius: 999px; font-size: 10px; color: var(--ink-2); }
 .mmo2-menu .mmo2-colors button.is-on { box-shadow: 0 0 0 2px var(--accent-soft), 0 0 0 1px var(--accent); }
 .mmo2-context { width: 216px; }
+
+/* 工作模式是五个不同页面，不该在 1100px 以下只剩图标；保留文字，宁可换行 */
+@media (max-width: 1100px) {
+  .mindmap-workspaces { flex-wrap: wrap; row-gap: 4px; }
+  .mindmap-workspaces button span { display: inline; }
+  .mindmap-workspaces button { padding: 5px 8px; font-size: 10.5px; }
+}
+@media (max-width: 640px) {
+  .mindmap-workspaces button span { display: none; }
+}

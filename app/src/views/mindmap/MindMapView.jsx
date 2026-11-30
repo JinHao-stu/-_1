@@ -311,7 +311,7 @@ export default function MindMapView({ onNavigate }) {
     const requested = stored.mode
     return MODES.some((item) => item.id === requested) ? requested : 'logic'
   })
-  const [workspace, setWorkspace] = useState(() => (['outline', 'map', 'free', 'mermaid', 'split'].includes(stored.workspace) ? stored.workspace : 'outline'))
+  const [workspace, setWorkspace] = useState(() => (['outline', 'map', 'free', 'mermaid', 'split'].includes(stored.workspace) ? stored.workspace : 'map'))
   const [mapTheme, setMapTheme] = useState(() => {
     if (MAP_THEMES.some((item) => item.id === stored.mapTheme)) return stored.mapTheme
     return stored.paper ? 'academic' : 'clean'

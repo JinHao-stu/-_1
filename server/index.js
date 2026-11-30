@@ -2560,6 +2560,19 @@ async function handleWebRead(req, res) {
   return json(res, 200, result)
 }
 
+async function handlePalaceVideo(req, res) {
+  if (req.method !== 'POST') return fail(res, 405, '方法不允许')
+  const body = await readBody(req)
+  const url = String(body.url || '').trim().slice(0, 900)
+  if (!url) return fail(res, 400, '链接不能为空', 'NO_URL')
+  try {
+    const mod = await import('../functions/video-meta.mjs')
+    return json(res, 200, await mod.videoMeta(url))
+  } catch (err) {
+    return fail(res, err.status || 422, String(err.message || '读取视频信息失败').slice(0, 300), err.code || 'VIDEO_META_FAILED')
+  }
+}
+
 async function handleWiki(req, res, url) {
   if (req.method !== 'POST' && req.method !== 'GET') return fail(res, 405, '方法不允许')
   const body = req.method === 'GET'
@@ -4014,6 +4027,7 @@ async function route(req, res) {
     }
     if (pathname === '/api/web/search') return await handleWebSearch(req, res)
     if (pathname === '/api/web/read') return await handleWebRead(req, res)
+    if (pathname === '/api/palace/video-meta') return await handlePalaceVideo(req, res)
     if (pathname === '/api/wiki') return await handleWiki(req, res, url)
     if (pathname === '/api/skills/discover') return await handleSkillDiscover(req, res, url)
     if (pathname === '/api/market/catalog') return await handleMarket(req, res, url)

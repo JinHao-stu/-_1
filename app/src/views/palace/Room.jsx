@@ -7,6 +7,7 @@
  * - 灵感：自己写下的一条想法，也能带着标题与正文直接送进对话。
  */
 import React, { useEffect, useMemo, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useApp } from '../../lib/app-context.jsx'
 import { streamChatWithReasoning } from '../../components/chat/chat-stream.js'
 import { readReasoningEffort } from '../../components/ai/chat-prefs.js'
@@ -15,6 +16,8 @@ import { dueLabel } from '../../lib/srs.js'
 import { countWords } from './model.js'
 import { iconOf } from './icons.js'
 import { Moon, percentText } from './Moon.jsx'
+import EpubReader from './EpubReader.jsx'
+import { getPalaceFile, parsePalaceFileRef } from './files.js'
 import {
   CARD_TYPE_LABEL, CARD_TYPES, addCard, addInspiration, cardPrompt, deleteCard,
   deleteInspiration, inspirationPrompt, itemOf, markUpTo, paceOf, patchProgress,
@@ -220,6 +223,11 @@ export function Room({ cell, summary, note, cards = [], course, tab, onClose, on
   const [roomBusy, setRoomBusy] = useState(false)
   const roomLoadedRef = React.useRef('')
   const [roomError, setRoomError] = useState('')
+  const [fileRef, setFileRef] = useState(null)
+  const [fileRecord, setFileRecord] = useState(null)
+  const [fileError, setFileError] = useState('')
+  const [readerOpen, setReaderOpen] = useState(false)
+  const [pdfUrl, setPdfUrl] = useState('')
 
   const item = useMemo(() => itemOf(content, cell.id), [content, cell.id])
   const reading = useMemo(() => progressOf(outline, item.progress), [outline, item.progress])
@@ -244,6 +252,45 @@ export function Room({ cell, summary, note, cards = [], course, tab, onClose, on
     if (roomLoadedRef.current !== cell.id) return
     try { localStorage.setItem(`coisle.palace.roomChat.v1.${ownerScope}.${cell.id}`, JSON.stringify(roomChat.slice(-30))) } catch { /* ignore */ }
   }, [cell.id, roomChat])
+
+  useEffect(() => {
+    const ref = parsePalaceFileRef(note?.content || note?.body || contentText)
+    setFileRef(ref)
+    setFileError('')
+    setReaderOpen(false)
+    setFileRecord(null)
+    setPdfUrl((current) => {
+      if (current) URL.revokeObjectURL(current)
+      return ''
+    })
+  }, [cell.id, note?.content, note?.body]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => () => {
+    if (pdfUrl) URL.revokeObjectURL(pdfUrl)
+  }, [pdfUrl])
+
+  const openFile = async () => {
+    if (!fileRef) return
+    setFileError('')
+    try {
+      const record = await getPalaceFile(fileRef.id)
+      if (!record) {
+        setFileError('这个文件不在这台机器上（可能换过浏览器或清过站点数据）。请重新用「放进一格」导入同一个文件。')
+        return
+      }
+      if (fileRef.type === 'pdf') {
+        setPdfUrl((current) => {
+          if (current) URL.revokeObjectURL(current)
+          return URL.createObjectURL(record.blob)
+        })
+        return
+      }
+      setFileRecord(record)
+      setReaderOpen(true)
+    } catch (err) {
+      setFileError(String(err?.message || '打不开这个本地文件').slice(0, 240))
+    }
+  }
 
   // 大库按需拉正文：先显示骨架，拉到字数再更新
   useEffect(() => {
@@ -374,6 +421,11 @@ export function Room({ cell, summary, note, cards = [], course, tab, onClose, on
           <span className="mp-eyebrow">{isCourse ? 'COURSE' : outline?.chapters?.length ? 'READING ROOM' : 'NOTEBOOK'}</span>
           <span className="mp-room-sub">{cell.subtitle || ''}</span>
           <h2 className="mp-room-title">{cell.title}</h2>
+          {fileRef ? (
+            <button type="button" className="mp-room-file-btn" onClick={openFile}>
+              {fileRef.type === 'pdf' ? '打开 PDF 原文' : '读 EPUB 原文'}
+            </button>
+          ) : null}
         </div>
         <div className="mp-room-moon">
           <Moon icon={iconOf(cell)} percent={summary?.percent} label={cell.title} />
@@ -467,10 +519,19 @@ export function Room({ cell, summary, note, cards = [], course, tab, onClose, on
               <p className="mp-room-note">这篇笔记还没有闪卡。去闪卡页生成一组，格子右上角的进度环就会亮起来。</p>
             )}
             <div className="mp-room-actions">
-              <button type="button" className="mp-text-btn mp-primary" onClick={() => send(readingPrompt(cell, outline, item.progress))}>带着进度和 AI 一起读</button>
-              <button type="button" className="mp-text-btn" onClick={() => onNavigate?.('vault', { path: cell.path })}>打开原文</button>
+              {fileRef ? (
+                <button type="button" className="mp-text-btn mp-primary" onClick={openFile}>
+                  {fileRef.type === 'pdf' ? '打开 PDF 原文' : '读 EPUB 原文'}
+                </button>
+              ) : (
+                <button type="button" className="mp-text-btn mp-primary" onClick={() => send(readingPrompt(cell, outline, item.progress))}>带着进度和 AI 一起读</button>
+              )}
+              <button type="button" className="mp-text-btn" onClick={() => onNavigate?.('vault', { path: cell.path })}>打开笔记</button>
+              {fileRef ? <button type="button" className="mp-text-btn" onClick={() => send(readingPrompt(cell, outline, item.progress))}>带着进度问 AI</button> : null}
               {!isCourse && <button type="button" className="mp-text-btn" onClick={() => onNavigate?.('cards', { generateFor: cell.path })}>去闪卡页</button>}
             </div>
+            {fileRef ? <p className="mp-room-note">原文只在这台机器上；划词翻译、存成摘录、问 AI 都不会把整本书上传。</p> : null}
+            {fileError ? <p className="mp-inline-error">{fileError}</p> : null}
           </div>
         )}
 
@@ -617,6 +678,25 @@ export function Room({ cell, summary, note, cards = [], course, tab, onClose, on
         {cell.parentId !== null && <button type="button" className="mp-text-btn" onClick={onMoveOut}>移出分组</button>}
         {!isCourse && <button type="button" className="mp-text-btn" onClick={() => ask('')}>和这本书聊</button>}
       </div>
+
+      <EpubReader
+        open={readerOpen}
+        cell={cell}
+        record={fileRecord}
+        onClose={() => setReaderOpen(false)}
+        onAsk={send}
+        onExcerpt={(draft) => addCardTo({ type: 'excerpt', quote: draft.quote, note: draft.note })}
+      />
+
+      {pdfUrl ? createPortal((
+        <div className="mp-pdf-reader" role="dialog" aria-modal="true" aria-label={`${cell.title} PDF 原文`}>
+          <header>
+            <div><b>{cell.title}</b><span>PDF · 只在这台机器</span></div>
+            <button type="button" className="mp-text-btn" onClick={() => setPdfUrl('')}>关闭原文 ×</button>
+          </header>
+          <iframe title={`${cell.title} PDF 原文`} src={pdfUrl} />
+        </div>
+      ), document.body) : null}
     </div>
   )
 }
