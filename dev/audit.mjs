@@ -118,6 +118,18 @@ add('接口兼容', unmatched.length === 0, unmatched.length
   ? `前端调用了后端没有的路由：${unmatched.slice(0, 8).join(' | ')}`
   : `${used.size} 个前端调用点都能在后端找到路由（后端 ${routes.literals.size} 条精确路由 + ${routes.patterns.length} 条参数路由）`)
 
+// 双运行时关键路由必须同名：云端与本地各自实现，容易一方新增后另一方漏掉。
+const CRITICAL_ROUTES = [
+  '/api/health', '/api/chat', '/api/agent', '/api/ai/json', '/api/teach/lesson',
+  '/api/teams/run', '/api/mastery/attempt', '/api/transcribe', '/api/reader', '/api/web/search',
+]
+const cloudSource = read('functions/routes.mjs')
+const localSource = read('server/index.js')
+const routeMissing = CRITICAL_ROUTES.filter((route) => !cloudSource.includes(`'${route}'`) || !localSource.includes(`'${route}'`))
+add('双运行时关键路由', routeMissing.length === 0, routeMissing.length
+  ? `云端/本地缺同一路由：${routeMissing.join(', ')}`
+  : `${CRITICAL_ROUTES.length} 条关键路由在云端与本地都存在`)
+
 // React Hook 必须显式导入；漏导入会在渲染时抛 ReferenceError，把整页打崩。
 const HOOK_NAMES = [
   'useState', 'useEffect', 'useMemo', 'useRef', 'useCallback', 'useReducer', 'useContext',

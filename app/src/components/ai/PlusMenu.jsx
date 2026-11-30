@@ -123,7 +123,13 @@ export default function PlusMenu({
   const run = (fn) => { setOpen(false); fn?.() }
   const go = (view, payload) => run(() => onNavigate?.(view, payload))
 
-  const mcpServers = (Array.isArray(mcp?.servers) ? mcp.servers : []).filter((server) => server && server.enabled !== false && server.name)
+  const mcpServers = (Array.isArray(mcp?.servers) ? mcp.servers : []).filter((server) => (
+    server
+    && server.enabled !== false
+    && server.name
+    && server.transport !== 'stdio'
+    && !(server.command && !server.url)
+  ))
   const skillList = (Array.isArray(skills) ? skills : []).filter((skill) => skill?.name)
   const pluginList = (Array.isArray(plugins) ? plugins : []).filter((plugin) => plugin?.name)
 
@@ -230,13 +236,16 @@ export default function PlusMenu({
                     icon={<FileText size={13} />}
                     label={server.name}
                     hint={`${Array.isArray(server.tools) ? server.tools.length : 0} 个工具 · 本轮启用`}
-                    onClick={() => run(() => onPickTool?.({
-                      type: 'mcp',
-                      id: `mcp:${server.name}`,
-                      name: server.name,
-                      description: `MCP Server · ${Array.isArray(server.tools) ? server.tools.length : 0} tools`,
-                      instructions: `本轮启用 MCP Server「${server.name}」；只有在需要其工具时才调用，不要编造工具结果。`,
-                    }))}
+                    onClick={() => run(() => {
+                      const safeName = String(server.name).replace(/[^\p{L}\p{N} _.-]/gu, '').slice(0, 60)
+                      onPickTool?.({
+                        type: 'mcp',
+                        id: `mcp:${safeName}`,
+                        name: safeName,
+                        description: `MCP Server · ${Array.isArray(server.tools) ? server.tools.length : 0} tools`,
+                        instructions: `本轮启用 MCP Server「${safeName}」；只有在需要其工具时才调用，不要编造工具结果。`,
+                      })
+                    })}
                   />
                 )) : <MenuItem icon={<FileText size={13} />} label="还没有 MCP" hint="去设置里添加一个" onClick={() => run(onMcp)} />
               ) : null}

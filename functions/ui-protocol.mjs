@@ -1065,14 +1065,16 @@ function normalizeGame(block) {
 // quiz / steps / compare / video
 // ------------------------------------------------------------------
 
-function normalizeQuiz(block, answers) {
-  const items = (Array.isArray(block.items) ? block.items : []).slice(0, UI_LIMITS.quizItems).reduce((out, item, index) => {
+function normalizeQuiz(block) {
+  const outAnswers = []
+  const items = (Array.isArray(block.items) ? block.items : []).slice(0, UI_LIMITS.quizItems).reduce((out, item) => {
     const question = text(item?.question, 500)
-    const options = (Array.isArray(item?.options) ? item.options : []).slice(0, 4).reduce((opts, option, optionIndex) => {
+    let correctIndex = null
+    const options = (Array.isArray(item?.options) ? item.options : []).slice(0, 4).reduce((opts, option) => {
       const label = text(option?.text, 300)
       if (!label) return opts
       opts.push({ text: label, feedback: text(option.feedback, 300) })
-      if (option.correct === true && answers[index] === undefined) answers[index] = optionIndex
+      if (option.correct === true && correctIndex === null) correctIndex = opts.length - 1
       return opts
     }, [])
     if (!question || options.length < 2) return out
@@ -1082,12 +1084,12 @@ function normalizeQuiz(block, answers) {
       kTag: text(item.kTag, 8),
       timeLimitSec: Math.max(0, Math.min(1800, Number(item.timeLimitSec) || 0)),
     })
+    outAnswers.push(correctIndex)
     return out
   }, [])
   if (!items.length) return null
-  return withMeta({ type: 'quiz', items, answers: items.map((_, index) => answers[index] ?? null) }, block)
+  return withMeta({ type: 'quiz', items, answers: outAnswers }, block)
 }
-
 function normalizeSteps(block) {
   const items = (Array.isArray(block.items) ? block.items : []).slice(0, UI_LIMITS.steps).map((item) => ({
     title: text(item?.title, 120),
@@ -1292,7 +1294,6 @@ export function normalizeUiDocument(input) {
   const raw = Array.isArray(input) ? input[0] : input
   if (!raw || typeof raw !== 'object' || raw.protocol !== UI_PROTOCOL) return { doc: null, dropped: [] }
   const dropped = []
-  const answers = {}
   const blocks = []
   const list = Array.isArray(raw.blocks) ? raw.blocks.slice(0, UI_LIMITS.maxBlocks * 2) : []
   for (const [index, block] of list.entries()) {
@@ -1309,7 +1310,7 @@ export function normalizeUiDocument(input) {
       case 'image': normalized = normalizeImage(block); break
       case 'sim': normalized = normalizeSim(block); break
       case 'game': normalized = normalizeGame(block); break
-      case 'quiz': normalized = normalizeQuiz(block, answers); break
+      case 'quiz': normalized = normalizeQuiz(block); break
       case 'steps': normalized = normalizeSteps(block); break
       case 'compare': normalized = normalizeCompare(block); break
       case 'video': normalized = normalizeVideo(block); break

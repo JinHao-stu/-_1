@@ -787,8 +787,10 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
       // ⌘K 交给全局命令面板（全站搜索 + 命令）；新建对话改为 ⌘⇧O。
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'o') {
         e.preventDefault()
-        if (e.shiftKey) resetThread()
-        else setSearchOpen((value) => !value)
+        resetThread()
+      } else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'o') {
+        e.preventDefault()
+        setSearchOpen((value) => !value)
       }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'i') {
         if (!e.shiftKey) return
@@ -2103,6 +2105,12 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
       pendingPromptRef.current = pendingPrompt.id
       const text = String(pendingPrompt.text || '').trim()
       if (!text) { onPromptConsumed?.(); return }
+      if (pendingPrompt.draftOnly) {
+        setInput(text)
+        onPromptConsumed?.()
+        showToast('分享内容已放入输入框；确认无误后再发送，避免他人内容自动触发模型', 'info')
+        return
+      }
       // 全局 AI 的上下文交接：Shell 只透传 prompt，这里用 sessionStorage 读取同一条请求的摘要。
       try {
         const raw = sessionStorage.getItem('coisle.globalHandoff')
@@ -3001,19 +3009,31 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
               <>
                 <UiDocument
                   doc={courseDocForRender}
-                  onQuiz={(payload) => showToast(
-                    payload?.correct === true ? '答对了，看下方解释' : payload?.correct === false ? '答错了，下方有反馈' : '答案已记录',
-                    payload?.correct === false ? 'warn' : 'info',
-                  )}
+                  docKey={msg.id}
+                  onQuiz={(payload) => {
+                    logEvent({
+                      type: 'artifact.emitted',
+                      payload: {
+                        kind: 'course:quiz.answered',
+                        messageId: msg.id,
+                        itemIndex: payload?.itemIndex ?? null,
+                        correct: payload?.correct ?? null,
+                      },
+                    })
+                    showToast(
+                      payload?.correct === true ? '答对了，看下方解释' : payload?.correct === false ? '答错了，下方有反馈' : '答案已记录',
+                      payload?.correct === false ? 'warn' : 'info',
+                    )
+                  }}
                   onEvent={(kind, payload) => logEvent({ type: 'artifact.emitted', payload: { kind: `course:${kind}`, ...(payload?.engine ? { engine: payload.engine } : {}) } })}
                 />
                 {courseQuizItems.length ? (
                   <Questionnaire
                     items={courseQuizItems}
                     title="课程检查理解"
-                    onComplete={({ answers }) => logEvent({
+                    onComplete={({ answers, correct, total }) => logEvent({
                       type: 'questionnaire.completed',
-                      payload: { messageId: msg.id, count: answers.length },
+                      payload: { messageId: msg.id, count: answers.length, correct, total },
                     })}
                   />
                 ) : null}
@@ -3021,7 +3041,11 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
             ) : msg.ui?.length ? (
               <UiDocument
                 doc={msg.ui[0]}
-                onQuiz={() => showToast('答案已提交，等待服务端判分', 'info')}
+                docKey={msg.id}
+                onQuiz={(payload) => showToast(
+                  payload?.correct === true ? '答对了，看下方解释' : payload?.correct === false ? '答错了，下方有反馈' : '答案已记录',
+                  payload?.correct === false ? 'warn' : 'info',
+                )}
                 onEvent={(kind, payload) => logEvent({ type: 'artifact.emitted', payload: { kind: `ui:${kind}`, ...(payload?.engine ? { engine: payload.engine } : {}) } })}
               />
             ) : null}
@@ -3683,7 +3707,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
           open={shareOpen}
           onClose={() => setShareOpen(false)}
           title="分享这段对话"
-          subtitle="邮件草稿会打开本机邮件客户端；站内链接把摘要编码在链接本身，不上传服务器，也无法撤回。"
+          subtitle="邮件草稿会打开本机邮件客户端；站内链接把摘要编码在链接本身，拿到链接的人都能看到全文，无法撤回。校验码只做提示，不是访问控制。"
           width={560}
           footer={(
             <>
@@ -3698,10 +3722,9 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
                       title: conversationTitle || '未命名对话',
                       digest,
                       password: sharePassword,
-                      emails: shareEmails,
                     })
                     await navigator.clipboard.writeText(url)
-                    showToast('站内链接已复制 · 链接本身包含摘要，转发后无法撤回', 'success')
+                    showToast('站内链接已复制 · 链接含全文，口令不是访问控制，转发后无法撤回', 'success')
                   } catch (err) {
                     showToast(err?.message || '浏览器不允许访问剪贴板', 'warn')
                   }
@@ -3715,7 +3738,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
                 onClick={() => {
                   const digest = conversationDigest({ title: conversationTitle, messages: toSaved(messages) }, 12)
                   const subject = `COISLE 对话 · ${conversationTitle || '未命名'}`
-                  const body = `【COISLE 对话分享】${conversationTitle || '未命名'}\n\n${digest}\n\n${sharePassword ? `访问口令：${sharePassword}\n` : ''}${shareEmails.length ? `邀请：${shareEmails.join('、')}\n` : ''}\n（打开 COISLE 后可导入这段摘要继续协作）`
+                  const body = `【COISLE 对话分享】${conversationTitle || '未命名'}\n\n${digest}\n\n${sharePassword ? `校验码（不是密码）：${sharePassword}\n` : ''}${shareEmails.length ? `邀请：${shareEmails.join('、')}\n` : ''}\n（打开 COISLE 后可导入这段摘要继续协作）`
                   window.location.href = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`
                 }}
               >
@@ -3729,7 +3752,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
                 onAction={async () => {
                   setShareCopied('loading')
                   const digest = conversationDigest({ title: conversationTitle, messages: toSaved(messages) }, 12)
-                  const text = `【COISLE 对话分享】${conversationTitle || '未命名'}\n${digest}\n\n${sharePassword ? `访问口令：${sharePassword}\n` : ''}${shareEmails.length ? `邀请：${shareEmails.join('、')}` : ''}`
+                  const text = `【COISLE 对话分享】${conversationTitle || '未命名'}\n${digest}\n\n${sharePassword ? `校验码（不是密码）：${sharePassword}\n` : ''}${shareEmails.length ? `邀请：${shareEmails.join('、')}` : ''}`
                   try {
                     await navigator.clipboard.writeText(text)
                     setTimeout(() => setShareCopied('done'), 280)

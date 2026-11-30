@@ -772,3 +772,6 @@
 .mk-quantum-hint { display: none; }
 .mk-quantum-labels { padding-top: 4px; }
 .mk-quantum-labels button { font-size: 9px; }
+.mk-approval-detail { margin: 8px 12px 0; border-top: 1px dashed var(--mk-line, rgba(0,0,0,.1)); padding-top: 6px; }
+.mk-approval-detail summary { cursor: pointer; font-size: 10px; color: var(--mk-muted-2, #8a8194); }
+.mk-approval-detail pre { max-height: 160px; overflow: auto; margin: 6px 0 0; padding: 7px 9px; border-radius: 8px; background: var(--mk-fill-1, rgba(0,0,0,.04)); font-family: var(--font-mono); font-size: 9.5px; line-height: 1.55; white-space: pre-wrap; color: var(--mk-text, #241f2b); }

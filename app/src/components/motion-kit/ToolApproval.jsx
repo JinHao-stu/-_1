@@ -37,6 +37,12 @@ export default function ToolApproval({
           <X size={12} />
         </button>
       </div>
+      {tool.instructions ? (
+        <details className="mk-approval-detail">
+          <summary>查看将注入的原文（{String(tool.instructions).length} 字）</summary>
+          <pre>{String(tool.instructions).slice(0, 2000)}</pre>
+        </details>
+      ) : null}
       <div className="mk-approval-foot">
         <button type="button" className="mk-approval-deny mk-btn" onClick={() => onDeny?.(tool)}>只在本次使用</button>
         <button type="button" className="mk-approval-allow mk-btn" onClick={() => onApprove?.(tool)}>允许并加入</button>

@@ -2487,6 +2487,11 @@ function handleMemory(req, res, url, match) {
       const list = loadMemory()
       const index = list.findIndex((m) => m.id === id)
       if (index < 0) return fail(res, 404, '记忆不存在')
+      if (typeof body.text === 'string') {
+        const { vetMemoryCandidate } = await import('../functions/memory-system.mjs')
+        const gate = vetMemoryCandidate(body.text)
+        if (!gate.ok) return fail(res, 400, `记忆未写入：${gate.reason}`, 'MEMORY_REJECTED')
+      }
       list[index] = { ...list[index], ...body, id, updatedAt: nowISO() }
       store.writeJSON('memory.json', list)
       return json(res, 200, list[index])
@@ -2521,6 +2526,9 @@ async function handleMemoryWrite(req, res) {
     updatedAt: nowISO(),
   }
   if (!item.text) return fail(res, 400, '记忆内容不能为空')
+  const { vetMemoryCandidate } = await import('../functions/memory-system.mjs')
+  const gate = vetMemoryCandidate(item.text)
+  if (!gate.ok) return fail(res, 400, `记忆未写入：${gate.reason}`, 'MEMORY_REJECTED')
   store.writeJSON('memory.json', [item, ...arr])
   return json(res, 200, item)
 }

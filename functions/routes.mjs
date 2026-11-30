@@ -84,6 +84,7 @@ import { normalizeWorkflowsDoc } from './workflows.mjs'
 import { fetchEvidenceUrl, fetchEvidenceContent, fetchImportLink } from './outbound-url.mjs'
 import { searchNetease, resolveNetease, fetchNeteaseAudio, parseMediaLink } from './media-proxy.mjs'
 import { createCloudAssetStore } from './assets.mjs'
+import { vetMemoryCandidate } from './memory-system.mjs'
 
 const MAX_BODY = 25 * 1024 * 1024
 
@@ -2703,6 +2704,8 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
             updatedAt: nowISO(),
           }
           if (!item.text) return fail(400, '记忆内容不能为空')
+          const gate = vetMemoryCandidate(item.text)
+          if (!gate.ok) return fail(400, `记忆未写入：${gate.reason}`, 'MEMORY_REJECTED')
           await writeDoc(db, ownerId, DOC_KEYS.memory, [item, ...list])
           return json(item)
         }
@@ -2717,6 +2720,10 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           const body = await readJson(request)
           const index = list.findIndex((m) => m.id === id)
           if (index < 0) return fail(404, '记忆不存在')
+          if (typeof body.text === 'string') {
+            const gate = vetMemoryCandidate(body.text)
+            if (!gate.ok) return fail(400, `记忆未写入：${gate.reason}`, 'MEMORY_REJECTED')
+          }
           list[index] = { ...list[index], ...body, id, updatedAt: nowISO() }
           await writeDoc(db, ownerId, DOC_KEYS.memory, list)
           return json(list[index])

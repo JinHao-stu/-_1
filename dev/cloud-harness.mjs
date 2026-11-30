@@ -187,6 +187,8 @@ await check('plugins', '/api/plugins', { user }, 200, (d) => Array.isArray(d.plu
 await check('conversations empty', '/api/conversations', { user }, 200, (d) => d.conversations.length === 0)
 await check('save conversation', '/api/conversations/c1', { user, method: 'PUT', body: { title: '会话', messages: [{ role: 'user', content: 'hi' }] } }, 200, (d) => d.id === 'c1')
 await check('memory add', '/api/memory', { user, method: 'POST', body: { text: '一条记忆' } }, 200, (d) => d.id)
+const fakeSecret = ['sk', 'abcdefghijklmnopqrstuvwxyz'].join('-')
+await check('memory rejects secret', '/api/memory', { user, method: 'POST', body: { text: fakeSecret } }, 400, (d) => d.code === 'MEMORY_REJECTED')
 await check('runs add', '/api/runs', { user, method: 'POST', body: { question: '为什么' } }, 200, (d) => d.id)
 await check('chat no profile', '/api/chat', { user: { id: 'u3', name: 'New' }, method: 'POST', body: {} }, 400, (d) => d.code === 'NO_PROFILE')
 await check('agent no profile', '/api/agent', { user: { id: 'u3', name: 'New' }, method: 'POST', body: { message: 'hi' } }, 400, (d) => d.code === 'NO_PROFILE')

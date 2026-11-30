@@ -22,10 +22,10 @@ function rate(value) {
  * 眼睛按钮按下时斜线自绘、瞳孔收缩。用于分享对话的可选访问口令。
  */
 export default function PasswordStrength({
-  label = '访问口令（可选）',
+  label = '校验码（可选，不是密码）',
   value = '',
   onChange,
-  placeholder = '留空则不设口令',
+  placeholder = '留空则不设；拿到链接的人都能看到全文',
   className = '',
 }) {
   const reduce = useReducedMotion()
@@ -67,7 +67,7 @@ export default function PasswordStrength({
           animate={{ y: 0, opacity: 1, color: value ? color : 'var(--mk-muted)' }}
           transition={{ type: 'spring', stiffness: 300, damping: 24 }}
         >
-          {value ? WORDS[score] : '未设置口令'}
+          {value ? WORDS[score] : '未设置校验码'}
         </motion.span>
         <span>{value ? '仅用于本机分享卡片，不上传' : '建议 12 位以上'}</span>
       </div>

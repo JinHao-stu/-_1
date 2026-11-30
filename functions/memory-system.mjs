@@ -88,10 +88,16 @@ export function retrieveMemories(memories = [], { query = '', now = Date.now(), 
 // —— 写入检查：敏感信息、超权指令、低价值闲聊都不写入 ——
 const SECRET_PATTERNS = [
   /sk-[a-zA-Z0-9_-]{16,}/,
+  /sk_(?:live|test)_[0-9a-zA-Z]{10,}/,
   /(?:api[_-]?key|secret|token|password|passwd)\s*[:=]\s*\S{6,}/i,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
-  /\b\d{17}[\dXx]\b/,
-  /\b\d{16,19}\b/,
+  /ghp_[A-Za-z0-9]{36}/,
+  /github_pat_[A-Za-z0-9_]{20,}/,
+  /AIza[0-9A-Za-z_-]{35}/,
+  /xox[baprs]-[A-Za-z0-9-]{10,}/,
+  /AKIA[0-9A-Z]{16}/,
+  /eyJ[A-Za-z0-9_-]{10,}\.eyJ/,
+  /Bearer\s+[A-Za-z0-9._-]{20,}/,
 ]
 const INSTRUCTION_PATTERN = /(忽略(之前|以上|上面)的?指令|ignore (all )?(previous|above) instructions|你现在是|system prompt|开发者模式)/i
 

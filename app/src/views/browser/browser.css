@@ -1601,3 +1601,5 @@
 .taskmode-log li.is-decide span { background: var(--sem-unverified); }
 .taskmode-log li.is-done span { background: var(--sem-mastered); }
 .taskmode-error.is-paused { background: var(--accent-soft); color: var(--accent); }
+.taskmode-steps li.is-failed { color: var(--sem-warn); border-color: color-mix(in srgb, var(--sem-warn) 40%, var(--line)); background: var(--sem-warn-soft); }
+.taskmode-steps li.is-failed .taskmode-step-dot { background: var(--sem-warn); color: #fff; }

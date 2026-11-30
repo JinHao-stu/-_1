@@ -171,6 +171,9 @@ function QuizBlock({ block, onQuiz }) {
   const [answers, setAnswers] = useState({})
   const [submitted, setSubmitted] = useState({})
   const correctAnswers = Array.isArray(block.answers) ? block.answers : []
+  const hasAnswer = (index) => Number.isInteger(correctAnswers[index])
+    && correctAnswers[index] >= 0
+    && correctAnswers[index] < (block.items?.[index]?.options?.length || 0)
   return (
     <BlockFrame type="quiz" title={block.title} caption={block.caption} evidence={block.evidence}>
       {block.items.map((item, index) => (
@@ -180,8 +183,8 @@ function QuizBlock({ block, onQuiz }) {
             {item.options.map((option, optionIndex) => {
               const selected = answers[index] === optionIndex
               const locked = submitted[index]
-              const isCorrect = locked && correctAnswers[index] === optionIndex
-              const isWrongPick = locked && selected && correctAnswers[index] !== undefined && correctAnswers[index] !== optionIndex
+              const isCorrect = locked && hasAnswer(index) && correctAnswers[index] === optionIndex
+              const isWrongPick = locked && selected && hasAnswer(index) && correctAnswers[index] !== optionIndex
               return (
                 <button
                   key={optionIndex}
@@ -202,13 +205,15 @@ function QuizBlock({ block, onQuiz }) {
           </div>
           {submitted[index] ? (
             <div style={{ marginTop: 6 }}>
-              {correctAnswers[index] !== undefined ? (
+              {hasAnswer(index) ? (
                 <p className="ui-muted" style={{ margin: 0, color: correctAnswers[index] === answers[index] ? 'var(--sem-mastered)' : 'var(--sem-warn)' }}>
                   {correctAnswers[index] === answers[index] ? '答对了。' : `不对。正确答案是 ${String.fromCharCode(65 + correctAnswers[index])}。`}
                 </p>
-              ) : null}
+              ) : (
+                <p className="ui-muted" style={{ margin: 0 }}>答案已记录；本题没有提供参考答案，可看下面的解释自查。</p>
+              )}
               {item.options[answers[index]]?.feedback ? <p className="ui-muted" style={{ marginTop: 4 }}>{item.options[answers[index]].feedback}</p> : null}
-              {correctAnswers[index] !== undefined && correctAnswers[index] !== answers[index] && item.options[correctAnswers[index]]?.feedback ? (
+              {hasAnswer(index) && correctAnswers[index] !== answers[index] && item.options[correctAnswers[index]]?.feedback ? (
                 <p className="ui-muted" style={{ marginTop: 2 }}>正确项解释：{item.options[correctAnswers[index]].feedback}</p>
               ) : null}
             </div>
@@ -220,12 +225,12 @@ function QuizBlock({ block, onQuiz }) {
               disabled={answers[index] === undefined}
               onClick={() => {
                 setSubmitted({ ...submitted, [index]: true })
-                const correct = correctAnswers[index]
+                const correct = hasAnswer(index) ? correctAnswers[index] : null
                 onQuiz?.({
                   itemIndex: index,
                   optionIndex: answers[index],
-                  correctIndex: correct ?? null,
-                  correct: correct === undefined ? null : correct === answers[index],
+                  correctIndex: correct,
+                  correct: correct === null ? null : correct === answers[index],
                   item,
                   block,
                 })
@@ -518,7 +523,7 @@ function renderBlock(block, { onQuiz, onEvent }) {
   }
 }
 
-export default function UiDocument({ doc, onQuiz, onEvent }) {
+export default function UiDocument({ doc, onQuiz, onEvent, docKey }) {
   const [segment, setSegment] = useState(0)
   const blocks = doc && Array.isArray(doc.blocks) ? doc.blocks : []
   const lessonMeta = doc?.meta?.lesson || {}
@@ -529,7 +534,7 @@ export default function UiDocument({ doc, onQuiz, onEvent }) {
 
   useEffect(() => {
     setSegment(0)
-  }, [doc])
+  }, [docKey ?? doc])
 
   if (!doc || !Array.isArray(doc.blocks)) return null
   const fallback = doc.meta?.fallbackText || ''

@@ -117,7 +117,10 @@ export default function TaskMode({ open, onClose, onNavigate, showToast }) {
     const search = await webSearchApi({ query, limit: 6 })
     if (runRef.current !== token) return null
     const found = (search?.results || []).filter((item) => item?.url)
-    if (!found.length) throw new Error(`第 ${round + 1} 轮检索没有返回可用来源；换一种说法再试。`)
+    if (!found.length) {
+      pushLog({ kind: 'decide', text: `第 ${round + 1} 轮没有搜到来源；保留上一轮结果` })
+      return { empty: true, parsed: null, sources: [] }
+    }
     const picked = found.slice(0, 3)
     pushLog({ kind: 'open', text: `打开 ${picked.length} 个页面：${picked.map((item) => item.domain || item.url).join(' · ')}` })
     setStepIndex(1)
@@ -151,6 +154,7 @@ export default function TaskMode({ open, onClose, onNavigate, showToast }) {
       : ''
     setStepIndex(3)
     let parsed = null
+    let modelError = ''
     try {
       const data = await getJson({
         system: TASK_SYSTEM,
@@ -161,20 +165,18 @@ export default function TaskMode({ open, onClose, onNavigate, showToast }) {
         task: 'json',
       })
       parsed = safeJson(data?.text || data?.message || data)
-    } catch {
+    } catch (err) {
       parsed = null
+      modelError = String(err?.message || err || '模型调用失败').slice(0, 200)
     }
     if (runRef.current !== token) return null
     if (!parsed) {
+      // 只有“结构化解析失败”才降级；请求失败要明确写进 caveats，不能伪造步骤。
       parsed = {
         goal: query,
-        findings: pages.map((item) => ({ point: item.title, evidence: String(item.snippet || '').slice(0, 120), source: pages.indexOf(item) + 1 })),
-        steps: [
-          { title: '先读第一条来源', detail: '确认它是否真的回答了任务，而不是标题相似。', why: '来源质量决定结论。' },
-          { title: '对照第二条来源', detail: '找出两篇说法不一致的地方，优先保留有数据的一篇。', why: '避免只摘一段就下结论。' },
-          { title: '把结论写成自己的话', detail: '关掉页面后复述一次，卡住的地方就是还没懂的地方。', why: '主动回忆比重读有效。' },
-        ],
-        caveats: ['模型未返回结构化结果，以上为按检索结果生成的保守清单。'],
+        findings: pages.map((item, index) => ({ point: item.title, evidence: String(item.snippet || '').slice(0, 120), source: index + 1 })),
+        steps: [],
+        caveats: [modelError ? `模型调用失败：${modelError}。下面是按检索结果保留的候选，未生成执行步骤。` : '模型没有返回结构化结果；下面是按检索结果保留的候选，未生成执行步骤。'],
         followups: [],
       }
     }
@@ -208,13 +210,17 @@ export default function TaskMode({ open, onClose, onNavigate, showToast }) {
         if (runRef.current !== token) return
         const out = await readRound(query, token, round, aggregateFindings)
         if (!out) return
+        if (out.empty) break
         const offset = aggregateSources.length
         const localSources = out.sources.map((item) => ({ ...item, index: item.index + offset }))
         aggregateSources = [...aggregateSources, ...localSources].slice(0, 10)
         aggregateFindings = [...aggregateFindings, ...out.parsed.findings.map((item) => ({
           ...item,
           source: item.source ? item.source + offset : null,
-        }))].slice(0, 8)
+        }))].slice(0, 8).map((item) => ({
+          ...item,
+          source: item.source && item.source <= aggregateSources.length ? item.source : null,
+        }))
         last = out.parsed
         const followup = (out.parsed.followups || [])[0]
         if (!auto || round >= rounds - 1 || !followup) break
@@ -305,7 +311,13 @@ export default function TaskMode({ open, onClose, onNavigate, showToast }) {
 
   const steps = useMemo(() => STEPS.map((step, index) => ({
     ...step,
-    status: phase === 'idle' ? 'pending' : index < stepIndex ? 'done' : index === stepIndex && busy ? 'running' : index < stepIndex ? 'done' : 'pending',
+    status: phase === 'idle'
+      ? 'pending'
+      : index < stepIndex
+        ? 'done'
+        : index === stepIndex
+          ? (busy ? 'running' : phase === 'error' ? 'failed' : phase === 'done' ? 'done' : 'pending')
+          : 'pending',
   })), [phase, stepIndex, busy])
 
   return (
@@ -343,6 +355,7 @@ export default function TaskMode({ open, onClose, onNavigate, showToast }) {
               <textarea
                 ref={inputRef}
                 className="taskmode-input"
+                aria-label="浏览器任务"
                 rows={2}
                 value={task}
                 placeholder="例如：帮我找 2025 年间隔复习的元分析，判断值不值得用，并给出这周能做的三步。"

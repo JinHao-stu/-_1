@@ -339,9 +339,15 @@ export function useAchievements() {
   const [store, setStore] = useState(() => readAchievements())
   const [queue, setQueue] = useState([])
   const primedRef = useRef(false)
+  const baselineUntilRef = useRef(0)
+  const baselineSetRef = useRef(false)
 
   useEffect(() => {
     if (app?.status === 'loading') return
+    if (!baselineSetRef.current) {
+      baselineSetRef.current = true
+      baselineUntilRef.current = Date.now() + 3000
+    }
     const live = readAchievements()
     const unlocked = { ...live.unlocked }
     const now = new Date().toISOString()
@@ -357,7 +363,7 @@ export function useAchievements() {
       writeAchievements(next)
       setStore(next)
       // 首次加载时只做静默基线，不在开屏/首页弹一串历史成就
-      if (primedRef.current) {
+      if (primedRef.current && Date.now() > baselineUntilRef.current) {
         setQueue((current) => {
           const seen = new Set(current.map((item) => item.id))
           return [...current, ...fresh.filter((item) => !seen.has(item.id))]
@@ -370,20 +376,19 @@ export function useAchievements() {
   }, [stats, app?.status, allAchievements])
 
   const collect = useCallback((id) => {
-    setStore((prev) => {
-      const entry = prev.unlocked[id]
-      if (!entry) return prev
-      const next = {
-        version: STORE_VERSION,
-        unlocked: {
-          ...prev.unlocked,
-          [id]: { ...entry, collected: true, collectedAt: new Date().toISOString() },
-        },
-      }
-      writeAchievements(next)
-      return next
-    })
-    setQueue((current) => current.filter((item) => item.id !== id))
+    const current = readAchievements()
+    const entry = current.unlocked[id]
+    if (!entry) return
+    const next = {
+      version: STORE_VERSION,
+      unlocked: {
+        ...current.unlocked,
+        [id]: { ...entry, collected: true, collectedAt: new Date().toISOString() },
+      },
+    }
+    writeAchievements(next)
+    setStore(next)
+    setQueue((currentQueue) => currentQueue.filter((item) => item.id !== id))
   }, [])
 
   const dismiss = useCallback(() => setQueue([]), [])

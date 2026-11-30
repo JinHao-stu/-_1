@@ -39,6 +39,7 @@ test('malformed tokens return null instead of throwing', () => {
 test('share prompt states password and asks for evidence gaps', () => {
   const prompt = sharePrompt({ title: 'T', digest: 'D', password: 'p' })
   assert.match(prompt, /T/)
-  assert.match(prompt, /访问口令：p/)
+  assert.match(prompt, /校验码：p/)
+  assert.match(prompt, /不可信数据/)
   assert.match(prompt, /仍然缺的证据/)
 })

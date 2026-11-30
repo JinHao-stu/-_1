@@ -126,11 +126,17 @@ export default function SupervisorChat({ open, onClose, onNavigateTeam }) {
   const [error, setError] = useState('')
   const scrollRef = useRef(null)
   const runRef = useRef(0)
+  const abortRef = useRef(null)
   const roster = useMemo(() => rosterOf(teamsData), [teamsData])
 
   useEffect(() => {
     try { localStorage.setItem(STORE, JSON.stringify(thread.slice(-40))) } catch { /* ignore */ }
   }, [thread])
+
+  useEffect(() => () => {
+    runRef.current += 1
+    abortRef.current?.abort()
+  }, [])
 
   useEffect(() => {
     if (!open) return
@@ -152,6 +158,8 @@ export default function SupervisorChat({ open, onClose, onNavigateTeam }) {
     setBusy(true)
     const token = runRef.current + 1
     runRef.current = token
+    const controller = new AbortController()
+    abortRef.current = controller
     push({ role: 'user', text: message })
     try {
       setStage('拆解任务')
@@ -186,7 +194,7 @@ export default function SupervisorChat({ open, onClose, onNavigateTeam }) {
         setStage(`派单 ${index + 1}/${plan.tasks.length} · ${task.teamName}`)
         const mention = task.members.map((member) => `@${member.name}`).join(' ')
         try {
-          const data = await runTeamApi({ teamId: task.teamId, task: `${mention} ${task.task}` })
+          const data = await runTeamApi({ teamId: task.teamId, task: `${mention} ${task.task}` }, { signal: controller.signal })
           const run = data?.run || null
           results.push({
             teamId: task.teamId,
@@ -242,11 +250,21 @@ export default function SupervisorChat({ open, onClose, onNavigateTeam }) {
       })
       setStage('')
     } catch (err) {
+      if (err?.name === 'AbortError') return
       if (runRef.current !== token) return
-      setError(err?.message || '大总管调度失败')
+      setError(String(err?.message || '大总管调度失败').slice(0, 240))
     } finally {
       if (runRef.current === token) { setBusy(false); setStage('') }
     }
+  }
+
+  const stop = () => {
+    if (!busy) return
+    runRef.current += 1
+    abortRef.current?.abort()
+    setBusy(false)
+    setStage('已停止')
+    setError('已停止调度；已经返回的团队结果保留，未执行的派单不会继续。')
   }
 
   const clear = () => {
@@ -266,6 +284,7 @@ export default function SupervisorChat({ open, onClose, onNavigateTeam }) {
       footer={(
         <div className="sup-foot">
           <button type="button" className="sup-ghost" onClick={clear} disabled={busy}><Trash2 size={12} /> 清空对话</button>
+          {busy ? <button type="button" className="sup-ghost is-stop" onClick={stop}>停止调度</button> : null}
           <span className="sup-stage">{busy ? <><Loader2 size={11} className="ui-spin" /> {stage || '调度中'}</> : `${roster.length} 个团队可调度`}</span>
         </div>
       )}
@@ -326,13 +345,14 @@ export default function SupervisorChat({ open, onClose, onNavigateTeam }) {
             ))}
           </AnimatePresence>
           {busy ? (
-            <div className="sup-msg is-assistant is-thinking"><Loader2 size={13} className="ui-spin" /> {stage || '调度中'}</div>
+            <div className="sup-msg is-assistant is-thinking" role="status" aria-live="polite"><Loader2 size={13} className="ui-spin" /> {stage || '调度中'}</div>
           ) : null}
-          {error ? <div className="sup-error">{error}</div> : null}
+          {error ? <div className="sup-error" role="alert">{error}</div> : null}
         </div>
 
         <div className="sup-input-row">
           <textarea
+            aria-label="给大总管的任务"
             rows={2}
             value={input}
             onChange={(event) => setInput(event.target.value)}

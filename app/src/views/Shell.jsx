@@ -110,9 +110,10 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
       id: `share_${Date.now().toString(36)}`,
       text: sharePrompt(data),
       shareTitle: data.title,
+      draftOnly: true,
     })
     setView('chat')
-    showToast(`已导入站内分享《${data.title}》，正在整理可继续协作的上下文`, 'success')
+    showToast(`已把站内分享《${data.title}》放进输入框；确认后再发送给模型`, 'info')
   }, [showToast])
 
   // 本机提醒：每 20 秒检查一次；到点用灵动岛响铃 + 应用内提示。

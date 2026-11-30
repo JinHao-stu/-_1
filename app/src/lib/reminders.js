@@ -32,7 +32,7 @@ export function addReminder({ text, at, source = 'global' } = {}, now = Date.now
     id: `rem_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
     text: body,
     at: when,
-    source: String(source || 'global'),
+    source: String(source || 'global').slice(0, 80),
     createdAt: new Date(now).toISOString(),
     firedAt: null,
   }

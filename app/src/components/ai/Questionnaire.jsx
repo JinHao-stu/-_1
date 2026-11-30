@@ -72,7 +72,7 @@ export default function Questionnaire({ items, title = '检查理解', onComplet
       {done ? (
         <div className="ai-questionnaire-done">
           <div className="ai-questionnaire-done-title"><Check size={14} /> 已完成 {list.length} 题</div>
-          <p className="ai-questionnaire-note">
+          <p className="ai-questionnaire-note" role="status">
             {graded.length ? `本机即时判分：答对 ${correctCount} / ${graded.length}。用于自查，不会直接写入掌握度。` : '这些题没有提供参考答案，你的选择已记录在本机，可对照解析自查。'}
           </p>
           <ol className="ai-questionnaire-summary">
@@ -116,13 +116,12 @@ export default function Questionnaire({ items, title = '检查理解', onComplet
             <i style={{ width: `${((index + (selected === undefined ? 0 : 1)) / list.length) * 100}%` }} />
           </div>
           <div className="ai-questionnaire-question"><MathText text={current.question} /></div>
-          <div className="ai-questionnaire-options" role="radiogroup" aria-label="选项">
+          <div className="ai-questionnaire-options" role="group" aria-label="选项">
             {current.options.map((option, optionIndex) => (
               <button
                 key={optionIndex}
                 type="button"
-                role="radio"
-                aria-checked={selected === optionIndex}
+                aria-pressed={selected === optionIndex}
                 className={`ai-questionnaire-option${selected === optionIndex ? ' is-selected' : ''}`}
                 onClick={() => setAnswers((prev) => ({ ...prev, [index]: optionIndex }))}
               >

@@ -345,3 +345,37 @@ test('prompt examples are valid coisle.ui/v1 documents', () => {
     assert.ok(doc.meta.fallbackText)
   }
 })
+
+test('quiz answers survive empty options and multiple quiz blocks', () => {
+  const { doc } = normalizeUiDocument({
+    protocol: UI_PROTOCOL,
+    blocks: [
+      {
+        type: 'quiz',
+        items: [{
+          question: 'Q1',
+          options: [{ text: '' }, { text: 'B', correct: true }, { text: 'C' }],
+        }],
+      },
+      {
+        type: 'quiz',
+        items: [{
+          question: 'Q2',
+          options: [{ text: 'X' }, { text: 'Y', correct: true }],
+        }],
+      },
+    ],
+  })
+  assert.deepEqual(doc.blocks[0].answers, [0])
+  assert.deepEqual(doc.blocks[1].answers, [1])
+  assert.equal(doc.blocks[0].options, undefined)
+  assert.equal(doc.blocks[0].items[0].options.length, 2)
+})
+
+test('quiz without a correct option records null instead of guessing', () => {
+  const { doc } = normalizeUiDocument({
+    protocol: UI_PROTOCOL,
+    blocks: [{ type: 'quiz', items: [{ question: 'Q', options: [{ text: 'A' }, { text: 'B' }] }] }],
+  })
+  assert.deepEqual(doc.blocks[0].answers, [null])
+})

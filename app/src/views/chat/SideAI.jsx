@@ -7,6 +7,7 @@ import { readReasoningEffort } from '../../components/ai/chat-prefs.js'
 import {
   PromptBox, ThinkingSphere, TagInput, LoadingSuccess, NotificationStack, GhostSuggestion,
 } from '../../components/motion-kit/index.js'
+import { buildSideAiMessages } from '../../lib/side-ai-messages.js'
 import './side-ai.css'
 
 const STORE = 'coisle.chat.sideThreads.v1'
@@ -75,6 +76,7 @@ export default function SideAI({
   })
   const resizeRef = useRef(null)
   const abortRef = useRef(null)
+  const runSeqRef = useRef(0)
   const bodyRef = useRef(null)
   const inputRef = useRef(null)
   const reasoningRef = useRef('')
@@ -88,7 +90,7 @@ export default function SideAI({
 
   useEffect(() => {
     if (!open || !seedText) return
-    setInput(seedText)
+    setInput((current) => (String(current || '').trim() ? `${current}\n\n${seedText}` : seedText))
     setGhost('')
     onSeedConsumed?.()
     const timer = setTimeout(() => inputRef.current?.focus?.(), 120)
@@ -96,8 +98,17 @@ export default function SideAI({
   }, [seedText, open, onSeedConsumed])
 
   useEffect(() => {
-    try { localStorage.setItem(STORE, JSON.stringify(store)) } catch { /* ignore */ }
+    // 流式期间每个 token 都写 localStorage 会卡主线程；去抖 500ms，卸载时立即落一次。
+    const timer = setTimeout(() => {
+      try { localStorage.setItem(STORE, JSON.stringify(store)) } catch { /* ignore */ }
+    }, 500)
+    return () => clearTimeout(timer)
   }, [store])
+
+  useEffect(() => () => {
+    runSeqRef.current += 1
+    abortRef.current?.abort()
+  }, [])
 
   useEffect(() => {
     if (bodyRef.current) bodyRef.current.scrollTop = bodyRef.current.scrollHeight
@@ -115,6 +126,9 @@ export default function SideAI({
   }, [])
 
   const newThread = () => {
+    runSeqRef.current += 1
+    abortRef.current?.abort()
+    setBusy(false)
     const thread = { id: uid(), title: '侧栏 AI', createdAt: new Date().toISOString(), tags: [], messages: [] }
     setStore((prev) => ({ activeId: thread.id, threads: [thread, ...prev.threads].slice(0, 12) }))
     setInput('')
@@ -123,6 +137,9 @@ export default function SideAI({
 
   const clearThread = () => {
     if (!active) return
+    runSeqRef.current += 1
+    abortRef.current?.abort()
+    setBusy(false)
     patchThread(active.id, { messages: [], title: '侧栏 AI' })
     setGhost('')
   }
@@ -155,6 +172,8 @@ export default function SideAI({
     reasoningRef.current = ''
     const controller = new AbortController()
     abortRef.current = controller
+    const runId = runSeqRef.current + 1
+    runSeqRef.current = runId
     let acc = ''
     try {
       const system = [
@@ -166,19 +185,21 @@ export default function SideAI({
         contextLine ? `可引用的用户上下文：\n${contextLine}` : '',
       ].filter(Boolean).join('\n\n')
       await streamChatWithReasoning({
-        messages: prior.filter((m) => m.content).map((m) => ({ role: m.role, content: m.content })),
+        messages: buildSideAiMessages(prior),
         system,
         profileId: activeProfile?.id,
         reasoningEffort: readReasoningEffort(),
         maxTokens: 3200,
       }, {
         onDelta: (delta) => {
+          if (runSeqRef.current !== runId) return
           acc += delta
           patchThread(threadId, {
             messages: [...prior, { ...placeholder, content: acc }],
           })
         },
         onReasoning: (delta) => {
+          if (runSeqRef.current !== runId) return
           reasoningRef.current += delta
           setReasoning((prev) => prev + delta)
         },
@@ -186,12 +207,12 @@ export default function SideAI({
         onReset: () => { acc = ''; reasoningRef.current = ''; setReasoning('') },
         signal: controller.signal,
       })
-      patchThread(threadId, { messages: [...prior, { id: assistantId, role: 'assistant', content: acc, reasoning: reasoningRef.current, createdAt: new Date().toISOString() }] })
+      if (runSeqRef.current === runId) patchThread(threadId, { messages: [...prior, { id: assistantId, role: 'assistant', content: acc, reasoning: reasoningRef.current, createdAt: new Date().toISOString() }] })
       setGhost('继续追问：把上面的结论用一个反例检验一下')
       pushNotice('侧栏回答完成', '已保存在本机侧栏线程中。')
     } catch (err) {
       if (err?.name === 'AbortError') {
-        patchThread(threadId, { messages: [...prior, { id: assistantId, role: 'assistant', content: acc || '（已停止）', stopped: true, createdAt: new Date().toISOString() }] })
+        if (runSeqRef.current === runId) patchThread(threadId, { messages: [...prior, { id: assistantId, role: 'assistant', content: acc || '（已停止）', stopped: true, createdAt: new Date().toISOString() }] })
       } else {
         const message = err?.message || '请求失败'
         setError(message)

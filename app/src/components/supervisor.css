@@ -38,3 +38,4 @@
 .sup-hint { display: inline-flex; align-items: center; gap: 4px; font-size: 9px; color: var(--ink-3); line-height: 1.5; }
 .sup-toast { font-size: 9.5px; color: var(--accent); }
 @media (max-width: 640px) { .sup-thread { height: 42vh; } .sup-msg { max-width: 100%; } }
+.sup-ghost.is-stop { color: var(--sem-warn); border-color: color-mix(in srgb, var(--sem-warn) 40%, var(--line)); background: var(--sem-warn-soft); }

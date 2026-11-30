@@ -25,6 +25,15 @@ function timeOf(value) {
   return new Date(time).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
 }
 
+function isEmbeddable(url) {
+  try {
+    const target = new URL(String(url || ''))
+    return /^https?:$/.test(target.protocol) && target.origin !== window.location.origin
+  } catch {
+    return false
+  }
+}
+
 export default function TeamBrowser({ team, members = [], activeMemberId = '', activity = [], focusSignal = null, onSendToChat, onToast, onClose }) {
   const bots = useMemo(() => members.slice(0, 6), [members])
   const firstBot = activeMemberId && (members.some((member) => member.id === activeMemberId) ? activeMemberId : '')
@@ -217,13 +226,13 @@ export default function TeamBrowser({ team, members = [], activeMemberId = '', a
       {busy ? <div className="tgb-note"><Loader2 size={11} className="ui-spin" /> {busy === 'search' ? '正在检索…' : busy === 'read' ? '正在读取正文…' : '正在入库…'}</div> : null}
 
       <div className="tgb-body">
-        {session.mode === 'embed' && session.page ? (
+        {session.mode === 'embed' && session.page && isEmbeddable(session.page.url) ? (
           <div className="tgb-embed">
             <div className="tgb-embed-bar">
               <span className="ui-mono" title={session.page.url}>{session.page.domain || hostOf(session.page.url)}</span>
               <a href={session.page.url} target="_blank" rel="noreferrer">系统浏览器 <ExternalLink size={10} /></a>
             </div>
-            <iframe title={session.page.title} src={session.page.url} sandbox="allow-scripts allow-same-origin allow-forms allow-popups" referrerPolicy="no-referrer" />
+            <iframe title={session.page.title} src={session.page.url} sandbox="allow-scripts allow-forms allow-popups" referrerPolicy="no-referrer" />
             <p className="tgb-muted">有些站点禁止内嵌；加载失败时切回阅读模式，或用系统浏览器接管。</p>
           </div>
         ) : session.page ? (
