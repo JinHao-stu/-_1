@@ -4,7 +4,7 @@
  * 框固定 77×95（scale = 1 时的像素，整个格子由外层 transform 缩放）。轴测时图标立起来、带投影，进度环留在地面。
  */
 import React from 'react'
-import { iconUrl } from './icons.js'
+import { iconGlyph, iconUrl } from './icons.js'
 
 export function percentText(p) {
   const v = Math.max(0, Math.min(1, p)) * 100
@@ -13,6 +13,7 @@ export function percentText(p) {
 
 export function Moon({ icon, percent, label, onOpen }) {
   const pct = percent === undefined ? undefined : Math.max(0, Math.min(1, percent)) * 100
+  const glyph = iconGlyph(icon)
   return (
     <button type="button" className="mp-moon" aria-label={label}
       onPointerDown={onOpen ? e => e.stopPropagation() : undefined}
@@ -27,7 +28,7 @@ export function Moon({ icon, percent, label, onOpen }) {
         </svg>
       </span>
       <span className="mp-moon-relief">
-        <img src={iconUrl(icon)} alt="" draggable={false} />
+        {glyph ? <span className="mp-moon-emoji" role="img" aria-label={icon}>{glyph}</span> : <img src={iconUrl(icon)} alt="" draggable={false} />}
       </span>
       {percent !== undefined && <span className="mp-moon-pct">{percentText(percent)}</span>}
     </button>

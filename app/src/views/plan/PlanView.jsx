@@ -12,6 +12,7 @@ import LoadingSuccess from '../../motion/LoadingSuccess.jsx'
 import { useToast } from '../shared.js'
 import { useApp } from '../../lib/app-context.jsx'
 import LoopStrip from '../../components/LoopStrip.jsx'
+import SessionOrigin from '../../components/SessionOrigin.jsx'
 import MasteryPanel from '../../components/MasteryPanel.jsx'
 import LessonSession from '../../components/LessonSession.jsx'
 import StudyMethodPicker, { StudyMethodFlow, StudyPrescription } from '../../components/StudyMethodPicker.jsx'
@@ -844,6 +845,8 @@ export default function PlanView({ payload, onConsumePayload, onNavigate }) {
           <Btn size="sm" variant="primary" onClick={() => setAssignOpen(true)} icon={<Plus size={12} />}>添加作业</Btn>
         </div>
       </header>
+
+      <SessionOrigin kinds={['plan']} onNavigate={onNavigate} />
 
       <div className="plan-tabs">
         {tabs.map((t) => (

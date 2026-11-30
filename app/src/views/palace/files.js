@@ -62,7 +62,7 @@ export async function putPalaceFile(file, { name, type } = {}) {
     id,
     owner: getOwnerScope(),
     name: String(name || file?.name || '未命名文件').slice(0, 240),
-    type: type === 'pdf' ? 'pdf' : 'epub',
+    type: type === 'pdf' ? 'pdf' : type === 'image' ? 'image' : 'epub',
     mime: String(file?.type || '').slice(0, 120),
     size: Number(blob.size) || 0,
     blob,
@@ -95,6 +95,7 @@ export async function deletePalaceFile(id) {
 }
 
 let libPromise = null
+let pdfWorkerUrl = ''
 
 function loadScript(src) {
   return new Promise((resolve, reject) => {
@@ -169,5 +170,60 @@ export async function fetchVideoMeta(url) {
     const error = new Error(err?.message || '没有读到分集，可以手动填目录')
     error.status = err?.status
     throw error
+  }
+}
+function flattenPdfOutline(items, depth = 0, out = []) {
+  for (const item of Array.isArray(items) ? items : []) {
+    const title = String(item?.title || '').replace(/\s+/g, ' ').trim()
+    if (title) out.push({ label: title.slice(0, 160), depth })
+    if (Array.isArray(item?.items) && depth < 2) flattenPdfOutline(item.items, depth + 1, out)
+    if (out.length >= 120) break
+  }
+  return out
+}
+
+const PDF_HEADING_RE = /^(第\s*[一二三四五六七八九十百零〇\d]+\s*[章节篇讲部]|chapter\s+\d+|part\s+[ivxlcdm\d]+|\d+(?:\.\d+){0,3}\s+\S)/i
+
+/** 读 PDF 的书签目录；扫描版没有书签时，从正文前几页里找像标题的行。 */
+export async function readPdfMeta(file) {
+  const pdfjs = await import('pdfjs-dist')
+  const worker = await import('pdfjs-dist/build/pdf.worker.min.mjs?raw')
+  // 本地静态服务把 .mjs 当 octet-stream 时会拒绝 module worker；用 Blob + text/javascript 启动。
+  if (!pdfWorkerUrl) pdfWorkerUrl = URL.createObjectURL(new Blob([worker.default], { type: 'text/javascript' }))
+  pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl
+  const data = new Uint8Array(await file.arrayBuffer())
+  const task = pdfjs.getDocument({ data, disableFontFace: true })
+  const pdf = await task.promise
+  try {
+    const info = await pdf.getMetadata().catch(() => null)
+    const metadata = info?.info || {}
+    const title = String(metadata.Title || '').trim() || file.name.replace(/\.pdf$/i, '')
+    const outline = await pdf.getOutline().catch(() => null)
+    let toc = flattenPdfOutline(outline)
+    let source = 'outline'
+    if (!toc.length) {
+      source = 'text'
+      const lines = []
+      const pages = Math.min(4, pdf.numPages)
+      for (let pageNumber = 1; pageNumber <= pages; pageNumber += 1) {
+        const page = await pdf.getPage(pageNumber)
+        const content = await page.getTextContent()
+        const rows = new Map()
+        for (const item of content.items) {
+          const value = String(item?.str || '').trim()
+          if (!value || !Array.isArray(item?.transform)) continue
+          const y = Math.round(Number(item.transform[5]) || 0)
+          rows.set(y, `${rows.get(y) || ''}${rows.has(y) ? ' ' : ''}${value}`)
+        }
+        for (const value of rows.values()) {
+          const line = value.replace(/\s+/g, ' ').trim()
+          if (line.length >= 3 && line.length <= 80 && PDF_HEADING_RE.test(line)) lines.push(line)
+        }
+      }
+      toc = [...new Set(lines)].slice(0, 80).map((label) => ({ label, depth: 0 }))
+    }
+    return { title, pages: pdf.numPages, toc, source }
+  } finally {
+    try { await pdf.destroy() } catch { /* already closed */ }
   }
 }

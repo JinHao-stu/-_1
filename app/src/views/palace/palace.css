@@ -540,3 +540,21 @@
   .mp-room-title { font-size: 21px; }
   .mp-room-footer { padding-top: 7px; margin-top: 7px; }
 }
+
+/* 错题截图：贴在卡片里，文件仍只在本机 IndexedDB */
+.mp-compose-shot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 10px; border: 1px dashed var(--line-strong); border-radius: 12px; background: color-mix(in srgb, var(--bg-0) 45%, var(--bg-1)); font-size: 10.5px; color: var(--ink-3); }
+.mp-compose-shot:empty { display: none; }
+.mp-card-image { display: block; max-width: 100%; max-height: 280px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg-0); object-fit: contain; }
+.mp-compose .mp-card-image { max-height: 160px; }
+
+/* 格与格的联系：AI 只写 why，连线由画布画 */
+.mp-room-links { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; padding: 12px; border: 1px solid var(--line); border-radius: 16px; background: color-mix(in srgb, var(--bg-0) 48%, var(--bg-1)); }
+.mp-room-links .mp-room-chat-head .mp-room-note { flex: 1; min-width: 160px; }
+.mp-room-link-list { display: flex; flex-direction: column; gap: 5px; margin: 0; padding: 0; list-style: none; }
+.mp-room-link-list li { display: grid; grid-template-columns: minmax(80px, 140px) 1fr; gap: 8px; padding: 6px 8px; border-radius: 9px; background: var(--bg-1); font-size: 10.5px; line-height: 1.6; }
+.mp-room-link-list b { color: var(--accent); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mp-room-link-list span { color: var(--ink-2); }
+
+/* 42 个运动 / 爱好图标：像素皮肤用 emoji 兜底，仍跟着轴测立起来 */
+.mp-moon-emoji { display: grid; place-items: center; width: 77px; height: 77px; font-size: 44px; line-height: 1; filter: drop-shadow(0 5px 7px color-mix(in srgb, var(--ink-0) 18%, transparent)); user-select: none; }
+.palace-view.is-skin-pixel .mp-moon-emoji { font-size: 40px; filter: drop-shadow(3px 3px 0 color-mix(in srgb, var(--ink-0) 22%, transparent)); }

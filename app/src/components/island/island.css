@@ -655,3 +655,19 @@
 .island-sound-pane .island-music-pane { height: auto; min-height: 120px; }
 .island-sound-pane .island-music-pane .island-source-tabs { flex-wrap: wrap; }
 .island-sound-pane .island-music-pane .island-source-hint { flex-basis: 100%; margin-left: 0; }
+
+/* 真机窄屏：岛单独一行，内容按可用宽度压缩，不再被 720px 规则挤成半截 */
+@media (max-width: 760px) and (hover: none) and (pointer: coarse) {
+  .island { max-width: 100%; }
+  .island-bar { width: 100%; max-width: 100%; height: 38px; gap: 5px; padding: 0 8px 0 6px; }
+  .island-brand b { display: none; }
+  .island-brand { padding: 0; gap: 5px; }
+  .island-divider, .island-divider-brand { display: none; }
+  .island-quick-models { max-width: 150px; }
+  .island-quick-model { min-width: 0; padding: 4px 6px; }
+  .island-quick-model b { max-width: 120px; font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .island-quick-model small { display: none; }
+  .island-model-dots, .island-media-pill { display: none; }
+  .island-audio-pill { margin-left: auto; }
+  .island-panel { position: fixed; left: 8px; right: 8px; top: 94px; width: auto; transform: none; max-height: calc(100dvh - 180px); }
+}

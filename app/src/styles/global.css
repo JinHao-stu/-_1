@@ -3750,3 +3750,30 @@ input[type='range']::-moz-range-thumb {
 input[type='range']:focus { outline: none; }
 input[type='range']:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 999px; }
 .env-volume-row input[type='range'] { width: 100%; min-height: 22px; }
+
+/* 真机窄屏：顶栏只留通知，模型岛单独一行，避免 logo / 时钟 / 通知互相压住 */
+@media (max-width: 760px) and (hover: none) and (pointer: coarse) {
+  .window-chrome { height: 46px; padding: 0 10px; }
+  .window-chrome .notify-wrap { transform: scale(.9); transform-origin: right center; }
+  .model-pill-wrap { top: 48px; left: 10px; right: 10px; transform: none; display: flex; justify-content: center; }
+  .island { max-width: 100%; }
+  .island-bar { width: 100%; max-width: 100%; height: 38px; gap: 5px; padding: 0 8px 0 6px; justify-content: flex-start; }
+  .island-brand { padding: 0; gap: 5px; }
+  .island-brand b { display: none; }
+  .island-divider, .island-divider-brand { display: none; }
+  .island-quick-model small { display: none; }
+  .island-quick-model-text b { max-width: 118px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .island-media-pill, .island-model-dots { display: none; }
+  .island-audio-pill { margin-left: auto; }
+  .app-main { padding-top: 102px !important; }
+  .app-main > div { padding-bottom: 96px; }
+}
+@media (max-width: 760px) and (hover: none) and (pointer: coarse) and (max-height: 700px) {
+  .model-pill-wrap { top: 44px; }
+  .app-main { padding-top: 94px !important; }
+}
+
+/* 覆盖岛胶囊的 translateX(-50%)：窄屏改成左右贴边的整行 */
+@media (max-width: 760px) and (hover: none) and (pointer: coarse) {
+  .app-window .model-pill-wrap { left: 10px !important; right: 10px !important; transform: none !important; }
+}

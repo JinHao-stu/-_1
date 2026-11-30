@@ -53,6 +53,7 @@ function normalizeCard(raw) {
     quote,
     note,
     answer,
+    imageId: text(raw.imageId, 120),
     status: type === 'mistake' && raw.status === 'mastered' ? 'mastered' : 'todo',
     createdAt: text(raw.createdAt, 40) || stamp(),
   }

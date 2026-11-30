@@ -12,6 +12,7 @@ import CoisleMark from '../components/CoisleMark.jsx'
 import RuntimeBoundary from '../components/RuntimeBoundary.js'
 import NotificationBell from '../components/NotificationBell.jsx'
 import GlobalAssistant from '../components/GlobalAssistant.jsx'
+import SessionStrip from '../components/SessionStrip.jsx'
 import CommandPaletteHost from '../motion/CommandPaletteHost.jsx'
 import '../styles/global-focus.css'
 import SwipeToast from '../components/bits/micro/SwipeToast.jsx'
@@ -519,10 +520,10 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
     switch (view) {
       case 'chat': return null
       case 'vault': return <VaultView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />
-      case 'palace': return <PalaceView onNavigate={navigate} />
+      case 'palace': return <PalaceView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />
       case 'canvas': return <CanvasView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />
       case 'browser': return <BrowserView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />
-      case 'mindmap': return <MindMapView onNavigate={navigate} />
+      case 'mindmap': return <MindMapView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />
       case 'workflows': return <WorkflowsView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />
       case 'cards': return <CardsView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />
       case 'plan': return <PlanView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />
@@ -686,6 +687,8 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
             </Suspense>
           </motion.div>
         </motion.main>
+
+        <SessionStrip view={view} onNavigate={navigate} />
 
         {isMobile && (
           <MobileDock

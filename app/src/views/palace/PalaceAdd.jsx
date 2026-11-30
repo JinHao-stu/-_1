@@ -6,7 +6,7 @@ import Modal from '../../components/ui/Modal.jsx'
 import { Btn } from '../../components/ui/ui.jsx'
 import { getJson } from '../../lib/api.js'
 import { useApp } from '../../lib/app-context.jsx'
-import { deletePalaceFile, fetchVideoMeta, palaceFileMarker, putPalaceFile, readEpubMeta } from './files.js'
+import { deletePalaceFile, fetchVideoMeta, palaceFileMarker, putPalaceFile, readEpubMeta, readPdfMeta } from './files.js'
 
 const KINDS = [
   { id: 'note', label: '念头 / 笔记', icon: FileText, folder: '知栖' },
@@ -85,10 +85,12 @@ export default function PalaceAdd({ open, onClose, onDone }) {
         if (meta.toc.length) setToc(meta.toc.map((item) => `${'  '.repeat(item.depth)}${item.label}`).join('\n'))
         setAiNote(`已从书里读出 ${meta.toc.length} 节目录${meta.author ? ` · ${meta.author}` : ''}。文件只存在这台机器。`)
       } else {
-        setPendingFile({ file, type: 'pdf', meta: null })
+        const meta = await readPdfMeta(file)
+        setPendingFile({ file, type: 'pdf', meta })
         setKind('book')
-        if (!title.trim()) setTitle(file.name.replace(/\.pdf$/i, ''))
-        setAiNote('PDF 会原样保存在本机，阅读时用浏览器自带的 PDF 阅读器打开；目录需要手动补。')
+        if (!title.trim()) setTitle(meta.title)
+        if (meta.toc.length) setToc(meta.toc.map((item) => `${'  '.repeat(item.depth)}${item.label}`).join('\n'))
+        setAiNote(`已读出 ${meta.pages} 页、${meta.toc.length} 节目录${meta.source === 'outline' ? '（来自 PDF 书签）' : meta.source === 'text' ? '（从正文标题推断）' : ''}。扫描版若没有目录，可以手动补。`)
       }
     } catch (err) {
       setError(String(err?.message || '读不了这个文件').slice(0, 220))

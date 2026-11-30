@@ -31,7 +31,7 @@ function whenText(value) {
   return `${date.getMonth() + 1}.${date.getDate()} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
 }
 
-export default function PalaceView({ onNavigate }) {
+export default function PalaceView({ onNavigate, payload }) {
   const { notes = [], cards, plan } = useApp()
   const model = useMemo(() => buildPalaceModel({ notes, cards, plan }), [notes, cards, plan])
   const [forgeOpen, setForgeOpen] = useState(false)
@@ -92,7 +92,7 @@ export default function PalaceView({ onNavigate }) {
 
   return (
     <div className={`palace-view is-skin-${skin}`}>
-      <PalaceCanvas model={model} onNavigate={onNavigate} />
+      <PalaceCanvas model={model} onNavigate={onNavigate} initialCellId={payload?.cellId} />
       <div className="palace-menu" ref={menuRef} onPointerDown={(event) => event.stopPropagation()}>
         <button
           type="button"

@@ -6,6 +6,7 @@ import {
   Redo2, RefreshCw, Search, Sparkles, Trash2, Undo2, X, ZoomIn, ZoomOut,
 } from 'lucide-react'
 import { useApp } from '../../lib/app-context.jsx'
+import { useSession } from '../../lib/session-context.jsx'
 import { getJson } from '../../lib/api.js'
 import { ownerScopedKey } from '../../lib/owner-scope.js'
 import { createSaveQueue } from '../../lib/save-queue.js'
@@ -290,8 +291,9 @@ const HELP_SECTIONS = [
   },
 ]
 
-export default function MindMapView({ onNavigate }) {
+export default function MindMapView({ onNavigate, payload }) {
   const { canvas, notes, saveCanvas, status } = useApp()
+  const { session: activeSession, artifact: addSessionArtifact } = useSession()
   const [toast, showToast] = useToast()
   const stored = useMemo(readStored, [])
   // 文档库在第一次渲染时读一次：优先打开上次的文档；老的单一导图先不抢，等服务端 canvas 到了再登记。
@@ -931,6 +933,12 @@ const image = patch.image !== undefined ? String(patch.image || '').slice(0, 2_2
     resetDocView()
     showToast(`已切换到「${entry?.name || docDisplayName(body)}」`, 'info')
   }
+
+  useEffect(() => {
+    if (!payload?.docId) return
+    switchDocument(payload.docId)
+    setWorkspace('map')
+  }, [payload?.docId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const newDocumentFrom = ({ name, templateId = 'blank', silent = false } = {}) => {
     flushCurrentDoc()
@@ -2880,6 +2888,20 @@ const importMermaid = async (source = mermaidText) => {
             <button type="button" className="mm-doc-new" onClick={() => setDocDialog({ mode: 'new', name: '', templateId: 'blank' })} title="新建导图" aria-label="新建导图">
               <FilePlus2 size={14} />
             </button>
+            {activeSession && activeEntry ? (
+              <button
+                type="button"
+                className="mm-doc-new"
+                title={`关联到当前会话：${activeSession.title}`}
+                aria-label="关联到当前会话"
+                onClick={() => {
+                  addSessionArtifact({ kind: 'mindmap', id: activeEntry.id, title: docTitle, view: 'mindmap', payload: { docId: activeEntry.id } })
+                  showToast('已关联到当前会话', 'success')
+                }}
+              >
+                <Link2 size={13} />
+              </button>
+            ) : null}
           </div>
           <span className="mm-doc-meta">{docCount > 0 ? `${docCount} 份导图` : '还没有导图'} · 自动保存{saving ? '中…' : ''}</span>
         </div>

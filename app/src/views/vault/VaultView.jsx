@@ -6,6 +6,7 @@ import {
 } from 'lucide-react'
 import ReactMarkdown from '../../lib/markdown.jsx'
 import GraphView from './GraphView.jsx'
+import SessionOrigin from '../../components/SessionOrigin.jsx'
 import Modal from '../../components/ui/Modal.jsx'
 import { Btn, EmptyState, IconBtn, Spinner, Tag } from '../../components/ui/ui.jsx'
 import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
@@ -841,6 +842,7 @@ export default function VaultView({ payload, onConsumePayload, onNavigate }) {
       </aside>
 
       <section className="vault-col vault-main">
+        <SessionOrigin kinds={['note', 'mindmap']} onNavigate={onNavigate} />
         {mode === 'graph' ? (
           <GraphView notes={notes} activePath={activePath} initialLocal={graphLocal} onOpenNote={(path) => { selectNote(path) }} />
         ) : active ? (

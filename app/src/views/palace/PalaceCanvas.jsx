@@ -16,6 +16,7 @@ import { iconOf } from './icons.js'
 import { Arcs } from './Arcs.jsx'
 import { nextFreeRoot, newGroupId, usePalaceLayout } from './store.js'
 import { contentSummary, useOutlines, usePalaceContent } from './content.js'
+import { getOwnerScope } from '../../lib/owner-scope.js'
 import { delta, matrixOf, project, spreadDrop, spreadLayout, unproject } from './projection.js'
 import './palace.css'
 
@@ -25,6 +26,20 @@ const MIN_SCALE = 0.32
 const MAX_SCALE = 2.4
 /** 按下后移动超过这个距离才算拖动，否则算点击。 */
 const DRAG_THRESHOLD = 5
+const AI_LINKS_KEY = (owner) => `coisle.palace.links.v1.${owner}`
+
+function readAiLinks() {
+  try {
+    const data = JSON.parse(localStorage.getItem(AI_LINKS_KEY(getOwnerScope())) || '[]')
+    return (Array.isArray(data) ? data : [])
+      .filter((link) => link && typeof link.from === 'string' && typeof link.to === 'string' && link.from !== link.to)
+      .slice(-120)
+  } catch {
+    return []
+  }
+}
+
+const linkPairKey = (from, to) => (from < to ? `${from}|${to}` : `${to}|${from}`)
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v))
 const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2)
@@ -138,8 +153,19 @@ function NamingDialog({ group, onSubmit, onClose }) {
   )
 }
 
-export default function PalaceCanvas({ model, onNavigate }) {
+export default function PalaceCanvas({ model, onNavigate, initialCellId }) {
   const [layout, setLayout] = usePalaceLayout(model)
+  const [aiLinks, setAiLinks] = useState(readAiLinks)
+  const addAiLinks = useCallback((from, links) => {
+    setAiLinks((current) => {
+      const next = [
+        ...current.filter((link) => !(link.from === from && links.some((item) => item.to === link.to))),
+        ...links.map((item) => ({ from, to: item.to, why: item.why, at: new Date().toISOString() })),
+      ].slice(-120)
+      try { localStorage.setItem(AI_LINKS_KEY(getOwnerScope()), JSON.stringify(next)) } catch { /* quota */ }
+      return next
+    })
+  }, [])
   const [content, setContent] = usePalaceContent()
   const outlines = useOutlines(model)
   // 阅读进度 / 卡片数来自知栖自己的轻量内容层；没有记录时继续沿用原来的闪卡进度。
@@ -225,6 +251,25 @@ export default function PalaceCanvas({ model, onNavigate }) {
     }
     return list
   }, [model, layout.cells, layout.groups])
+
+  const arcs = useMemo(() => {
+    const ids = new Set(cells.map((cell) => cell.id))
+    const seen = new Map()
+    for (const arc of model.arcs || []) seen.set(linkPairKey(arc.from, arc.to), arc)
+    for (const link of aiLinks) {
+      if (!ids.has(link.from) || !ids.has(link.to)) continue
+      const key = linkPairKey(link.from, link.to)
+      if (seen.has(key)) continue
+      seen.set(key, {
+        from: link.from,
+        to: link.to,
+        strands: 2,
+        why: `AI · ${link.why}`,
+        lastAt: link.at || new Date().toISOString(),
+      })
+    }
+    return [...seen.values()]
+  }, [model.arcs, aiLinks, cells])
 
   const layoutView = useMemo(() => spreadLayout(cells), [cells])
   const m = useMemo(() => matrixOf(proj.amount), [proj.amount])
@@ -379,6 +424,15 @@ export default function PalaceCanvas({ model, onNavigate }) {
   const dropGroup = () => { setOpenGroup(undefined); live.current.gp = 0; setGp(0); groupReturn.current = undefined }
 
   const openCell = useCallback((id) => { setSelected(id) }, [])
+  const openedInitialRef = useRef('')
+
+  useEffect(() => {
+    if (!initialCellId || openedInitialRef.current === initialCellId) return
+    if (!cells.some((cell) => cell.id === initialCellId)) return
+    openedInitialRef.current = initialCellId
+    setTab('progress')
+    openCell(initialCellId)
+  }, [initialCellId, cells, openCell])
 
   const closeRoom = () => {
     if (selected === undefined || exiting) return
@@ -872,7 +926,7 @@ export default function PalaceCanvas({ model, onNavigate }) {
       </div>
 
       {spreading && cam !== undefined && proj.amount > 0.001 && !roomOpen && (
-        <Arcs arcs={model.arcs} cells={cells} hover={hover} amount={proj.amount} m={m} cam={cam} size={size} B={B} worldCell={worldCell} />
+        <Arcs arcs={arcs} cells={cells} hover={hover} amount={proj.amount} m={m} cam={cam} size={size} B={B} worldCell={worldCell} />
       )}
 
       <header className="mp-masthead">
@@ -932,6 +986,8 @@ export default function PalaceCanvas({ model, onNavigate }) {
               content={content}
               outline={outlines.get(roomCell.id)}
               onContent={setContent}
+              peers={cells.filter((cell) => cell.id !== roomCell.id && cell.kind !== 'group').slice(0, 60).map((cell) => ({ id: cell.id, kind: cell.kind, title: cell.title, subtitle: cell.subtitle || '' }))}
+              onAiLinks={(links) => addAiLinks(roomCell.id, links)}
               tab={tab}
               onClose={closeRoom}
               onAsk={ask}

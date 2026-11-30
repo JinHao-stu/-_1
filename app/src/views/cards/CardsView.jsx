@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import SessionOrigin from '../../components/SessionOrigin.jsx'
 import { motion } from 'framer-motion'
 import {
   ArrowRight, CalendarCheck, Flame, Layers, Pencil, Plus,
   Search, Sparkles, Trash2, Trophy, Wand2, X,
 } from 'lucide-react'
 import { useApp } from '../../lib/app-context.jsx'
+import { useSession } from '../../lib/session-context.jsx'
 import { runJsonTask, normalizeFlashcards } from '../../lib/ai.js'
 import { GRADES, dueLabel, isDue, previewInterval, localDayKey } from '../../lib/srs.js'
 import { interleaveCards, selectReviewCards } from '../../lib/review-scope.js'
@@ -52,6 +54,7 @@ function levelOf(count) {
 
 export default function CardsView({ onNavigate, payload, onConsumePayload }) {
   const { cards, notes, vault, runs, memory, experiences, addCards, reviewCard, updateCard, deleteCard, loadNoteContent, canChat, offline, config } = useApp()
+  const { evidence: addSessionEvidence, session: activeSession } = useSession()
   const [tab, setTab] = useState('review')
   const [wallIdx, setWallIdx] = useState(0)
   const [wallBack, setWallBack] = useState(false)
@@ -180,6 +183,9 @@ export default function CardsView({ onNavigate, payload, onConsumePayload }) {
     setGrading(true)
     try {
       await reviewCard(current.id, value, reviewConcept)
+      if (activeSession && (!reviewConcept || !activeSession.conceptId || reviewConcept === activeSession.conceptId)) {
+        addSessionEvidence({ kind: 'card', correct: value >= 2, conceptId: reviewConcept || current.conceptId || '' })
+      }
       setResults((r) => [...r, { id: current.id, grade: value }])
       setFlipped(false)
       if (idx + 1 >= queue.length) setDone(true)
@@ -652,6 +658,7 @@ export default function CardsView({ onNavigate, payload, onConsumePayload }) {
       </aside>
 
       <section className="cards-main">
+        <SessionOrigin kinds={['card']} onNavigate={onNavigate} />
         <LoopStrip current="cards" onNavigate={onNavigate} className="loop-compact" />
         <div className="ui-between" style={{ padding: '2px 4px 12px', flexWrap: 'wrap', gap: 10 }}>
           <div className="ui-row">

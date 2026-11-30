@@ -9,6 +9,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useApp } from '../../lib/app-context.jsx'
+import { useSession } from '../../lib/session-context.jsx'
 import { streamChatWithReasoning } from '../../components/chat/chat-stream.js'
 import { readReasoningEffort } from '../../components/ai/chat-prefs.js'
 import { getOwnerScope } from '../../lib/owner-scope.js'
@@ -17,7 +18,7 @@ import { countWords } from './model.js'
 import { iconOf } from './icons.js'
 import { Moon, percentText } from './Moon.jsx'
 import EpubReader from './EpubReader.jsx'
-import { getPalaceFile, parsePalaceFileRef } from './files.js'
+import { getPalaceFile, parsePalaceFileRef, putPalaceFile } from './files.js'
 import {
   CARD_TYPE_LABEL, CARD_TYPES, addCard, addInspiration, cardPrompt, deleteCard,
   deleteInspiration, inspirationPrompt, itemOf, markUpTo, paceOf, patchProgress,
@@ -72,24 +73,71 @@ function courseMeta(course) {
 
 const TYPE_CHOICES = CARD_TYPES.map((id) => [id, CARD_TYPE_LABEL[id]])
 
+function safeJson(text) {
+  const raw = String(text || '').trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim()
+  try { return JSON.parse(raw) } catch { /* slice */ }
+  const start = raw.indexOf('{')
+  const end = raw.lastIndexOf('}')
+  if (start >= 0 && end > start) {
+    try { return JSON.parse(raw.slice(start, end + 1)) } catch { /* ignore */ }
+  }
+  return null
+}
+
+function CardImage({ imageId, className = '' }) {
+  const [url, setUrl] = useState('')
+  useEffect(() => {
+    if (!imageId) { setUrl(''); return undefined }
+    let alive = true
+    let objectUrl = ''
+    getPalaceFile(imageId).then((record) => {
+      if (!alive || !record?.blob) return
+      objectUrl = URL.createObjectURL(record.blob)
+      setUrl(objectUrl)
+    }).catch(() => undefined)
+    return () => {
+      alive = false
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }, [imageId])
+  if (!url) return null
+  return <img className={`mp-card-image ${className}`} src={url} alt="错题截图" loading="lazy" />
+}
+
 function CardComposer({ onAdd }) {
   const [type, setType] = useState('thought')
   const [quote, setQuote] = useState('')
   const [note, setNote] = useState('')
   const [answer, setAnswer] = useState('')
+  const [image, setImage] = useState(null)
+  const [pasting, setPasting] = useState(false)
 
-  const ready = quote.trim() || note.trim() || answer.trim()
+  const ready = quote.trim() || note.trim() || answer.trim() || image
 
   const submit = () => {
     if (!ready) return
-    onAdd({ type, quote, note, answer })
+    onAdd({ type, quote, note, answer, imageId: image?.id || '' })
     setQuote('')
     setNote('')
     setAnswer('')
+    setImage(null)
+  }
+
+  const pasteImage = async (event) => {
+    const files = [...(event.clipboardData?.files || [])].filter((file) => String(file.type || '').startsWith('image/'))
+    if (!files.length) return
+    event.preventDefault()
+    setPasting(true)
+    try {
+      const record = await putPalaceFile(files[0], { name: files[0].name || '错题截图.png', type: 'image' })
+      setImage(record)
+    } catch { /* 存图失败仍可只记文字 */ } finally {
+      setPasting(false)
+    }
   }
 
   return (
-    <div className="mp-compose">
+    <div className="mp-compose" onPaste={pasteImage}>
       <div className="mp-compose-types" role="group" aria-label="卡片类型">
         {TYPE_CHOICES.map(([id, label]) => (
           <button key={id} type="button" className={type === id ? 'is-on' : ''} onClick={() => setType(id)}>{label}</button>
@@ -99,6 +147,12 @@ function CardComposer({ onAdd }) {
         <textarea className="mp-textarea" rows={3} value={quote} onChange={(e) => setQuote(e.target.value)}
           placeholder={type === 'excerpt' ? '把书里 / 笔记里打动你的原话贴在这里…' : '错题的题干…'} />
       )}
+      {type === 'mistake' ? (
+        <div className="mp-compose-shot">
+          {image ? <CardImage imageId={image.id} /> : <span>{pasting ? '正在保存截图…' : '错题截图可以直接粘贴到这里（⌘/Ctrl + V）'}</span>}
+          {image ? <button type="button" className="mp-text-btn mp-danger" onClick={() => setImage(null)}>移除截图</button> : null}
+        </div>
+      ) : null}
       <textarea className="mp-textarea" rows={2} value={note} onChange={(e) => setNote(e.target.value)}
         placeholder={type === 'excerpt' ? '为什么记下它？（可留空）' : type === 'mistake' ? '错因 / 我的思路（可留空）' : '写下一个想法…'} />
       {type === 'mistake' && (
@@ -113,7 +167,67 @@ function CardComposer({ onAdd }) {
   )
 }
 
-function LocalCard({ cell, card, onSend, onUpdate, onDelete }) {
+function downloadShareCard(cell, card) {
+  try {
+    const canvas = document.createElement('canvas')
+    canvas.width = 1080
+    canvas.height = 1350
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    ctx.fillStyle = '#f7f1e6'
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    ctx.strokeStyle = 'rgba(90, 70, 45, .28)'
+    ctx.lineWidth = 2
+    ctx.strokeRect(54, 54, canvas.width - 108, canvas.height - 108)
+    ctx.fillStyle = '#8a7a63'
+    ctx.font = '24px "PingFang SC", system-ui, sans-serif'
+    ctx.fillText('COISLE · 知栖', 96, 130)
+    ctx.fillStyle = '#2c2822'
+    ctx.font = '600 48px "Songti SC", "Noto Serif SC", serif'
+    const title = String(cell.title || '摘录')
+    ctx.fillText(title.length > 20 ? `${title.slice(0, 20)}…` : title, 96, 220)
+    const quote = String(card.quote || card.note || '').slice(0, 420)
+    ctx.font = '38px "Songti SC", "Noto Serif SC", serif'
+    const maxWidth = canvas.width - 192
+    const chars = [...quote]
+    let line = ''
+    let y = 340
+    for (const char of chars) {
+      const next = line + char
+      if (ctx.measureText(next).width > maxWidth || char === '\n') {
+        ctx.fillText(line, 96, y)
+        line = char === '\n' ? '' : char
+        y += 64
+        if (y > 1030) break
+      } else line = next
+    }
+    if (line && y <= 1030) ctx.fillText(line, 96, y)
+    if (card.note && card.note !== quote) {
+      ctx.fillStyle = '#6f6252'
+      ctx.font = '25px "PingFang SC", system-ui, sans-serif'
+      const note = String(card.note).slice(0, 120)
+      ctx.fillText(note.length > 34 ? `${note.slice(0, 34)}…` : note, 96, 1110)
+    }
+    ctx.fillStyle = '#9a8a72'
+    ctx.font = '22px "PingFang SC", system-ui, sans-serif'
+    ctx.fillText(new Date().toLocaleDateString('zh-CN'), 96, 1240)
+    ctx.textAlign = 'right'
+    ctx.fillText('摘录 · 只在这台机器生成', canvas.width - 96, 1240)
+    canvas.toBlob((blob) => {
+      if (!blob) return
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = `知栖-${String(cell.title || '摘录').slice(0, 30)}.png`
+      document.body.appendChild(anchor)
+      anchor.click()
+      anchor.remove()
+      setTimeout(() => URL.revokeObjectURL(url), 2000)
+    }, 'image/png')
+  } catch { /* canvas unavailable */ }
+}
+
+function LocalCard({ cell, card, onSend, onUpdate, onDelete, onShare }) {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState({ quote: card.quote, note: card.note, answer: card.answer })
   const [showAnswer, setShowAnswer] = useState(false)
@@ -147,6 +261,7 @@ function LocalCard({ cell, card, onSend, onUpdate, onDelete }) {
         </div>
       ) : (
         <>
+          <CardImage imageId={card.imageId} />
           {card.quote ? <blockquote className="mp-card-quote">{card.quote}</blockquote> : null}
           {card.note ? <p>{card.note}</p> : null}
           {card.answer ? (showAnswer
@@ -156,6 +271,7 @@ function LocalCard({ cell, card, onSend, onUpdate, onDelete }) {
       )}
       <div className="mp-card-actions">
         <button type="button" className="mp-text-btn mp-primary" onClick={() => onSend(cardPrompt(cell, card))}>送进对话</button>
+        <button type="button" className="mp-text-btn" onClick={onShare}>分享卡</button>
         {card.type === 'mistake' && (
           <button type="button" className="mp-text-btn" onClick={() => onUpdate({ status: card.status === 'mastered' ? 'todo' : 'mastered' })}>
             {card.status === 'mastered' ? '放回待重做' : '已掌握'}
@@ -208,8 +324,9 @@ function InspirationView({ cell, inspiration, onSend, onUpdate, onDelete }) {
   )
 }
 
-export function Room({ cell, summary, note, cards = [], course, tab, onClose, onAsk, onNavigate, onMoveOut, content, outline, onContent }) {
-  const { loadNoteContent, activeProfile, canChat, memory = [] } = useApp()
+export function Room({ cell, summary, note, cards = [], course, tab, onClose, onAsk, onNavigate, onMoveOut, content, outline, onContent, peers = [], onAiLinks }) {
+  const { loadNoteContent, activeProfile, canChat, memory = [], addMemory } = useApp()
+  const { artifact: addSessionArtifact } = useSession()
   const [contentText, setContentText] = useState(() => String(note?.content || note?.body || ''))
   const [question, setQuestion] = useState('')
   const [loading, setLoading] = useState(false)
@@ -228,6 +345,10 @@ export function Room({ cell, summary, note, cards = [], course, tab, onClose, on
   const [fileError, setFileError] = useState('')
   const [readerOpen, setReaderOpen] = useState(false)
   const [pdfUrl, setPdfUrl] = useState('')
+  const [linkBusy, setLinkBusy] = useState(false)
+  const [foundLinks, setFoundLinks] = useState([])
+  const [linkError, setLinkError] = useState('')
+  const [remembered, setRemembered] = useState({})
 
   const item = useMemo(() => itemOf(content, cell.id), [content, cell.id])
   const reading = useMemo(() => progressOf(outline, item.progress), [outline, item.progress])
@@ -388,6 +509,66 @@ export function Room({ cell, summary, note, cards = [], course, tab, onClose, on
     }
   }
 
+  const findLinks = async () => {
+    if (linkBusy) return
+    if (!canChat) { setLinkError('还没有接入模型；先在设置里配置 API，再让知栖找联系。'); return }
+    if (!peers.length) { setLinkError('宫殿里还没有别的格子可以连。'); return }
+    setLinkBusy(true)
+    setLinkError('')
+    setFoundLinks([])
+    try {
+      const peerLines = peers.slice(0, 60).map((peer) => `${peer.id}\t${peer.kind}\t${peer.title}\t${peer.subtitle || ''}`).join('\n')
+      const body = String(contentText || '').slice(0, 2600)
+      const quotes = item.cards.slice(-6).map((card) => card.quote || card.note).filter(Boolean).join('\n')
+      const data = await getJson({
+        system: [
+          '你在帮用户发现记忆宫殿里两格之间的真实联系。只输出 JSON，不要代码块：',
+          '{"links":[{"to":"候选格子的 id","why":"一句具体联系，必须引用两边的概念，不要空话"}],"none":"如果确实没有值得连的，写一句为什么"}',
+          '规则：只能从候选 id 里选；最多 3 条；没有真实联系就返回空数组；不要因为“都是学习”就连。',
+        ].join('\n'),
+        messages: [{
+          role: 'user',
+          content: `当前格：${cell.title}\n类型：${cell.kind}\n正文摘录：${body || '（无正文）'}\n卡片：${quotes || '（无）'}\n\n候选格子（id\t类型\t标题\t副标题）：\n${peerLines}`,
+        }],
+        profileId: activeProfile?.id,
+        temperature: 0.3,
+        maxTokens: 900,
+        task: 'json',
+      })
+      const parsed = safeJson(data?.text || data?.message || data)
+      if (!parsed) throw new Error('模型没有返回可解析的联系')
+      const allowed = new Set(peers.map((peer) => peer.id))
+      const links = (Array.isArray(parsed.links) ? parsed.links : [])
+        .slice(0, 3)
+        .map((link) => ({ to: String(link?.to || ''), why: String(link?.why || '').trim().slice(0, 220) }))
+        .filter((link) => allowed.has(link.to) && link.why)
+      setFoundLinks(links)
+      if (!links.length) setLinkError(parsed.none ? String(parsed.none).slice(0, 160) : '这一格暂时没有值得连过去的真实联系。')
+      else onAiLinks?.(links)
+    } catch (err) {
+      setLinkError(String(err?.message || '找联系失败').slice(0, 220))
+    } finally {
+      setLinkBusy(false)
+    }
+  }
+
+  const rememberMessage = async (message) => {
+    const value = String(message?.content || '').trim()
+    if (!value || remembered[message.id]) return
+    try {
+      await addMemory?.({
+        text: `在《${cell.title}》这一格，用户和知栖聊到：${value.slice(0, 520)}`,
+        kind: 'Episode',
+        source: `知栖 · ${cell.title}`,
+        confidence: 0.7,
+        quotable: true,
+      })
+      setRemembered((current) => ({ ...current, [message.id]: true }))
+    } catch (err) {
+      setRoomError(String(err?.message || '写入记忆失败').slice(0, 200))
+    }
+  }
+
   const saveChatAsInspiration = (message) => {
     const text = String(message?.content || '').trim()
     if (!text) return
@@ -398,12 +579,16 @@ export function Room({ cell, summary, note, cards = [], course, tab, onClose, on
     }).content)
   }
 
-  const addCardTo = (draft) => onContent?.((current) => addCard(current, cell.id, draft).content)
+  const addCardTo = (draft) => {
+    onContent?.((current) => addCard(current, cell.id, draft).content)
+    addSessionArtifact({ kind: 'palace', id: `palace:${cell.id}:card:${Date.now()}`, title: `卡片 · ${cell.title}`, view: 'palace', payload: { cellId: cell.id } })
+  }
   const updateCardIn = (cardId, patch) => onContent?.((current) => updateCard(current, cell.id, cardId, patch))
   const deleteCardIn = (cardId) => onContent?.((current) => deleteCard(current, cell.id, cardId))
   const addInspirationTo = () => {
     if (!inspTitle.trim() && !inspBody.trim()) return
     onContent?.((current) => addInspiration(current, cell.id, { title: inspTitle, body: inspBody }).content)
+    addSessionArtifact({ kind: 'palace', id: `palace:${cell.id}:insp:${Date.now()}`, title: `灵感 · ${inspTitle || cell.title}`, view: 'palace', payload: { cellId: cell.id } })
     setInspTitle('')
     setInspBody('')
   }
@@ -572,6 +757,7 @@ export function Room({ cell, summary, note, cards = [], course, tab, onClose, on
                   onSend={send}
                   onUpdate={(patch) => updateCardIn(card.id, patch)}
                   onDelete={() => deleteCardIn(card.id)}
+                  onShare={() => downloadShareCard(cell, card)}
                 />
               ))}
             </div>
@@ -632,6 +818,35 @@ export function Room({ cell, summary, note, cards = [], course, tab, onClose, on
               ) : null}
             </div>
 
+            <div className="mp-room-links">
+              <div className="mp-room-chat-head">
+                <span className="mp-field-label">和别的格子有什么联系</span>
+                <span className="mp-room-note">AI 只从现有格子里找真实关系；找到后会连成电弧。</span>
+              </div>
+              <div className="mp-room-actions">
+                <button type="button" className="mp-text-btn mp-primary" onClick={findLinks} disabled={linkBusy || !peers.length}>
+                  {linkBusy ? '正在读两边的内容…' : '让知栖找联系'}
+                </button>
+                {foundLinks.map((link) => {
+                  const peer = peers.find((entry) => entry.id === link.to)
+                  return (
+                    <button key={link.to} type="button" className="mp-text-btn" onClick={() => send(`《${cell.title}》和《${peer?.title || '另一格'}》的联系：${link.why}\n\n请判断这个联系是否成立，并给我一个能验证它的例子。`)}>
+                      ↔ {peer?.title || '另一格'}
+                    </button>
+                  )
+                })}
+              </div>
+              {foundLinks.length ? (
+                <ul className="mp-room-link-list">
+                  {foundLinks.map((link) => {
+                    const peer = peers.find((entry) => entry.id === link.to)
+                    return <li key={link.to}><b>{peer?.title || '另一格'}</b><span>{link.why}</span></li>
+                  })}
+                </ul>
+              ) : null}
+              {linkError ? <p className="mp-inline-error">{linkError}</p> : null}
+            </div>
+
             <div className="mp-room-chat">
               <div className="mp-room-chat-head">
                 <span className="mp-field-label">在這一格和 AI 聊</span>
@@ -646,6 +861,9 @@ export function Room({ cell, summary, note, cards = [], course, tab, onClose, on
                       {message.role === 'assistant' && message.content && !message.streaming ? (
                         <div className="mp-room-chat-actions">
                           <button type="button" className="mp-text-btn" onClick={() => saveChatAsInspiration(message)}>存成灵感</button>
+                          <button type="button" className="mp-text-btn" onClick={() => rememberMessage(message)} disabled={remembered[message.id]}>
+                            {remembered[message.id] ? '已记住' : '记住这段'}
+                          </button>
                           <button type="button" className="mp-text-btn" onClick={() => ask(message.content)}>送进主对话</button>
                         </div>
                       ) : null}

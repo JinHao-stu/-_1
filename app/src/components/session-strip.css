@@ -1,0 +1,61 @@
+/* 全站会话条：28px 高的玻璃胶囊，不是导航，也不改变页面布局 */
+.session-strip {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  z-index: 150;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  max-width: min(760px, calc(100vw - 140px));
+  height: 30px;
+  padding: 0 3px 0 2px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--bg-glass-strong);
+  box-shadow: 0 14px 40px color-mix(in srgb, var(--ink-0) 16%, transparent);
+  backdrop-filter: blur(22px) saturate(1.3);
+  animation: session-strip-in .28s var(--ease-out) both;
+}
+@keyframes session-strip-in {
+  from { opacity: 0; transform: translate(-50%, 8px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+.session-strip button { border: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; }
+.session-strip-main { display: flex; align-items: center; gap: 7px; min-width: 0; height: 26px; padding: 0 9px; border-radius: 999px; }
+.session-strip-main:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.session-strip-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent); flex: none; }
+.session-strip-title { max-width: 230px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-serif); font-size: 12px; color: var(--ink-0); }
+.session-strip-stage { flex: none; padding: 2px 7px; border-radius: 999px; background: color-mix(in srgb, var(--ink-0) 6%, transparent); font-size: 9px; letter-spacing: .04em; color: var(--ink-2); }
+.session-strip-count { flex: none; font-size: 9px; color: var(--ink-3); }
+.session-strip-next { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 10px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 10.5px; white-space: nowrap; }
+.session-strip-next:hover { background: var(--accent); color: #fff; }
+.session-strip-close { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; color: var(--ink-3); opacity: .65; }
+.session-strip-close:hover { opacity: 1; background: color-mix(in srgb, var(--sem-warn) 12%, transparent); color: var(--sem-warn); }
+@media (max-width: 760px) {
+  .session-strip { bottom: 86px; max-width: calc(100vw - 28px); }
+  .session-strip-title { max-width: 120px; }
+  .session-strip-count { display: none; }
+}
+@media (max-width: 520px) {
+  .session-strip-stage { display: none; }
+  .session-strip-next { max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
+}
+/* 页内回链条 */
+.session-origin { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-height: 32px; margin: 0 0 12px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 12px; background: color-mix(in srgb, var(--accent) 5%, var(--bg-1)); }
+.session-origin-label { display: inline-flex; align-items: center; gap: 5px; flex: none; font-size: 10px; letter-spacing: .03em; color: var(--ink-3); }
+.session-origin-items { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; min-width: 0; }
+.session-origin-items button { max-width: 220px; height: 22px; padding: 0 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--bg-1); color: var(--ink-2); font-size: 9.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.session-origin-items button:hover { border-color: var(--accent); color: var(--accent); }
+.session-origin-back { display: inline-flex; align-items: center; gap: 3px; margin-left: auto; border: 0; background: transparent; color: var(--accent); font-size: 10px; cursor: pointer; white-space: nowrap; }
+.session-origin-back:hover { text-decoration: underline; text-underline-offset: 3px; }
+
+/* 对话页的“下一”提示：与全站会话条同一份状态，不额外占一整行 */
+.chat-session-chip { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin: 0 0 7px; padding: 4px 9px; border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line)); border-radius: 10px; background: color-mix(in srgb, var(--accent) 5%, var(--bg-1)); font-size: 10px; color: var(--ink-2); }
+.chat-session-stage { flex: none; padding: 2px 6px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 9px; }
+.chat-session-title { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-serif); font-size: 11px; color: var(--ink-1); }
+.chat-session-chip button { border: 0; background: transparent; color: var(--accent); font: inherit; cursor: pointer; }
+.chat-session-chip button:first-of-type { margin-left: auto; white-space: nowrap; }
+.chat-session-chip button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.chat-session-end { color: var(--ink-3) !important; opacity: .7; }

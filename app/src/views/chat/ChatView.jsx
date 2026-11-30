@@ -25,6 +25,8 @@ import { studyMethodPrompt } from '../../lib/learning-methods.js'
 import { streamChatWithReasoning } from '../../components/chat/chat-stream.js'
 import Markdown from '../../lib/markdown.jsx'
 import { useApp } from '../../lib/app-context.jsx'
+import { useSession } from '../../lib/session-context.jsx'
+import { STAGE_LABEL } from '../../lib/session-spine.js'
 import {
   buildSystem, buildSystemBounded, parseCardsBlock, parseToolBlocks, searchNotes, searchExperiences, extractUrls,
   profileLabel, MODES, runJsonTask, detectToolIntents, detectDepthIntent, needsWebLookup, buildWebContextBlock,
@@ -439,6 +441,12 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
     addCards, addMemory, addSkill, createNote, saveNote, addExperience, saveConversation, loadConversation,
     deleteConversation, logRunQuietly, updateRun, refreshConversations, refreshVault,
   } = useApp()
+  const {
+    ensure: ensureSession, advance: advanceSession,
+    artifact: addSessionArtifact, evidence: addSessionEvidence, session: activeSession,
+    spine: sessionSpine, activate: activateSession, next: sessionNext, finish: finishSession,
+    patch: patchSession,
+  } = useSession()
   const plugins = Array.isArray(pluginsRaw) ? pluginsRaw : []
   const sttProfileIdEffective = config?.prefs?.sttProfileId || (config?.profiles || []).find((profile) => profile.type === 'openai' && !profile.site)?.id || ''
   const reduceMotion = useReducedMotion()
@@ -1389,10 +1397,9 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
       return
     }
     if (!rawText && !files.length) return
-    // 硬闸门：上一段讲解还没配图，就不让往下走。
+    // 提示而不是硬闸门：没有图可以补，但不能因此把整条链路堵死。
     if (figureGateRef.current) {
-      showToast('这一步还没有图：先点「补一张图」，再继续追问', 'warn')
-      return
+      showToast('这段还没配图：可以点「补一张图」，也可以直接继续追问', 'info')
     }
     if (coursePendingRef.current) {
       showToast('完整课程正在生成，请稍候；生成完会自动出现在对话里。', 'info')
@@ -1460,6 +1467,14 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
     const title = meta.title || makeTitle(rawText || files[0]?.name)
     const convCreatedAt = meta.createdAt || userMsg.createdAt
     convMetaRef.current = { id: convId, title, createdAt: convCreatedAt }
+    const session = ensureSession({
+      conversationId: convId,
+      title,
+      goal: rawText || files[0]?.name || '',
+      mode: depthIntent === 'research' ? 'research' : 'learn',
+      conceptId: learningConcept?.id || '',
+      conceptName: learningConcept?.name || '',
+    })
     if (!meta.id) {
       setConversationId(convId)
       setConversationTitle(title)
@@ -1471,6 +1486,15 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
       setTimeout(() => setAskFx(false), 900)
     }
     commitMessages(prior, token)
+    const teachingIntent = depthIntent === 'teach' || depthIntent === 'solve'
+      || /讲讲|讲一下|教我|我不懂|没听懂|看不懂|怎么理解|什么是|为什么|怎么|如何|原理|定理|推导|证明|解释一下|带我学|关系|区别/.test(rawText)
+    if (session && teachingIntent) {
+      advanceSession(session.stage === 'intake' ? 'diagnose' : 'teach', {
+        conceptId: learningConcept?.id || session.conceptId || '',
+        conceptName: learningConcept?.name || session.conceptName || '',
+        goal: rawText.slice(0, 1200),
+      })
+    }
     handoffRef.current = null
     setInput('')
     setQuotes([])
@@ -1579,14 +1603,26 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
                 source: fromGlobal ? 'global' : '',
                 reasoningEffort: readReasoningEffort(),
               },
-              conceptId: learningConcept?.id || '',
-              conceptName: learningConcept?.name || '',
+              conceptId: lesson.meta?.conceptId || learningConcept?.id || '',
+              conceptName: lesson.meta?.conceptName || lesson.meta?.concept || learningConcept?.name || '',
               createdAt: new Date().toISOString(),
             }
             const finalMessages = commitMessages((current) => current.map((m) => (m.id === coursePendingId ? lessonMsg : m)), token)
             await saveConversation({ id: convId, title, createdAt: convCreatedAt, messages: toSaved(finalMessages) }).catch(() => {})
             if (!threadsRef.current.isCurrent(token)) return
             refreshConversations()
+            const conceptName = String(lesson.meta?.conceptName || lesson.meta?.concept || learningConcept?.name || title || '').slice(0, 160)
+            advanceSession('teach', {
+              conceptId: lesson.meta?.conceptId || learningConcept?.id || '',
+              conceptName,
+              ...(conceptName ? { title: conceptName.slice(0, 80) } : {}),
+              messageId: lessonMsg.id,
+              nextAction: {
+                label: '做课程小测',
+                view: 'chat',
+                prompt: `针对「${conceptName || '这节课'}」出 2 道检查题：一题考关键步骤，一题考容易混淆的地方；先不要给答案。`,
+              },
+            })
             showToast('完整课程已生成 · 包含讲解与交互块', 'success')
             return
           }
@@ -2057,9 +2093,19 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
       setConversationTitle(rec.title || '对话')
       setCreatedAt(rec.createdAt)
       convMetaRef.current = { id: rec.id, title: rec.title || '对话', createdAt: rec.createdAt }
+      const matchedSession = sessionSpine.sessions.find((item) => item.conversationId === rec.id)
+      if (matchedSession) activateSession(matchedSession.id)
+      else ensureSession({ conversationId: rec.id, title: rec.title || '对话', goal: '' })
       sedimentCheckedRef.current = list.some((m) => m.sediment)
       const learned = [...list].reverse().find((message) => message.conceptId)
       setCurrentConcept(resolveConcept(learned ? { id: learned.conceptId, name: learned.conceptName } : null))
+      if (learned?.conceptId || learned?.conceptName) {
+        patchSession({
+          conceptId: learned.conceptId || '',
+          conceptName: learned.conceptName || '',
+          ...(learned.conceptName ? { title: learned.conceptName.slice(0, 80) } : {}),
+        })
+      }
       setPlanMode(false)
       setToolChips([])
       setResearchQuery('')
@@ -2635,6 +2681,20 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
 
   const recordQuizOutcome = async (conceptId, correct, requestId) => {
     if (!conceptId) return null
+    addSessionEvidence({ kind: 'quiz', correct, conceptId })
+    if (correct === true) {
+      advanceSession('consolidate', {
+        nextAction: { label: '去闪卡复习', view: 'cards', payload: {} },
+      })
+    } else if (correct === false) {
+      advanceSession('adapt', {
+        nextAction: {
+          label: '换一种讲法',
+          view: 'chat',
+          prompt: `我这次答错了。请换一种表征（图、实验或更小的例子）重讲「${activeSession?.conceptName || '这个点'}」，然后只出一道更小的检查题。`,
+        },
+      })
+    }
     return recordMastery(conceptId, correct, requestId)
   }
 
@@ -2718,11 +2778,15 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
     Boolean(lastAssistantMsg.conceptId)
     || /^#{2,4}\s/m.test(String(lastAssistantMsg.content || ''))
   )
+  const hasCourseVisual = Boolean(lastAssistantMsg?.courseDoc?.blocks?.some((block) => (
+  ['figure', 'svg', 'icon', 'diagram', 'plot', 'plot3d', 'image', 'sim', 'game', 'video'].includes(block?.type)
+)))
   const needsFigure = Boolean(
     lastAssistantMsg
     && teachingShaped
     && String(lastAssistantMsg.content).length > 600
     && !(lastAssistantMsg.labs?.length)
+    && !hasCourseVisual
     && !(lastAssistantMsg.cards || []).some((c) => c?.type === 'chart')
     && !streaming,
   )
@@ -3025,12 +3089,14 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
                     const list = (Array.isArray(items) ? items : []).map((item) => ({ front: item.q, back: item.a, tags: ['课程', learningConcept?.name].filter(Boolean) })).filter((item) => item.front && item.back)
                     if (!list.length) return
                     await addCards(list, 'course')
+                    addSessionArtifact({ kind: 'card', id: `course:${msg.id}:cards`, title: `${list.length} 张课程闪卡`, view: 'cards' })
                     showToast(`已存入 ${list.length} 张闪卡`, 'success')
                   }}
                   onSaveNote={async (items) => {
                     const title = `复习笔记：${learningConcept?.name || conversationTitle || '课程'}`
                     const body = `# ${title}\n\n${(Array.isArray(items) ? items : []).map((item) => `- **${item.k}**：${item.v}`).join('\n')}\n`
-                    await createNote?.({ title, folder: '收件箱', content: body })
+                    const created = await createNote?.({ title, folder: '收件箱', content: body })
+                    addSessionArtifact({ kind: 'note', id: created?.path || title, title, view: 'vault', payload: created?.path ? { path: created.path } : null })
                     showToast('已存为复习笔记 · 收件箱', 'success')
                   }}
                   onQuiz={(payload) => {
@@ -3043,21 +3109,34 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
                         correct: payload?.correct ?? null,
                       },
                     })
+                    if (payload?.correct === true || payload?.correct === false) {
+                      recordQuizOutcome(msg.conceptId || learningConcept?.id, payload.correct, `course:${msg.id}:${payload.itemIndex}`)
+                    }
                     showToast(
                       payload?.correct === true ? '答对了，看下方解释' : payload?.correct === false ? '答错了，下方有反馈' : '答案已记录',
                       payload?.correct === false ? 'warn' : 'info',
                     )
                   }}
-                  onEvent={(kind, payload) => logEvent({ type: 'artifact.emitted', payload: { kind: `course:${kind}`, ...(payload?.engine ? { engine: payload.engine } : {}) } })}
+                  onEvent={(kind, payload) => {
+                    if (kind === 'plan-tasks' && payload?.action === 'import') {
+                      addSessionArtifact({ kind: 'plan', id: `plan:${msg.id}`, title: `${payload.count || 0} 项已加入计划`, view: 'plan' })
+                    }
+                    logEvent({ type: 'artifact.emitted', payload: { kind: `course:${kind}`, ...(payload?.engine ? { engine: payload.engine } : {}) } })
+                  }}
                 />
                 {courseQuizItems.length ? (
                   <Questionnaire
                     items={courseQuizItems}
                     title="课程检查理解"
-                    onComplete={({ answers, correct, total }) => logEvent({
-                      type: 'questionnaire.completed',
-                      payload: { messageId: msg.id, count: answers.length, correct, total },
-                    })}
+                    onComplete={({ answers, correct, total }) => {
+                      logEvent({
+                        type: 'questionnaire.completed',
+                        payload: { messageId: msg.id, count: answers.length, correct, total },
+                      })
+                      if (total > 0) {
+                        recordQuizOutcome(msg.conceptId || learningConcept?.id, correct / total >= 0.6, `course:${msg.id}:questionnaire`)
+                      }
+                    }}
                   />
                 ) : null}
               </>
@@ -3069,19 +3148,31 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
                   const list = (Array.isArray(items) ? items : []).map((item) => ({ front: item.q, back: item.a, tags: ['课程', learningConcept?.name].filter(Boolean) })).filter((item) => item.front && item.back)
                   if (!list.length) return
                   await addCards(list, 'course')
+                  addSessionArtifact({ kind: 'card', id: `ui:${msg.id}:cards`, title: `${list.length} 张课程闪卡`, view: 'cards' })
                   showToast(`已存入 ${list.length} 张闪卡`, 'success')
                 }}
                 onSaveNote={async (items) => {
                   const title = `复习笔记：${learningConcept?.name || conversationTitle || '课程'}`
                   const body = `# ${title}\n\n${(Array.isArray(items) ? items : []).map((item) => `- **${item.k}**：${item.v}`).join('\n')}\n`
-                  await createNote?.({ title, folder: '收件箱', content: body })
+                  const created = await createNote?.({ title, folder: '收件箱', content: body })
+                  addSessionArtifact({ kind: 'note', id: created?.path || title, title, view: 'vault', payload: created?.path ? { path: created.path } : null })
                   showToast('已存为复习笔记 · 收件箱', 'success')
                 }}
-                onQuiz={(payload) => showToast(
-                  payload?.correct === true ? '答对了，看下方解释' : payload?.correct === false ? '答错了，下方有反馈' : '答案已记录',
-                  payload?.correct === false ? 'warn' : 'info',
-                )}
-                onEvent={(kind, payload) => logEvent({ type: 'artifact.emitted', payload: { kind: `ui:${kind}`, ...(payload?.engine ? { engine: payload.engine } : {}) } })}
+                onQuiz={(payload) => {
+                  if (payload?.correct === true || payload?.correct === false) {
+                    recordQuizOutcome(msg.conceptId || learningConcept?.id, payload.correct, `ui:${msg.id}:${payload.itemIndex}`)
+                  }
+                  showToast(
+                    payload?.correct === true ? '答对了，看下方解释' : payload?.correct === false ? '答错了，下方有反馈' : '答案已记录',
+                    payload?.correct === false ? 'warn' : 'info',
+                  )
+                }}
+                onEvent={(kind, payload) => {
+                  if (kind === 'plan-tasks' && payload?.action === 'import') {
+                    addSessionArtifact({ kind: 'plan', id: `plan:${msg.id}`, title: `${payload.count || 0} 项已加入计划`, view: 'plan' })
+                  }
+                  logEvent({ type: 'artifact.emitted', payload: { kind: `ui:${kind}`, ...(payload?.engine ? { engine: payload.engine } : {}) } })
+                }}
               />
             ) : null}
             {renderInlineCards(msg)}
@@ -3425,8 +3516,24 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
                   </span>
                   <div className="figure-gate-actions">
                     <button type="button" className="figure-gate-btn is-primary" onClick={() => attachFigure(lastAssistantMsg)}>补一张图</button>
-                    <span className="figure-gate-hint">补完才能继续追问</span>
+                    <span className="figure-gate-hint">补图后更直观；也可以直接继续追问</span>
                   </div>
+                </div>
+              ) : null}
+              {activeSession && !activeSession.endedAt && sessionNext ? (
+                <div className="chat-session-chip" role="status">
+                  <span className="chat-session-stage">{STAGE_LABEL[activeSession.stage] || '进行中'}</span>
+                  <span className="chat-session-title">{activeSession.conceptName || activeSession.title}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (sessionNext.prompt) send(sessionNext.prompt)
+                      else onNavigate?.(sessionNext.view, sessionNext.payload || {})
+                    }}
+                  >
+                    下一步：{sessionNext.label} →
+                  </button>
+                  <button type="button" className="chat-session-end" onClick={() => finishSession()} aria-label="结束这一轮">结束</button>
                 </div>
               ) : null}
               <Composer

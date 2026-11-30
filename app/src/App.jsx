@@ -3,6 +3,7 @@ import { AnimatePresence } from 'framer-motion'
 import Splash from './views/Splash.jsx'
 import Shell from './views/Shell.jsx'
 import { AppProvider } from './lib/app-context.jsx'
+import { SessionProvider } from './lib/session-context.jsx'
 import { CLOUD } from './lib/api.js'
 import AchievementLayer from './components/AchievementLayer.jsx'
 import RuntimeBoundary from './components/RuntimeBoundary.js'
@@ -96,6 +97,7 @@ export default function App() {
   return (
     <ErrorBoundary>
       <AppProvider>
+        <SessionProvider>
         <div className="app-root">
           {stage === 'harness' && <AchievementLayer />}
           <AnimatePresence mode="wait">
@@ -112,6 +114,7 @@ export default function App() {
             )}
           </AnimatePresence>
         </div>
+        </SessionProvider>
       </AppProvider>
     </ErrorBoundary>
   )

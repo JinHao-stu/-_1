@@ -10,6 +10,7 @@ import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
 import ElectricBorder from '../../components/bits/anim/ElectricBorder.jsx'
 import { useToast } from '../shared.js'
 import { useApp } from '../../lib/app-context.jsx'
+import { useSession } from '../../lib/session-context.jsx'
 import { getJson, learnGithub, patchTeamChatMeta, getTeamApps } from '../../lib/api.js'
 import { RunCard } from './team-cards.jsx'
 import TeamChat from './TeamChat.jsx'
@@ -135,6 +136,7 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
   const {
     teams, runTeam, saveTeam, updateTeam, deleteTeam, canChat, refreshTeams, offline, skills = [], plugins = [], addSkill, importMcp, config, mcp,
   } = useApp()
+  const { ensure: ensureSession, advance: advanceSession, artifact: addSessionArtifact } = useSession()
   const [toast, showToast] = useToast()
   const [chatTeam, setChatTeam] = useState(null)
   const [chatRoute, setChatRoute] = useState(null)
@@ -680,6 +682,24 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
     try {
       const run = await runTeam({ teamId: runTarget.id, task })
       setLastRun(run)
+      const session = ensureSession({
+        mode: 'research',
+        conversationId: `team:${runTarget.id}`,
+        title: task.slice(0, 60),
+        goal: task,
+      })
+      if (session) {
+        advanceSession('consolidate', {
+          nextAction: { label: '查看这轮回执', view: 'teams', payload: { teamId: runTarget.id, runId: run?.id } },
+        })
+        addSessionArtifact({
+          kind: 'team',
+          id: run?.id || `team:${runTarget.id}:${Date.now()}`,
+          title: `${runTarget.name || '专家团'} · 回执`,
+          view: 'teams',
+          payload: { teamId: runTarget.id, runId: run?.id },
+        })
+      }
       await refreshTeams().catch(() => {})
       setChatRuntime(null)
       setCenterMode('runs')
