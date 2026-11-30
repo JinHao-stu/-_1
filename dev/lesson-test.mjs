@@ -628,7 +628,8 @@ test('learnerProfile 与 conclusion（长期项目归因）随课程返回', asy
   assert.ok(Array.isArray(profile.stickingPoints) && profile.stickingPoints.length >= 1, '缺卡点')
   assert.ok(Array.isArray(profile.representationPreference) && profile.representationPreference.length >= 1, '缺表征偏好')
   assert.ok(Array.isArray(profile.pastMistakes) && profile.pastMistakes.length >= 1, '缺往期易错项')
-  assert.equal(profile.who.includes('怕数字'), true)
+  assert.equal(profile.who.includes('怕数字'), false)
+  assert.match(profile.who, /未知|先诊断/)
   assert.match(lesson.meta.conclusion, /如果你老是在/)
   assert.match(lesson.meta.conclusion, /项目/)
   // 模型路径返回也要带。

@@ -1482,7 +1482,7 @@ function minutesOfClock(value) {
  * 严格老师：把强制练习/作业/背诵排进现有计划。
  * 只读取 plan.courses / plan.assignments（不新增路由），避开上课时间。
  */
-export function buildHomeworkSchedule({ concept = '', plan = null, now = new Date() } = {}) {
+export function buildHomeworkSchedule({ concept = '', plan = null, needsReview = false, now = new Date() } = {}) {
   const name = inline(concept, 20) || '这一课'
   const courses = Array.isArray(plan?.courses) ? plan.courses : []
   const assignments = Array.isArray(plan?.assignments) ? plan.assignments : []
@@ -1532,6 +1532,7 @@ export function buildHomeworkSchedule({ concept = '', plan = null, now = new Dat
     { kind: 'homework', title: `课后作业 B（必交）：整理 2 条错题，写清“错在哪一步、为什么”`, minutes: 30, day: 2 },
     { kind: 'recitation', title: `背诵 1：背出「${name}」的核心公式，并逐个解释符号`, minutes: 15, day: 0 },
     { kind: 'recitation', title: `背诵 2：不看笔记说出三个成立条件，再给一个反例`, minutes: 15, day: 2 },
+    ...(needsReview ? [{ kind: 'practice', title: `错题重做：把「${name}」这节课的错题重做一遍，写清错在哪一步`, minutes: 20, day: 1 }] : []),
   ]
   const items = specs.map((spec) => {
     const slot = nextSlot(spec.minutes, spec.day)
@@ -1759,7 +1760,10 @@ function ensureModalities(draft, { concept = '', outline = null, question = '', 
     repaired.push('game')
   }
   if (!initial.checklist.homework) {
-    const homework = buildHomeworkSchedule({ concept, plan, now })
+    const mastery = Array.isArray(plan?.mastery?.concepts)
+      ? plan.mastery.concepts.find((item) => item.id === concept || item.name === concept)
+      : null
+    const homework = buildHomeworkSchedule({ concept, plan, needsReview: Boolean(mastery && mastery.attempts > 0 && mastery.mastery < 0.6), now })
     const closingIndex = blocks.findIndex((block) => ['review_note', 'mistake_set', 'flashcards', 'one_page'].includes(block.type))
     if (closingIndex >= 0) blocks.splice(closingIndex, 0, homework.block)
     else blocks.push(homework.block)
