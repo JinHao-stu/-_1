@@ -10,6 +10,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import { useApp } from '../../lib/app-context.jsx'
 import { streamChatWithReasoning } from '../../components/chat/chat-stream.js'
 import { readReasoningEffort } from '../../components/ai/chat-prefs.js'
+import { getOwnerScope } from '../../lib/owner-scope.js'
 import { dueLabel } from '../../lib/srs.js'
 import { countWords } from './model.js'
 import { iconOf } from './icons.js'
@@ -215,6 +216,7 @@ export function Room({ cell, summary, note, cards = [], course, tab, onClose, on
   const [inspTitle, setInspTitle] = useState('')
   const [inspBody, setInspBody] = useState('')
   const [roomChat, setRoomChat] = useState([])
+  const ownerScope = getOwnerScope()
   const [roomBusy, setRoomBusy] = useState(false)
   const roomLoadedRef = React.useRef('')
   const [roomError, setRoomError] = useState('')
@@ -230,7 +232,7 @@ export function Room({ cell, summary, note, cards = [], course, tab, onClose, on
 
   useEffect(() => {
     try {
-      const raw = JSON.parse(localStorage.getItem(`coisle.palace.roomChat.v1.${cell.id}`) || '[]')
+      const raw = JSON.parse(localStorage.getItem(`coisle.palace.roomChat.v1.${ownerScope}.${cell.id}`) || '[]')
       setRoomChat(Array.isArray(raw) ? raw.slice(-30) : [])
     } catch { setRoomChat([]) }
     roomLoadedRef.current = cell.id
@@ -240,7 +242,7 @@ export function Room({ cell, summary, note, cards = [], course, tab, onClose, on
 
   useEffect(() => {
     if (roomLoadedRef.current !== cell.id) return
-    try { localStorage.setItem(`coisle.palace.roomChat.v1.${cell.id}`, JSON.stringify(roomChat.slice(-30))) } catch { /* ignore */ }
+    try { localStorage.setItem(`coisle.palace.roomChat.v1.${ownerScope}.${cell.id}`, JSON.stringify(roomChat.slice(-30))) } catch { /* ignore */ }
   }, [cell.id, roomChat])
 
   // 大库按需拉正文：先显示骨架，拉到字数再更新
