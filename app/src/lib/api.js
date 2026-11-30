@@ -197,7 +197,7 @@ export const deleteMemoryApi = (id) => api(`/api/memory/${encodeURIComponent(id)
 export const getPlan = () => api('/api/plan')
 export const savePlanApi = (plan) => api('/api/plan', { method: 'PUT', body: { plan } })
 export const saveMasteryApi = (mastery) => api('/api/plan/mastery', { method: 'POST', body: { mastery } })
-export const importPlanApi = (items) => api('/api/plan/import', { method: 'POST', body: { items } })
+export const importPlanApi = (items, baseVersion) => api('/api/plan/import', { method: 'POST', body: baseVersion === undefined ? { items } : { items, baseVersion } })
 export const recordMasteryApi = (conceptId, correct, requestId) => api('/api/mastery/attempt', { method: 'POST', body: { conceptId, correct, requestId } })
 
 export const getCanvas = () => api('/api/canvas')

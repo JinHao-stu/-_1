@@ -66,6 +66,9 @@ function normalizeArtifact(raw) {
     title: text(raw.title, 160) || ARTIFACT_LABEL[kind],
     view: text(raw.view, 40) || 'vault',
     payload: isRecord(raw.payload) ? raw.payload : null,
+    version: Math.max(1, Math.trunc(Number(raw.version) || 1)),
+    source: text(raw.source, 120) || 'session',
+    baseVersion: Math.max(0, Math.trunc(Number(raw.baseVersion) || 0)),
     at: text(raw.at, 40) || nowIso(),
   }
 }
@@ -226,7 +229,11 @@ export function addArtifact(spine, id, artifact, now = Date.now()) {
   if (!current) return { spine: normalizeSpine(spine), session: null }
   const item = normalizeArtifact({ ...artifact, at: artifact?.at || nowIso(now) })
   if (!item) return { spine, session: current }
-  const artifacts = [...current.artifacts.filter((entry) => !(entry.kind === item.kind && entry.id === item.id)), item].slice(-80)
+  const previous = current.artifacts.find((entry) => entry.kind === item.kind && entry.id === item.id)
+  const nextItem = previous
+    ? { ...item, version: Math.max(1, previous.version || 1) + 1, baseVersion: previous.version || 1 }
+    : item
+  const artifacts = [...current.artifacts.filter((entry) => !(entry.kind === item.kind && entry.id === item.id)), nextItem].slice(-80)
   return updateSession(spine, id, { artifacts }, now)
 }
 

@@ -5,6 +5,7 @@ import LabCard from '../labs/LabCard.jsx'
 import ExperimentLibrary from '../labs/ExperimentLibrary.jsx'
 import { getBuiltinLab } from '../labs/registry.js'
 import { importPlanApi, apiUrl } from '../../lib/api.js'
+import { useApp } from '../../lib/app-context.jsx'
 import { Btn } from './ui.jsx'
 import BlockFrame from './blocks/BlockFrame.jsx'
 import SvgBlock from './blocks/SvgBlock.jsx'
@@ -488,6 +489,7 @@ const PLAN_KIND_LABELS = {
 }
 
 function PlanTasksBlock({ block, onEvent }) {
+  const { plan } = useApp()
   const [status, setStatus] = useState('idle')
   const [message, setMessage] = useState('')
   const items = block.items || []
@@ -499,7 +501,7 @@ function PlanTasksBlock({ block, onEvent }) {
     setStatus('loading')
     setMessage('')
     try {
-      const result = await importPlanApi(planItems)
+      const result = await importPlanApi(planItems, plan?.revision)
       const imported = result?.imported || {}
       const count = Number(imported.todos || 0) + Number(imported.assignments || 0)
       setStatus('done')

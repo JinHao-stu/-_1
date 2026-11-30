@@ -21,7 +21,7 @@ const rememberQuizStem = (question) => {
 const AUTO_KEY = 'coisle.focus-autoquiz.v1'
 
 export default function GlobalFocusDock() {
-  const { cards, notes, canChat, config } = useApp()
+  const { cards, notes, canChat, config, refreshPlan } = useApp()
   const state = useSyncExternalStore(focusTimer.subscribe, focusTimer.getSnapshot, focusTimer.getSnapshot)
   const [open, setOpen] = useState(false)
   const [quiz, setQuiz] = useState(null)
@@ -171,7 +171,7 @@ export default function GlobalFocusDock() {
           {quiz ? (
             <div className="focus-quiz-wrap">
               <div className="probe-switch"><button type="button" onClick={() => askQuiz()} disabled={quizBusy}>换一题</button></div>
-              <GradedProbeCard probe={quiz} onResult={() => {}} onTeachMe={() => setOpen(false)} />
+              <GradedProbeCard probe={quiz} onResult={() => { refreshPlan?.().catch(() => undefined) }} onTeachMe={() => setOpen(false)} />
             </div>
           ) : null}
           <footer className="focus-footer">

@@ -1321,7 +1321,16 @@ export function normalizeUiDocument(input) {
       case 'one_page': normalized = normalizeOnePage(block); break
       case 'lab_library': normalized = normalizeLabLibrary(block); break
       case 'plan_tasks': normalized = normalizePlanTasks(block); break
-      default: dropped.push({ index, type: block?.type || 'unknown', reason: 'unknown_type' })
+      default: {
+        const kind = text(block?.type || 'unknown', 40)
+        dropped.push({ index, type: kind, reason: 'unknown_type' })
+        normalized = normalizeProse({
+          type: 'prose',
+          variant: 'summary',
+          title: text(block?.title || `未支持的块：${kind}`, 120),
+          md: text(block?.md || block?.caption || block?.text || '当前版本无法渲染这个块，已保留文字摘要。', 1200),
+        })
+      }
     }
     if (normalized) blocks.push(normalized)
     else if (!dropped.some((item) => item.index === index)) dropped.push({ index, type: block?.type || 'unknown', reason: 'invalid' })

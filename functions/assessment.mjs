@@ -73,12 +73,15 @@ export function normalizeAssessment(input) {
 }
 
 export function publicProbe(probe) {
+  const createdAt = Number(probe.createdAt) || 0
   return {
     quizId: probe.quizId,
     question: probe.question,
     topic: probe.topic,
     options: probe.options.map((option) => ({ id: option.id, text: option.text })),
     evidenceRefs: probe.evidenceRefs,
+    createdAt,
+    ageSec: createdAt ? Math.max(0, Math.floor((Date.now() - createdAt) / 1000)) : 0,
     expiresAt: probe.expiresAt,
     timeLimitSec: probe.timeLimitSec || 0,
     deadlineAt: probe.deadlineAt || 0,

@@ -125,7 +125,7 @@ export function applyMasteryAttempt(input, payload = {}, now = new Date()) {
   return {
     plan: {
       ...advancePlan(plan, now),
-      mastery: recordMasteryAttempt(plan.mastery, concept.id, { correct: payload.correct === true, at: now }, now),
+      mastery: recordMasteryAttempt(plan.mastery, concept.id, { correct: payload.correct === true, at: now, surface: str(payload.surface || payload.meta?.surface, 40), hintUsed: payload.hintUsed === true || payload.meta?.hintUsed === true, transfer: payload.transfer === true || payload.meta?.transfer === true, delayed: payload.delayed === true || payload.meta?.delayed === true }, now),
       attemptIds: [...plan.attemptIds, requestId].slice(-500),
     },
     recorded: true,
@@ -140,7 +140,7 @@ export function applyCardReviewMastery(input, card, grade, conceptId = '', now =
   return {
     plan: {
       ...advancePlan(plan, now),
-      mastery: recordMasteryAttempt(plan.mastery, concept.id, { correct: Number(grade) >= 2, at: now }, now),
+      mastery: recordMasteryAttempt(plan.mastery, concept.id, { correct: Number(grade) >= 2, at: now, surface: 'card' }, now),
     },
     recorded: true,
   }
@@ -216,24 +216,37 @@ export function publicPlan(doc, now = new Date()) {
 }
 
 export function importPlanItems(plan, rawItems = []) {
-  const doc = normalizePlan(plan)
+  let doc = normalizePlan(plan)
   let courses = 0
   let assignments = 0
   let todos = 0
+  const same = (entry, item, key) => {
+    if (entry.id === item.id) return true
+    if (key === 'todo') return entry.text === item.text && String(entry.due || '') === String(item.due || '')
+    if (key === 'assignment') return entry.title === item.title && String(entry.due || '') === String(item.due || '')
+    return entry.name === item.name
+  }
+  const upsert = (list, item, key) => {
+    if (!item) return false
+    const index = list.findIndex((entry) => same(entry, item, key))
+    if (index >= 0) {
+      list[index] = { ...list[index], ...item, id: list[index].id, createdAt: list[index].createdAt || item.createdAt }
+      return false
+    }
+    list.push(item)
+    return true
+  }
   for (const item of (Array.isArray(rawItems) ? rawItems : []).slice(0, 120)) {
     const kind = String(item?.kind || '').toLowerCase()
     if (kind === 'course') {
-      doc.courses.push(...normalizePlan({ courses: [item] }).courses)
-      courses += 1
+      if (upsert(doc.courses, normalizePlan({ courses: [item] }).courses[0], 'course')) courses += 1
     } else if (kind === 'assignment') {
-      doc.assignments.push(...normalizePlan({ assignments: [item] }).assignments)
-      assignments += 1
+      if (upsert(doc.assignments, normalizePlan({ assignments: [item] }).assignments[0], 'assignment')) assignments += 1
     } else if (kind === 'todo') {
-      doc.todos.push(...normalizePlan({ todos: [item] }).todos)
-      todos += 1
+      if (upsert(doc.todos, normalizePlan({ todos: [item] }).todos[0], 'todo')) todos += 1
     }
   }
-  doc.updatedAt = new Date().toISOString()
+  doc = advancePlan({ ...doc, updatedAt: new Date().toISOString() })
   return { doc, imported: { courses, assignments, todos } }
 }
 

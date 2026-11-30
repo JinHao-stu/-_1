@@ -14,7 +14,13 @@ function resolveMentions(team, task) {
   const hits = team.members.filter((member) => {
     const name = String(member.name || '').trim()
     if (!name) return false
-    return text.includes(`@${name}`) || lower.includes(name.toLowerCase())
+    if (text.includes(`@${name}`)) return true
+    // 拉丁名按词边界匹配，避免 Ally 命中 Alley；中文名按完整片段匹配。
+    if (/[A-Za-z]/.test(name)) {
+      const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      return new RegExp(`(^|[^A-Za-z0-9_])${escaped}([^A-Za-z0-9_]|$)`, 'i').test(text)
+    }
+    return lower.includes(name.toLowerCase())
   })
   return hits.length ? { members: hits, mode: 'mention' } : null
 }

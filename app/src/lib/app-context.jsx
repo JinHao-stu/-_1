@@ -211,6 +211,13 @@ export function AppProvider({ children }) {
   const canvasRequestsRef = useRef(0)
   planRef.current = plan
 
+  // 网络恢复时立刻重放离线事件；重放按 id 去重，不会因为多次 flush 重复写入。
+  useEffect(() => {
+    const onOnline = () => { flushEvents().catch(() => undefined) }
+    window.addEventListener('online', onOnline)
+    return () => window.removeEventListener('online', onOnline)
+  }, [])
+
   const applyMasteryResult = useCallback((sequence, result, options = {}) => {
     const offline = options.offline === true
     if (!result?.mastery) return result?.mastery || null

@@ -5,6 +5,10 @@ import fs from 'node:fs'
 const { matchIntent, runIntentKey } = await import('../app/src/lib/intents.js')
 const { buildFailedAssistantMessage } = await import('../app/src/lib/chat-output.js')
 const { isAllowedMediaUrl } = await import('../functions/video-meta.mjs')
+const { createEventQueue } = await import('../app/src/lib/event-log.js')
+const { createAssessmentProbe, normalizeAssessment, publicProbe } = await import('../functions/assessment.mjs')
+const { normalizeMastery } = await import('../functions/mastery.mjs')
+const { seedPlan, importPlanItems } = await import('../functions/plan.mjs')
 
 const read = (path) => fs.readFileSync(new URL(path, import.meta.url), 'utf8')
 
@@ -60,4 +64,55 @@ test('知栖落盘接口在本地与云端都存在', () => {
   assert.match(local, /\/api\/palace\/state/)
   assert.match(cloud, /path === '\/api\/palace\/state'/)
   assert.match(cloud, /DOC_KEYS\.palace/)
+})
+
+test('事件 flush 只删已发送 id，确认事件单独保存', async () => {
+  const map = new Map()
+  const storage = {
+    getItem: (key) => (map.has(key) ? map.get(key) : null),
+    setItem: (key, value) => map.set(key, String(value)),
+  }
+  const queue = createEventQueue({
+    storage,
+    send: async (events) => { await new Promise((resolve) => setTimeout(resolve, 5)); return { appended: events.length } },
+  })
+  queue.enqueue({ type: 'during' })
+  const flushing = queue.flush()
+  queue.enqueue({ type: 'after' })
+  await flushing
+  assert.equal(queue.pendingCount(), 1, 'await 期间入队的事件必须保留')
+  assert.equal(queue.confirmed().length, 1, '已发送事件进入确认列表')
+})
+
+test('考核探针公开 createdAt/ageSec 且不泄漏答案', () => {
+  const created = createAssessmentProbe({}, {
+    question: '1+1=?',
+    options: [{ text: '2', correct: true }, { text: '3' }],
+  })
+  const probe = publicProbe(normalizeAssessment(created.doc).probes[0])
+  assert.ok(probe.createdAt > 0)
+  assert.ok(probe.ageSec >= 0)
+  assert.equal(probe.options.some((option) => 'correct' in option), false)
+})
+
+test('掌握记录拆出即时/提示依赖/迁移/延迟四项', () => {
+  const state = normalizeMastery({ concepts: [{
+    id: 'x', name: 'X', attempts: 3, correctCount: 2,
+    history: [
+      { at: '2026-11-29T10:00:00Z', correct: true, surface: 'quiz' },
+      { at: '2026-11-30T10:00:00Z', correct: false, surface: 'quiz', hintUsed: true },
+      { at: '2026-11-30T11:00:00Z', correct: true, surface: 'quiz', transfer: true, delayed: true },
+    ],
+  }] })
+  const facets = state.concepts[0].facets
+  assert.equal(facets.hintDependency, 0.3333)
+  assert.equal(facets.transfer, 1)
+  assert.equal(facets.retention, 1)
+})
+
+test('计划导入按内容幂等并推进 revision', () => {
+  const first = importPlanItems(seedPlan(), [{ kind: 'todo', text: '读一章', due: '2026-12-02' }])
+  const second = importPlanItems(first.doc, [{ kind: 'todo', text: '读一章', due: '2026-12-02' }])
+  assert.equal(second.doc.todos.filter((item) => item.text === '读一章').length, 1)
+  assert.equal(second.doc.revision, first.doc.revision + 1)
 })

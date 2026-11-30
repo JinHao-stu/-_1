@@ -1020,8 +1020,9 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
       if (!memoryPart && !skillPart) return
       updateMessage(messageId, (m) => ({ ...m, sediment: { memory: memoryPart, skill: skillPart, status: 'pending' } }), token)
       persistSnapshot()
-    } catch {
-      // 沉淀是锦上添花，不打扰正文
+    } catch (err) {
+      // 沉淀是锦上添花，不打扰正文；但失败要留在事件日志里，便于排查。
+      logEvent({ type: 'artifact.emitted', payload: { kind: 'sediment.failed', message: String(err?.message || err).slice(0, 240) } })
     }
   }, [canChat, offline, activeProfile, memory, skills, updateMessage, persistSnapshot])
 
@@ -1072,7 +1073,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
       notePool: notes,
       cards: cards.items,
       seeds: seedNotes,
-      events: eventQueue.peek(),
+      events: eventQueue.confirmed(),
       usage: contextUsage,
       retrievalBudget: { totalTokens: 4000, maxItemTokens: 500, maxItems: 8 },
       threadSummary: threadHistory.summary,
@@ -1911,6 +1912,24 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
                 prompt: `针对「${conceptName || '这节课'}」出 2 道检查题：一题考关键步骤，一题考容易混淆的地方；先不要给答案。`,
               },
             })
+            logRunQuietly({
+              id: `run_lesson_${lessonMsg.id}`,
+              title: conceptName || title,
+              question: rawText,
+              answerPreview: String(lesson.text || '').slice(0, 200),
+              mode: 'teach',
+              agent: '课程设计师',
+              model: activeProfile.model,
+              profile: activeProfile.name,
+              provider: activeProfile.type,
+              startedAt: new Date().toISOString(),
+              endedAt: new Date().toISOString(),
+              durationMs: 0,
+              status: 'succeeded',
+              steps: [{ type: 'lesson', concept: conceptName, blocks: Array.isArray(courseDoc?.blocks) ? courseDoc.blocks.length : 0 }],
+              cards: 0,
+              links: 0,
+            })
             showToast('完整课程已生成 · 包含讲解与交互块', 'success')
             return
           }
@@ -2025,8 +2044,8 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
           if (!threadsRef.current.isCurrent(token)) return
           showToast(`${message}；已改用普通助手`, 'warn')
           const fallback = context
-            ? [baseTask || '请结合引用对话继续。', context, handoffBlock, attachmentBlock].filter(Boolean).join('\n\n')
-            : baseTask ? [baseTask, handoffBlock, attachmentBlock].filter(Boolean).join('\n\n') : composed
+            ? [baseTask || '请结合引用对话继续。', context, handoffBlock, attachmentBlock, webBlock].filter(Boolean).join('\n\n')
+            : baseTask ? [baseTask, handoffBlock, attachmentBlock, webBlock].filter(Boolean).join('\n\n') : composed
           await runAssistant(withError, { convId, title, createdAt: convCreatedAt, question: fallback, searchQuery: baseTask || rawText || files[0]?.name || '', planOverride: opts.planMode, concept: learningConcept, token, hasLecture: files.length > 0, modeOverride, depth: depthIntent, webData, globalSource: fromGlobal })
           if (!threadsRef.current.isCurrent(token)) return
         }
@@ -2401,6 +2420,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
         return
       }
       const list = (rec.messages || []).map((m) => ({ ...m, id: m.id || uid() }))
+      if (rec.truncated) showToast('这段对话较长：仅加载了最近 200 条，更早内容未载入', 'info')
       commitMessages(list, token)
       setConversationId(rec.id)
       setConversationTitle(rec.title || '对话')
@@ -3107,11 +3127,8 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
   figureGateRef.current = needsFigure
 
   // 学完必须留作业：把背诵和短测写进伴学计划的待办，带日期。
-  const scheduledHomework = useRef(new Set())
   const scheduleHomework = async (name) => {
     const safeName = String(name || '当前概念').slice(0, 40)
-    const key = safeName
-    if (scheduledHomework.current.has(key)) return
     const todos = Array.isArray(plan?.todos) ? plan.todos : []
     const stamp = Date.now().toString(36)
     const mk = (dayOffset, text) => {
@@ -3130,7 +3147,6 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
     ]
     try {
       await savePlan({ ...(plan || {}), todos: [...created, ...todos] })
-      scheduledHomework.current.add(key)
       showToast(`已布置作业：背诵 +${1} 天、短测 +${3} 天`, 'success')
     } catch (err) {
       showToast(err?.message || '作业没能写进计划', 'warn')

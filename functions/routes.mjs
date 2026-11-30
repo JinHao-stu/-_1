@@ -2559,6 +2559,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
             id,
             title: String(body.title || existing?.title || '未命名对话').slice(0, 120),
             messages: Array.isArray(body.messages) ? body.messages.slice(-200) : existing?.messages || [],
+            truncated: (Array.isArray(body.messages) && body.messages.length > 200) || Boolean(existing?.truncated),
             createdAt: existing?.createdAt || body.createdAt || nowISO(),
             updatedAt: nowISO(),
           }
@@ -3256,6 +3257,16 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
       if ((path === '/api/assessment/create' || path === '/api/assessment/next') && method === 'POST') {
         const body = await readJson(request)
         const current = normalizeAssessment(await readDoc(db, ownerId, DOC_KEYS.assessment))
+        const gate = evaluateAssessmentDue(current, {})
+        if (['paused', 'cooldown', 'daily_cap', 'pending'].includes(gate.reason)) {
+          return fail(gate.reason === 'pending' ? 409 : 429, gate.reason === 'pending'
+            ? '已有一道未完成的考核题，先答完它'
+            : gate.reason === 'daily_cap'
+              ? '今天主动考核已达上限，明天再来'
+              : gate.reason === 'cooldown'
+                ? '两题之间需要间隔，稍后再来'
+                : '主动考核已暂停', 'ASSESSMENT_CADENCE', { due: gate })
+        }
         const created = createAssessmentProbe(current, body.quiz, { conceptId: body.conceptId })
         await writeDoc(db, ownerId, DOC_KEYS.assessment, created.doc)
         return json({ probe: created.probe })
@@ -3766,6 +3777,9 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
       if (path === '/api/plan/import' && method === 'POST') {
         const body = await readJson(request)
         const doc = await ensureDoc(db, ownerId, DOC_KEYS.plan)
+        if (body.baseVersion !== undefined && Number(body.baseVersion) !== Number(doc.revision || 0)) {
+          return fail(409, '计划已被其他操作更新，请刷新后再导入', 'PLAN_VERSION_CONFLICT', { revision: Number(doc.revision || 0) })
+        }
         const { doc: next, imported } = importPlanItems(doc, body.items)
         await writeDoc(db, ownerId, DOC_KEYS.plan, next)
         return json({ ...publicPlan(next), imported })

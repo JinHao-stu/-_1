@@ -30,7 +30,13 @@ const examGoalOf = (value) => {
 function masteryOf(record, now) {
   // Beta(1, 1) avoids claiming certainty from one answer. Retention decays
   // exponentially (120-day half-life), so old success cannot fast-forward forever.
-  const posterior = (record.correctCount + 1) / (record.attempts + 2)
+  // 卡片自评是弱证据：只按 0.35 的权重计入，避免“只背闪卡”就被判掌握。
+  const history = Array.isArray(record.history) ? record.history : []
+  const cardCount = history.filter((entry) => entry.surface === 'card').length
+  const cardCorrect = history.filter((entry) => entry.surface === 'card' && entry.correct).length
+  const adjustedAttempts = Math.max(0, record.attempts - cardCount * 0.65)
+  const adjustedCorrect = Math.max(0, record.correctCount - cardCorrect * 0.65)
+  const posterior = (adjustedCorrect + 1) / (adjustedAttempts + 2)
   const last = Date.parse(record.lastAttemptAt)
   const age = Number.isFinite(last) ? Math.max(0, (now.getTime() - last) / DAY) : 0
   const retention = Math.exp(-age * Math.LN2 / 120)
@@ -56,7 +62,7 @@ export function normalizeMastery(input, now = new Date()) {
       .map((entry) => {
         const item = object(entry)
         const at = iso(item.at)
-        return at ? { at, correct: item.correct === true } : null
+        return at ? { at, correct: item.correct === true, surface: text(item.surface, 40), hintUsed: item.hintUsed === true, transfer: item.transfer === true, delayed: item.delayed === true } : null
       })
       .filter(Boolean)
       .slice(-HISTORY_LIMIT)
@@ -78,6 +84,16 @@ export function normalizeMastery(input, now = new Date()) {
       updatedAt: iso(value.updatedAt),
     }
     record.mastery = masteryOf(record, now)
+    const rate = (list) => list.length ? round(list.filter((entry) => entry.correct).length / list.length) : null
+    const quiz = history.filter((entry) => entry.surface !== 'card')
+    const transfer = history.filter((entry) => entry.transfer)
+    const delayed = history.filter((entry) => entry.delayed)
+    record.facets = {
+      immediate: rate(quiz.filter((entry) => !entry.hintUsed && !entry.transfer)),
+      hintDependency: history.length ? round(history.filter((entry) => entry.hintUsed).length / history.length) : null,
+      transfer: rate(transfer),
+      retention: rate(delayed),
+    }
     concepts.push(record)
   }
 
@@ -109,7 +125,7 @@ export function recordMasteryAttempt(input, conceptId, attempt = {}, now = new D
   const at = iso(attempt.at, iso(now))
   const correct = attempt.correct === true
   const previous = state.concepts[index]
-  const history = [...previous.history, { at, correct }].slice(-HISTORY_LIMIT)
+  const history = [...previous.history, { at, correct, surface: text(attempt.surface, 40), hintUsed: attempt.hintUsed === true, transfer: attempt.transfer === true, delayed: attempt.delayed === true }].slice(-HISTORY_LIMIT)
   const record = {
     ...previous,
     attempts: previous.attempts + 1,

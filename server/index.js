@@ -888,6 +888,9 @@ async function handlePlan(req, res, action) {
   if (action === 'import') {
     if (req.method !== 'POST') return fail(res, 405, '方法不允许')
     const body = await readBody(req)
+    if (body.baseVersion !== undefined && Number(body.baseVersion) !== Number(doc.revision || 0)) {
+      return fail(res, 409, '计划已被其他操作更新，请刷新后再导入', 'PLAN_VERSION_CONFLICT')
+    }
     const { doc: next, imported } = mod.importPlanItems(doc, body.items)
     store.writeJSON('plan.json', next)
     return json(res, 200, { ...mod.publicPlan(next), imported })
@@ -2261,6 +2264,7 @@ async function handleConversations(req, res, url, match) {
       id,
       title: String(body.title || existing?.title || '未命名对话').slice(0, 120),
       messages: Array.isArray(body.messages) ? body.messages.slice(-200) : existing?.messages || [],
+      truncated: (Array.isArray(body.messages) && body.messages.length > 200) || Boolean(existing?.truncated),
       createdAt: existing?.createdAt || body.createdAt || nowISO(),
       updatedAt: nowISO(),
     }
@@ -3871,6 +3875,16 @@ async function handleLocalAssessment(req, res, url) {
   if ((url.pathname === '/api/assessment/create' || url.pathname === '/api/assessment/next') && req.method === 'POST') {
     const body = await readBody(req)
     try {
+      const gate = mod.evaluateAssessmentDue(doc, {})
+      if (['paused', 'cooldown', 'daily_cap', 'pending'].includes(gate.reason)) {
+        return fail(res, gate.reason === 'pending' ? 409 : 429, gate.reason === 'pending'
+          ? '已有一道未完成的考核题，先答完它'
+          : gate.reason === 'daily_cap'
+            ? '今天主动考核已达上限，明天再来'
+            : gate.reason === 'cooldown'
+              ? '两题之间需要间隔，稍后再来'
+              : '主动考核已暂停', 'ASSESSMENT_CADENCE')
+      }
       const created = mod.createAssessmentProbe(doc, body.quiz, { conceptId: body.conceptId })
       store.writeJSON('assessment.json', created.doc)
       return json(res, 200, { probe: created.probe })

@@ -1571,3 +1571,5 @@
 /* 头部：标题与元信息层次拉开 */
 .lesson-session-head h2 { letter-spacing: -0.01em; }
 .lesson-session-head .plan-path-overline { color: var(--accent); }
+
+.mastery-facets { display: block; margin-top: 2px; font-size: 9.5px !important; line-height: 1.6; color: var(--ink-3) !important; letter-spacing: .02em; }

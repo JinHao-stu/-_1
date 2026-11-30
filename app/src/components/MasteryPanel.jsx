@@ -111,6 +111,11 @@ export default function MasteryPanel({ mastery, cards, onSave, onStartSession })
             </div>
             <div className="mastery-meter"><i style={{ width: `${Math.round(concept.mastery * 100)}%` }} /></div>
             <small>{Math.round(concept.mastery * 100)}% · 目标 {Math.round(concept.examGoal * 100)}% · {concept.attempts} 次有效作答{concept.examDueDate ? ` · 考试 ${concept.examDueDate}` : ''}</small>
+            {concept.facets ? (
+              <small className="mastery-facets">
+                即时 {concept.facets.immediate == null ? '—' : `${Math.round(concept.facets.immediate * 100)}%`} · 提示依赖 {concept.facets.hintDependency == null ? '—' : `${Math.round(concept.facets.hintDependency * 100)}%`} · 迁移 {concept.facets.transfer == null ? '—' : `${Math.round(concept.facets.transfer * 100)}%`} · 延迟保持 {concept.facets.retention == null ? '—' : `${Math.round(concept.facets.retention * 100)}%`}
+              </small>
+            ) : null}
             {(concept.subject || concept.examName) ? <p className="ui-muted">{[concept.subject, concept.examName].filter(Boolean).join(' · ')}</p> : null}
             {concept.blockedBy.length ? <p className="mastery-blocked">先掌握：{concept.blockedBy.join('、')}</p> : null}
             <div className="ui-row">

@@ -689,9 +689,23 @@ export function validateLesson(lesson) {
 // 确定性补全素材
 // ------------------------------------------------------------------
 
+function lessonDomain(concept) {
+  const text = String(concept || '')
+  if (/统计|概率|贝叶斯|回归|方差|抽样|分布|置信|假设检验/i.test(text)) return 'stats'
+  if (/几何|三角|圆|向量|面积|体积|坐标|斜率/i.test(text)) return 'geometry'
+  if (/力|速度|加速度|抛体|能量|电路|电场|磁场|热|波/i.test(text)) return 'physics'
+  if (/供给|需求|价格|成本|利润|边际|弹性|预算|市场|效用/i.test(text)) return 'economics'
+  return 'general'
+}
+
 function genericOneLine(concept) {
   const name = inline(concept, 16)
   if (!name) return '先抓定义，再看条件，最后用它解决一个具体问题。'
+  const domain = lessonDomain(name)
+  if (domain === 'stats') return trimOneLine(`先分清「在平均什么」，再看条件，最后用「${name}」算出一个能核对的数。`)
+  if (domain === 'geometry') return trimOneLine(`先画出来，再标出已知与所求，最后用「${name}」把图形关系变成可计算的等式。`)
+  if (domain === 'physics') return trimOneLine(`先选对象和参考系，再写受力和方向，最后用「${name}」解释一个可观察的现象。`)
+  if (domain === 'economics') return trimOneLine(`先确定谁在决策、约束是什么，再用「${name}」推一遍价格或数量会怎么变。`)
   return trimOneLine(`先抓定义，再看条件，最后用「${name}」解决一个具体问题。`)
 }
 
@@ -2135,6 +2149,14 @@ function cltLessonBlocks() {
 
 function genericLessonBlocks(concept) {
   const name = inline(concept, 24) || '这个概念'
+  const domain = lessonDomain(name)
+  const intro = {
+    stats: '先分清“在平均什么、样本多大、方差是否有限”，再看结论能不能外推。',
+    geometry: '先把已知与所求画在同一张图上，再找相似、全等、勾股或坐标关系。',
+    physics: '先选对象与参考系，再写方向与单位，最后用现象或数据检查符号是否合理。',
+    economics: '先确定决策者、约束和目标，再比较边际收益与边际成本，最后看均衡怎么移动。',
+    general: '先抓对象、条件与结论，再用一个具体例子把它跑一遍。',
+  }[domain]
   const experiment = makeExampleSimBlock(concept)
   return [
     {
@@ -2144,6 +2166,8 @@ function genericLessonBlocks(concept) {
       md: String.raw`**一句话结论：** ${genericOneLine(concept)}
 
 **先用大白话说一遍：** 「${name}」不是一串要背的句子，而是一套“什么对象、在什么条件下、能推出什么”的规则。你真正要练的是：看到一道题，能判断它属于哪类，条件够不够，然后一步一步算下去。
+
+**这一域的抓手：** ${intro}
 
 **学习顺序：** 先看直觉图 → 跟着分步讲解动手做 → 做几道小狗题 → 错了就来“错题再讲” → 再动手调一次参数 → 用反例检查自己是不是只记住了表面。`,
     },

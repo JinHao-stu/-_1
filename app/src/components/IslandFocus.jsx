@@ -28,7 +28,7 @@ const rememberQuizStem = (question) => {
 }
 
 export default function IslandFocus() {
-  const { cards, notes, canChat, config } = useApp()
+  const { cards, notes, canChat, config, refreshPlan } = useApp()
   const state = useSyncExternalStore(focusTimer.subscribe, focusTimer.getSnapshot, focusTimer.getSnapshot)
   const [open, setOpen] = useState(false)
   const [quiz, setQuiz] = useState(null)
@@ -257,7 +257,7 @@ export default function IslandFocus() {
             {quiz ? (
               <div className="island-focus-probe">
                 <div className="probe-switch"><button type="button" onClick={() => askQuiz()} disabled={quizBusy}>换一题</button></div>
-                <GradedProbeCard probe={quiz} onResult={() => {}} onTeachMe={() => setOpen(false)} />
+                <GradedProbeCard probe={quiz} onResult={() => { refreshPlan?.().catch(() => undefined) }} onTeachMe={() => setOpen(false)} />
               </div>
             ) : null}
             <footer>
