@@ -15,7 +15,7 @@ export default function SessionOrigin({ kinds, onNavigate, title = '来自本次
   if (!items.length) return null
   return (
     <div className="session-origin">
-      <span className="session-origin-label"><Link2 size={11} /> {title} · {session.title}</span>
+      <span className="session-origin-label"><Link2 size={11} /> {title} · {session.conceptName || session.title}</span>
       <div className="session-origin-items">
         {items.slice(-4).map((item) => (
           <button

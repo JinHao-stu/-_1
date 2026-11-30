@@ -24,7 +24,7 @@ export default function SessionStrip({ view, onNavigate }) {
     <div className="session-strip" role="status" aria-live="polite">
       <button type="button" className="session-strip-main" onClick={() => onNavigate?.('chat', {})} title="回到这一轮对话">
         <span className="session-strip-dot" aria-hidden="true" />
-        <span className="session-strip-title">{session.title || session.conceptName || '当前会话'}</span>
+        <span className="session-strip-title">{session.conceptName || session.title || '当前会话'}</span>
         <span className="session-strip-stage">{step}</span>
         {artifacts ? <span className="session-strip-count">{artifacts} 个产物</span> : null}
       </button>

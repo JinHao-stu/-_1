@@ -3777,3 +3777,24 @@ input[type='range']:focus-visible { outline: 2px solid var(--accent); outline-of
 @media (max-width: 760px) and (hover: none) and (pointer: coarse) {
   .app-window .model-pill-wrap { left: 10px !important; right: 10px !important; transform: none !important; }
 }
+
+/* 中等宽度：给右上通知留出位置，岛不再压到铃铛 */
+@media (min-width: 761px) and (max-width: 1180px) {
+  .island-bar { max-width: calc(100vw - 320px); }
+  .island-brand b { display: none; }
+  .island-quick-model small { display: none; }
+  .island-quick-model b { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+@media (min-width: 761px) and (max-width: 1180px) {
+  .island-media-pill, .island-model-dots { display: none; }
+  .island-bar { overflow: hidden; }
+}
+
+/* 窄桌面窗口（仍用鼠标）：压缩岛，给右上通知让位，避免时钟/铃铛相撞 */
+@media (max-width: 760px) and (hover: hover) {
+  .island-bar { max-width: calc(100vw - 190px); gap: 5px; padding: 0 8px 0 6px; }
+  .island-brand b, .island-media-pill, .island-clock-wrap, .island-model-dots,
+  .island-divider, .island-divider-brand, .island-agent-name { display: none; }
+  .island-quick-model small { display: none; }
+  .island-quick-model b { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}

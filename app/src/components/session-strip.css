@@ -59,3 +59,45 @@
 .chat-session-chip button:first-of-type { margin-left: auto; white-space: nowrap; }
 .chat-session-chip button:hover { text-decoration: underline; text-underline-offset: 3px; }
 .chat-session-end { color: var(--ink-3) !important; opacity: .7; }
+
+/* 有侧栏的桌面窗口：贴右下角，别压住侧栏底部的设置/个人主页 */
+@media (hover: hover) and (pointer: fine) {
+  .session-strip { left: auto; right: 24px; transform: none; max-width: min(720px, calc(100vw - 270px)); animation-name: session-strip-in-right; }
+}
+@keyframes session-strip-in-right {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* 会话条改为顶栏下方的一条状态带：不再覆盖页面底部内容 */
+.session-strip { top: 82px; bottom: auto; left: 50%; transform: translateX(-50%); animation-name: session-strip-drop; }
+body:has(.session-strip) .app-main { padding-top: 112px; }
+@keyframes session-strip-drop {
+  from { opacity: 0; transform: translate(-50%, -6px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+@media (hover: hover) and (pointer: fine) {
+  .session-strip { left: auto; right: 24px; transform: none; animation-name: session-strip-drop-right; }
+}
+@keyframes session-strip-drop-right {
+  from { opacity: 0; transform: translateY(-6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@media (max-width: 760px) {
+  .session-strip { top: 96px; left: 50% !important; right: auto !important; transform: translateX(-50%) !important; max-width: calc(100vw - 28px); }
+  body:has(.session-strip) .app-main { padding-top: 132px !important; }
+}
+@media (max-width: 760px) {
+  .session-strip { bottom: auto !important; }
+}
+
+/* 窄桌面（鼠标）仍贴内容区右侧；上面的手机规则只适用于触屏 */
+@media (max-width: 760px) and (hover: hover) and (pointer: fine) {
+  .session-strip { top: 82px !important; left: auto !important; right: 24px !important; bottom: auto !important; transform: none !important; max-width: calc(100vw - 270px); animation-name: session-strip-drop-right; }
+  body:has(.session-strip) .app-main { padding-top: 112px !important; }
+}
+@media (max-width: 760px) {
+  .session-strip-stage, .session-strip-count { display: none !important; }
+  .session-strip-title { max-width: 72px; }
+  .session-strip-next { font-size: 10px; padding: 0 8px; }
+}
