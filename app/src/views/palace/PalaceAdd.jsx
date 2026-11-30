@@ -6,7 +6,7 @@ import Modal from '../../components/ui/Modal.jsx'
 import { Btn } from '../../components/ui/ui.jsx'
 import { getJson } from '../../lib/api.js'
 import { useApp } from '../../lib/app-context.jsx'
-import { deletePalaceFile, fetchVideoMeta, palaceFileMarker, putPalaceFile, readEpubMeta, readPdfMeta } from './files.js'
+import { deletePalaceFile, fetchVideoMeta, palaceFileMarker, putPalaceFile, readEpubMeta, readPdfMeta, readPdfTocByOcr } from './files.js'
 
 const KINDS = [
   { id: 'note', label: '念头 / 笔记', icon: FileText, folder: '知栖' },
@@ -49,6 +49,8 @@ export default function PalaceAdd({ open, onClose, onDone }) {
   const [fileBusy, setFileBusy] = useState(false)
   const [aiBusy, setAiBusy] = useState(false)
   const [videoBusy, setVideoBusy] = useState(false)
+  const [ocrBusy, setOcrBusy] = useState(false)
+  const [ocrProgress, setOcrProgress] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [aiNote, setAiNote] = useState('')
@@ -154,6 +156,29 @@ export default function PalaceAdd({ open, onClose, onDone }) {
     }
   }
 
+  const ocrPdf = async () => {
+    if (!pendingFile || pendingFile.type !== 'pdf' || ocrBusy) return
+    setOcrBusy(true)
+    setError('')
+    setOcrProgress('准备本地 OCR…')
+    try {
+      const meta = await readPdfTocByOcr(pendingFile.file, {
+        onProgress: (progress) => setOcrProgress(`${progress?.status || '识别中'} · ${Math.round((Number(progress?.progress) || 0) * 100)}%`),
+      })
+      if (meta.toc.length) {
+        setToc(meta.toc.map((item) => item.label).join('\n'))
+        setAiNote(`OCR 读出 ${meta.pages} 页，找到 ${meta.toc.length} 个像标题的行；提交前可以再改。`)
+      } else {
+        setAiNote(`OCR 读了 ${meta.pages} 页（${meta.chars} 字），但没有找到明显标题；可以手动补目录。`)
+      }
+    } catch (err) {
+      setError(String(err?.message || 'OCR 失败；可以手动填目录').slice(0, 220))
+    } finally {
+      setOcrBusy(false)
+      setOcrProgress('')
+    }
+  }
+
   const submit = async () => {
     const name = title.trim()
     if (!name || busy) return
@@ -226,6 +251,15 @@ export default function PalaceAdd({ open, onClose, onDone }) {
           />
           {pendingFile ? <button type="button" className="mp-text-btn" onClick={() => setPendingFile(null)}>移除文件</button> : null}
         </div>
+
+        {pendingFile?.type === 'pdf' && !tocLines.length ? (
+          <div className="palace-add-ocr">
+            <button type="button" className="mp-text-btn" onClick={ocrPdf} disabled={ocrBusy}>
+              {ocrBusy ? <Loader2 size={11} className="ui-spin" /> : <Wand2 size={11} />} {ocrBusy ? (ocrProgress || '正在识别…') : 'OCR 找目录'}
+            </button>
+            <span>扫描版没有书签时用；只在本机识别，可能要一两分钟。</span>
+          </div>
+        ) : null}
 
         <label className="palace-add-field"><span>名字</span><input className="ui-input" value={title} onChange={(event) => setTitle(event.target.value)} placeholder="例如：《反脆弱》/ 一档播客 / 一个念头" autoFocus /></label>
         <div className="palace-add-row">

@@ -558,3 +558,7 @@
 /* 42 个运动 / 爱好图标：像素皮肤用 emoji 兜底，仍跟着轴测立起来 */
 .mp-moon-emoji { display: grid; place-items: center; width: 77px; height: 77px; font-size: 44px; line-height: 1; filter: drop-shadow(0 5px 7px color-mix(in srgb, var(--ink-0) 18%, transparent)); user-select: none; }
 .palace-view.is-skin-pixel .mp-moon-emoji { font-size: 40px; filter: drop-shadow(3px 3px 0 color-mix(in srgb, var(--ink-0) 22%, transparent)); }
+
+/* 扫描版 PDF 的可选 OCR 目录 */
+.palace-add-ocr { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; padding: 7px 10px; border: 1px dashed var(--line); border-radius: 11px; font-size: 9.5px; line-height: 1.55; color: var(--ink-3); }
+.palace-add-ocr .mp-text-btn { display: inline-flex; align-items: center; gap: 4px; flex: none; color: var(--accent); }

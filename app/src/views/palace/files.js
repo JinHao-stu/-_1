@@ -227,3 +227,21 @@ export async function readPdfMeta(file) {
     try { await pdf.destroy() } catch { /* already closed */ }
   }
 }
+
+/** 扫描版 PDF：用本地 tesseract 识别前若干页，再从文字里找像标题的行。只在用户点「OCR 找目录」时触发。 */
+export async function readPdfTocByOcr(file, options = {}) {
+  const { parseDocumentFile } = await import('../../lib/parse-file.js')
+  const parsed = await parseDocumentFile(file, options)
+  const text = String(parsed?.text || '')
+  const lines = text.split(/\r?\n/)
+    .map((line) => line.replace(/\s+/g, ' ').trim())
+    .filter((line) => line.length >= 3 && line.length <= 80 && PDF_HEADING_RE.test(line))
+  const toc = [...new Set(lines)].slice(0, 80).map((label) => ({ label, depth: 0 }))
+  return {
+    title: file.name.replace(/\.pdf$/i, ''),
+    pages: Number(parsed?.pages) || 0,
+    toc,
+    ocr: parsed?.ocr === true,
+    chars: text.length,
+  }
+}

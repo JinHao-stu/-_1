@@ -20,6 +20,7 @@ const MEDIA_EXTENSIONS = new Set([
 ])
 const ARCHIVE_EXTENSIONS = new Set(['zip']) // 只有 ZIP 能在浏览器本地列目录；rar/7z 等降级为待办
 const MAX_ZIP_ENTRIES = 2000
+let pdfWorkerUrl = ''
 const MAX_ZIP_ENTRY_BYTES = 8 * 1024 * 1024
 const MAX_EPUB_FILES = 400
 const MAX_XLSX_SHEETS = 50
@@ -407,8 +408,9 @@ async function parsePdf(file, options = {}) {
   const { signal, onProgress } = options
   throwIfAborted(signal)
   const pdfjs = await import('pdfjs-dist')
-  const worker = await import('pdfjs-dist/build/pdf.worker.min.mjs?url')
-  pdfjs.GlobalWorkerOptions.workerSrc = worker.default
+  const worker = await import('pdfjs-dist/build/pdf.worker.min.mjs?raw')
+  if (!pdfWorkerUrl) pdfWorkerUrl = URL.createObjectURL(new Blob([worker.default], { type: 'text/javascript' }))
+  pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl
   const data = new Uint8Array(await withAbort(file.arrayBuffer(), signal))
   throwIfAborted(signal)
   let doc
