@@ -5,7 +5,8 @@ import {
 } from 'lucide-react'
 import Markdown from '../../lib/markdown.jsx'
 import { useApp } from '../../lib/app-context.jsx'
-import { askAgentApi, getJson, streamChat } from '../../lib/api.js'
+import { askAgentApi, getJson } from '../../lib/api.js'
+import { streamChatWithReasoning } from '../../components/chat/chat-stream.js'
 import {
   CHECKPOINT_SYSTEM, COMPANION_SYSTEM, buildPageContext, clearSubtitleCache, loadSubtitleCache,
   localCheckpoints, noteTimeline, parseSubtitleText, saveSubtitleCache, secondsLabel,
@@ -191,7 +192,7 @@ export default function CompanionPanel({
     abortRef.current = controller
     let acc = ''
     try {
-      const result = await streamChat({
+      const result = await streamChatWithReasoning({
         messages: [{ role: 'user', content: `${context}\n\n用户：${prompt}` }],
         system: COMPANION_SYSTEM,
         profileId: activeProfile?.id,

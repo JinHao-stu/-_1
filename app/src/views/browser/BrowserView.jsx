@@ -9,7 +9,8 @@ import CompanionPanel from './CompanionPanel.jsx'
 import TaskMode from './TaskMode.jsx'
 import { AiBrowseBar, HistoryPanel, SearchHome, SearchResults } from './SearchView.jsx'
 import { useApp } from '../../lib/app-context.jsx'
-import { readUrlApi, streamChat, webSearchApi } from '../../lib/api.js'
+import { readUrlApi, webSearchApi } from '../../lib/api.js'
+import { streamChatWithReasoning } from '../../components/chat/chat-stream.js'
 import { collectImportedVideos } from '../../lib/plan-import.js'
 import {
   BROWSE_SYSTEM, MAX_TABS, browsePlanFor, classifyAddressInput, classifyUrl, clearHistory,
@@ -755,7 +756,7 @@ export default function BrowserView({ payload, onConsumePayload, onNavigate }) {
     let summary = ''
     let note = ''
     try {
-      await streamChat({
+      await streamChatWithReasoning({
         messages: [{ role: 'user', content: context }],
         system: BROWSE_SYSTEM,
         profileId: activeProfile?.id,
