@@ -1,0 +1,46 @@
+flowchart TB
+    U["用户"]
+    subgraph C["客户端 · React / Vite"]
+        UI["对话 / 全局助手 UI"]
+        CCTX["前端上下文<br/>buildSystem · 历史 · persona<br/>匹配笔记 / 经验 / 记忆 / 技能 / 插件"]
+    end
+    subgraph S["COISLE 服务端 · Node 本地服务或 Qoder Site Function"]
+        API["统一 API 路由"]
+        AUTH["请求边界<br/>本地 Host/Origin 校验或云端 requireUser"]
+        ENTRY{"入口类型"}
+        STREAM["普通对话通道<br/>streamProvider"]
+        SCTX["服务端上下文<br/>团队资料 / 记忆 / 工具目录"]
+        RT["Agent Runtime<br/>TOOL_CALL · 工具执行 · 二次模型调用"]
+        TEAM["团队调度<br/>点名 / everyone / 主 agent 回落"]
+        STORE["状态存储<br/>本地 JSON/vault 或云端 owner_id JSON 文档"]
+    end
+    MODEL["外部模型服务<br/>OpenAI / Anthropic / Gemini 等兼容端点"]
+    TOOLS["工具层<br/>知识检索 · 文献 · 授权 MCP · run_team"]
+
+    U --> UI
+    UI --> CCTX
+    CCTX -->|"POST /api/chat 或 /api/agent"| API
+    API --> AUTH
+    AUTH --> ENTRY
+    ENTRY -->|"/api/chat"| STREAM
+    ENTRY -->|"/api/agent · /api/ai/json"| SCTX
+    SCTX --> RT
+    RT <--> TEAM
+    RT <--> TOOLS
+    STREAM <-->|"供应商流式响应"| MODEL
+    RT <-->|"供应商流式响应"| MODEL
+    STREAM -->|"meta/delta/reasoning/done/error"| API
+    RT -->|"SSE 或 JSON"| API
+    API -->|"响应事件"| UI
+    API <-->|"读写 / 落盘"| STORE
+    SCTX <-->|"按需读取"| STORE
+    RT <-->|"工具结果与运行记录"| STORE
+
+    classDef actor fill:#f8f1e7,stroke:#9a6b45,color:#33271e;
+    classDef client fill:#eef5ff,stroke:#4f6d8a,color:#203447;
+    classDef server fill:#f2f6ef,stroke:#5f7a55,color:#283424;
+    classDef external fill:#fff4e5,stroke:#b07a35,color:#4a3216;
+    class U actor;
+    class UI,CCTX client;
+    class API,AUTH,ENTRY,STREAM,SCTX,RT,TEAM,STORE server;
+    class MODEL,TOOLS external;
