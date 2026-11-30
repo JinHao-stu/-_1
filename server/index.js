@@ -2560,6 +2560,34 @@ async function handleWebRead(req, res) {
   return json(res, 200, result)
 }
 
+async function handlePalaceState(req, res) {
+  const rawOwner = String(req.headers['x-owner'] || 'local-user')
+  const owner = /^[A-Za-z0-9_-]{1,64}$/.test(rawOwner) ? rawOwner : 'local-user'
+  const name = `palace-${owner}.json`
+  if (req.method === 'GET') {
+    const data = store.readJSON(name, null)
+    return json(res, 200, data && typeof data === 'object' ? data : { version: 1, owner, at: '', entries: {} })
+  }
+  if (req.method !== 'POST' && req.method !== 'PUT') return fail(res, 405, '方法不允许')
+  const body = await readBody(req)
+  const entries = body?.entries
+  if (!entries || typeof entries !== 'object' || Array.isArray(entries)) return fail(res, 400, 'entries 必须是对象', 'INVALID_ENTRIES')
+  const payload = { version: 1, owner, at: new Date().toISOString(), entries }
+  const size = Buffer.byteLength(JSON.stringify(payload), 'utf8')
+  if (size > 4 * 1024 * 1024) return fail(res, 413, '知栖数据超过 4MB，请先导出备份并清理', 'TOO_LARGE')
+  store.writeJSON(name, payload, 0o600)
+  const day = payload.at.slice(0, 10)
+  store.writeJSON(`palace-${owner}-snap-${day}.json`, payload, 0o600)
+  try {
+    const prefix = `palace-${owner}-snap-`
+    const snaps = fs.readdirSync(store.DATA_DIR).filter((file) => file.startsWith(prefix) && file.endsWith('.json')).sort()
+    for (const old of snaps.slice(0, Math.max(0, snaps.length - 7))) {
+      try { fs.unlinkSync(path.join(store.DATA_DIR, old)) } catch { /* ignore */ }
+    }
+  } catch { /* snapshots are best-effort */ }
+  return json(res, 200, { ok: true, at: payload.at, entries: Object.keys(entries).length })
+}
+
 async function handlePalaceVideo(req, res) {
   if (req.method !== 'POST') return fail(res, 405, '方法不允许')
   const body = await readBody(req)
@@ -3926,6 +3954,7 @@ async function route(req, res) {
     }
     if (pathname === '/api/assets' || pathname.startsWith('/api/assets/')) return await handleAsset(req, res, url)
     if (pathname === '/api/vault') return handleVault(req, res, url)
+    if (pathname === '/api/palace/state') return await handlePalaceState(req, res)
     if (pathname === '/api/vault/note') return await handleVaultNote(req, res, url)
     if (pathname === '/api/vault/import') return await handleVaultImport(req, res)
     if (pathname === '/api/signals' && req.method === 'GET') return await handleSignals(req, res)

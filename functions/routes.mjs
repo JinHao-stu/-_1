@@ -2326,6 +2326,19 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         return json(await assets.get(ownerId, id))
       }
 
+      if (path === '/api/palace/state') {
+        const doc = await ensureDoc(db, ownerId, DOC_KEYS.palace)
+        if (method === 'GET') return json(doc && typeof doc === 'object' ? doc : { version: 1, at: '', entries: {} })
+        if (method !== 'POST' && method !== 'PUT') return fail(405, '方法不允许')
+        const body = await readJson(request)
+        const entries = body?.entries
+        if (!entries || typeof entries !== 'object' || Array.isArray(entries)) return fail(400, 'entries 必须是对象', 'INVALID_ENTRIES')
+        const payload = { version: 1, at: new Date().toISOString(), entries }
+        if (JSON.stringify(payload).length > 4 * 1024 * 1024) return fail(413, '知栖数据超过 4MB，请先导出备份并清理', 'TOO_LARGE')
+        await writeDoc(db, ownerId, DOC_KEYS.palace, payload)
+        return json({ ok: true, at: payload.at, entries: Object.keys(entries).length })
+      }
+
       if (path === '/api/vault') {
         if (method !== 'GET') return fail(405, '方法不允许')
         const doc = await ensureDoc(db, ownerId, DOC_KEYS.vault)

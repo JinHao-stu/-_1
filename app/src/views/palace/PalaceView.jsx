@@ -7,6 +7,7 @@ import { Download, MoreHorizontal, Palette, RotateCcw, Upload } from 'lucide-rea
 import { useApp } from '../../lib/app-context.jsx'
 import { buildPalaceModel } from './model.js'
 import { buildPalaceBackup, listSnapshots, restorePalaceBackup, restoreSnapshot, snapshotPalace } from './backup.js'
+import { pullPalaceState, pushPalaceState } from './sync.js'
 import { getOwnerScope } from '../../lib/owner-scope.js'
 import PalaceCanvas from './PalaceCanvas.jsx'
 import PalaceForge from './PalaceForge.jsx'
@@ -46,6 +47,25 @@ export default function PalaceView({ onNavigate, payload }) {
   useEffect(() => {
     snapshotPalace(getOwnerScope())
     setSnapshots(listSnapshots(getOwnerScope()))
+  }, [])
+
+  useEffect(() => {
+    let alive = true
+    let timer = 0
+    ;(async () => {
+      try {
+        const restored = await pullPalaceState()
+        if (restored && alive) { window.location.reload(); return }
+      } catch { /* 本地服务/云端不可用时继续用 localStorage */ }
+      if (!alive) return
+      pushPalaceState().catch(() => undefined)
+      timer = window.setInterval(() => { pushPalaceState().catch(() => undefined) }, 6000)
+    })()
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+      pushPalaceState().catch(() => undefined)
+    }
   }, [])
 
   useEffect(() => {

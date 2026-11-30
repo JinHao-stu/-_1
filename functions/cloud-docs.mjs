@@ -37,6 +37,7 @@ export const DOC_KEYS = {
   seeds: 'seeds',
   projects: 'projects',
   commitment: 'commitment',
+  palace: 'palace',
 }
 
 
@@ -368,6 +369,7 @@ export function seedDoc(key) {
   if (key === DOC_KEYS.seeds) return normalizeSeedsDoc(null)
   if (key === DOC_KEYS.projects) return normalizeProjectsDoc(null)
   if (key === DOC_KEYS.commitment) return normalizeCommitmentDoc(null)
+  if (key === DOC_KEYS.palace) return { version: 1, at: '', entries: {} }
   return null
 }
 
