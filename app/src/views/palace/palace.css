@@ -375,3 +375,41 @@
 .palace-forge-error { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-radius: 11px; background: var(--sem-warn-soft); color: var(--sem-warn); font-size: 10.5px; }
 .palace-forge-hint { margin: 0; font-size: 9.5px; line-height: 1.6; color: var(--ink-3); }
 @media (max-width: 640px) { .palace-forge-rooms { grid-template-columns: 1fr; } .palace-forge-trigger { right: 10px; bottom: 12px; } }
+/* 阅览室内的这一格 AI：对话只属于这一格，回答可存成灵感 */
+.mp-room-chat { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; padding: 12px; border: 1px solid var(--line); border-radius: 16px; background: color-mix(in srgb, var(--bg-0) 55%, var(--bg-1)); }
+.mp-room-chat-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.mp-room-chat-head .mp-room-note { flex: 1; min-width: 160px; }
+.mp-room-chat-list { display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow-y: auto; padding: 2px; }
+.mp-room-chat-msg { display: grid; gap: 3px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg-1); }
+.mp-room-chat-msg.is-user { align-self: flex-end; max-width: 88%; background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 22%, var(--line)); }
+.mp-room-chat-role { font-family: var(--font-mono); font-size: 8px; letter-spacing: .08em; color: var(--ink-3); text-transform: uppercase; }
+.mp-room-chat-msg p { margin: 0; font-size: 11.5px; line-height: 1.7; color: var(--ink-1); white-space: pre-wrap; }
+.mp-room-chat-actions { display: flex; gap: 8px; margin-top: 2px; }
+.mp-room-chat .mp-inline-error { margin: 0; padding: 6px 8px; border-radius: 8px; background: var(--sem-warn-soft); color: var(--sem-warn); font-size: 10px; }
+
+/* 放进一格 */
+.palace-add-trigger { position: absolute; right: 126px; bottom: 18px; z-index: 12; display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 13px; border: 1px solid var(--line-strong); border-radius: 999px; background: color-mix(in srgb, var(--bg-1) 88%, transparent); color: var(--ink-2); font-size: 11.5px; cursor: pointer; backdrop-filter: blur(16px); }
+.palace-add-trigger:hover { border-color: var(--accent); color: var(--accent); }
+.palace-add { display: flex; flex-direction: column; gap: 10px; }
+.palace-add-kinds { display: flex; gap: 5px; flex-wrap: wrap; }
+.palace-add-kinds button { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--bg-1); color: var(--ink-2); font-size: 10.5px; cursor: pointer; }
+.palace-add-kinds button.is-on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.palace-add-field { display: flex; flex-direction: column; gap: 4px; }
+.palace-add-field > span { font-family: var(--font-mono); font-size: 8.5px; letter-spacing: .08em; color: var(--ink-3); text-transform: uppercase; }
+.palace-add-hint { margin: 0; display: inline-flex; align-items: center; gap: 5px; font-size: 9.5px; line-height: 1.55; color: var(--ink-3); }
+.palace-add-error { margin: 0; padding: 6px 8px; border-radius: 8px; background: var(--sem-warn-soft); color: var(--sem-warn); font-size: 10px; }
+@media (max-width: 640px) { .palace-add-trigger { right: 98px; bottom: 12px; font-size: 10.5px; } }
+
+/* 宫殿皮肤：水彩 / 像素（原 dsh-palace 的两套皮肤） */
+.palace-skin-trigger { position: absolute; left: 18px; bottom: 18px; z-index: 12; height: 30px; padding: 0 10px; border: 1px solid var(--line); border-radius: 999px; background: color-mix(in srgb, var(--bg-1) 88%, transparent); color: var(--ink-3); font-family: var(--font-mono); font-size: 9.5px; cursor: pointer; backdrop-filter: blur(14px); }
+.palace-skin-trigger:hover { color: var(--accent); border-color: var(--accent); }
+.palace-view.is-skin-pixel .mp-cell { border-radius: 6px; border-width: 2px; box-shadow: 4px 4px 0 color-mix(in srgb, var(--ink-3) 22%, transparent); }
+.palace-view.is-skin-pixel .mp-cell-icon img,
+.palace-view.is-skin-pixel .mp-room img { image-rendering: pixelated; }
+.palace-view.is-skin-pixel .mp-room,
+.palace-view.is-skin-pixel .mp-dialog { border-radius: 8px; border-width: 2px; }
+.palace-view.is-skin-pixel .serif-display,
+.palace-view.is-skin-pixel .mp-room h2,
+.palace-view.is-skin-pixel .mp-room h3 { font-family: var(--font-mono); letter-spacing: -0.02em; }
+.palace-view.is-skin-pixel { --mp-paper: color-mix(in srgb, var(--bg-0) 80%, #d9c7a8); }
+@media (max-width: 640px) { .palace-skin-trigger { left: 10px; bottom: 12px; } }

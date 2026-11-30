@@ -2,7 +2,7 @@
 
 - 状态：Accepted（2026-11-30）
 - 决策人：COISLE owner
-- 证据：`/Users/xiangruiyu/Downloads/README.md`（资产说明）、ECC architect 只读评估、当前仓库 `docs/ARCHITECTURE-V5.md`
+- 证据：`/Users/xiangruiyu/Downloads/README.md`（资产说明）、独立架构只读评估、当前仓库 `docs/ARCHITECTURE-V5.md`
 
 ## 背景
 

@@ -1557,7 +1557,7 @@ function makeLabLibraryBlock(selected = '') {
     labs: [
       'clt', 'regression', 'bayes', 'projectile', 'economics-supply-demand', 'custom-learning-curve',
       'market_shop', 'mayor', 'plinko_challenge',
-      'open_2048', 'open_hanoi', 'open_nim', 'open_life',
+      'math_defender', 'open_2048', 'open_hanoi', 'open_nim', 'open_life',
     ],
     selected,
   }
@@ -1622,7 +1622,22 @@ function makeLessonGameBlock(concept, outline) {
   if (ECONOMICS_RE.test(inline(concept, 60))) return makeMarketGameBlock(concept)
   if (isCenterLimit(concept) || PROBABILITY_RE.test(inline(concept, 40))) return makePlinkoGameBlock(concept)
   if (/平均|均值|骰子|掷|样本|抽样|数组|求和/i.test(inline(concept, 40))) return makeDiceHeavyGameBlock(concept)
+  if (/递归|汉诺塔|分治|栈|回溯/i.test(inline(concept, 60))) return makeOpenGameBlock('open_hanoi', '汉诺塔：递归的最小步数', '每次只能动一个盘，数一数盘数加一后步数怎么变', concept)
+  if (/博弈|纳什|策略|nim|取子|对抗/i.test(inline(concept, 60))) return makeOpenGameBlock('open_nim', 'Nim：异或与必胜态', '先随便走两步，再观察什么时候三堆异或和为 0', concept)
+  if (/复杂|涌现|元胞|生命游戏|自组织|系统/i.test(inline(concept, 60))) return makeOpenGameBlock('open_life', '生命游戏：局部规则长出全局', '只改一个细胞，看看几代后会发生什么', concept)
+  if (/算术|心算|四则|乘法|除法|分数|方程|函数|导数|积分|概率|统计/i.test(inline(concept, 60))) return makeOpenGameBlock('math_defender', '数学防线：击落正确答案', '先心算正确选项，再移动飞船击落它；连击会加分', concept)
+  if (/优化|搜索|状态空间|动态规划|2048/i.test(inline(concept, 60))) return makeOpenGameBlock('open_2048', '2048：状态空间与启发式', '先决定一条合并路线，再动手；每次只生一个新块', concept)
   return makeGameBlock(concept, outline)
+}
+
+function makeOpenGameBlock(game, title, prompt, concept) {
+  return {
+    type: 'game',
+    game,
+    title,
+    prompt: `${prompt}。玩两分钟，再回来看「${inline(concept, 24)}」的讲解；想一想游戏里的规则和这个概念哪里同构。`,
+    concept: inline(concept, 40),
+  }
 }
 
 function simEngineFor(concept) {

@@ -745,7 +745,7 @@ function SandboxGame({ block }) {
 }
 
 export default function MiniGame({ block }) {
-  if (block.game === 'market_shop' || block.game === 'mayor' || block.game === 'plinko_challenge') {
+  if (['market_shop', 'mayor', 'plinko_challenge', 'open_2048', 'open_hanoi', 'open_nim', 'open_life', 'math_defender'].includes(block.game)) {
     return <SandboxGame block={block} />
   }
   if (block.game === 'memory') return <MemoryGame block={block} />

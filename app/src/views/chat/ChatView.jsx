@@ -1515,11 +1515,16 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
       const isOffline = typeof offline !== 'undefined' && offline
 
       // 完整课程接口：教学类问题优先走 /api/teach/lesson；不存在 / 失败 / 离线时静默回退到普通对话流。
+      // 不再要求用户说「讲讲/教我」这类关键词：只要问题被判定为教学或解题意图，
+      // 就优先进入完整课程，让图/实验/例题/小测主动出现。
       const wantsFullLesson = !files.length
         && !planMode
         && route.kind === 'model'
         && !route.parsed.mentions.length
-        && /讲讲|讲一下|教我|我不懂|没听懂|看不懂|怎么理解|什么是|原理|定理|推导|证明|解释一下|带我学/.test(rawText)
+        && rawText.length >= 6
+        && (depthIntent === 'teach'
+          || depthIntent === 'solve'
+          || /讲讲|讲一下|教我|我不懂|没听懂|看不懂|怎么理解|什么是|为什么|怎么|如何|原理|定理|推导|证明|解释一下|带我学|关系|区别/.test(rawText))
       if (wantsFullLesson && !isOffline && activeProfile) {
         // 课程生成最长约 100 秒：先落一条可见进度，期间不允许再发新消息，
         // 避免用户以为卡住而重复发送。失败时这条占位会被移除并回退普通聊天。
@@ -1542,7 +1547,13 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
             body: {
               concept: learningConcept?.name || '',
               question: rawText,
-              context: [route.context, handoffBlock].filter(Boolean).join('\n\n').slice(0, 4000),
+              context: [
+                route.context,
+                handoffBlock,
+                learningConcept
+                  ? `学习者状态（来自真实作答，不要当人格标签）：${learningConcept.name} 掌握度 ${Math.round((Number(learningConcept.mastery) || 0) * 100)}%，累计作答 ${Number(learningConcept.attempts) || 0} 次。`
+                  : '',
+              ].filter(Boolean).join('\n\n').slice(0, 4000),
               profileId: activeProfile.id,
               reasoningEffort: readReasoningEffort(),
             },
@@ -3010,6 +3021,18 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
                 <UiDocument
                   doc={courseDocForRender}
                   docKey={msg.id}
+                  onSaveCards={async (items) => {
+                    const list = (Array.isArray(items) ? items : []).map((item) => ({ front: item.q, back: item.a, tags: ['课程', learningConcept?.name].filter(Boolean) })).filter((item) => item.front && item.back)
+                    if (!list.length) return
+                    await addCards(list, 'course')
+                    showToast(`已存入 ${list.length} 张闪卡`, 'success')
+                  }}
+                  onSaveNote={async (items) => {
+                    const title = `复习笔记：${learningConcept?.name || conversationTitle || '课程'}`
+                    const body = `# ${title}\n\n${(Array.isArray(items) ? items : []).map((item) => `- **${item.k}**：${item.v}`).join('\n')}\n`
+                    await createNote?.({ title, folder: '收件箱', content: body })
+                    showToast('已存为复习笔记 · 收件箱', 'success')
+                  }}
                   onQuiz={(payload) => {
                     logEvent({
                       type: 'artifact.emitted',
@@ -3042,6 +3065,18 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
               <UiDocument
                 doc={msg.ui[0]}
                 docKey={msg.id}
+                onSaveCards={async (items) => {
+                  const list = (Array.isArray(items) ? items : []).map((item) => ({ front: item.q, back: item.a, tags: ['课程', learningConcept?.name].filter(Boolean) })).filter((item) => item.front && item.back)
+                  if (!list.length) return
+                  await addCards(list, 'course')
+                  showToast(`已存入 ${list.length} 张闪卡`, 'success')
+                }}
+                onSaveNote={async (items) => {
+                  const title = `复习笔记：${learningConcept?.name || conversationTitle || '课程'}`
+                  const body = `# ${title}\n\n${(Array.isArray(items) ? items : []).map((item) => `- **${item.k}**：${item.v}`).join('\n')}\n`
+                  await createNote?.({ title, folder: '收件箱', content: body })
+                  showToast('已存为复习笔记 · 收件箱', 'success')
+                }}
                 onQuiz={(payload) => showToast(
                   payload?.correct === true ? '答对了，看下方解释' : payload?.correct === false ? '答错了，下方有反馈' : '答案已记录',
                   payload?.correct === false ? 'warn' : 'info',

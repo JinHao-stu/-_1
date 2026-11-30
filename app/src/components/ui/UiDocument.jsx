@@ -344,14 +344,26 @@ function VideoSuggestionBlock({ block }) {
   )
 }
 
-function ReviewNoteBlock({ block }) {
+function ReviewNoteBlock({ block, onSave }) {
+  const [status, setStatus] = useState('idle')
+  const items = Array.isArray(block.items) ? block.items : []
+  const save = async () => {
+    if (!onSave || status === 'loading' || status === 'done' || !items.length) return
+    setStatus('loading')
+    try { await onSave(items); setStatus('done') } catch { setStatus('error') }
+  }
   return (
     <BlockFrame type="review_note" title={block.title || '复习笔记'} caption={block.caption} evidence={block.evidence}>
       <ul className="ui-review-note">
-        {(block.items || []).map((item, index) => (
+        {items.map((item, index) => (
           <li key={index}><b>{item.k}</b>：{item.v}</li>
         ))}
       </ul>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
+        {onSave ? <Btn size="sm" variant={status === 'done' ? 'ghost' : 'primary'} onClick={save} disabled={status === 'loading' || status === 'done'}>{status === 'loading' ? '存入中…' : status === 'done' ? '已存为笔记' : '存为复习笔记'}</Btn> : null}
+        <span className="ui-muted">写入笔记库后，可以在复习、图谱与计划里继续用。</span>
+      </div>
+      {status === 'error' ? <p className="ui-muted" style={{ color: 'var(--sem-warn)' }}>没有存入；检查本地服务或稍后重试。</p> : null}
     </BlockFrame>
   )
 }
@@ -372,8 +384,20 @@ function MistakeSetBlock({ block }) {
   )
 }
 
-function FlashcardsBlock({ block }) {
+function FlashcardsBlock({ block, onSave }) {
   const [revealed, setRevealed] = useState(() => new Set())
+  const [status, setStatus] = useState('idle')
+  const items = Array.isArray(block.items) ? block.items : []
+  const save = async () => {
+    if (!onSave || status === 'loading' || status === 'done') return
+    setStatus('loading')
+    try {
+      await onSave(items)
+      setStatus('done')
+    } catch {
+      setStatus('error')
+    }
+  }
   return (
     <BlockFrame type="flashcards" title={block.title || '闪卡'} caption={block.caption} evidence={block.evidence}>
       <div className="ui-flashcards">
@@ -398,7 +422,15 @@ function FlashcardsBlock({ block }) {
           )
         })}
       </div>
-      <p className="ui-muted">先默读正面，点开对答案；能合上再答对的卡，才是真的记住了。</p>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
+        {onSave ? (
+          <Btn size="sm" variant={status === 'done' ? 'ghost' : 'primary'} onClick={save} disabled={status === 'loading' || status === 'done'}>
+            {status === 'loading' ? '存入中…' : status === 'done' ? '已存入闪卡' : '存入我的闪卡'}
+          </Btn>
+        ) : null}
+        <span className="ui-muted">先默读正面，点开对答案；能合上再答对的卡，才是真的记住了。</span>
+      </div>
+      {status === 'error' ? <p className="ui-muted" style={{ color: 'var(--sem-warn)' }}>没有存入；检查本地服务或稍后重试。</p> : null}
     </BlockFrame>
   )
 }
@@ -513,9 +545,9 @@ function renderBlock(block, { onQuiz, onEvent }) {
     case 'compare': return <CompareBlock block={block} />
     case 'video': return <VideoBlock block={block} />
     case 'video_suggestion': return <VideoSuggestionBlock block={block} />
-    case 'review_note': return <ReviewNoteBlock block={block} />
+    case 'review_note': return <ReviewNoteBlock block={block} onSave={onSaveNote} />
     case 'mistake_set': return <MistakeSetBlock block={block} />
-    case 'flashcards': return <FlashcardsBlock block={block} />
+    case 'flashcards': return <FlashcardsBlock block={block} onSave={onSaveCards} />
     case 'one_page': return <OnePageBlock block={block} />
     case 'lab_library': return <LabLibraryBlock block={block} onEvent={onEvent} />
     case 'plan_tasks': return <PlanTasksBlock block={block} onEvent={onEvent} />
@@ -523,7 +555,7 @@ function renderBlock(block, { onQuiz, onEvent }) {
   }
 }
 
-export default function UiDocument({ doc, onQuiz, onEvent, docKey }) {
+export default function UiDocument({ doc, onQuiz, onEvent, docKey, onSaveCards, onSaveNote }) {
   const [segment, setSegment] = useState(0)
   const blocks = doc && Array.isArray(doc.blocks) ? doc.blocks : []
   const lessonMeta = doc?.meta?.lesson || {}

@@ -149,6 +149,51 @@ cv.addEventListener('pointerdown',function(e){var r=cv.getBoundingClientRect();v
 glider();
 </script></body></html>`
 
+
+export const MATH_DEFENDER_HTML = String.raw`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#0e1420;--ink:#eaf0ff;--muted:#8ea0c0;--accent:#6ee7ff;--danger:#ff6b8a;--ok:#7dffb2}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(120% 90% at 50% 0%,#17233a,#0b101a 70%);color:var(--ink);font-family:ui-sans-serif,system-ui,"PingFang SC",sans-serif;display:flex;flex-direction:column;align-items:center;padding:10px}
+header{width:min(520px,100%);display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:6px}
+h1{font-size:17px;margin:0;letter-spacing:.02em}.sub{font-size:10px;color:var(--muted);margin-top:2px}
+.stats{display:flex;gap:10px;font-family:ui-monospace,monospace;font-size:11px;color:var(--muted)}.stats b{color:var(--ink);font-size:15px}
+#wrap{position:relative;width:min(520px,100%);aspect-ratio:4/3;border:1px solid #2a3a58;border-radius:16px;overflow:hidden;background:#0a0f18;box-shadow:0 24px 50px -30px #000}
+canvas{width:100%;height:100%;display:block;touch-action:none}
+#hud{position:absolute;top:10px;left:0;right:0;text-align:center;pointer-events:none}
+#question{font-size:clamp(20px,6vw,32px);font-weight:700;color:#fff;text-shadow:0 0 18px rgba(110,231,255,.4)}
+#msg{position:absolute;inset:0;display:none;place-items:center;text-align:center;background:rgba(8,12,20,.82);padding:18px}
+#msg.on{display:grid}#msg b{font-size:22px}#msg p{font-size:12px;color:var(--muted);line-height:1.6}
+button{font:inherit;border:1px solid #2a3a58;background:#121a2a;color:var(--ink);border-radius:999px;padding:7px 13px;font-size:11px;cursor:pointer}
+button.primary{background:var(--accent);color:#06202a;border-color:var(--accent);font-weight:700}
+footer{width:min(520px,100%);display:flex;justify-content:space-between;gap:8px;margin-top:8px;flex-wrap:wrap;font-size:10px;color:var(--muted)}
+</style></head><body>
+<header><div><h1>数学防线 · 击落正确答案</h1><div class="sub">← → 移动，空格/点击发射；打错扣一条命</div></div><div class="stats"><span>分数 <b id="score">0</b></span><span>生命 <b id="lives">3</b></span><span>波次 <b id="wave">1</b></span></div></header>
+<div id="wrap"><canvas id="cv" width="520" height="390"></canvas><div id="hud"><div id="question">准备</div></div><div id="msg"><div><b>数学防线</b><p>用方向键移动飞船，击落写着正确答案的陨石。<br>打错扣一条命；连击会加分。</p><button class="primary" onclick="reset()">开始</button></div></div></div>
+<footer><span>先算再射：心算正确选项，再移动飞船对准它。</span><span><button onclick="reset()">重开</button></span></footer>
+<script>
+var cv=document.getElementById('cv'),ctx=cv.getContext('2d'),W=cv.width,H=cv.height;
+var player={x:W/2,y:H-34,w:34,h:24},keys={},bullets=[],rocks=[],score=0,lives=3,wave=1,answer=0,locked=true,last=0,spawnTimer=0,combo=0;
+function question(){var a=2+Math.floor(Math.random()*9),b=2+Math.floor(Math.random()*9);var ops=['+','-','×'];var op=ops[Math.floor(Math.random()*ops.length)];var ans=op==='+'?a+b:op==='-'?a-b:a*b;var q=a+' '+op+' '+b+' = ?';var opts=[ans];while(opts.length<3){var cand=ans+Math.floor(Math.random()*11)-5;if(cand!==ans&&cand>=0&&opts.indexOf(cand)<0)opts.push(cand)}opts.sort(function(){return Math.random()-.5});answer=opts.indexOf(ans);document.getElementById('question').textContent=q;rocks=opts.map(function(n,i){return {x:90+i*(W-180)/2,y:-40-i*30,r:24,value:n,vy:0.5+wave*0.06,correct:i===answer}})}
+function reset(){score=0;lives=3;wave=1;combo=0;bullets=[];rocks=[];player.x=W/2;locked=false;document.getElementById('msg').classList.remove('on');document.getElementById('score').textContent=0;document.getElementById('lives').textContent=3;document.getElementById('wave').textContent=1;question();last=performance.now();requestAnimationFrame(loop)}
+function loop(t){var dt=Math.min(32,t-last);last=t;if(!locked){update(dt);draw()}requestAnimationFrame(loop)}
+function update(dt){if(keys.ArrowLeft)player.x-=0.34*dt;if(keys.ArrowRight)player.x+=0.34*dt;player.x=Math.max(24,Math.min(W-24,player.x));
+spawnTimer+=dt;if(spawnTimer>9000){spawnTimer=0;wave++;document.getElementById('wave').textContent=wave;rocks.forEach(function(r){r.vy+=0.1})}
+rocks.forEach(function(r){r.y+=r.vy*dt/16});
+bullets.forEach(function(b){b.y-=8*dt/16});bullets=bullets.filter(function(b){return b.y>-10});
+for(var i=bullets.length-1;i>=0;i--){var b=bullets[i];for(var j=rocks.length-1;j>=0;j--){var r=rocks[j];var dx=b.x-r.x,dy=b.y-r.y;if(dx*dx+dy*dy<(r.r+4)*(r.r+4)){if(r.correct){score+=10+combo*2;combo++;document.getElementById('score').textContent=score;rocks.splice(j,1);question()}else{lives--;combo=0;document.getElementById('lives').textContent=lives;rocks.splice(j,1);document.getElementById('question').textContent='打错了！';if(lives<=0){locked=true;document.getElementById('msg').classList.add('on');document.querySelector('#msg b').textContent='防线失守';document.querySelector('#msg p').innerHTML='分数 '+score+'。<br>再来一局？'}else setTimeout(question,500)}bullets.splice(i,1);break}}}
+rocks=rocks.filter(function(r){if(r.y>H+40){lives--;combo=0;document.getElementById('lives').textContent=lives;if(lives<=0){locked=true;document.getElementById('msg').classList.add('on')}return false}return true});
+}
+function draw(){ctx.clearRect(0,0,W,H);var g=ctx.createLinearGradient(0,0,0,H);g.addColorStop(0,'#101a2b');g.addColorStop(1,'#070b12');ctx.fillStyle=g;ctx.fillRect(0,0,W,H);ctx.fillStyle='rgba(110,231,255,.08)';for(var i=0;i<40;i++){ctx.fillRect((i*97+performance.now()/80)%W,(i*53)%H,1.5,1.5)}
+rocks.forEach(function(r){ctx.beginPath();ctx.arc(r.x,r.y,r.r,0,Math.PI*2);ctx.fillStyle=r.correct?'rgba(110,231,255,.18)':'rgba(255,107,138,.12)';ctx.fill();ctx.strokeStyle=r.correct?'#6ee7ff':'#ff6b8a';ctx.lineWidth=1.5;ctx.stroke();ctx.fillStyle='#eaf0ff';ctx.font='bold 18px ui-monospace,monospace';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(String(r.value),r.x,r.y+1)});
+ctx.fillStyle='#6ee7ff';bullets.forEach(function(b){ctx.fillRect(b.x-1.5,b.y-7,3,10)});
+ctx.beginPath();ctx.moveTo(player.x,player.y-14);ctx.lineTo(player.x-16,player.y+10);ctx.lineTo(player.x+16,player.y+10);ctx.closePath();ctx.fillStyle='#eaf0ff';ctx.fill();ctx.fillStyle='#6ee7ff';ctx.fillRect(player.x-4,player.y+6,8,4);
+}
+function shoot(){if(locked)return;bullets.push({x:player.x,y:player.y-16})}
+window.addEventListener('keydown',function(e){keys[e.key]=true;if(e.key===' '){e.preventDefault();shoot()}});window.addEventListener('keyup',function(e){keys[e.key]=false});
+cv.addEventListener('pointerdown',function(e){var r=cv.getBoundingClientRect();player.x=(e.clientX-r.left)/r.width*W;shoot()});
+ctx.fillStyle='#0b101a';ctx.fillRect(0,0,W,H);
+</script></body></html>`
+
 export const OPEN_SOURCE_GAMES = [
   {
     id: 'open_2048',
@@ -191,6 +236,20 @@ export const OPEN_SOURCE_GAMES = [
     author: 'Charles Bouton（1901 分析）；COISLE 独立实现',
     source: 'https://en.wikipedia.org/wiki/Nim',
     why: '先玩再讲：输两局后，异或和才不再是抽象符号。',
+  },
+  {
+    id: 'math_defender',
+    title: '数学防线：击落正确答案',
+    subtitle: '方向键移动、空格发射；先心算，再击落正确选项。',
+    concept: '数学 · 心算与反应',
+    kind: 'html',
+    html: MATH_DEFENDER_HTML,
+    defaultMode: '',
+    openSource: true,
+    license: 'MIT（本仓库原创）',
+    author: 'COISLE',
+    source: 'https://github.com/JinHao-stu/-_1',
+    why: '把心算变成有压力的动作游戏；连击会奖励稳定而准确的判断。',
   },
   {
     id: 'open_life',

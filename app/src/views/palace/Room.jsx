@@ -8,6 +8,8 @@
  */
 import React, { useEffect, useMemo, useState } from 'react'
 import { useApp } from '../../lib/app-context.jsx'
+import { streamChatWithReasoning } from '../../components/chat/chat-stream.js'
+import { readReasoningEffort } from '../../components/ai/chat-prefs.js'
 import { dueLabel } from '../../lib/srs.js'
 import { countWords } from './model.js'
 import { iconOf } from './icons.js'
@@ -203,7 +205,7 @@ function InspirationView({ cell, inspiration, onSend, onUpdate, onDelete }) {
 }
 
 export function Room({ cell, summary, note, cards = [], course, tab, onClose, onAsk, onNavigate, onMoveOut, content, outline, onContent }) {
-  const { loadNoteContent } = useApp()
+  const { loadNoteContent, activeProfile, canChat, memory = [] } = useApp()
   const [contentText, setContentText] = useState(() => String(note?.content || note?.body || ''))
   const [question, setQuestion] = useState('')
   const [loading, setLoading] = useState(false)
@@ -212,6 +214,10 @@ export function Room({ cell, summary, note, cards = [], course, tab, onClose, on
   const [mistakeSeed, setMistakeSeed] = useState(0)
   const [inspTitle, setInspTitle] = useState('')
   const [inspBody, setInspBody] = useState('')
+  const [roomChat, setRoomChat] = useState([])
+  const [roomBusy, setRoomBusy] = useState(false)
+  const roomLoadedRef = React.useRef('')
+  const [roomError, setRoomError] = useState('')
 
   const item = useMemo(() => itemOf(content, cell.id), [content, cell.id])
   const reading = useMemo(() => progressOf(outline, item.progress), [outline, item.progress])
@@ -221,6 +227,21 @@ export function Room({ cell, summary, note, cards = [], course, tab, onClose, on
     const next = String(note?.content || note?.body || '')
     if (next) setContentText(next)
   }, [cell.id, note?.content, note?.body])
+
+  useEffect(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(`coisle.palace.roomChat.v1.${cell.id}`) || '[]')
+      setRoomChat(Array.isArray(raw) ? raw.slice(-30) : [])
+    } catch { setRoomChat([]) }
+    roomLoadedRef.current = cell.id
+    setRoomError('')
+    setQuestion('')
+  }, [cell.id])
+
+  useEffect(() => {
+    if (roomLoadedRef.current !== cell.id) return
+    try { localStorage.setItem(`coisle.palace.roomChat.v1.${cell.id}`, JSON.stringify(roomChat.slice(-30))) } catch { /* ignore */ }
+  }, [cell.id, roomChat])
 
   // 大库按需拉正文：先显示骨架，拉到字数再更新
   useEffect(() => {
@@ -270,6 +291,63 @@ export function Room({ cell, summary, note, cards = [], course, tab, onClose, on
     : [...localCards].reverse().filter((card) => cardFilter === 'all' || card.type === cardFilter)
   const typesPresent = CARD_TYPES.filter((type) => localCards.some((card) => card.type === type))
   const shownInspirations = [...item.inspirations].reverse()
+
+  const sendRoomChat = async () => {
+    const value = question.trim()
+    if (!value || roomBusy) return
+    if (!canChat) { setRoomError('还没有接入模型；先在设置里配置 API，再和这一格聊。'); return }
+    setRoomError('')
+    setQuestion('')
+    const userMessage = { id: `rc_${Date.now().toString(36)}`, role: 'user', content: value, at: Date.now() }
+    const assistantId = `rc_a_${Date.now().toString(36)}`
+    const prior = [...roomChat, userMessage]
+    setRoomChat([...prior, { id: assistantId, role: 'assistant', content: '', streaming: true, at: Date.now() }])
+    setRoomBusy(true)
+    let acc = ''
+    try {
+      const context = [
+        `你正在知栖阅览室里和用户一起看《${cell.title}》。`,
+        isCourse ? `课程信息：${meta.map(([k, v]) => `${k} ${v}`).join(' · ')}` : `笔记路径：${cell.path || '未提供'}`,
+        `当前阅读进度：${reading.done}/${reading.total} 节${pace.overdue ? '，已过目标日期' : ''}。`,
+        `本地卡片 ${item.cards.length} 张，灵感 ${item.inspirations.length} 条。`,
+        (() => {
+          const usable = memory.filter((entry) => entry?.quotable !== false && entry?.text).slice(0, 6)
+          return usable.length ? `用户允许引用的记忆（只用于调整讲法，不要当人格标签）：\n${usable.map((entry) => `- [${entry.kind || 'Fact'}] ${entry.text}`).join('\n')}` : ''
+        })(),
+        contentText ? `正文摘录：\n${String(contentText).slice(0, 5000)}` : '正文尚未加载；不知道就说不知道，不要编造。',
+        '只围绕这一格回答；先接住用户的问题，再给一个具体、可验证的解释。不要提“模式/工具”，不要编造原文。',
+      ].join('\n\n')
+      const history = prior.filter((m) => m.content).slice(-10).map((m) => ({ role: m.role, content: m.content }))
+      await streamChatWithReasoning({
+        messages: history,
+        system: context,
+        profileId: activeProfile?.id,
+        reasoningEffort: readReasoningEffort(),
+        maxTokens: 1800,
+      }, {
+        onDelta: (delta) => {
+          acc += delta
+          setRoomChat((current) => current.map((m) => (m.id === assistantId ? { ...m, content: acc } : m)))
+        },
+      })
+      setRoomChat((current) => current.map((m) => (m.id === assistantId ? { ...m, content: acc, streaming: false } : m)))
+    } catch (err) {
+      setRoomChat((current) => current.filter((m) => m.id !== assistantId))
+      setRoomError(String(err?.message || '这一格暂时没有回答').slice(0, 240))
+    } finally {
+      setRoomBusy(false)
+    }
+  }
+
+  const saveChatAsInspiration = (message) => {
+    const text = String(message?.content || '').trim()
+    if (!text) return
+    const at = new Date().toISOString().slice(0, 10)
+    onContent?.((current) => addInspiration(current, cell.id, {
+      title: `和知栖聊：${cell.title} · ${at}`,
+      body: `${text}\n\n—— 来自这一格的对话，${at}`,
+    }).content)
+  }
 
   const addCardTo = (draft) => onContent?.((current) => addCard(current, cell.id, draft).content)
   const updateCardIn = (cardId, patch) => onContent?.((current) => updateCard(current, cell.id, cardId, patch))
@@ -491,15 +569,41 @@ export function Room({ cell, summary, note, cards = [], course, tab, onClose, on
               ) : null}
             </div>
 
-            <div className="mp-inspiration-chat">
+            <div className="mp-room-chat">
+              <div className="mp-room-chat-head">
+                <span className="mp-field-label">在這一格和 AI 聊</span>
+                <span className="mp-room-note">带着这一格的正文、进度、卡片与灵感；回答不会混进其他格子。</span>
+              </div>
+              {roomChat.length ? (
+                <div className="mp-room-chat-list">
+                  {roomChat.map((message) => (
+                    <div key={message.id} className={`mp-room-chat-msg is-${message.role}`}>
+                      <span className="mp-room-chat-role">{message.role === 'user' ? '我' : '知栖'}</span>
+                      <p>{message.content || (message.streaming ? '…' : '')}</p>
+                      {message.role === 'assistant' && message.content && !message.streaming ? (
+                        <div className="mp-room-chat-actions">
+                          <button type="button" className="mp-text-btn" onClick={() => saveChatAsInspiration(message)}>存成灵感</button>
+                          <button type="button" className="mp-text-btn" onClick={() => ask(message.content)}>送进主对话</button>
+                        </div>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="mp-room-note">还没有这一格的对话。问一个具体问题，比如「这一段到底在说什么？」。</p>
+              )}
+              {roomError ? <p className="mp-inline-error">{roomError}</p> : null}
               <label className="mp-field-label" htmlFor="mp-question">此刻的问题</label>
               <textarea id="mp-question" className="mp-textarea" value={question} onChange={(e) => setQuestion(e.target.value)}
                 placeholder={isCourse ? '这门课和我正在做的事，有什么联系？' : '这段文字，让我想起……'} rows={3} />
               <div className="mp-room-actions">
-                <button type="button" className="mp-text-btn mp-primary" onClick={() => ask(question)}>把笔记和问题送进对话</button>
-                <button type="button" className="mp-text-btn" onClick={() => ask('')}>和这本书聊</button>
+                <button type="button" className="mp-text-btn mp-primary" onClick={sendRoomChat} disabled={roomBusy || !question.trim()}>
+                  {roomBusy ? '知栖在想…' : '就在這一格问'}
+                </button>
+                <button type="button" className="mp-text-btn" onClick={() => ask(question)}>改用主对话</button>
+                <button type="button" className="mp-text-btn" onClick={() => setRoomChat([])} disabled={roomBusy || !roomChat.length}>清空这一格对话</button>
               </div>
-              <p className="mp-room-note">会打开 COISLE 的全局对话，并把当前笔记摘录一起带过去；不会另开一套聊天。</p>
+              <p className="mp-room-note">对话只保存在这一格（本机）；「存成灵感」会把回答写成这一格的灵感。</p>
             </div>
           </div>
         )}

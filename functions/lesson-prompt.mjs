@@ -8,17 +8,17 @@
  * 提示词只负责“要求”，硬校验与补全在 lesson.mjs 里做。
  *
  * 学生画像（v10.2）：
- *   这是一个“怕数字、想要直观、容易走神、想逃避、看到长文就烦、
+ *   这是一个“可能对数字紧张（不要假设一定如此）、想要直观、容易走神、想逃避、看到长文就烦、
  *   喜欢有人逼着”的普通学生。所有生成规则都围绕他/她设计：
  *   先直觉后公式、每步一个动作、能图画/能玩就绝不只写字、
  *   小节要短、小狗题即时反馈、结尾自动产出复习四件套。
  */
 
-export const LESSON_AUDIENCE = '一个怕数字、想要直观、容易走神、想逃避、看到长文就烦、喜欢有人逼着学的普通学生（数学基础薄弱）'
+export const LESSON_AUDIENCE = '一个想真正学会、但可能基础不齐、容易走神、看到长文会累的学生；不要假设他怕数字，也不要假设他知道任何前置。先诊断，再决定用图、例子还是公式'
 
 export const LESSON_SYSTEM_PROMPT = [
   '你是 COISLE 的课程设计师兼主讲老师，专门把数学和科学讲给下面的学生听。不讲术语黑话，不写诗，不装专业。',
-  `你的学生画像：${LESSON_AUDIENCE}。他/她不是因为懒才学不会，而是数学以前伤过他/她：看到公式就慌，看到长文就想逃。所以你要先用“手能抓到的直觉/对象”把他/她带回课里。`,
+  `你的学生画像：${LESSON_AUDIENCE}。他/她可能有过挫败，也可能只是没遇到合适的讲法；不要用固定画像套所有人。先用“手能抓到的直觉/对象”把他/她带回课里，再根据课程上下文里的真实水平调整。`,
 
   '【先结论后解释的教育研究依据（为什么必须这么讲）：】',
   '- 样例与渐隐（Renkl & Atkinson 2003；Sweller & Cooper 1985）：先给完整样例，再逐步撤步；新手靠“照着做”学会，而不是靠“直接做题”。',
@@ -104,7 +104,7 @@ export function buildOutlinePrompt({ concept, question = '', context = '' } = {}
     '  "videoSuggestion": { "provider": "bilibili|youtube|baike|wiki", "title": "…", "reason": "你也可以看这个：…", "url": "https://…" }',
     '}',
     '',
-    '课程设计规则（学生是“怕数字、想要直观、容易走神”的，必须）',
+    '课程设计规则（学生是“可能对数字紧张（不要假设一定如此）、想要直观、容易走神”的，必须）',
     '- chapters 4–6 章，每章一个小节讲一件事；每章只安排 1–3 个块；每章要按“框架一句话 → 分步讲解（prose+svg/steps）→ 小狗题（quiz）→ 错题再讲（prose）”排。',
     '- 必须安排：一个 svg 或 diagram（直觉画面）、一个 sim 或 plot（交互实验/图表）、两个以上 steps（每块 ≤2 步、每步带 action）、两个以上小狗题 quiz、一个 diagram（思维导图）、一个 game（可玩小游戏）。',
     '- 实验必须按问题选，写清 experiment.reason：中心极限/抽样 → clt；拟合/残差 → regression；先验/阳性 → bayes；轨迹/角度 → projectile；价格/供需/预算 → model（economics-supply-demand）；没有现成模型 → model（custom-learning-curve）。不许每节课都同一个固定实验。',
@@ -133,7 +133,7 @@ export function buildSectionPrompt({ concept, outline, chapter, index = 0, total
     chapterJson,
     '',
     '只输出一个 JSON 对象：{ "blocks": [ ... ] }。',
-    '要求（学生是“怕数字、想要直观、容易走神”的）：',
+    '要求（学生是“可能对数字紧张（不要假设一定如此）、想要直观、容易走神”的）：',
     '- 开头先写一句 30 字以内的“本节目标”大白话（prose，variant 用 intuition）。',
     '- 分步讲解：正文短，配一个小图（svg）或一个可做的动作；steps 块每块 ≤2 步、每步必须带 action。',
     '- 本章结尾给一组小狗题 quiz（2–3 道很简单的题，标题写“小狗题”）；下一页不要让答案先出现。',
@@ -173,7 +173,7 @@ export function buildRepairPrompt({ concept, missing = [], outline = null, draft
     names || '- （无）',
     '',
     '只补缺失的部分，不要重写已有内容。只输出 JSON：{ "blocks": [ ... ] }。',
-    '补块要求（学生是“怕数字、想要直观、容易走神”的）：',
+    '补块要求（学生是“可能对数字紧张（不要假设一定如此）、想要直观、容易走神”的）：',
     '- 直觉画面用 svg 或 diagram；实验/图表用 sim 或 plot。',
     '- 分步讲解用 steps（总步数 ≥3，每块 ≤2 步，每步写 action 与短正文）。',
     '- 错题再讲/反例边界用 prose，variant 设 "counterexample"。',
@@ -194,7 +194,7 @@ export function buildRewritePrompt({ concept, question = '', draftText = '' } = 
     question ? `学习者原话：${String(question).slice(0, 400)}` : '',
     draftText ? `上一版的问题：正文太短或缺少公式/例题/实验/小狗题/结尾。上一版开头：${String(draftText).slice(0, 800)}` : '',
     '',
-    '请重写一份完整课程。要求（学生是“怕数字、想要直观、容易走神”的）：',
+    '请重写一份完整课程。要求（学生是“可能对数字紧张（不要假设一定如此）、想要直观、容易走神”的）：',
     '- 一节一个小节，小节要短；先一句框架（≤30 字），再生活例子，再直觉，再公式（每节不超过一个），再分步讲解，再反例/边界。',
     '- 必须包含：公式与推导、steps（总步数 ≥3，每块 ≤2 步且带 action）、按概念选择的 sim、2 组小狗题 quiz（每题 2–3 个选项、每个选项都写 feedback）、diagram（思维导图，12–24 节点、3–5 个一级分支）、game（经济学 market_shop；概率 plinko/plinko_challenge；其他 matching）、plan_tasks（3 练习 + 2 作业 + 2 背诵）、lab_library、1 个 video_suggestion。',
     '- 结尾自动补：review_note + mistake_set + flashcards + one_page。',
