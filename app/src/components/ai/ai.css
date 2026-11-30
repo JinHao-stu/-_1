@@ -1057,3 +1057,5 @@ summary:focus-visible {
 .ai-plus-empty { padding: 8px 10px 10px; font-size: 10px; color: var(--ink-3); line-height: 1.55; }
 .ai-annotation-action { display: inline-flex; align-items: center; gap: 4px; border: 0; background: none; color: var(--ink-2); font-size: 10.5px; cursor: pointer; padding: 3px 5px; border-radius: 7px; }
 .ai-annotation-action:hover { background: var(--accent-soft); color: var(--accent); }
+.ai-questionnaire-summary li.is-correct .ai-questionnaire-summary-a { color: var(--sem-mastered); }
+.ai-questionnaire-summary li.is-wrong .ai-questionnaire-summary-a { color: var(--sem-warn); }

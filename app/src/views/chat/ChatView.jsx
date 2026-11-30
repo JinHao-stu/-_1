@@ -2910,7 +2910,10 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
     const courseBlocks = Array.isArray(msg.courseDoc?.blocks) ? msg.courseDoc.blocks : []
     const courseQuizItems = courseBlocks
       .filter((block) => block?.type === 'quiz')
-      .flatMap((block) => (Array.isArray(block.items) ? block.items : []))
+      .flatMap((block) => (Array.isArray(block.items) ? block.items : []).map((item, itemIndex) => ({
+        ...item,
+        answer: Number.isInteger(block?.answers?.[itemIndex]) ? block.answers[itemIndex] : null,
+      })))
     const courseDocForRender = courseQuizItems.length
       ? { ...msg.courseDoc, blocks: courseBlocks.filter((block) => block?.type !== 'quiz') }
       : msg.courseDoc
@@ -2998,7 +3001,10 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
               <>
                 <UiDocument
                   doc={courseDocForRender}
-                  onQuiz={() => showToast('答案已提交，等待服务端判分', 'info')}
+                  onQuiz={(payload) => showToast(
+                    payload?.correct === true ? '答对了，看下方解释' : payload?.correct === false ? '答错了，下方有反馈' : '答案已记录',
+                    payload?.correct === false ? 'warn' : 'info',
+                  )}
                   onEvent={(kind, payload) => logEvent({ type: 'artifact.emitted', payload: { kind: `course:${kind}`, ...(payload?.engine ? { engine: payload.engine } : {}) } })}
                 />
                 {courseQuizItems.length ? (

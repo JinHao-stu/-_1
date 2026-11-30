@@ -170,6 +170,7 @@ function GameBlock({ block }) {
 function QuizBlock({ block, onQuiz }) {
   const [answers, setAnswers] = useState({})
   const [submitted, setSubmitted] = useState({})
+  const correctAnswers = Array.isArray(block.answers) ? block.answers : []
   return (
     <BlockFrame type="quiz" title={block.title} caption={block.caption} evidence={block.evidence}>
       {block.items.map((item, index) => (
@@ -179,6 +180,8 @@ function QuizBlock({ block, onQuiz }) {
             {item.options.map((option, optionIndex) => {
               const selected = answers[index] === optionIndex
               const locked = submitted[index]
+              const isCorrect = locked && correctAnswers[index] === optionIndex
+              const isWrongPick = locked && selected && correctAnswers[index] !== undefined && correctAnswers[index] !== optionIndex
               return (
                 <button
                   key={optionIndex}
@@ -186,16 +189,30 @@ function QuizBlock({ block, onQuiz }) {
                   onClick={() => !locked && setAnswers({ ...answers, [index]: optionIndex })}
                   style={{
                     textAlign: 'left', padding: '8px 12px', borderRadius: 10, cursor: locked ? 'default' : 'pointer',
-                    border: `1px solid ${selected ? 'var(--accent)' : 'var(--line)'}`,
-                    background: selected ? 'var(--accent-soft)' : 'var(--bg-0)',
+                    border: `1px solid ${isCorrect ? 'var(--sem-mastered)' : isWrongPick ? 'var(--sem-warn)' : selected ? 'var(--accent)' : 'var(--line)'}`,
+                    background: isCorrect ? 'var(--sem-mastered-soft)' : isWrongPick ? 'var(--sem-warn-soft)' : selected ? 'var(--accent-soft)' : 'var(--bg-0)',
                   }}
                 >
                   <MathText text={option.text} />
+                  {isCorrect ? <span className="ui-mono" style={{ marginLeft: 8, color: 'var(--sem-mastered)' }}>正确</span> : null}
+                  {isWrongPick ? <span className="ui-mono" style={{ marginLeft: 8, color: 'var(--sem-warn)' }}>你的选择</span> : null}
                 </button>
               )
             })}
           </div>
-          {submitted[index] ? <p className="ui-muted" style={{ marginTop: 6 }}>已提交，反馈由服务端判分后返回。</p> : (
+          {submitted[index] ? (
+            <div style={{ marginTop: 6 }}>
+              {correctAnswers[index] !== undefined ? (
+                <p className="ui-muted" style={{ margin: 0, color: correctAnswers[index] === answers[index] ? 'var(--sem-mastered)' : 'var(--sem-warn)' }}>
+                  {correctAnswers[index] === answers[index] ? '答对了。' : `不对。正确答案是 ${String.fromCharCode(65 + correctAnswers[index])}。`}
+                </p>
+              ) : null}
+              {item.options[answers[index]]?.feedback ? <p className="ui-muted" style={{ marginTop: 4 }}>{item.options[answers[index]].feedback}</p> : null}
+              {correctAnswers[index] !== undefined && correctAnswers[index] !== answers[index] && item.options[correctAnswers[index]]?.feedback ? (
+                <p className="ui-muted" style={{ marginTop: 2 }}>正确项解释：{item.options[correctAnswers[index]].feedback}</p>
+              ) : null}
+            </div>
+          ) : (
             <Btn
               size="sm"
               variant="primary"
@@ -203,7 +220,15 @@ function QuizBlock({ block, onQuiz }) {
               disabled={answers[index] === undefined}
               onClick={() => {
                 setSubmitted({ ...submitted, [index]: true })
-                onQuiz?.({ itemIndex: index, optionIndex: answers[index], item, block })
+                const correct = correctAnswers[index]
+                onQuiz?.({
+                  itemIndex: index,
+                  optionIndex: answers[index],
+                  correctIndex: correct ?? null,
+                  correct: correct === undefined ? null : correct === answers[index],
+                  item,
+                  block,
+                })
               }}
             >
               提交

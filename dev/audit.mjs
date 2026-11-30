@@ -165,6 +165,12 @@ add('数据库结构', missingTables.length === 0 && sqlTables.size > 0, missing
 
 // ---------- 5. 版本与依赖 ----------
 const version = (read('functions/cloud-docs.mjs').match(/VERSION = '([\d.]+)'/) || [])[1] || ''
+const rootPkgVersion = (() => {
+  try { return JSON.parse(read('package.json')).version || '' } catch { return '' }
+})()
+const appPkgVersion = (() => {
+  try { return JSON.parse(read('app/package.json')).version || '' } catch { return '' }
+})()
 const appPkg = JSON.parse(read('app/package.json') || '{}')
 const declaredDeps = new Set([...Object.keys(appPkg.dependencies || {}), ...Object.keys(appPkg.devDependencies || {})])
 const imports = new Set()
@@ -181,7 +187,9 @@ for (const file of appFiles) {
 const bareImports = [...imports].filter((i) => !i.startsWith('@') ? true : true)
 const externalMissing = [...imports].filter((i) => !declaredDeps.has(i) && !['react', 'react-dom'].includes(i))
 add('依赖声明', externalMissing.length === 0, externalMissing.length ? `app/src 用了未声明的依赖：${externalMissing.join(', ')}` : `外部依赖 ${imports.size} 个都在 package.json 中`)
-add('版本号', Boolean(version), version ? `云端版本 ${version}（每次功能变更请递增，部署后 /api/health 应一致）` : '没有找到 functions/cloud-docs.mjs 的 VERSION')
+add('版本号', Boolean(version) && rootPkgVersion === version && appPkgVersion === version, version
+  ? `云端 ${version} / 根 package ${rootPkgVersion || '缺失'} / 前端 package ${appPkgVersion || '缺失'}（三者必须一致）`
+  : '没有找到 functions/cloud-docs.mjs 的 VERSION')
 void bareImports
 
 // ---------- 5b. 文档契约 ----------

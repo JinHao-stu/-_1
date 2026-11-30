@@ -166,7 +166,7 @@ export default function SideAI({
         contextLine ? `可引用的用户上下文：\n${contextLine}` : '',
       ].filter(Boolean).join('\n\n')
       await streamChatWithReasoning({
-        messages: [...prior.filter((m) => m.content), { role: 'user', content: question }].map((m) => ({ role: m.role, content: m.content })),
+        messages: prior.filter((m) => m.content).map((m) => ({ role: m.role, content: m.content })),
         system,
         profileId: activeProfile?.id,
         reasoningEffort: readReasoningEffort(),
