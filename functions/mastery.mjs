@@ -253,7 +253,8 @@ export function buildMasteryLessonContext(input, conceptId, { notes = [], cards 
 export function buildMasteryPath(input, now = new Date()) {
   const state = normalizeMastery(input, now)
   const concepts = state.concepts.map((concept) => {
-    const mastered = concept.attempts >= MIN_MASTERY_ATTEMPTS && concept.mastery >= concept.examGoal
+    const days = new Set((concept.history || []).map((entry) => String(entry.at || '').slice(0, 10)).filter(Boolean))
+    const mastered = concept.attempts >= MIN_MASTERY_ATTEMPTS && concept.mastery >= concept.examGoal && (days.size === 0 || days.size >= 2)
     return { ...concept, mastered, unlocked: false, blockedBy: [] }
   })
   const annotated = new Map(concepts.map((concept) => [concept.id, concept]))
