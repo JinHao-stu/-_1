@@ -380,6 +380,18 @@ export default function Composer({
         pickFiles(event.dataTransfer.files)
       }}
     >
+      {queued.length > 0 && (
+        <div className="composer-queue" aria-label="待发送的追问">
+          <span className="composer-queue-label">{streaming ? '回答生成中 · 稍后自动发送' : `${queued.length} 条待发送`}</span>
+          {queued.map((item) => (
+            <div key={item.id} className="composer-queue-item">
+              <span>{String(item.text || '').slice(0, 160)}</span>
+              <button type="button" onClick={() => onSendQueued?.(item.id)} title="现在发送">发送</button>
+              <button type="button" onClick={() => onRemoveQueued?.(item.id)} aria-label="删除这条追问">×</button>
+            </div>
+          ))}
+        </div>
+      )}
       {quotes.length > 0 && (
         <div className="composer-quotes" aria-label="引用上下文">
           {quotes.map((quote) => (

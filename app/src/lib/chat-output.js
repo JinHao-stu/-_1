@@ -3,6 +3,7 @@ export function buildFailedAssistantMessage({ id, parsed, reasoning = '', trace 
     id,
     role: 'assistant',
     content: parsed?.text || '',
+    streaming: false,
     cards: parsed?.cards || [],
     labs: parsed?.labs || [],
     plan: parsed?.plan || null,

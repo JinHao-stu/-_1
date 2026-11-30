@@ -1273,6 +1273,43 @@ async function handleMediaStream(req, res, url) {
   }
 }
 
+async function handleBilibiliStream(req, res, url) {
+  if (req.method !== 'GET') return fail(res, 405, '方法不允许')
+  const bvid = String(url.searchParams.get('bvid') || '').trim().slice(0, 20)
+  const cid = String(url.searchParams.get('cid') || '').trim().slice(0, 24)
+  if (!bvid) return fail(res, 400, '缺少 bvid', 'INVALID_ID')
+  const mod = await import('../functions/video-meta.mjs')
+  try {
+    const result = await mod.resolveBilibiliPlayUrl(bvid, cid)
+    const upstream = await fetch(result.url, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0 Safari/537.36',
+        Referer: 'https://www.bilibili.com/',
+        ...(req.headers.range ? { Range: String(req.headers.range).slice(0, 120) } : {}),
+      },
+      signal: AbortSignal.timeout(30000),
+    })
+    if (!upstream.ok && upstream.status !== 206) return fail(res, 502, 'B 站直连播放地址不可用', 'UPSTREAM_FAILED')
+    const headers = {
+      'Content-Type': upstream.headers.get('content-type') || 'video/mp4',
+      'Accept-Ranges': upstream.headers.get('accept-ranges') || 'bytes',
+      'Cache-Control': 'private, max-age=120',
+    }
+    for (const key of ['content-length', 'content-range']) {
+      const value = upstream.headers.get(key)
+      if (value) headers[key.replace(/(^|-)([a-z])/g, (_, dash, letter) => `${dash}${letter.toUpperCase()}`)] = value
+    }
+    res.writeHead(upstream.status, headers)
+    if (upstream.body) {
+      for await (const chunk of upstream.body) res.write(Buffer.from(chunk))
+    }
+    res.end()
+  } catch (error) {
+    if (!res.headersSent) return fail(res, error?.status || 502, String(error?.message || 'B 站视频转发失败').slice(0, 220), error?.code || 'BILIBILI_STREAM_FAILED')
+    try { res.end() } catch { /* ignore */ }
+  }
+}
+
 async function handleMediaLink(req, res, url) {
   const body = req.method === 'POST' ? await readBody(req) : {}
   const link = String(body.url || url.searchParams.get('url') || '').trim().slice(0, 900)
@@ -4091,6 +4128,7 @@ async function route(req, res) {
     if (pathname === '/api/media/netease/search') return await handleMediaSearch(req, res, url)
     if (pathname === '/api/media/netease/resolve') return await handleMediaResolve(req, res, url)
     if (pathname === '/api/media/netease/stream') return await handleMediaStream(req, res, url)
+    if (pathname === '/api/media/bilibili/stream') return await handleBilibiliStream(req, res, url)
     if (pathname === '/api/media/link/resolve') return await handleMediaLink(req, res, url)
     if (pathname === '/api/verify/adversarial') return await handleAdversarialVerify(req, res)
     if (pathname === '/api/focus/session') return await handleLocalFocus(req, res)

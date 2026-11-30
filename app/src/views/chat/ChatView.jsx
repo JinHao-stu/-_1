@@ -32,7 +32,7 @@ import {
   profileLabel, MODES, runJsonTask, detectToolIntents, detectDepthIntent, needsWebLookup, buildWebContextBlock,
   webQueryOf, wantsSkillDiscovery, parseSuggestionLines, shouldSuggestTeam, suggestionPrompt, REWRITE_TASKS,
 } from '../../lib/ai.js'
-import { checkEvidence, createAssessment, importNotesApi, verifyAdversarial, webSearchApi, discoverSkillsApi, createSeedApi, api } from '../../lib/api.js'
+import { checkEvidence, createAssessment, importNotesApi, verifyAdversarial, webSearchApi, discoverSkillsApi, createSeedApi, api, getJson } from '../../lib/api.js'
 import SourcesCard from '../../components/agent/SourcesCard.jsx'
 import SkillCandidateCard from '../../components/agent/SkillCandidateCard.jsx'
 import KnowledgeChips from '../../components/agent/KnowledgeChips.jsx'
@@ -49,7 +49,7 @@ import CommandPalette from '../../components/ai/CommandPalette.jsx'
 import Questionnaire from '../../components/ai/Questionnaire.jsx'
 import {
   CommandPalette as GlobalSearchPalette,
-  SpringyInput, DateRange, ExpandCard, StorageMeter, StatCard, MorphIsland, DynamicMenu,
+  SpringyInput, DateRange, ExpandCard, StorageMeter, StatCard, DynamicMenu,
   SpringDropdown, CheckboxList, WheelPicker, FocusMode, ParallaxTicket, MarkerQuote,
   UndoButton, LoadingSuccess, InvitePeople, PasswordStrength, NotificationStack, BoardingPass,
   ThinkingSphere, ToolApproval,
@@ -62,6 +62,7 @@ import { buildFailedAssistantMessage } from '../../lib/chat-output.js'
 import { createMessageStore, createStreamBatcher, createThreadCoordinator } from '../../lib/chat-concurrency.js'
 import { readScoped, removeScoped, writeScoped } from '../../lib/owner-scope.js'
 import { RunCard } from '../teams/TeamsView.jsx'
+import SandboxFrame from '../../components/labs/SandboxFrame.jsx'
 import QuizCard from './cards/QuizCard.jsx'
 import GradedProbeCard from '../../components/GradedProbeCard.jsx'
 import { Btn, IconBtn, Spinner, Tag } from '../../components/ui/ui.jsx'
@@ -142,9 +143,51 @@ function makeTitle(text, fallback = '新对话') {
   return clean.length > 26 ? `${clean.slice(0, 26)}…` : clean
 }
 
+function parseJsonLoose(text) {
+  const raw = String(text || '').trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim()
+  try { return JSON.parse(raw) } catch { /* slice */ }
+  const start = raw.indexOf('{')
+  const end = raw.lastIndexOf('}')
+  if (start >= 0 && end > start) {
+    try { return JSON.parse(raw.slice(start, end + 1)) } catch { /* ignore */ }
+  }
+  return null
+}
+
+function sanitizeGameHtml(raw) {
+  let html = String(raw || '').trim()
+  html = html.replace(/^```(?:html)?/i, '').replace(/```$/i, '').trim()
+  if (!html) return ''
+  html = html.slice(0, 180000)
+  html = html
+    .replace(/<script\b[^>]*\bsrc\s*=[^>]*>\s*<\/script>/gi, '')
+    .replace(/<link\b[^>]*>/gi, '')
+    .replace(/<base\b[^>]*>/gi, '')
+    .replace(/<iframe\b[\s\S]*?<\/iframe>/gi, '')
+    .replace(/<(object|embed)\b[\s\S]*?<\/\1>/gi, '')
+  const bridge = `<script>(function(){function h(){try{parent.postMessage({__coisleLab:'coisle.lab/v1',type:'height',height:Math.max(document.body.scrollHeight,320)},'*')}catch(e){}}window.addEventListener('load',function(){try{parent.postMessage({__coisleLab:'coisle.lab/v1',type:'ready'},'*')}catch(e){}h()});window.addEventListener('resize',h);setInterval(h,1500)})()</script>`
+  if (/<\/body>/i.test(html)) return html.replace(/<\/body>/i, `${bridge}</body>`)
+  if (/<html[\s>]/i.test(html)) return `${html}${bridge}`
+  return `${html}${bridge}`
+}
+
+function CustomGameCard({ game }) {
+  if (!game?.html) return null
+  return (
+    <div className="chat-custom-game">
+      <div className="chat-custom-game-head">
+        <span className="ui-mono">GAME STUDIO · 现场生成</span>
+        <b>{game.title || '现场编的小游戏'}</b>
+        {game.instructions ? <p>{game.instructions}</p> : null}
+      </div>
+      <SandboxFrame html={game.html} title={game.title || '现场生成的小游戏'} minHeight={340} maxHeight={680} />
+    </div>
+  )
+}
+
 function toSaved(messages) {
   return messages
-    .filter((m) => m.role === 'user' || m.content || m.error || m.tools?.length)
+    .filter((m) => m.role === 'user' || m.content || m.error || m.tools?.length || m.ui?.length || m.labs?.length || m.cards?.length || m.courseDoc)
     .map((m) => ({
       id: m.id,
       role: m.role,
@@ -165,6 +208,9 @@ function toSaved(messages) {
       planStarted: m.planStarted,
       tools: m.tools,
       teamRun: m.teamRun,
+      collabPlan: m.collabPlan,
+      collabRuns: m.collabRuns,
+      customGame: m.customGame,
       sediment: m.sediment,
       suggestions: m.suggestions,
       connections: m.connections,
@@ -549,7 +595,8 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
     const name = String(reference?.name || '').trim().slice(0, 160)
     if (!id && !name) return null
     const match = (plan?.mastery?.concepts || []).find((concept) => concept.id === id || concept.name === id || concept.name === name)
-    return match ? { id: match.id, name: match.name } : id ? { id, name: name || id } : null
+    if (match) return { ...reference, ...match, id: match.id || id, name: match.name || name }
+    return id ? { ...reference, id, name: name || id } : null
   }
 
   const dueCards = useMemo(() => cards.items.filter((c) => isDue(c)), [cards.items])
@@ -643,12 +690,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
     color: item.value === mode ? 'var(--accent)' : 'var(--ink-3)',
   })), [mode])
 
-  const sideStatusStates = useMemo(() => [
-    { id: 'idle', label: streaming ? '生成中' : '空闲', value: streaming ? '' : `${messages.length} 条`, color: streaming ? 'var(--accent-2)' : 'var(--sem-mastered)', width: streaming ? 148 : 132 },
-    { id: 'saved', label: '已保存 · 本机', value: '', color: 'var(--sem-mastered)', width: 126 },
-    { id: 'focus', label: focusMode ? '专注模式' : '普通模式', value: focusMode ? '开' : '关', color: focusMode ? 'var(--accent)' : 'var(--ink-3)', width: 142 },
-  ], [streaming, messages.length, focusMode])
-
+  
   const contextBudgetItems = useMemo(() => [
     { id: 'quotes', name: '引用段落', value: quotes.length, unit: '段', file: { name: quotes[0]?.source || '尚未引用', detail: '发送时作为【引用上下文】注入' }, hint: '来自划词或历史对话', actionLabel: '清空引用' },
     { id: 'attachments', name: '附件', value: attachments.length, unit: '个', file: { name: attachments[0]?.name || '尚未添加附件', detail: '会先解析正文再进入上下文' }, hint: 'PDF / DOCX / 图片 / 文本', actionLabel: '移除附件' },
@@ -983,7 +1025,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
     }
   }, [canChat, offline, activeProfile, memory, skills, updateMessage, persistSnapshot])
 
-  const runAssistant = useCallback(async (prior, { convId, title, question, searchQuery, planOverride, token, createdAt: runCreatedAt, concept, hasLecture = false, modeOverride = '', depth = null, webData = null, globalSource = false }) => {
+  const runAssistant = useCallback(async (prior, { convId, title, question, searchQuery, planOverride, token, createdAt: runCreatedAt, concept, hasLecture = false, modeOverride = '', depth = null, webData = null, globalSource = false, replaceId = '' }) => {
     if (!activeProfile || !threadsRef.current.isCurrent(token)) return
     const effectiveMode = modeOverride || mode
     const learningConcept = concept || currentConcept
@@ -1076,7 +1118,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
       meta: { model: activeProfile.model, profile: activeProfile.name, traceSteps },
     }
     liveRef.current = { prior, acc: '', reasoning: '', trace: traceSteps, convId, title, assistantId, createdAt: convCreatedAt, token, concept: learningConcept }
-    commitMessages((current) => [...current, placeholder], token)
+    commitMessages((current) => [...(replaceId ? current.filter((message) => message.id !== replaceId) : current), placeholder], token)
     setStreaming(true)
     const controller = new AbortController()
     abortRef.current = controller
@@ -1221,6 +1263,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
         id: assistantId,
         role: 'assistant',
         content: parsed.text,
+        streaming: false,
         cards: parsed.cards,
         labs: parsed.labs,
         ui: parsed.ui,
@@ -1246,7 +1289,9 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
         })
         if (!threadsRef.current.isCurrent(token)) return
         refreshConversations()
-      } catch { /* 保存失败不打断阅读 */ }
+      } catch {
+        showToast('回答已生成，但保存失败；刷新前请先复制或重试', 'warn')
+      }
       if (!threadsRef.current.isCurrent(token)) return
       if (liveRef.current?.token === token) liveRef.current = null
       try { window.dispatchEvent(new CustomEvent('coisle:chat-complete', { detail: { messageId: assistantId } })) } catch { /* ignore */ }
@@ -1296,6 +1341,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
           id: assistantId,
           role: 'assistant',
           content: parsed.text,
+          streaming: false,
           labs: parsed.labs,
           plan: parsed.plan,
           reasoning: reasoningAcc,
@@ -1385,6 +1431,240 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
     if (intents.includes('timer')) runTimerTool(userMsgId, { minutes: 25, task: String(text).slice(0, 80) }, token)
   }, [runLiteratureTool, runLabTool, runTimerTool])
 
+  const runCollab = useCallback(async ({ prior, convId, title, createdAt: convCreatedAt, rawText, token, learningConcept }) => {
+    const roster = (teamsData?.teams || [])
+      .filter((team) => team?.id && Array.isArray(team.members) && team.members.length)
+      .map((team) => ({
+        id: team.id,
+        name: team.name,
+        goal: String(team.goal || '').slice(0, 120),
+        members: team.members.filter((member) => member?.name).map((member) => ({ name: member.name, role: String(member.role || '').slice(0, 60) })),
+      }))
+    if (!roster.length || !canChat) return false
+    const placeholderId = uid()
+    commitMessages((current) => [...current, {
+      id: placeholderId,
+      role: 'assistant',
+      content: '大总管正在拆单：先判断需要哪些专家，再并行推进…',
+      streaming: true,
+      createdAt: new Date().toISOString(),
+      meta: { model: 'SuperAgent', profile: '多专家协作', collab: true, source: '' },
+      conceptId: learningConcept?.id || '',
+      conceptName: learningConcept?.name || '',
+    }], token)
+    setStreaming(true)
+    const rosterText = roster.map((team) => [
+      `- ${team.name}（teamId=${team.id}）目标：${team.goal || '未填写'}`,
+      ...team.members.map((member) => `  · ${member.name}（${member.role || '成员'}）`),
+    ].join('\n')).join('\n')
+    let plan = null
+    try {
+      const data = await getJson({
+        system: [
+          '你是 COISLE 的全局大总管。用户只对你说一句话，你要判断是否需要多专家并行。',
+          '只输出 JSON，不要代码块：{"reply":"一句话说明","reason":"为什么这样分工","tasks":[{"teamId":"","members":["成员名"],"task":"子任务+交付物+验收标准"}]}',
+          '简单问题返回空 tasks；最多 3 个任务，每个任务 1–3 位成员；只能用名册里真实存在的 teamId 和成员名。',
+          '用户已经明确选择多专家/分工模式时，至少派 1 个最合适的任务，不要返回空。',
+        ].join('\n'),
+        messages: [{ role: 'user', content: `全局名册：\n${rosterText}\n\n用户任务：${rawText}` }],
+        profileId: activeProfile?.id,
+        temperature: 0.2,
+        maxTokens: 1200,
+        task: 'json',
+      })
+      plan = parseJsonLoose(data?.text || data?.message || data)
+    } catch {
+      plan = null
+    }
+    const tasks = (Array.isArray(plan?.tasks) ? plan.tasks : []).slice(0, 3).map((item) => {
+      const team = roster.find((entry) => entry.id === String(item?.teamId || ''))
+      if (!team) return null
+      const requested = Array.isArray(item?.members) ? item.members.map((name) => String(name).trim()) : []
+      const members = team.members.filter((member) => requested.includes(member.name)).slice(0, 3)
+      const task = String(item?.task || '').trim().slice(0, 900)
+      if (!task) return null
+      return { teamId: team.id, teamName: team.name, members: members.length ? members : team.members.slice(0, 1), task }
+    }).filter(Boolean)
+    if (!tasks.length) {
+      const fallbackTeam = roster[0]
+      if (!fallbackTeam) {
+        commitMessages((current) => current.filter((message) => message.id !== placeholderId), token)
+        setStreaming(false)
+        return false
+      }
+      tasks.push({
+        teamId: fallbackTeam.id,
+        teamName: fallbackTeam.name,
+        members: fallbackTeam.members.slice(0, 1),
+        task: rawText,
+      })
+    }
+    updateMessage(placeholderId, {
+      content: `已拆成 ${tasks.length} 件，正在并行推进：\n${tasks.map((task, index) => `${index + 1}. ${task.teamName} · ${task.members.map((member) => member.name).join('、')}：${task.task.slice(0, 80)}`).join('\n')}`,
+    }, token)
+    const results = await Promise.all(tasks.map(async (task) => {
+      try {
+        const run = await runTeam({ teamId: task.teamId, task: `${task.members.map((member) => `@${member.name}`).join(' ')} ${task.task}` })
+        return { ...task, run: run || null, ok: Boolean(run && run.status !== 'error'), error: run?.status === 'error' ? (run.agentOutputs?.find((output) => output?.error)?.error || '团队执行失败') : '' }
+      } catch (err) {
+        return { ...task, run: null, ok: false, error: String(err?.message || err).slice(0, 240) }
+      }
+    }))
+    if (!threadsRef.current.isCurrent(token)) return true
+    updateMessage(placeholderId, { content: '各专家已返回，大总管正在合并、保留分歧与证据…' }, token)
+    let synthesis = ''
+    try {
+      const data = await getJson({
+        system: [
+          '你是 COISLE 的全局大总管，只做合并与验收。',
+          '先给结论，再给分工；保留分歧、失败与证据缺口；不得引入结果之外的新事实、数字或链接。',
+          '最后必须给出 5 行回执，每行以 `- ` 开头：任务 / 派单 / 产出 / 证据与来源 / 下一步。中文 Markdown，900 字以内。',
+        ].join('\n'),
+        messages: [{
+          role: 'user',
+          content: [
+            `用户任务：${rawText}`,
+            `派单理由：${plan?.reason || '未说明'}`,
+            '',
+            ...results.map((item) => [
+              `### ${item.teamName} · ${item.members.map((member) => member.name).join('、')}`,
+              item.ok ? String(item.run?.synthesis || item.run?.text || '（团队没有返回文本）').slice(0, 5000) : `执行失败：${item.error}`,
+            ].join('\n')),
+          ].join('\n'),
+        }],
+        profileId: activeProfile?.id,
+        temperature: 0.25,
+        maxTokens: 1600,
+      })
+      synthesis = String(data?.text || '').trim()
+    } catch {
+      synthesis = ''
+    }
+    const finalMsg = {
+      id: placeholderId,
+      role: 'assistant',
+      content: synthesis || `已完成 ${results.filter((item) => item.ok).length}/${results.length} 个派单。`,
+      streaming: false,
+      collabPlan: { reply: String(plan?.reply || ''), reason: String(plan?.reason || ''), tasks },
+      collabRuns: results.map((item) => item.run).filter(Boolean),
+      meta: { model: 'SuperAgent', profile: '多专家协作', collab: true },
+      conceptId: learningConcept?.id || '',
+      conceptName: learningConcept?.name || '',
+      createdAt: new Date().toISOString(),
+    }
+    const finalMessages = commitMessages((current) => current.map((message) => (message.id === placeholderId ? finalMsg : message)), token)
+    await saveConversation({ id: convId, title, createdAt: convCreatedAt, messages: toSaved(finalMessages) }).catch(() => undefined)
+    refreshConversations()
+    results.forEach((item) => {
+      if (!item.run) return
+      addSessionArtifact({
+        kind: 'team',
+        id: item.run.id || `collab:${item.teamId}:${placeholderId}`,
+        title: `${item.teamName} · ${item.task.slice(0, 40)}`,
+        view: 'teams',
+        payload: { teamId: item.teamId, runId: item.run.id },
+      })
+    })
+    advanceSession('consolidate', {
+      nextAction: { label: '查看协作回执', view: 'teams', payload: { teamId: tasks[0].teamId } },
+    })
+    setStreaming(false)
+    showToast(`多专家已完成 · ${results.filter((item) => item.ok).length}/${results.length} 个结果`, 'success')
+    return true
+  }, [teamsData, canChat, activeProfile?.id, commitMessages, updateMessage, runTeam, saveConversation, refreshConversations, addSessionArtifact, advanceSession, showToast])
+
+  const generateGame = useCallback(async (topicArg = '') => {
+    if (!canChat || !activeProfile) { showToast('先接入一个模型，再现场编游戏', 'warn'); return }
+    const lastAssistant = [...messagesRef.current].reverse().find((message) => message.role === 'assistant' && message.content)
+    const topic = String(topicArg || input || currentConcept?.name || conversationTitle || lastAssistant?.content || '一个能练手的学习游戏').slice(0, 600)
+    const meta = convMetaRef.current || {}
+    const convId = meta.id || `conv_${Date.now().toString(36)}`
+    const convTitle = meta.title || `现场编游戏 · ${topic.slice(0, 24)}`
+    const convCreatedAt = meta.createdAt || new Date().toISOString()
+    if (!meta.id) {
+      convMetaRef.current = { id: convId, title: convTitle, createdAt: convCreatedAt }
+      setConversationId(convId)
+      setConversationTitle(convTitle)
+      setCreatedAt(convCreatedAt)
+    }
+    ensureSession({ conversationId: convId, title: convTitle, goal: topic, mode: 'learn' })
+    const token = threadsRef.current.beginRun()
+    sendingRef.current = token
+    setStreaming(true)
+    setInput('')
+    const userMsg = {
+      id: uid(),
+      role: 'user',
+      content: `现场编一个能练「${topic}」的小游戏：要能玩、有目标、有分数或关卡，不要静态示意图。`,
+      display: `现场编游戏 · ${topic.slice(0, 40)}`,
+      createdAt: new Date().toISOString(),
+    }
+    const placeholderId = uid()
+    const prior = [...messagesRef.current, userMsg]
+    commitMessages([...prior, {
+      id: placeholderId,
+      role: 'assistant',
+      content: '正在写一个可玩的小游戏：先定玩法，再写单文件 HTML，最后放进沙箱…',
+      streaming: true,
+      meta: { model: 'Game Studio', profile: '现场生成', gameStudio: true },
+      createdAt: new Date().toISOString(),
+    }], token)
+    try {
+      const data = await getJson({
+        system: [
+          '你是 COISLE 的游戏设计师。只输出 JSON，不要代码块：{"title":"游戏名","instructions":"一句话玩法","html":"完整单文件 HTML"}',
+          'html 要求：自包含，内联 CSS/JS，不用外部图片/字体/CDN/网络请求；用 canvas 或 DOM 实现 60fps 交互；键盘与触摸都能玩；有明确目标、分数、关卡或倒计时；有开始/重开；画面要像 4399 / 星露谷那样有反馈（粒子、动画、音效可选 WebAudio）；适配 320–1200px 宽；body 不要滚动。',
+          '玩法必须直接练用户给的概念：把概念变成操作、决策或关卡，不要只换皮。',
+        ].join('\n'),
+        messages: [{ role: 'user', content: `概念/任务：${topic}\n请设计并实现一个小游戏。` }],
+        profileId: activeProfile.id,
+        temperature: 0.5,
+        maxTokens: 6000,
+        task: 'json',
+      })
+      const parsed = parseJsonLoose(data?.text || data?.message || data)
+      const html = sanitizeGameHtml(parsed?.html)
+      if (!html) throw new Error('模型没有返回可运行的 HTML')
+      const game = {
+        title: String(parsed?.title || '现场编的小游戏').slice(0, 80),
+        instructions: String(parsed?.instructions || '').slice(0, 240),
+        html,
+      }
+      const finalMsg = {
+        id: placeholderId,
+        role: 'assistant',
+        content: `给你编了一个「${game.title}」：${game.instructions || '直接开始玩，先看目标再动手。'}`,
+        streaming: false,
+        customGame: game,
+        meta: { model: 'Game Studio', profile: '现场生成', gameStudio: true },
+        createdAt: new Date().toISOString(),
+      }
+      const finalMessages = commitMessages((current) => current.map((message) => (message.id === placeholderId ? finalMsg : message)), token)
+      await saveConversation({ id: convId, title: convTitle, createdAt: convCreatedAt, messages: toSaved(finalMessages) }).catch(() => undefined)
+      refreshConversations()
+      advanceSession('interact', {
+        nextAction: { label: '玩一局，再回来讲', view: 'chat', prompt: `我刚玩完「${game.title}」。请根据游戏目标问我 1 个问题，判断我是否真的理解了「${topic.slice(0, 60)}」。` },
+      })
+      showToast('小游戏已生成 · 在沙箱里直接玩', 'success')
+    } catch (err) {
+      const message = String(err?.message || '现场编游戏失败').slice(0, 240)
+      const finalMessages = commitMessages((current) => current.map((item) => (item.id === placeholderId ? {
+        id: placeholderId, role: 'assistant', content: '', streaming: false, error: message, createdAt: new Date().toISOString(),
+      } : item)), token)
+      await saveConversation({ id: convId, title: convTitle, createdAt: convCreatedAt, messages: toSaved(finalMessages) }).catch(() => undefined)
+      showToast(message, 'warn')
+    } finally {
+      if (sendingRef.current === token) sendingRef.current = null
+      setStreaming(false)
+    }
+  }, [canChat, activeProfile, input, currentConcept, conversationTitle, showToast, commitMessages, refreshConversations, advanceSession, ensureSession])
+
+  const openGameStudio = useCallback(() => {
+    const topic = String(input || '').trim() || currentConcept?.name || conversationTitle || ''
+    if (!topic) { showToast('先输入一个想练的概念，再点「现场编游戏」', 'info'); return }
+    generateGame(topic)
+  }, [input, currentConcept, conversationTitle, generateGame, showToast])
+
   const send = useCallback(async (textArg, filesArg, opts = {}) => {
     const rawText = String(textArg ?? input).trim()
     const files = filesArg ?? attachments
@@ -1435,7 +1715,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
     const activeMode = typeof mode === 'undefined' ? 'auto' : mode
     const depthIntent = activeMode === 'auto' && typeof detectDepthIntent === 'function' ? detectDepthIntent(rawText) : null
     const modeOverride = depthIntent ? (depthIntent === 'research' ? 'guide' : depthIntent) : ''
-    if (depthIntent && typeof setMode === 'function') setMode(modeOverride)
+    // 自动推断只影响本轮 prompt（modeOverride），不写回用户选择的全局模式。
     let route
     try {
       route = await prepareMentionRoute(rawText, mentionItems, {
@@ -1487,7 +1767,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
     }
     commitMessages(prior, token)
     const teachingIntent = depthIntent === 'teach' || depthIntent === 'solve'
-      || /讲讲|讲一下|教我|我不懂|没听懂|看不懂|怎么理解|什么是|为什么|怎么|如何|原理|定理|推导|证明|解释一下|带我学|关系|区别/.test(rawText)
+      || /讲讲|讲一下|讲透|系统讲|从头讲|仔细讲|教我|我不懂|没听懂|看不懂|怎么理解|什么是|为什么|怎么|如何|原理|定理|推导|证明|解释一下|带我学|关系|区别/.test(rawText)
     if (session && teachingIntent) {
       advanceSession(session.stage === 'intake' ? 'diagnose' : 'teach', {
         conceptId: learningConcept?.id || session.conceptId || '',
@@ -1538,6 +1818,14 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
 
       const isOffline = typeof offline !== 'undefined' && offline
 
+      // 多专家协作：显式选“多专家”，或用户明确要求分工/并行时，由大总管拆单后并行执行。
+      const wantsCollab = activeMode === 'collab'
+        || /多专家|多.?agent|几个专家|分工|并行|一起协作|superagent|大总管派单/i.test(rawText)
+      if (wantsCollab && !files.length && !isOffline && activeProfile && route.kind === 'model') {
+        const handled = await runCollab({ prior, convId, title, createdAt: convCreatedAt, rawText, token, learningConcept })
+        if (handled) return
+      }
+
       // 完整课程接口：教学类问题优先走 /api/teach/lesson；不存在 / 失败 / 离线时静默回退到普通对话流。
       // 不再要求用户说「讲讲/教我」这类关键词：只要问题被判定为教学或解题意图，
       // 就优先进入完整课程，让图/实验/例题/小测主动出现。
@@ -1548,7 +1836,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
         && rawText.length >= 6
         && (depthIntent === 'teach'
           || depthIntent === 'solve'
-          || /讲讲|讲一下|教我|我不懂|没听懂|看不懂|怎么理解|什么是|为什么|怎么|如何|原理|定理|推导|证明|解释一下|带我学|关系|区别/.test(rawText))
+          || /讲讲|讲一下|讲透|系统讲|从头讲|仔细讲|教我|我不懂|没听懂|看不懂|怎么理解|什么是|为什么|怎么|如何|原理|定理|推导|证明|解释一下|带我学|关系|区别/.test(rawText))
       if (wantsFullLesson && !isOffline && activeProfile) {
         // 课程生成最长约 100 秒：先落一条可见进度，期间不允许再发新消息，
         // 避免用户以为卡住而重复发送。失败时这条占位会被移除并回退普通聊天。
@@ -1745,7 +2033,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
         return
       }
       const question = [
-        context ? (baseTask || '请结合以上引用对话继续。') : (parsed.mentions.length ? baseTask : ''),
+        baseTask || rawText || composed,
         context,
         handoffBlock,
         attachmentBlock,
@@ -1769,18 +2057,42 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
     } finally {
       if (sendingRef.current === token) sendingRef.current = null
     }
-  }, [input, attachments, quotes, streaming, canChat, toolChips, mentionItems, currentConcept, plan?.mastery, runTeam, loadConversation, runAssistant, applyAutoTools, showToast, saveConversation, refreshConversations, refreshVault, commitMessages, updateMessage, prepareMentionRoute, mode, offline, conversationId, conversationTitle])
+  }, [input, attachments, quotes, streaming, canChat, toolChips, mentionItems, currentConcept, plan?.mastery, runTeam, runCollab, loadConversation, runAssistant, applyAutoTools, showToast, saveConversation, refreshConversations, refreshVault, commitMessages, updateMessage, prepareMentionRoute, mode, offline, conversationId, conversationTitle])
 
   sendRef.current = send
 
+  // 当前回答结束后，自动发出排队的第一条追问；失败时保留在队列里由用户处理。
+  useEffect(() => {
+    if (streaming || sendingRef.current || coursePendingRef.current || !queued.length || !canChat) return undefined
+    const timer = window.setTimeout(() => {
+      const [next] = queued
+      if (!next) return
+      setQueued((current) => current.filter((item) => item.id !== next.id))
+      sendRef.current?.(next.text)
+    }, 420)
+    return () => window.clearTimeout(timer)
+  }, [streaming, queued, canChat])
+
   const stop = () => {
+    // 先收尾已生成的内容，再断开：否则点停止会把这一轮直接丢掉。
+    const live = liveRef.current
+    if (live?.acc) {
+      const patch = { content: live.acc, reasoning: live.reasoning || '', streaming: false, stopped: true }
+      try { updateMessage(live.assistantId, patch, live.token) } catch { /* token may already be stale */ }
+      const next = messagesRef.current.map((message) => (message.id === live.assistantId ? { ...message, ...patch } : message))
+      if (live.convId) {
+        saveConversation({ id: live.convId, title: live.title, createdAt: live.createdAt, messages: toSaved(next) })
+          .then(() => refreshConversations())
+          .catch(() => undefined)
+      }
+    }
     abortRef.current?.abort()
     // 有些上游在断开后仍会延迟返回；立刻让这一轮失效，避免“点了停止还在生成”。
     try { threadsRef.current.beginRun() } catch { /* ignore */ }
     liveRef.current = null
     sendingRef.current = null
     setStreaming(false)
-    showToast('已停止生成', 'info')
+    showToast('已停止生成 · 已保留当前内容', 'info')
   }
 
   const switchProfile = async (id) => {
@@ -1871,6 +2183,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
       question,
       searchQuery: question,
       concept: learningConcept,
+      replaceId: lastAssistant.id,
       token,
     })
   }
@@ -2827,7 +3140,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
   // 补一张图：按话题挑一个内置可交互实验直接挂到这条回答上。
   // 不依赖模型再调一次——"不配图"是必须满足的硬要求，不能等模型想起来。
   const attachFigure = (msg) => {
-    const spec = pickBuiltinLab(`${msg.content} ${msg.conceptName || ''}`)
+    const spec = pickBuiltinLab(`${msg.content} ${msg.conceptName || ''}`, null)
     if (!spec) { showToast('没有匹配到可用的实验', 'warn'); return }
     const token = threadsRef.current.capture()
     updateMessage(msg.id, (m) => ({ ...m, labs: [...(m.labs || []), spec] }), token)
@@ -3040,6 +3353,21 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
           </div>
         ) : (
           <>
+            {msg.collabPlan?.tasks?.length ? (
+              <div className="chat-team-run">
+                <div className="chat-collab-plan">
+                  <span className="ui-mono">SUPERAGENT · 本轮派单</span>
+                  {msg.collabPlan.tasks.map((task, index) => (
+                    <div key={`${task.teamId}_${index}`} className="chat-collab-task">
+                      <b>{task.teamName} · {task.members.map((member) => member.name).join('、')}</b>
+                      <p>{task.task}</p>
+                    </div>
+                  ))}
+                </div>
+                {(msg.collabRuns || []).map((run, index) => <RunCard key={run?.id || index} run={run} onNavigate={onNavigate} />)}
+              </div>
+            ) : null}
+            {msg.customGame ? <CustomGameCard game={msg.customGame} /> : null}
             {msg.teamRun ? (
               <div className="chat-team-run"><RunCard run={msg.teamRun} onNavigate={onNavigate} /></div>
             ) : null}
@@ -3141,9 +3469,12 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
                 ) : null}
               </>
             ) : msg.ui?.length ? (
+              <>
+                {msg.ui.map((doc, uiIndex) => (
               <UiDocument
-                doc={msg.ui[0]}
-                docKey={msg.id}
+                key={`${msg.id}_ui_${uiIndex}`}
+                doc={doc}
+                docKey={`${msg.id}_${uiIndex}`}
                 onSaveCards={async (items) => {
                   const list = (Array.isArray(items) ? items : []).map((item) => ({ front: item.q, back: item.a, tags: ['课程', learningConcept?.name].filter(Boolean) })).filter((item) => item.front && item.back)
                   if (!list.length) return
@@ -3174,6 +3505,9 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
                   logEvent({ type: 'artifact.emitted', payload: { kind: `ui:${kind}`, ...(payload?.engine ? { engine: payload.engine } : {}) } })
                 }}
               />
+                ))}
+                {msg.ui.length > 1 ? <p className="ui-muted">本轮共 {msg.ui.length} 份界面，已全部展开。</p> : null}
+              </>
             ) : null}
             {renderInlineCards(msg)}
             {msg.skillCandidates ? (
@@ -3386,12 +3720,6 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
             <PanelLeft size={16} />
           </IconBtn>
           <span className="chat-title">{showHome ? '新对话' : (conversationTitle || '对话')}</span>
-          <MorphIsland
-            className="chat-topbar-island"
-            states={sideStatusStates}
-            active={streaming ? 'idle' : focusMode ? 'focus' : savedFlash ? 'saved' : 'idle'}
-            onSelect={() => setSideOpen(true)}
-          />
           <span className="ui-spacer" />
           {loadingConv && <Spinner size={14} />}
           <IconBtn label="全局搜索（⌘K）" onClick={() => setSearchOpen(true)}><Search size={16} /></IconBtn>
@@ -3459,6 +3787,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
               onOpenSettings={() => onNavigate?.('settings')}
               onResearch={openResearch}
               onOpenLab={openLab}
+              onOpenGame={openGameStudio}
               onTimer={() => window.dispatchEvent(new CustomEvent('coisle:focus-open'))}
               planMode={planMode}
               onTogglePlan={() => setPlanMode((v) => !v)}

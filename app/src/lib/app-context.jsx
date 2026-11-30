@@ -1147,8 +1147,13 @@ export function AppProvider({ children }) {
   const deleteTeam = useCallback(async (id) => {
     setTeamsData((prev) => ({ ...prev, teams: prev.teams.filter((t) => t.id !== id) }))
     if (offlineRef.current) return { deleted: true }
-    return api.deleteTeamApi(id)
-  }, [])
+    try {
+      return await api.deleteTeamApi(id)
+    } catch (err) {
+      await refreshTeams().catch(() => undefined)
+      throw err
+    }
+  }, [refreshTeams])
 
   const runTeam = useCallback(async (payload) => {
     if (offlineRef.current) throw new Error('专家团需要本地服务或云端在线才能调用模型')

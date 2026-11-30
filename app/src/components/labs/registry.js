@@ -271,6 +271,7 @@ export function pickBuiltinLab(text, fallbackId = 'clt') {
   const ranked = scoreBuiltinLabs(text)
   const best = ranked[0]
   if (best && best.score > 0) return BUILTIN_LABS[best.id]
+  if (fallbackId == null) return null
   return BUILTIN_LABS[fallbackId] || BUILTIN_LABS[BUILTIN_LAB_IDS[0]]
 }
 

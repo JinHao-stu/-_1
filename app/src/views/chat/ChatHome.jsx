@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react'
 import {
-  ArrowUpRight, BookOpen, CalendarCheck, Clock3, FlaskConical, KeyRound, Layers, ReceiptText,
+  ArrowUpRight, BookOpen, CalendarCheck, Clock3, FlaskConical, Gamepad2, KeyRound, Layers, ReceiptText,
   Search, Stethoscope, StickyNote, WifiOff,
 } from 'lucide-react'
 import Composer from './Composer.jsx'
@@ -56,7 +56,7 @@ export default function ChatHome({
   input, onInputChange, onSend, streaming, attachments, onAttachmentsChange,
   mentionItems, onMentionSelect,
   canChat, profileLabel, profiles = [], activeProfileId, onSelectProfile, onManageModels, onCreateProfile,
-  sttProfileId, sttModel, sttPreferServer = false, onOpenSettings, onResearch, onOpenLab, onTimer, strict, onToggleStrict, onNavigate,
+  sttProfileId, sttModel, sttPreferServer = false, onOpenSettings, onResearch, onOpenLab, onOpenGame, onTimer, strict, onToggleStrict, onNavigate,
   onOpenConversation, dueCards, notes, conversations, offline, needsLogin, onLogin, cloud, statusError,
   planMode, onTogglePlan, toolChips, onAddToolChip, onRemoveToolChip, skills, plugins, mcp = null,
   quotes = [], onUpdateQuote, onRemoveQuote, onPickTool, slashItems = [],
@@ -423,6 +423,9 @@ export default function ChatHome({
             </button>
             <button type="button" className="quick-chip" onClick={onOpenLab}>
               <FlaskConical size={13} /> 交互实验
+            </button>
+            <button type="button" className="quick-chip" onClick={onOpenGame}>
+              <Gamepad2 size={13} /> 现场编游戏
             </button>
             <button type="button" className="quick-chip" onClick={onTimer}>
               <Clock3 size={13} /> 专注计时

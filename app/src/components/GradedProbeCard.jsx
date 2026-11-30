@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { CheckCircle2, Timer, XCircle } from 'lucide-react'
 import { answerAssessment } from '../lib/api.js'
 import { MathText } from '../lib/math.jsx'
@@ -10,6 +10,7 @@ export default function GradedProbeCard({ probe, onResult, onTeachMe }) {
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState(null)
   const [error, setError] = useState('')
+  const requestIdRef = useRef('')
   const timeLimit = Number(probe?.timeLimitSec) || 0
   const serverDeadline = Number(probe?.deadlineAt) || 0
   const [started, setStarted] = useState(!timeLimit)
@@ -43,7 +44,8 @@ export default function GradedProbeCard({ probe, onResult, onTeachMe }) {
     setBusy(true)
     setError('')
     try {
-      const requestId = `aa_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
+      if (!requestIdRef.current) requestIdRef.current = `aa_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
+      const requestId = requestIdRef.current
       const answered = await answerAssessment({ quizId: probe.quizId, optionId, requestId })
       setResult(answered)
       onResult?.(answered)

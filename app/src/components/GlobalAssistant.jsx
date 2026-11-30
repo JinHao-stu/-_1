@@ -51,7 +51,7 @@ const PAGE_LABEL = {
 }
 
 export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
-  const { plan, cards, vault, canChat, offline, conversations, teams: teamsData, skills, plugins, loadConversation, refreshTeams, addSkill, savePlan } = useApp()
+  const { plan, cards, vault, canChat, offline, conversations, teams: teamsData, skills, plugins, loadConversation, refreshTeams, addSkill, savePlan, deleteTeam } = useApp()
   const [open, setOpen] = useState(false)
   const [aura, setAura] = useState(false)
   const [input, setInput] = useState('')
@@ -209,6 +209,33 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
       window.dispatchEvent(new Event('coisle:supervisor-open'))
       pushThread({ role: 'assistant', text: '> 已打开全局大总管。你只告诉它要做什么，它会决定派给哪个团队或哪几位 Bot。' })
       setOpen(false)
+      return true
+    }
+    if (intent.target === 'teams' && intent.payload?.deleteTeamName !== undefined) {
+      const name = String(intent.payload.deleteTeamName || '').trim()
+      let teams = Array.isArray(teamsData?.teams) ? teamsData.teams : []
+      try {
+        const fresh = await api.getTeams()
+        if (Array.isArray(fresh?.teams)) teams = fresh.teams
+      } catch { /* 用本地缓存 */ }
+      if (!name) {
+        pushThread({ role: 'assistant', text: `> 要删除哪个专家团？现在有：${teams.map((team) => `「${team.name}」`).join('、') || '（还没有团队）'}。直接说「删除专家团 <名字>」。` })
+        return true
+      }
+      const exact = teams.find((team) => team.name === name)
+      const fuzzy = teams.filter((team) => team.name.includes(name) || name.includes(team.name))
+      const target = exact || (fuzzy.length === 1 ? fuzzy[0] : null)
+      if (!target) {
+        pushThread({ role: 'assistant', text: `> 没有找到唯一的「${name}」。可选：${teams.map((team) => `「${team.name}」`).join('、') || '（还没有团队）'}。` })
+        return true
+      }
+      try {
+        await deleteTeam(target.id)
+        await refreshTeams?.()
+        pushThread({ role: 'assistant', text: `> 已删除专家团「${target.name}」；历史协作记录保留。` })
+      } catch (err) {
+        pushThread({ role: 'assistant', text: `> 删除「${target.name}」失败：${String(err?.message || err).slice(0, 160)}` })
+      }
       return true
     }
     if (intent.target === 'focus') {

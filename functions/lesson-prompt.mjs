@@ -81,7 +81,7 @@ export function buildOutlinePrompt({ concept, question = '', context = '' } = {}
     '{',
     '  "title": "课程标题（具体，不空泛）",',
     '  "oneLine": "一句话结论，不超过 40 个汉字，人话，不要公式",',
-    '  "audience": "怕数字、想要直观的普通学生",',
+    '  "audience": "基础未知；先诊断，再决定用图、例子还是公式",',
     '  "chapters": [',
     '    { "id": "c1", "title": "章节标题（一个小节讲一件事）", "goal": "这一章要让学生获得什么", "blocks": ["prose", "svg"] }',
     '  ],',

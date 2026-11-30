@@ -1563,6 +1563,15 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
                     </button>
                     <button
                       type="button"
+                      className="tg10-team-delete"
+                      onClick={(event) => { event.stopPropagation(); setDeleteTarget(team) }}
+                      aria-label={`删除 ${team.name}`}
+                      title="删除这个专家团"
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                    <button
+                      type="button"
                       className="tg10-team-expand"
                       onClick={() => setCollapsedTeams((current) => ({ ...current, [team.id]: open }))}
                       aria-expanded={open}

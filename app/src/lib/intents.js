@@ -119,6 +119,11 @@ export function matchIntent(raw) {
   }
 
   // 专家团 / 工作流 / 导入
+  const deleteTeam = q.match(/^(?:请|帮我)?\s*(?:删除|删掉|解散)\s*(?:专家团|团队|小组|群)\s*[「“"]?(.*?)[」”"]?[。!！]?$/)
+  if (deleteTeam) {
+    const name = trim(deleteTeam[1]).slice(0, 80)
+    return { target: 'teams', payload: { deleteTeamName: name }, label: name ? `删除专家团：${name}` : '删除专家团' }
+  }
   if (/^(?:请|帮我)?\s*(?:新建|创建|组建|建个|拉个)\s*(?:一个)?\s*(?:专家团|群|小组)[。!！]?$/.test(q)) {
     return { target: 'teams', payload: { create: true }, label: '新建专家团' }
   }
@@ -176,6 +181,7 @@ export const INTENT_BY_KEY = {
   review_cards: () => ({ target: 'cards', payload: { review: true }, label: '开始复习' }),
   add_card: () => ({ target: 'cards', payload: { add: true }, label: '新建闪卡' }),
   create_team: () => ({ target: 'teams', payload: { create: true }, label: '新建专家团' }),
+  delete_team: (arg) => ({ target: 'teams', payload: { deleteTeamName: String(arg || '').trim().slice(0, 80) }, label: '删除专家团' }),
   create_workflow: () => ({ target: 'workflows', payload: { create: true }, label: '新建工作流' }),
   import_schedule: () => ({ target: 'plan', payload: { import: true }, label: '导入课表与作业' }),
   open_page: (arg) => {
@@ -231,7 +237,7 @@ export function runIntentKey(key, arg) {
 export const COMMAND_HELP = [
   '可用操作（需要执行时，回复第一行必须是 ACTION: key | 参数，第二行起才写说明）：',
   'new_note | 标题；search_notes | 关键词；add_todo | 内容；add_todos | 多条待办，用 ;; 分隔；add_assignment | 标题；',
-  'review_cards；add_card；create_team；create_workflow；import_schedule；',
+  'review_cards；add_card；create_team；delete_team | 团队名；create_workflow；import_schedule；',
   'start_focus | 分钟数；stop_focus；teach_me | 主题（老师模式，从零讲起）；add_reminder | 自然语言时间+内容，例如「20:30 背单词」；open_supervisor；',
   'open_page | chat|vault|canvas|mindmap|workflows|cards|plan|teams|commons|community|receipt|settings|profile',
   'open_browser | 完整网址（打开内置浏览器并加载，例如视频/B 站/YouTube/AI 找到的答案页）；play_video | 视频地址（一键交给内置浏览器播放）',

@@ -4,7 +4,7 @@ import { MathText } from '../../lib/math.jsx'
 import LabCard from '../labs/LabCard.jsx'
 import ExperimentLibrary from '../labs/ExperimentLibrary.jsx'
 import { getBuiltinLab } from '../labs/registry.js'
-import { importPlanApi } from '../../lib/api.js'
+import { importPlanApi, apiUrl } from '../../lib/api.js'
 import { Btn } from './ui.jsx'
 import BlockFrame from './blocks/BlockFrame.jsx'
 import SvgBlock from './blocks/SvgBlock.jsx'
@@ -279,15 +279,37 @@ function CompareBlock({ block }) {
   )
 }
 
+function bvidOf(block) {
+  if (block?.provider !== 'bilibili') return ''
+  const direct = String(block.id || '').match(/BV[0-9A-Za-z]{10}/)?.[0]
+  if (direct) return direct
+  try { return new URL(String(block.url || '')).pathname.match(/BV[0-9A-Za-z]{10}/)?.[0] || '' } catch { return '' }
+}
+
 function VideoBlock({ block }) {
   const [playing, setPlaying] = useState(false)
+  const [native, setNative] = useState(false)
+  const [failed, setFailed] = useState('')
+  const bvid = bvidOf(block)
   const src = block.provider === 'youtube'
     ? `https://www.youtube-nocookie.com/embed/${encodeURIComponent(block.id)}`
     : `https://player.bilibili.com/player.html?bvid=${encodeURIComponent(block.id)}&autoplay=0`
+  const href = block.provider === 'bilibili' && bvid ? `https://www.bilibili.com/video/${bvid}` : (block.url || '')
   return (
     <BlockFrame type="video" title={block.title} caption={block.caption} evidence={block.evidence}>
-      {!playing ? (
-        <Btn size="sm" onClick={() => setPlaying(true)}>加载视频（来自 {block.provider}）</Btn>
+      {!playing && !native ? (
+        <div className="ui-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+          <Btn size="sm" onClick={() => setPlaying(true)}>加载视频（来自 {block.provider}）</Btn>
+          {bvid ? <Btn size="sm" variant="ghost" onClick={() => setNative(true)}>本地直连播放</Btn> : null}
+          {href ? <a className="ui-btn ui-btn-subtle ui-btn-sm" href={href} target="_blank" rel="noreferrer">在站内浏览器打开</a> : null}
+        </div>
+      ) : native ? (
+        <div className="ui-video-native">
+          <video controls playsInline preload="metadata" src={apiUrl(`/api/media/bilibili/stream?bvid=${encodeURIComponent(bvid)}`)}
+            onError={() => setFailed('直连播放失败：B 站可能限制了版权/地区。点“在站内浏览器打开”继续。')} />
+          {failed ? <p className="ui-muted">{failed}</p> : null}
+          <button type="button" className="ui-btn ui-btn-subtle ui-btn-sm" onClick={() => { setNative(false); setFailed('') }}>返回</button>
+        </div>
       ) : (
         <iframe
           title="伴看视频"

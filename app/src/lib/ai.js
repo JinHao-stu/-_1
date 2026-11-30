@@ -19,6 +19,7 @@ export const MODES = [
   { value: 'solve', label: '解题', hint: '分步求解，逐步校验' },
   { value: 'visualize', label: '可视化', hint: '把抽象关系画出来' },
   { value: 'peer', label: '学习伙伴', hint: '同伴式追问，不替你思考' },
+  { value: 'collab', label: '多专家', hint: '大总管拆单，多个专家并行给结果' },
 ]
 
 export const STYLES = [

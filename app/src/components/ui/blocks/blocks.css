@@ -740,3 +740,8 @@
 .ui-zoom-canvas { transform-origin: 0 0; transition: transform 120ms ease; min-width: 100%; }
 .ui-zoom-viewport img, .ui-zoom-viewport svg { max-width: 100%; height: auto; }
 @media (prefers-reduced-motion: reduce) { .ui-zoom-canvas { transition: none; } }
+
+/* 视频：本地直连播放（B 站）*/
+.ui-video-native { display: flex; flex-direction: column; gap: 7px; }
+.ui-video-native video { width: 100%; aspect-ratio: 16 / 9; border-radius: 10px; background: #000; }
+.ui-video-native p { margin: 0; font-size: 10.5px; line-height: 1.6; color: var(--sem-warn); }

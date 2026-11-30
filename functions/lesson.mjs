@@ -700,11 +700,11 @@ function genericOneLine(concept) {
 // ------------------------------------------------------------------
 
 const LEARNER_BASE_PROFILE = Object.freeze({
-  who: '怕数字、想要直观、容易走神、看到长文就烦、喜欢有人逼着的普通学生',
-  fearNumbers: 'high',
-  preferVisual: true,
-  preferConcrete: true,
-  needsPacing: true,
+  who: '一个想真正学会这个概念的学习者；基础、偏好与动机未知，先诊断再决定讲法',
+  fearNumbers: 'unknown',
+  preferVisual: false,
+  preferConcrete: false,
+  needsPacing: false,
 })
 
 function buildLearnerProfile({ concept = '', outline = null } = {}) {
@@ -1306,6 +1306,18 @@ function safeVideoUrl(provider, value) {
   }
 }
 
+function videoIdFromUrl(provider, value) {
+  try {
+    const url = new URL(String(value || ''))
+    if (provider === 'bilibili') return url.pathname.match(/BV[0-9A-Za-z]{10}/)?.[0] || ''
+    if (provider === 'youtube') {
+      if (url.hostname === 'youtu.be') return url.pathname.split('/').filter(Boolean)[0]?.slice(0, 20) || ''
+      return url.searchParams.get('v')?.slice(0, 20) || ''
+    }
+  } catch { /* ignore */ }
+  return ''
+}
+
 /** 只给能点开、可核对来源的链接；不编造视频 id。 */
 function makeVideoSuggestion(concept, outline) {
   const given = outline?.videoSuggestion && typeof outline.videoSuggestion === 'object' ? outline.videoSuggestion : null
@@ -1321,7 +1333,7 @@ function makeVideoSuggestion(concept, outline) {
         title,
         reason: inline(given.reason, 300) || '你也可以看这个：换一种表达，可能一下就通了。',
         url,
-        id: '',
+        id: videoIdFromUrl(provider, url),
       }
     }
   }

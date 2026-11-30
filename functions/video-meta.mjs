@@ -176,3 +176,44 @@ export async function videoMeta(rawUrl) {
 }
 
 export { VideoMetaError }
+const MEDIA_HOSTS = ['bilivideo.com', 'bilivideo.cn', 'akamaized.net', 'szbdyd.com', 'mcdn.bilivideo.cn']
+
+export function isAllowedMediaUrl(raw) {
+  try {
+    const url = new URL(String(raw || ''))
+    if (url.protocol !== 'https:') return false
+    const host = url.hostname.toLowerCase()
+    return MEDIA_HOSTS.some((allowed) => host === allowed || host.endsWith(`.${allowed}`))
+  } catch {
+    return false
+  }
+}
+
+/** 取 B 站可直连的 MP4（durl）；只有 DASH 时明确报错，让前端回退到站内浏览器。 */
+export async function resolveBilibiliPlayUrl(bvid, cid = '') {
+  const id = String(bvid || '').trim()
+  if (!/^BV[0-9A-Za-z]{10}$/.test(id)) throw new VideoMetaError('B 站视频 id 不合法', 'BILIBILI_ID_NOT_FOUND', 400)
+  let cidValue = String(cid || '').trim()
+  if (!/^\d+$/.test(cidValue)) {
+    const viewResponse = await bilibiliApi(`https://api.bilibili.com/x/web-interface/view?bvid=${id}`)
+    const view = await readJson(viewResponse, 'B 站')
+    if (!view || view.code !== 0 || !view.data?.pages?.length) {
+      throw new VideoMetaError('B 站没有返回视频分 P（可能已删除或需要登录）', 'BILIBILI_EMPTY')
+    }
+    cidValue = String(view.data.pages[0].cid || '')
+  }
+  if (!cidValue) throw new VideoMetaError('没有拿到视频 cid', 'BILIBILI_EMPTY')
+  const response = await bilibiliApi(`https://api.bilibili.com/x/player/playurl?bvid=${id}&cid=${cidValue}&qn=32&fnval=0&platform=html5&high_quality=1`)
+  const data = await readJson(response, 'B 站播放地址')
+  if (!data || data.code !== 0) throw new VideoMetaError('B 站没有返回播放地址（可能需要登录）', 'BILIBILI_PLAYURL_FAILED')
+  const direct = String(data.data?.durl?.[0]?.url || '')
+  if (!direct) throw new VideoMetaError('这个视频只有 DASH 流，无法直接内嵌；请在站内浏览器打开', 'BILIBILI_DASH_ONLY', 424)
+  if (!isAllowedMediaUrl(direct)) throw new VideoMetaError('B 站返回了不受信任的媒体地址', 'UNTRUSTED_MEDIA_HOST', 502)
+  return {
+    url: direct,
+    cid: cidValue,
+    quality: Number(data.data?.quality) || 0,
+    format: String(data.data?.format || 'mp4').slice(0, 20),
+    acceptFormat: String(data.data?.accept_format || '').slice(0, 120),
+  }
+}

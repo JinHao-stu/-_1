@@ -884,9 +884,13 @@ function groupTurns(messages) {
   return turns.map((turn) => {
     const user = turn.messages.filter((m) => m.role === 'user').map((m) => String(m.content || '')).join('\n')
     const assistant = turn.messages.filter((m) => m.role === 'assistant').map((m) => String(m.content || '')).join('\n')
+    const sentences = sentenceSplit(user).map((item) => String(item || '').trim()).filter(Boolean)
+    const questionText = sentences.length > 1
+      ? `${sentences[0]} … ${sentences[sentences.length - 1]}`
+      : (sentences[0] || user)
     return {
       messages: turn.messages,
-      question: text(String(sentenceSplit(user)[0] || user).replace(/^(用户|问|问题)[：:]\s*/, ''), 120),
+      question: text(String(questionText).replace(/^(用户|问|问题)[：:]\s*/, ''), 200),
       conclusion: extractConclusion(assistant),
       unresolved: extractUnresolved(assistant),
     }

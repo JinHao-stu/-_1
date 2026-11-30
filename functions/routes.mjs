@@ -74,7 +74,7 @@ import {
 const CHANNEL_SPEAKER_LIMIT = Math.min(2, SPEAKER_LIMIT)
 import { runAgentTurn, buildAgentSystem, KNOWLEDGE_TOOL_HINT, buildTeamCatalog, buildTeamActionHint, parseGlobalTeamAction, settleAgentOutput, shouldSuggestTeam } from './agent-runtime.mjs'
 import { webSearch, webRead, wikiLookup, buildWebSearchSummary } from './web-tools.mjs'
-import { videoMeta } from './video-meta.mjs'
+import { videoMeta, resolveBilibiliPlayUrl } from './video-meta.mjs'
 import { discoverSkills } from './skill-discovery.mjs'
 import { marketCandidates, installMarketItem } from './markets.mjs'
 import { buildDreamPair, runDream } from './dream.mjs'
@@ -1825,6 +1825,37 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
       return new Response(result.body, { status: result.status || 200, headers })
     } catch (error) {
       return fail(502, `音频转发失败：${String(error?.message || error).slice(0, 180)}`, error?.code || 'MEDIA_STREAM_FAILED')
+    }
+  }
+
+  async function handleBilibiliStream(request) {
+    const url = new URL(request.url)
+    const bvid = String(url.searchParams.get('bvid') || '').trim().slice(0, 20)
+    const cid = String(url.searchParams.get('cid') || '').trim().slice(0, 24)
+    if (!bvid) return fail(400, '缺少 bvid', 'INVALID_ID')
+    try {
+      const result = await resolveBilibiliPlayUrl(bvid, cid)
+      const range = String(request.headers.get('range') || '').slice(0, 120)
+      const upstream = await fetch(result.url, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0 Safari/537.36',
+          Referer: 'https://www.bilibili.com/',
+          ...(range ? { Range: range } : {}),
+        },
+      })
+      if (!upstream.ok && upstream.status !== 206) return fail(502, 'B 站直连播放地址不可用', 'UPSTREAM_FAILED')
+      const headers = {
+        'content-type': upstream.headers.get('content-type') || 'video/mp4',
+        'accept-ranges': upstream.headers.get('accept-ranges') || 'bytes',
+        'cache-control': 'private, max-age=120',
+      }
+      for (const key of ['content-length', 'content-range']) {
+        const value = upstream.headers.get(key)
+        if (value) headers[key] = value
+      }
+      return new Response(upstream.body, { status: upstream.status, headers })
+    } catch (error) {
+      return fail(error?.status || 502, String(error?.message || 'B 站视频转发失败').slice(0, 220), error?.code || 'BILIBILI_STREAM_FAILED')
     }
   }
 
@@ -4166,6 +4197,10 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
 
       if (path === '/api/media/netease/stream' && method === 'GET') {
         return await handleMediaStream(request)
+      }
+
+      if (path === '/api/media/bilibili/stream' && method === 'GET') {
+        return await handleBilibiliStream(request)
       }
 
       if (path === '/api/media/link/resolve') {
