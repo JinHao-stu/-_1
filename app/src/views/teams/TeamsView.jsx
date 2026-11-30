@@ -11,6 +11,7 @@ import ElectricBorder from '../../components/bits/anim/ElectricBorder.jsx'
 import { useToast } from '../shared.js'
 import { useApp } from '../../lib/app-context.jsx'
 import { useSession } from '../../lib/session-context.jsx'
+import SessionOrigin from '../../components/SessionOrigin.jsx'
 import { getJson, learnGithub, patchTeamChatMeta, getTeamApps } from '../../lib/api.js'
 import { RunCard } from './team-cards.jsx'
 import TeamChat from './TeamChat.jsx'
@@ -1647,6 +1648,7 @@ export default function TeamsView({ payload, onConsumePayload, onNavigate, agent
       </aside>
 
       <main className="tg10-center" aria-label="对话与工作台">
+        <div style={{ padding: '8px 14px 0' }}><SessionOrigin kinds={['team']} onNavigate={onNavigate} /></div>
         {centerMode === 'chat' && activeTeam ? (
           <TeamChat
             key={activeTeam.id}
