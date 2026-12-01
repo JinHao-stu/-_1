@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useId, useMemo, useState } from 'react'
-import { ChevronDown, RotateCcw, Sparkles } from 'lucide-react'
+import { ChevronDown, Download, RotateCcw, Sparkles } from 'lucide-react'
 import './labs.css'
 import LabRenderer, { normalizeLab } from './InteractiveLab.jsx'
 import { getBuiltinLab, isBuiltinLabId, defaultQuestionsFor, listBuiltinLabs } from './registry.js'
@@ -54,6 +54,20 @@ export default function LabCard({
   const [open, setOpen] = useState(defaultOpen)
   const [runKey, setRunKey] = useState(0)
   const [lastEvent, setLastEvent] = useState(null)
+  const exportRun = () => {
+    try {
+      const payload = { lab: resolved?.id || resolved?.title || '', at: new Date().toISOString(), progress, lastEvent: lastEvent || null, spec: resolved }
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = `coisle-lab-${Date.now().toString(36)}.json`
+      document.body.appendChild(anchor)
+      anchor.click()
+      anchor.remove()
+      setTimeout(() => URL.revokeObjectURL(url), 1500)
+    } catch { /* ignore */ }
+  }
   const [progress, setProgress] = useState({ predicted: false, operated: false, observed: false, challenged: false })
   const [pickedId, setPickedId] = useState('')
   const bodyId = `lab-body-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`
@@ -176,6 +190,16 @@ export default function LabCard({
           >
             <ResetIcon />
             <span className="lab-action-label">重置</span>
+          </button>
+          <button
+            type="button"
+            className="lab-icon-btn"
+            onClick={exportRun}
+            title="导出本次实验记录（参数、进度、最后事件）"
+            aria-label="导出实验记录"
+          >
+            <Download size={13} />
+            <span className="lab-action-label">记录</span>
           </button>
           <button
             type="button"

@@ -278,6 +278,14 @@ export function studyMethodPrompt(prefs = {}) {
       lines.push(`${index + 1}. ${method.name}${method.summary ? `：${method.summary}` : ''}${method.directive ? `。${method.directive}` : ''}${steps}`)
     })
   }
+  const stats = prefs?.methodStats && typeof prefs.methodStats === 'object' ? prefs.methodStats : {}
+  const weak = picked.filter((method) => {
+    const stat = stats[method.id]
+    return stat && Number(stat.total) >= 3 && Number(stat.correct) / Math.max(1, Number(stat.total)) < 0.5
+  })
+  if (weak.length) {
+    lines.push(`最近这些学习法正确率偏低：${weak.map((method) => method.name).join('、')}。本轮至少换一种表征（先完整样例，再半完成样例，最后独立题），不要重复同一种低效流程。`)
+  }
   lines.push('共同底线：方法不能替代事实核查；缺少依据时明确写「缺乏依据」，不编造文献、数字或结论。')
   return lines.join('\n').slice(0, 1600)
 }

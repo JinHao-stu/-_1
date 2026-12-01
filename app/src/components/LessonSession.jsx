@@ -31,7 +31,11 @@ function readStored() {
 
 const storage = {
   load: readStored,
-  save: (snapshot) => localStorage.setItem(ownerScopedKey(STORAGE_BASE), JSON.stringify(snapshot)),
+  save: (snapshot) => {
+    const current = readStored()
+    if (current && current.sessionId === snapshot.sessionId && Number(current.revision) > Number(snapshot.revision)) return
+    localStorage.setItem(ownerScopedKey(STORAGE_BASE), JSON.stringify(snapshot))
+  },
 }
 const requestJson = (body, { signal }) => api('/api/ai/json', { method: 'POST', body, signal })
 
