@@ -1,6 +1,6 @@
 {
   "name": "coisle",
-  "version": "6.3.0",
+  "version": "6.3.1",
   "private": true,
   "description": "COISLE 共屿 · 会生长的学习与科研伙伴（仓库级脚本入口）",
   "scripts": {

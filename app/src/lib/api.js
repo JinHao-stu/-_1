@@ -46,7 +46,7 @@ export async function api(path, { method = 'GET', body, signal, headers = {} } =
     if (res.status === 401) throw new ApiError('需要登录 Qoder 后访问云端数据', { code: 'login_required', status: 401 })
     // 网关自己掐断的长生成（纯文本 504）：给出可执行的说明，而不是含糊的「不可用」。
     if (res.status === 504) throw new ApiError('云端单次生成超过 60 秒上限：把任务拆小一点再试一次', { code: 'AI_TIMEOUT', status: 504 })
-    throw new ApiError(CLOUD ? '云端服务暂不可用，请稍后重试' : '当前为静态预览：未连接本地服务', { code: 'OFFLINE', status: res.status })
+    throw new ApiError(CLOUD ? `云端返回了非预期响应（${res.status}）：若为 403/401，多为代理或登录态问题，请设 qoder.zone 直连并刷新重试` : '当前为静态预览：未连接本地服务', { code: 'OFFLINE', status: res.status })
   }
   const text = await res.text()
   let data = null
@@ -358,7 +358,7 @@ export async function streamChat(payload, { onMeta, onDelta, signal } = {}) {
     })
   } catch (err) {
     if (err?.name === 'AbortError') throw err
-    throw new ApiError(CLOUD ? '无法连接云端服务，请稍后重试' : '无法连接本地服务（请确认服务正在运行）', { code: 'OFFLINE' })
+    throw new ApiError(CLOUD ? '连不上云端服务：请求没有完成。请检查代理/VPN 是否拦截了 *.qoder.zone（设为直连即可），或刷新页面重新登录。' : '无法连接本地服务（请确认服务正在运行）', { code: 'OFFLINE' })
   }
   if (!res.ok) {
     const text = await res.text()
@@ -378,23 +378,31 @@ export async function streamChat(payload, { onMeta, onDelta, signal } = {}) {
   let buffer = ''
   let meta = null
   let done = null
-  while (true) {
-    const { value, done: end } = await reader.read()
-    if (end) break
-    buffer += decoder.decode(value, { stream: true })
-    let idx
-    while ((idx = buffer.indexOf('\n')) !== -1) {
-      const line = buffer.slice(0, idx).trim()
-      buffer = buffer.slice(idx + 1)
-      if (!line.startsWith('data:')) continue
-      let event
-      try { event = JSON.parse(line.slice(5).trim()) } catch { continue }
-      if (event.type === 'meta') { meta = event; onMeta?.(event) }
-      else if (event.type === 'delta') onDelta?.(event.text || '')
-      else if (event.type === 'done') done = event
-      else if (event.type === 'error') throw new ApiError(event.message || '模型调用失败', { code: 'UPSTREAM' })
-      else if (event.type === 'aborted') return { meta, done: null, aborted: true }
+  try {
+    while (true) {
+      const { value, done: end } = await reader.read()
+      if (end) break
+      buffer += decoder.decode(value, { stream: true })
+      let idx
+      while ((idx = buffer.indexOf('\n')) !== -1) {
+        const line = buffer.slice(0, idx).trim()
+        buffer = buffer.slice(idx + 1)
+        if (!line.startsWith('data:')) continue
+        let event
+        try { event = JSON.parse(line.slice(5).trim()) } catch { continue }
+        if (event.type === 'meta') { meta = event; onMeta?.(event) }
+        else if (event.type === 'delta') onDelta?.(event.text || '')
+        else if (event.type === 'done') done = event
+        else if (event.type === 'error') throw new ApiError(event.message || '模型调用失败', { code: 'UPSTREAM' })
+        else if (event.type === 'aborted') return { meta, done: null, aborted: true }
+      }
     }
+  } catch (error) {
+    // 代理或 VPN 半路掐断 SSE 时，浏览器只抛一句笼统的 "network error"，用户看不出所以然。
+    if (error?.name === 'AbortError' || error instanceof ApiError) throw error
+    throw new ApiError(CLOUD
+      ? '回答中断：浏览器与云端之间的连接被切断。最常见原因是代理/VPN 拦截了 *.qoder.zone —— 把 qoder.zone 设为直连（或临时关闭代理）后重试。'
+      : '回答中断：本地服务断开了连接，请确认服务仍在运行后重试。', { code: 'STREAM_INTERRUPTED' })
   }
   return { meta, done }
 }
