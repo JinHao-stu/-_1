@@ -106,8 +106,19 @@ export default function IslandBar({
       setTab('timer')
       setOpen(true)
     }
+    // 快捷入口 / 「/专注」/ 侧栏计时按钮都派发 focus-open；岛必须接住它。
+    const onOpenFocus = (event) => {
+      const minutes = Number(event?.detail?.minutes)
+      if (Number.isFinite(minutes) && minutes > 0) focusTimer.start(minutes)
+      setTab('timer')
+      setOpen(true)
+    }
     window.addEventListener('coisle:focus-complete', onComplete)
-    return () => window.removeEventListener('coisle:focus-complete', onComplete)
+    window.addEventListener('coisle:focus-open', onOpenFocus)
+    return () => {
+      window.removeEventListener('coisle:focus-complete', onComplete)
+      window.removeEventListener('coisle:focus-open', onOpenFocus)
+    }
   }, [])
 
   // 岛上的音乐按钮与首页「音乐」快捷入口都靠这个事件把声音面板叫出来。

@@ -89,8 +89,13 @@ import { searchNetease, resolveNetease, fetchNeteaseAudio, parseMediaLink } from
 import { searchPreview } from './music-preview.mjs'
 import { createCloudAssetStore } from './assets.mjs'
 import { vetMemoryCandidate } from './memory-system.mjs'
+import { COLLAB_LIMITS, appendRoomMessage, createRoom, normalizeRoom, roomSince } from './collab.mjs'
 
 const MAX_BODY = 25 * 1024 * 1024
+
+// 协作房间不属于任何个人账号；随机房间 id 就是访问凭证，房间之间单独存文档。
+const COLLAB_OWNER = '__collab_shared__'
+const collabKey = (id) => `collab_room:${id}`
 
 function nowISO() {
   return new Date().toISOString()
@@ -2624,6 +2629,42 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           })
         }
         return fail(405, '方法不允许')
+      }
+
+      // 实时协作房间：随机 id 就是访问凭证；云端按房间单独存文档，避免整表读写。
+      if (path === '/api/collab' && method === 'POST') {
+        const body = await readJson(request)
+        const room = createRoom({
+          title: body.title,
+          author: body.author || `owner:${String(ownerId).slice(0, 12)}`,
+          messages: body.messages,
+        })
+        await writeDoc(db, COLLAB_OWNER, collabKey(room.id), room)
+        return json({ room })
+      }
+      const collabMessage = path.match(/^\/api\/collab\/(c_[0-9a-f]{32})\/messages$/)
+      if (collabMessage) {
+        if (method !== 'POST') return fail(405, '方法不允许')
+        const id = collabMessage[1]
+        const room = normalizeRoom(await readDoc(db, COLLAB_OWNER, collabKey(id)).catch(() => null))
+        if (!room) return fail(404, '协作房间不存在或已失效', 'COLLAB_NOT_FOUND')
+        const body = await readJson(request)
+        const result = appendRoomMessage(room, {
+          id: body.id,
+          role: body.role,
+          content: body.content,
+          author: body.author || '协作者',
+        })
+        if (!result.duplicate) await writeDoc(db, COLLAB_OWNER, collabKey(id), result.room)
+        return json({ message: result.message, duplicate: result.duplicate, updatedAt: result.room.updatedAt })
+      }
+      const collabRoom = path.match(/^\/api\/collab\/(c_[0-9a-f]{32})$/)
+      if (collabRoom) {
+        if (method !== 'GET') return fail(405, '方法不允许')
+        const room = normalizeRoom(await readDoc(db, COLLAB_OWNER, collabKey(collabRoom[1])).catch(() => null))
+        if (!room) return fail(404, '协作房间不存在或已失效', 'COLLAB_NOT_FOUND')
+        const since = Number(new URL(request.url).searchParams.get('since')) || 0
+        return json({ room: roomSince(room, since), limits: COLLAB_LIMITS })
       }
 
       if (path === '/api/twin') {

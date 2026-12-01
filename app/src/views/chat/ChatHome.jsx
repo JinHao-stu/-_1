@@ -58,7 +58,7 @@ export default function ChatHome({
   canChat, profileLabel, profiles = [], activeProfileId, onSelectProfile, onManageModels, onCreateProfile,
   sttProfileId, sttModel, sttPreferServer = false, onOpenSettings, onResearch, onOpenLab, onOpenExperiment, onOpenGame, onTimer, strict, onToggleStrict, onNavigate,
   onOpenConversation, dueCards, notes, conversations, offline, needsLogin, onLogin, cloud, statusError,
-  planMode, onTogglePlan, toolChips, onAddToolChip, onRemoveToolChip, skills, plugins, mcp = null,
+  planMode, onTogglePlan, toolChips, onAddToolChip, onRemoveToolChip, skills, plugins, mcp = null, onAttachContext,
   quotes = [], onUpdateQuote, onRemoveQuote, onPickTool, slashItems = [],
 }) {
   const app = useApp()
@@ -355,6 +355,7 @@ export default function ChatHome({
                 onAttachmentsChange={onAttachmentsChange}
                 toolChips={toolChips}
                 onAddToolChip={onAddToolChip}
+                onAttachContext={onAttachContext}
                 onRemoveToolChip={onRemoveToolChip}
                 quotes={quotes}
                 onUpdateQuote={onUpdateQuote}

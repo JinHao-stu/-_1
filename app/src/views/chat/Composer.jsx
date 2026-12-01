@@ -81,6 +81,7 @@ export default function Composer({
   onUpdateQuote,
   onRemoveQuote,
   onPickTool,
+  onAttachContext,
   slashItems = [],
 }) {
   const chatEffort = useReasoningEffort()
@@ -515,6 +516,7 @@ export default function Composer({
           skills={skills}
           plugins={plugins}
           onPickTool={onAddToolChip}
+          onAttach={onAttachContext}
           onResearch={onResearch}
           onLab={onLab}
           onTimer={onTimer}

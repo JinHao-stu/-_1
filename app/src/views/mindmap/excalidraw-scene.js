@@ -135,7 +135,7 @@ export function buildScene(lib, layout, { theme = 'light', title = '思维导图
     scene: {
       elements,
       appState: {
-        viewBackgroundColor: dark ? '#151a20' : '#fbfcfe',
+        viewBackgroundColor: dark ? '#16141b' : '#f6f3ee',
         gridSize: null,
         gridModeEnabled: false,
         showWelcomeScreen: false,

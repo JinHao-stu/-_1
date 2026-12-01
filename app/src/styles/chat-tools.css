@@ -1025,3 +1025,32 @@ input:focus { outline: none; }
 .chat-custom-game-head { display: flex; flex-direction: column; gap: 3px; margin-bottom: 8px; }
 .chat-custom-game-head b { font-family: var(--font-serif); font-size: 15px; color: var(--ink-0); }
 .chat-custom-game-head p { margin: 0; font-size: 10.5px; line-height: 1.6; color: var(--ink-3); }
+
+/* 协作房间状态条：只在 ?collab= 房间内出现，不属于导航。 */
+.chat-collab-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 0 18px 8px;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--bg-1));
+  font-size: 12px;
+  color: var(--ink-1);
+}
+.chat-collab-bar b { color: var(--accent); font-size: 12px; }
+.chat-collab-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--sem-mastered, #2c907c); box-shadow: 0 0 0 3px color-mix(in srgb, var(--sem-mastered, #2c907c) 18%, transparent); animation: chatCollabPulse 2s ease-in-out infinite; }
+.chat-collab-title { font-weight: 600; color: var(--ink-0); max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@keyframes chatCollabPulse { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { .chat-collab-dot { animation: none; } }
+
+/* 分享弹窗里的实时协作房间 */
+.share-room-block { display: grid; gap: 8px; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--line)); border-radius: 14px; background: color-mix(in srgb, var(--accent-soft) 40%, var(--bg-1)); }
+.share-room-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.share-room-head b { font-size: 13px; color: var(--ink-0); }
+.share-room-head .ui-muted { font-size: 11.5px; }
+.share-room-link { display: flex; gap: 6px; align-items: center; }
+.share-room-link input { flex: 1; min-width: 0; height: 30px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg-1); color: var(--ink-1); font-size: 11px; font-family: var(--font-mono); }
+.share-room-hint { margin: 0; font-size: 11px; }

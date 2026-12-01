@@ -58,6 +58,7 @@ const MODALITY_LABELS = {
   mindmap: '思维导图',
   game: '小游戏/动手任务',
   homework: '强制练习/课后作业/背诵任务与日程',
+  video: '内嵌视频（可播放）',
   video_suggestion: '视频/百科建议',
   closing: '结尾四件套（复习笔记+错题集+闪卡+一页小结）',
 }
@@ -497,9 +498,10 @@ function composeText(blocks, { title = '', oneLine = '' } = {}) {
       parts.push(`## ${block.title || '对比'}\n\n${header}\n${rows}`)
       continue
     }
-    if (block.type === 'video_suggestion') {
+    if (block.type === 'video' || block.type === 'video_suggestion') {
       const link = block.url || `${block.provider} · ${block.id || ''}`
-      parts.push(`## 你也可以看这个：${block.title || '换个说法再看一遍'}\n\n${block.reason || '换一种表达，可能一下就通了。'}\n\n> 播放/阅读：${link}`)
+      const heading = block.type === 'video' ? '伴看视频' : '你也可以看这个'
+      parts.push(`## ${heading}：${block.title || '换个说法再看一遍'}\n\n${block.reason || '换一种表达，可能一下就通了。'}\n\n> 播放/阅读：${link}`)
       continue
     }
     if (block.type === 'review_note') {
@@ -647,7 +649,7 @@ export function validateLesson(lesson) {
   const hasHomework = Boolean(planTasks)
     && (planTasks.items || []).some((item) => item.kind === 'homework' || /作业/.test(item.title || ''))
     && (planTasks.items || []).some((item) => item.kind === 'recitation' || /背/.test(item.title || ''))
-  const hasVideoSuggestion = blocks.some((block) => block.type === 'video_suggestion')
+  const hasVideoSuggestion = blocks.some((block) => block.type === 'video_suggestion' || block.type === 'video')
   const hasClosing = ['review_note', 'mistake_set', 'flashcards', 'one_page'].every((type) => blocks.some((block) => block.type === type))
 
   const checklist = {
@@ -680,7 +682,7 @@ export function validateLesson(lesson) {
       quizzes: quizBlock?.items?.length || 0,
       diagrams: blocks.filter((block) => block.type === 'diagram').length,
       games: blocks.filter((block) => block.type === 'game').length,
-      videos: blocks.filter((block) => block.type === 'video_suggestion').length,
+      videos: blocks.filter((block) => block.type === 'video' || block.type === 'video_suggestion').length,
     },
   }
 }
@@ -1359,13 +1361,30 @@ function makeVideoSuggestion(concept, outline) {
     const url = safeVideoUrl(provider, given.url)
     // 没有可核对链接时宁可退回搜索页，也不接受模型编造的 id。
     if (provider && title && url) {
+      const id = videoIdFromUrl(provider, url)
+      const checkpoints = (Array.isArray(given.checkpoints) ? given.checkpoints : [])
+        .map((point) => ({ t: Math.max(0, Number(point?.t) || 0), ask: inline(point?.ask, 200) }))
+        .filter((point) => point.ask)
+        .slice(0, 4)
+      // 能识别的 B 站 / YouTube 视频直接给可播放块，不再只给一个“建议”链接。
+      if (id && (provider === 'bilibili' || provider === 'youtube')) {
+        return {
+          type: 'video',
+          provider,
+          title,
+          url,
+          id,
+          reason: inline(given.reason, 300),
+          checkpoints,
+        }
+      }
       return {
         type: 'video_suggestion',
         provider,
         title,
         reason: inline(given.reason, 300) || '你也可以看这个：换一种表达，可能一下就通了。',
         url,
-        id: videoIdFromUrl(provider, url),
+        id,
       }
     }
   }

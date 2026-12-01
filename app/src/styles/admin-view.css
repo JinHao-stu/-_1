@@ -50,13 +50,14 @@
   flex-wrap: wrap;
 }
 
-.admin-view-denied {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 22px 24px;
-  flex-wrap: wrap;
-}
+.admin-view-gate { display: grid; place-items: center; min-height: 100%; padding: 24px; }
+.admin-gate-card { width: min(560px, 100%); display: grid; gap: 8px; justify-items: start; padding: 34px 36px; border: 1px solid var(--line); border-radius: 26px; background: linear-gradient(160deg, var(--bg-1), color-mix(in srgb, var(--accent-soft) 45%, var(--bg-1))); box-shadow: 0 24px 60px -34px rgba(36, 31, 43, .45); }
+.admin-gate-icon { display: inline-grid; place-items: center; width: 54px; height: 54px; border-radius: 18px; background: var(--accent-soft); color: var(--accent); margin-bottom: 4px; }
+.admin-gate-card h1 { margin: 2px 0 4px; font-size: 30px; color: var(--ink-0); }
+.admin-gate-card p { margin: 0; line-height: 1.8; }
+.admin-gate-list { margin: 8px 0 4px; padding-left: 18px; color: var(--ink-1); font-size: 13px; line-height: 1.9; }
+.admin-gate-actions { margin-top: 8px; }
+.admin-gate-hint { font-size: 12px; color: var(--ink-3); margin-top: 4px; }
 
 @media (max-width: 760px) {
   .admin-view { padding: 18px 14px 84px; }

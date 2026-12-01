@@ -1358,6 +1358,60 @@ async function handleBilibiliStream(req, res, url) {
   }
 }
 
+async function handleCollab(req, res, url, roomId = '', sub = '') {
+  const mod = await import('../functions/collab.mjs')
+  const doc = () => {
+    const raw = store.readJSON('collab-rooms.json', null)
+    return raw && typeof raw === 'object' && raw.rooms && typeof raw.rooms === 'object' ? raw : { version: 1, rooms: {} }
+  }
+  const save = (next) => store.writeJSON('collab-rooms.json', next)
+
+  if (!roomId) {
+    if (req.method !== 'POST') return fail(res, 405, '方法不允许')
+    const body = await readBody(req)
+    const room = mod.createRoom({
+      title: body.title,
+      author: body.author || '本机用户',
+      messages: body.messages,
+    })
+    const current = doc()
+    const rooms = { ...current.rooms, [room.id]: room }
+    const ids = Object.keys(rooms)
+    if (ids.length > 200) {
+      ids.sort((a, b) => (rooms[a].updatedAt || 0) - (rooms[b].updatedAt || 0))
+      for (const id of ids.slice(0, ids.length - 200)) delete rooms[id]
+    }
+    save({ version: 1, rooms })
+    return json(res, 200, { room })
+  }
+
+  const current = doc()
+  const room = mod.normalizeRoom(current.rooms[roomId])
+  if (!room) return fail(res, 404, '协作房间不存在或已失效', 'COLLAB_NOT_FOUND')
+
+  if (sub === '/messages') {
+    if (req.method !== 'POST') return fail(res, 405, '方法不允许')
+    const body = await readBody(req)
+    let result
+    try {
+      result = mod.appendRoomMessage(room, {
+        id: body.id,
+        role: body.role,
+        content: body.content,
+        author: body.author || '协作者',
+      })
+    } catch (error) {
+      return fail(res, error.statusCode || 400, error.message, error.code)
+    }
+    if (!result.duplicate) save({ version: 1, rooms: { ...current.rooms, [roomId]: result.room } })
+    return json(res, 200, { message: result.message, duplicate: result.duplicate, updatedAt: result.room.updatedAt })
+  }
+
+  if (req.method !== 'GET') return fail(res, 405, '方法不允许')
+  const since = Number(url.searchParams.get('since')) || 0
+  return json(res, 200, { room: mod.roomSince(room, since), limits: mod.COLLAB_LIMITS })
+}
+
 async function handleMediaLink(req, res, url) {
   const body = req.method === 'POST' ? await readBody(req) : {}
   const link = String(body.url || url.searchParams.get('url') || '').trim().slice(0, 900)
@@ -4214,6 +4268,11 @@ async function route(req, res) {
     if (pathname === '/api/media/preview/search') return await handlePreviewSearch(req, res, url)
     if (pathname === '/api/media/netease/resolve') return await handleMediaResolve(req, res, url)
     if (pathname === '/api/media/netease/stream') return await handleMediaStream(req, res, url)
+    if (pathname === '/api/collab') return await handleCollab(req, res, url)
+    {
+      const collab = pathname.match(/^\/api\/collab\/(c_[0-9a-f]{32})(\/messages)?$/)
+      if (collab) return await handleCollab(req, res, url, collab[1], collab[2] || '')
+    }
     if (pathname === '/api/media/bilibili/stream') return await handleBilibiliStream(req, res, url)
     if (pathname === '/api/media/link/resolve') return await handleMediaLink(req, res, url)
     if (pathname === '/api/verify/adversarial') return await handleAdversarialVerify(req, res)

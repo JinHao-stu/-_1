@@ -348,6 +348,7 @@ export function Room({ cell, summary, note, cards = [], course, tab, onClose, on
   const [linkBusy, setLinkBusy] = useState(false)
   const [foundLinks, setFoundLinks] = useState([])
   const [linkError, setLinkError] = useState('')
+  const [savedLinks, setSavedLinks] = useState([])
   const [remembered, setRemembered] = useState({})
 
   const item = useMemo(() => itemOf(content, cell.id), [content, cell.id])
@@ -840,7 +841,28 @@ export function Room({ cell, summary, note, cards = [], course, tab, onClose, on
                 <ul className="mp-room-link-list">
                   {foundLinks.map((link) => {
                     const peer = peers.find((entry) => entry.id === link.to)
-                    return <li key={link.to}><b>{peer?.title || '另一格'}</b><span>{link.why}</span></li>
+                    const saved = savedLinks.includes(link.to)
+                    return (
+                      <li key={link.to}>
+                        <b>{peer?.title || '另一格'}</b>
+                        <span>{link.why}</span>
+                        <button
+                          type="button"
+                          className="mp-text-btn"
+                          disabled={saved}
+                          onClick={() => {
+                            addCardTo({
+                              type: 'thought',
+                              title: `联系 · ${peer?.title || '另一格'}`,
+                              body: `《${cell.title}》 ↔ 《${peer?.title || '另一格'}》：${link.why}`,
+                            })
+                            setSavedLinks((prev) => [...prev, link.to])
+                          }}
+                        >
+                          {saved ? '已存成卡片' : '存成联系卡'}
+                        </button>
+                      </li>
+                    )
                   })}
                 </ul>
               ) : null}
@@ -849,7 +871,7 @@ export function Room({ cell, summary, note, cards = [], course, tab, onClose, on
 
             <div className="mp-room-chat">
               <div className="mp-room-chat-head">
-                <span className="mp-field-label">在這一格和 AI 聊</span>
+                <span className="mp-field-label">在这一格和 AI 聊</span>
                 <span className="mp-room-note">带着这一格的正文、进度、卡片与灵感；回答不会混进其他格子。</span>
               </div>
               {roomChat.length ? (
@@ -879,7 +901,7 @@ export function Room({ cell, summary, note, cards = [], course, tab, onClose, on
                 placeholder={isCourse ? '这门课和我正在做的事，有什么联系？' : '这段文字，让我想起……'} rows={3} />
               <div className="mp-room-actions">
                 <button type="button" className="mp-text-btn mp-primary" onClick={sendRoomChat} disabled={roomBusy || !question.trim()}>
-                  {roomBusy ? '知栖在想…' : '就在這一格问'}
+                  {roomBusy ? '知栖在想…' : '就在这一格问'}
                 </button>
                 <button type="button" className="mp-text-btn" onClick={() => ask(question)}>改用主对话</button>
                 <button type="button" className="mp-text-btn" onClick={() => setRoomChat([])} disabled={roomBusy || !roomChat.length}>清空这一格对话</button>

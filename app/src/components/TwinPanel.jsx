@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import { Brain, RefreshCw, Target } from 'lucide-react'
 import { Btn, EmptyState, SectionLabel, Spinner, Tag } from './ui/ui.jsx'
 import { getTwin, patchTwinApi, recomputeTwin } from '../lib/api.js'
+import { useApp } from '../lib/app-context.jsx'
 
 const PACE_LABELS = { slow: '慢一点', normal: '正常', fast: '快一点' }
 
@@ -10,6 +11,7 @@ function pct(value) {
 }
 
 export default function TwinPanel() {
+  const { plan, cards, runs } = useApp()
   const [twin, setTwin] = useState(null)
   const [status, setStatus] = useState('loading')
   const [busy, setBusy] = useState(false)
@@ -26,10 +28,31 @@ export default function TwinPanel() {
 
   useEffect(() => { load() }, [])
 
-  const concepts = useMemo(() => {
+  // 服务端画像还没算出来时，先用本机已有的掌握度投影，避免整块像“死”的。
+  const localConcepts = useMemo(() => (
+    (Array.isArray(plan?.mastery?.concepts) ? plan.mastery.concepts : [])
+      .filter((concept) => concept && (concept.name || concept.id))
+      .map((concept) => ({
+        id: String(concept.name || concept.id),
+        pKnown: Number(concept.mastery) || 0,
+        evidence: Number(concept.attempts) || 0,
+        misconceptions: {},
+        dismissed: [],
+        local: true,
+      }))
+      .filter((concept) => concept.evidence > 0)
+      .sort((a, b) => a.pKnown - b.pKnown)
+      .slice(0, 8)
+  ), [plan?.mastery?.concepts])
+
+  const serverConcepts = useMemo(() => {
     const list = Object.entries(twin?.concepts || {}).map(([id, value]) => ({ id, ...value }))
     return list.sort((a, b) => a.pKnown - b.pKnown).slice(0, 8)
   }, [twin])
+  const concepts = serverConcepts.length ? serverConcepts : localConcepts
+  const usingLocal = !serverConcepts.length && localConcepts.length > 0
+  const reviewCount = Array.isArray(cards?.reviews) ? cards.reviews.length : 0
+  const runCount = Array.isArray(runs) ? runs.length : 0
 
   const misconceptions = useMemo(() => (
     Object.entries(twin?.misconceptions || {})
@@ -59,8 +82,8 @@ export default function TwinPanel() {
   if (status === 'loading') {
     return <div style={{ padding: 20, display: 'flex', gap: 10, alignItems: 'center' }}><Spinner /><span className="ui-muted">正在读取学习者画像…</span></div>
   }
-  if (status === 'error') {
-    return <div style={{ padding: 20 }}><span className="ui-muted">画像暂时读不到（不影响学习）。</span></div>
+  if (status === 'error' && !localConcepts.length) {
+    return <div style={{ padding: 20 }}><span className="ui-muted">画像暂时读不到（不影响学习）；做几道题后会先用本机记录生成。</span></div>
   }
 
   return (
@@ -68,7 +91,7 @@ export default function TwinPanel() {
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
         <Brain size={16} />
         <SectionLabel>学习者画像 · TWIN</SectionLabel>
-        <span className="ui-muted" style={{ fontSize: 12 }}>每条结论都能追溯证据，也可以纠正</span>
+        <span className="ui-muted" style={{ fontSize: 12 }}>{usingLocal ? '本机投影 · 服务端画像还在攒证据' : '每条结论都能追溯证据，也可以纠正'}</span>
         <span style={{ flex: 1 }} />
         <Btn size="sm" variant="ghost" icon={<RefreshCw size={12} />} onClick={recompute} disabled={busy}>重新计算</Btn>
       </div>
@@ -85,7 +108,7 @@ export default function TwinPanel() {
       ) : (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 18, marginTop: 14 }}>
           <div>
-            <div className="ui-mono" style={{ fontSize: 11, opacity: 0.6, marginBottom: 8 }}>MASTERY · 最薄弱在前</div>
+            <div className="ui-mono" style={{ fontSize: 11, opacity: 0.6, marginBottom: 8 }}>MASTERY · 最薄弱在前{usingLocal ? ' · 本机' : ''}</div>
             {concepts.map((concept) => (
               <div key={concept.id} style={{ marginBottom: 10 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5 }}>

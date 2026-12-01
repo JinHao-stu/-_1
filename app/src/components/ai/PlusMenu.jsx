@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import { createPortal } from 'react-dom'
 import {
   BookOpen, CalendarDays, Check, ChevronRight, Clock3, Command, FileText, FlaskConical,
-  FolderOpen, Globe2, History, ListTree, Paperclip, Plug, Presentation, Puzzle,
+  FolderOpen, Globe2, History, ListTree, Paperclip, Plug, Presentation, Puzzle, X,
   Sparkles, Target, Workflow,
 } from 'lucide-react'
 import './ai.css'
@@ -49,6 +49,7 @@ export default function PlusMenu({
   skills = [],
   plugins = [],
   onPickTool,
+  onAttach,
   onResearch,
   onLab,
   onTimer,
@@ -59,6 +60,7 @@ export default function PlusMenu({
 }) {
   const [open, setOpen] = useState(false)
   const [deck, setDeck] = useState('')
+  const [query, setQuery] = useState('')
   const [pos, setPos] = useState(null)
   const triggerRef = useRef(null)
   const panelRef = useRef(null)
@@ -132,6 +134,14 @@ export default function PlusMenu({
   ))
   const skillList = (Array.isArray(skills) ? skills : []).filter((skill) => skill?.name)
   const pluginList = (Array.isArray(plugins) ? plugins : []).filter((plugin) => plugin?.name)
+  // 一个搜索框同时找技能 / 插件 / MCP，不再让用户记住它们分别藏在哪一节。
+  const q = query.trim().toLowerCase()
+  const hit = (...values) => !q || values.some((value) => String(value || '').toLowerCase().includes(q))
+  const skillHits = skillList.filter((skill) => hit(skill.name, skill.description))
+  const pluginHits = pluginList.filter((plugin) => hit(plugin.name, plugin.description))
+  const mcpHits = mcpServers.filter((server) => hit(server.name, server.description))
+  const totalHits = q ? skillHits.length + pluginHits.length + mcpHits.length : 0
+  const capChip = (label) => <span className="ai-plus-badge">{label}</span>
 
   return (
     <div className={`ai-plus ${className}`.trim()}>
@@ -164,19 +174,48 @@ export default function PlusMenu({
               bottom: pos.openUp ? pos.bottom : 'auto',
             }}
           >
-            <Group label="学习与产出">
-              <MenuItem icon={<Target size={14} />} label="目标" hint="打开伴学计划，查看今天的目标与安排" onClick={() => go('plan')} />
-              <MenuItem icon={<CalendarDays size={14} />} label="计划" hint="课程、作业、待办与本周安排" onClick={() => go('plan')} />
-              <MenuItem icon={<Presentation size={14} />} label="PPT" hint="把一段内容整理成演示稿" badge="即将上线" disabled />
-              <MenuItem icon={<Globe2 size={14} />} label="站点" hint="在内置浏览器打开网页或站点" onClick={() => go('browser')} />
-              <MenuItem icon={<FolderOpen size={14} />} label="工作区文件" hint="打开笔记库与素材文件" onClick={() => go('vault')} />
-              <MenuItem icon={<History size={14} />} label="任务记录" hint="查看学习回执与最近运行记录" onClick={() => go('receipt')} />
+            <div className="ai-plus-search">
+              <input
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="搜技能 / 插件 / MCP…"
+                aria-label="搜索技能、插件与 MCP"
+              />
+              {query ? <button type="button" onClick={() => setQuery('')} aria-label="清空搜索"><X size={11} /></button> : null}
+            </div>
+
+            {q ? (
+              <Group label={`搜索结果 · ${totalHits}`}>
+                {skillHits.slice(0, 6).map((skill) => (
+                  <MenuItem key={`q-skill-${skill.id || skill.name}`} icon={<Sparkles size={13} />} label={skill.name} hint={skill.description || '技能 · 本轮启用'} badge="技能" onClick={() => run(() => onPickTool?.({ type: 'skill', id: skill.id || skill.name, name: skill.name, description: skill.description, instructions: skill.instructions }))} />
+                ))}
+                {pluginHits.slice(0, 6).map((plugin) => (
+                  <MenuItem key={`q-plugin-${plugin.id || plugin.name}`} icon={<Puzzle size={13} />} label={plugin.name} hint={plugin.description || '插件 · 本轮启用'} badge="插件" onClick={() => run(() => onPickTool?.({ type: 'plugin', id: plugin.id || plugin.name, name: plugin.name, description: plugin.description, instructions: plugin.instructions }))} />
+                ))}
+                {mcpHits.slice(0, 6).map((server) => (
+                  <MenuItem key={`q-mcp-${server.name}`} icon={<Plug size={13} />} label={server.name} hint={`${Array.isArray(server.tools) ? server.tools.length : 0} 个工具 · 本轮启用`} badge="MCP" onClick={() => run(() => {
+                    const safeName = String(server.name).replace(/[^\p{L}\p{N} _.-]/gu, '').slice(0, 60)
+                    onPickTool?.({ type: 'mcp', id: `mcp:${safeName}`, name: safeName, description: `MCP Server · ${Array.isArray(server.tools) ? server.tools.length : 0} tools`, instructions: `本轮启用 MCP Server「${safeName}」；只有在需要其工具时才调用，不要编造工具结果。` })
+                  })} />
+                ))}
+                {!totalHits ? <div className="ai-plus-empty">没有匹配的技能 / 插件 / MCP。可以去设置里安装或新建。</div> : null}
+              </Group>
+            ) : null}
+
+            <Group label="附加到本轮">
+              <MenuItem icon={<Target size={14} />} label="今日目标" hint="把计划里的目标与待办加入本轮上下文" onClick={() => run(() => onAttach?.('goal'))} />
+              <MenuItem icon={<CalendarDays size={14} />} label="计划与作业" hint="把当前计划、作业与本周安排加入本轮" onClick={() => run(() => onAttach?.('plan'))} />
+              <MenuItem icon={<Presentation size={14} />} label="PPT 大纲" hint="附加一条指令：把本轮内容整理成演示稿" onClick={() => run(() => onAttach?.('slides'))} />
+              <MenuItem icon={<Globe2 size={14} />} label="最近网页" hint="把内置浏览器最近访问的网页加入引用" onClick={() => run(() => onAttach?.('site'))} />
+              <MenuItem icon={<FolderOpen size={14} />} label="笔记索引" hint="把最近笔记加入本轮可检索范围" onClick={() => run(() => onAttach?.('notes'))} />
+              <MenuItem icon={<History size={14} />} label="学习回执" hint="把最近运行与回执加入本轮上下文" onClick={() => run(() => onAttach?.('receipt'))} />
+              <MenuItem icon={<ListTree size={14} />} label="导图指令" hint="附加指令：把本轮整理成思维导图" onClick={() => run(() => onAttach?.('mindmap'))} />
             </Group>
 
             <Group label="能力">
               <MenuItem icon={<Plug size={14} />} label="插件" hint={deck === 'plugins' ? '收起插件列表' : '在本轮直接启用一个插件'} checked={deck === 'plugins'} onClick={() => setDeck(deck === 'plugins' ? '' : 'plugins')} />
               {deck === 'plugins' ? (
-                pluginList.length ? pluginList.slice(0, 8).map((plugin) => (
+                pluginList.length ? pluginList.slice(0, 12).map((plugin) => (
                   <MenuItem
                     key={`inline-plugin-${plugin.id || plugin.name}`}
                     icon={<Puzzle size={13} />}
@@ -188,7 +227,7 @@ export default function PlusMenu({
               ) : null}
               <MenuItem icon={<Sparkles size={14} />} label="技能" hint={deck === 'skills' ? '收起技能列表' : '在本轮直接启用一个技能'} checked={deck === 'skills'} onClick={() => setDeck(deck === 'skills' ? '' : 'skills')} />
               {deck === 'skills' ? (
-                skillList.length ? skillList.slice(0, 8).map((skill) => (
+                skillList.length ? skillList.slice(0, 12).map((skill) => (
                   <MenuItem
                     key={`inline-skill-${skill.id || skill.name}`}
                     icon={<Sparkles size={13} />}
@@ -198,7 +237,7 @@ export default function PlusMenu({
                   />
                 )) : <div className="ai-plus-empty">还没有技能；可去设置里创建或从 GitHub 安装。</div>
               ) : null}
-              <MenuItem icon={<Workflow size={14} />} label="自动化" hint="工作流：把重复步骤串起来" onClick={() => go('workflows')} />
+              <MenuItem icon={<Workflow size={14} />} label="自动化" hint="工作流页面：把重复步骤串起来（独立页面）" onClick={() => go('workflows')} />
             </Group>
 
             <Group label="本轮">
@@ -230,7 +269,7 @@ export default function PlusMenu({
                 onClick={() => { if (!mcpServers.length) { run(onMcp); return } setDeck(deck === 'mcp' ? '' : 'mcp') }}
               />
               {deck === 'mcp' ? (
-                mcpServers.length ? mcpServers.slice(0, 8).map((server) => (
+                mcpServers.length ? mcpServers.slice(0, 12).map((server) => (
                   <MenuItem
                     key={`inline-mcp-${server.name}`}
                     icon={<FileText size={13} />}
@@ -280,7 +319,7 @@ export default function PlusMenu({
               </Group>
             ) : null}
 
-            <div className="ai-plus-foot">选中技能 / 插件后会成为可移除的本轮标签；「即将上线」的入口不会执行任何操作。</div>
+            <div className="ai-plus-foot">除「自动化」外，这里的功能都会附加到本轮：成为可移除的引用或指令，不会把你切到别的页面。</div>
           </div>
         ) : null,
         document.body,

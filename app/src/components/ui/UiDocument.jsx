@@ -289,40 +289,41 @@ function bvidOf(block) {
 }
 
 function VideoBlock({ block }) {
-  const [playing, setPlaying] = useState(false)
   const [native, setNative] = useState(false)
   const [failed, setFailed] = useState('')
   const bvid = bvidOf(block)
   const src = block.provider === 'youtube'
-    ? `https://www.youtube-nocookie.com/embed/${encodeURIComponent(block.id)}`
-    : `https://player.bilibili.com/player.html?bvid=${encodeURIComponent(block.id)}&autoplay=0`
+    ? `https://www.youtube-nocookie.com/embed/${encodeURIComponent(block.id)}?rel=0`
+    : `https://player.bilibili.com/player.html?bvid=${encodeURIComponent(block.id)}&autoplay=0&danmaku=0&high_quality=1`
   const href = block.provider === 'bilibili' && bvid ? `https://www.bilibili.com/video/${bvid}` : (block.url || '')
   return (
     <BlockFrame type="video" title={block.title} caption={block.caption} evidence={block.evidence}>
-      {!playing && !native ? (
-        <div className="ui-row" style={{ gap: 8, flexWrap: 'wrap' }}>
-          <Btn size="sm" onClick={() => setPlaying(true)}>加载视频（来自 {block.provider}）</Btn>
-          {bvid ? <Btn size="sm" variant="ghost" onClick={() => setNative(true)}>本地直连播放</Btn> : null}
-          {href ? <a className="ui-btn ui-btn-subtle ui-btn-sm" href={href} target="_blank" rel="noreferrer">在站内浏览器打开</a> : null}
-        </div>
-      ) : native ? (
+      {native ? (
         <div className="ui-video-native">
           <video controls playsInline preload="metadata" src={apiUrl(`/api/media/bilibili/stream?bvid=${encodeURIComponent(bvid)}`)}
-            onError={() => setFailed('直连播放失败：B 站可能限制了版权/地区。点“在站内浏览器打开”继续。')} />
+            onError={() => setFailed('直连播放失败：B 站风控/版权限制。切回内嵌播放器，或点“在站内浏览器打开”。')} />
           {failed ? <p className="ui-muted">{failed}</p> : null}
-          <button type="button" className="ui-btn ui-btn-subtle ui-btn-sm" onClick={() => { setNative(false); setFailed('') }}>返回</button>
+          <button type="button" className="ui-btn ui-btn-subtle ui-btn-sm" onClick={() => { setNative(false); setFailed('') }}>返回内嵌播放器</button>
         </div>
       ) : (
-        <iframe
-          title="伴看视频"
-          data-frame-kind="external-video"
-          className="ui-external-embed"
-          src={src}
-          style={{ width: '100%', aspectRatio: '16 / 9', border: 0, borderRadius: 10 }}
-          sandbox="allow-scripts allow-same-origin allow-presentation"
-          allow="accelerometer; encrypted-media; gyroscope; picture-in-picture"
-          referrerPolicy="no-referrer"
-        />
+        <>
+          <iframe
+            title="伴看视频"
+            data-frame-kind="external-video"
+            className="ui-external-embed"
+            src={src}
+            style={{ width: '100%', aspectRatio: '16 / 9', border: 0, borderRadius: 10 }}
+            sandbox="allow-scripts allow-same-origin allow-presentation"
+            allow="accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+            allowFullScreen
+            referrerPolicy="no-referrer"
+          />
+          <div className="ui-row" style={{ gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
+            {bvid ? <Btn size="sm" variant="ghost" onClick={() => setNative(true)}>本地直连播放</Btn> : null}
+            {href ? <a className="ui-btn ui-btn-subtle ui-btn-sm" href={href} target="_blank" rel="noreferrer">在站内浏览器打开</a> : null}
+            <span className="ui-muted" style={{ fontSize: 11.5 }}>黑屏或提示无法播放时，用右侧按钮在站内浏览器继续。</span>
+          </div>
+        </>
       )}
       {block.checkpoints.length ? (
         <ul className="ui-muted" style={{ marginTop: 8, paddingLeft: 18 }}>
@@ -346,9 +347,7 @@ function VideoSuggestionBlock({ block }) {
     <BlockFrame type="video_suggestion" title={block.title} caption={block.reason} evidence={block.evidence}>
       <p className="ui-muted" style={{ marginBottom: 8 }}>你也可以看这个：{block.reason}</p>
       {isPlayer && playerUrl ? (
-        !playing ? (
-          <Btn size="sm" onClick={() => setPlaying(true)}>加载播放器（{block.provider === 'bilibili' ? 'B 站' : 'YouTube'}）</Btn>
-        ) : (
+        block.provider === 'bilibili' || playing ? (
           <iframe
             title={block.title}
             data-frame-kind="external-video"
@@ -356,9 +355,12 @@ function VideoSuggestionBlock({ block }) {
             src={playerUrl}
             style={{ width: '100%', aspectRatio: '16 / 9', border: 0, borderRadius: 10 }}
             sandbox="allow-scripts allow-same-origin allow-presentation"
-            allow="accelerometer; encrypted-media; gyroscope; picture-in-picture"
+            allow="accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+            allowFullScreen
             referrerPolicy="no-referrer"
           />
+        ) : (
+          <Btn size="sm" onClick={() => setPlaying(true)}>加载 YouTube 播放器（国内网络可能无法加载，可改用站内浏览器）</Btn>
         )
       ) : null}
       {href ? (
