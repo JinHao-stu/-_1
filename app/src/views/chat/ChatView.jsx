@@ -1,8 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import {
-AlertCircle, Archive, ArchiveRestore, Bookmark, BookOpen, Brain, Check, Compass, Copy, GraduationCap, Highlighter, History, Layers, Lightbulb, Link2,
-  MessageSquare, MessageSquarePlus, MoonStar, MoreHorizontal, PanelLeft, PanelRight, Plus, Search, Settings, Share2, Sprout, Stethoscope, StickyNote, Target, Timer, Trash2, Users, X,
+  AlertCircle, Archive, ArchiveRestore, BookOpen, Bookmark, Brain, Check, Compass, Copy, FileDown, GraduationCap, Highlighter, History, Layers, Lightbulb, Link2, MessageSquare, MessageSquarePlus, MoonStar, MoreHorizontal, PanelLeft, PanelRight, Plus, Search, Settings, Share2, Sprout, Stethoscope, StickyNote, Target, Timer, Trash2, Users, X,
 } from 'lucide-react'
 import Composer from './Composer.jsx'
 import ChatHome from './ChatHome.jsx'
@@ -15,6 +14,8 @@ import PlanCard, { parsePlanBlock } from '../../components/chat/PlanCard.jsx'
 import LiteratureCard from '../../components/chat/LiteratureCard.jsx'
 import SedimentCard from '../../components/chat/SedimentCard.jsx'
 import { focusTimer } from '../../lib/focus-timer.js'
+import { exportDoc, exportMarkdown, exportPdf } from '../../lib/exporters.js'
+import { uploadGeneratedDocument } from '../../lib/assets.js'
 import { loadHistory } from '../../lib/browser.js'
 import { collabIdFromLocation, collabLink, createCollabRoom, getCollabRoom, postCollabMessage } from '../../lib/collab.js'
 import { eventQueue, logEvent } from '../../lib/event-log.js'
@@ -1814,6 +1815,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
   }, [teamsData, canChat, activeProfile?.id, commitMessages, updateMessage, runTeam, saveConversation, refreshConversations, addSessionArtifact, advanceSession, showToast])
 
   const [studioAsk, setStudioAsk] = useState(null)
+  const [exportFor, setExportFor] = useState(null)
 
   // 分档生成：标准/精做走服务端任务，每步一个请求，进度实时写回这条气泡。
   const runStudioJob = useCallback(async ({ kind, topic, tier, placeholderId, token }) => {
@@ -3251,6 +3253,31 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
     }
   }
 
+  // 回答里的好内容要能变成真正的交付物：Markdown / Word / PDF，并把 Word 落到云端原文存储。
+  const exportMessage = async (msg, format) => {
+    if (!msg?.content) { showToast('这条回复没有可导出的正文', 'warn'); return }
+    const question = [...messagesRef.current].slice(0, messagesRef.current.findIndex((item) => item.id === msg.id) + 1)
+      .reverse().find((item) => item.role === 'user')?.display || '对话回答'
+    const title = `${question.slice(0, 40)}`
+    const markdown = msg.courseDoc?.blocks?.length
+      ? msg.content
+      : [msg.content, (msg.meta?.links || []).length ? `\n## 来源\n\n${msg.meta.links.map((url) => `- ${url}`).join('\n')}` : ''].join('\n')
+    try {
+      if (format === 'md') exportMarkdown({ title, markdown })
+      else if (format === 'pdf') exportPdf({ title, markdown })
+      else {
+        const bytes = await exportDoc({ title, markdown })
+        const asset = await uploadGeneratedDocument({ name: `${title.replace(/[\\/:*?"<>|]/g, '-') || 'coisle'}.docx`, bytes })
+        addSessionArtifact({ kind: 'doc', id: asset.id, title: `${title}（Word）`, view: 'vault', payload: { asset_id: asset.id } })
+        showToast('已导出 Word 并存入云端原文，可在笔记库点开元文件预览', 'success')
+        refreshVault?.()
+      }
+      setExportFor(null)
+    } catch (error) {
+      showToast(`导出失败：${String(error?.message || error).slice(0, 120)}`, 'warn')
+    }
+  }
+
   const saveAsNote = async (msg) => {
     const idx = messages.findIndex((m) => m.id === msg.id)
     const question = [...messages.slice(0, idx)].reverse().find((m) => m.role === 'user')?.display || '对话摘录'
@@ -4138,6 +4165,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
                   <div className="ai-msg-more-body">
                     <button type="button" className="msg-action" onClick={() => openRemember(msg)}><Bookmark size={12} /> 记住</button>
                     <button type="button" className="msg-action" onClick={() => saveAsNote(msg)}><StickyNote size={12} /> 存为笔记</button>
+                    <button type="button" className="msg-action" onClick={() => setExportFor(msg)}><FileDown size={12} /> 导出文档</button>
                     {msg.id === lastAssistantId && (
                       <button type="button" className="msg-action" onClick={() => extractExperience(msg)} disabled={extracting === msg.id}>
                         {extracting === msg.id ? <Spinner size={11} /> : <Sprout size={12} />} 沉淀经验
@@ -4823,6 +4851,19 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
             <div className="ui-muted">分享只包含最近 12 条消息的纯文本摘要；不会上传附件与笔记正文。</div>
           </div>
         </Modal>
+
+      <Modal
+        open={Boolean(exportFor)}
+        onClose={() => setExportFor(null)}
+        title="导出这条回答"
+        subtitle="Word 会同时存入云端原文存储，之后可以在笔记里打开、批注和引用；Markdown 与 PDF 走本机下载。"
+      >
+        <div className="ui-stack">
+          <Btn variant="primary" size="sm" onClick={() => exportMessage(exportFor, 'docx')}>Word（.docx · 落云端）</Btn>
+          <Btn variant="ghost" size="sm" onClick={() => exportMessage(exportFor, 'md')}>Markdown（.md）</Btn>
+          <Btn variant="ghost" size="sm" onClick={() => exportMessage(exportFor, 'pdf')}>PDF（浏览器打印）</Btn>
+        </div>
+      </Modal>
 
       <Modal
         open={Boolean(studioAsk)}

@@ -2,11 +2,11 @@
  * Artifact 注册表：产物统一身份与版本。
  * 只做纯函数；存储仍由 sessions/notes/cards 等现有文档持有。
  */
-export const ARTIFACT_KINDS = Object.freeze(['note', 'card', 'plan', 'mindmap', 'palace', 'team', 'quiz', 'canvas', 'workflow', 'browser', 'music', 'game', 'exam', 'drawing'])
+export const ARTIFACT_KINDS = Object.freeze(['note', 'card', 'plan', 'mindmap', 'palace', 'team', 'quiz', 'canvas', 'workflow', 'browser', 'music', 'game', 'exam', 'drawing', 'doc', 'deck', 'sheet'])
 export const ARTIFACT_LABELS = Object.freeze({
   note: '笔记', card: '闪卡', plan: '计划', mindmap: '导图', palace: '知栖', team: '专家团',
   quiz: '小测', canvas: '画布', workflow: '工作流', browser: '网页快照', music: '音乐',
-  game: '游戏', exam: '考试', drawing: '画图',
+  game: '游戏', exam: '考试', drawing: '画图', doc: '文档', deck: '演示', sheet: '表格',
 })
 
 const text = (value, max = 300) => String(value ?? '').trim().slice(0, max)

@@ -134,21 +134,50 @@ function wordRuns(text, TextRun, ExternalHyperlink) {
   })
 }
 
-export async function exportDoc({ title = 'COISLE 导出', markdown = '' } = {}) {
-  const { Document, Packer, Paragraph, HeadingLevel, TextRun, ExternalHyperlink } = await import('docx')
+async function buildDocx({ title = 'COISLE 导出', markdown = '' }) {
+  const { Document, Packer, Paragraph, HeadingLevel, TextRun, ExternalHyperlink, Table, TableRow, TableCell, WidthType } = await import('docx')
   const lines = String(markdown || '').replace(/\r\n?/g, '\n').split('\n')
   const paragraphs = [new Paragraph({ text: title, heading: HeadingLevel.TITLE })]
-  for (const line of lines) {
+  const cellParagraph = (value) => new Paragraph({ children: wordRuns(value, TextRun, ExternalHyperlink) })
+  // 表格是学习资料里最常见的结构（对比表、错题表、数据表），之前直接被丢掉，
+  // 导出的 Word 就缺了最关键的一段内容。
+  const tableFrom = (rows) => {
+    const cells = rows.map((row) => row.split('|').slice(1, -1).map((cell) => cell.trim()))
+    const header = cells[0] || []
+    const body = cells.slice(1).filter((row) => !row.every((cell) => /^:?-{2,}:?$/.test(cell || '')))
+    return new Table({
+      width: { size: 100, type: WidthType.PERCENTAGE },
+      rows: [
+        new TableRow({ tableHeader: true, children: header.map((cell) => new TableCell({ children: [new Paragraph({ children: wordRuns(cell, TextRun, ExternalHyperlink) })] })) }),
+        ...body.map((row) => new TableRow({ children: row.map((cell) => new TableCell({ children: [cellParagraph(cell)] })) })),
+      ],
+    })
+  }
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]
     if (!line.trim()) continue
+    if (/^\s*\|.*\|\s*$/.test(line)) {
+      const block = []
+      while (index < lines.length && /^\s*\|.*\|\s*$/.test(lines[index])) block.push(lines[index].trim())
+      index -= 1
+      if (block.length >= 2) { paragraphs.push(new Paragraph({ text: '' })); paragraphs.push(tableFrom(block)); paragraphs.push(new Paragraph({ text: '' })) }
+      continue
+    }
     const heading = line.match(/^(#{1,6})\s+(.+)$/)
     const bullet = line.match(/^\s*[-*+]\s+(.+)$/)
     const ordered = line.match(/^\s*\d+[.)]\s+(.+)$/)
     const quote = line.match(/^>\s?(.+)$/)
+    const figure = line.match(/^\s*!\[([^\]]*)\]\(([^)]+)\)\s*$/)
     if (heading) {
       paragraphs.push(new Paragraph({
         heading: Object.values(HeadingLevel).find((level) => String(level).endsWith(String(heading[1].length))),
         children: wordRuns(heading[2], TextRun, ExternalHyperlink),
       }))
+    } else if (figure) {
+      // 图片：同源或 data: 能取到字节就真嵌进 Word；外链退化成可点链接，不假装嵌入成功。
+      const embedded = await embedImage(figure[2])
+      if (embedded) paragraphs.push(embedded)
+      else paragraphs.push(new Paragraph({ children: [new ExternalHyperlink({ link: figure[2], children: [new TextRun({ text: `图片：${figure[1] || figure[2]}`, style: 'Hyperlink' })] })] }))
     } else if (bullet || ordered) {
       paragraphs.push(new Paragraph({ children: wordRuns((bullet || ordered)[1], TextRun, ExternalHyperlink), bullet: bullet ? { level: 0 } : undefined, numbering: ordered ? { reference: 'coisle-numbering', level: 0 } : undefined }))
     } else if (quote) {
@@ -164,7 +193,53 @@ export async function exportDoc({ title = 'COISLE 导出', markdown = '' } = {})
     sections: [{ children: paragraphs }],
   })
   const buffer = await Packer.toBuffer(document)
+  return buffer
+}
+
+export async function exportDoc({ title = 'COISLE 导出', markdown = '' } = {}) {
+  const buffer = await buildDocx({ title, markdown })
   saveBlob(buffer, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', safeFilename(title, 'docx'))
+  return buffer
+}
+
+/** 只给 data: 与同源图片，外链不假装嵌入成功。 */
+export async function docxBuffer({ title = 'COISLE 导出', markdown = '' } = {}) {
+  return buildDocx({ title, markdown })
+}
+
+/** 取图片字节：只接受 data: 与同源 http(s)，避免把外链图片悄悄变成损坏图。 */
+async function embedImage(src) {
+  const value = String(src || '').trim()
+  const sameOrigin = /^https?:\/\//i.test(value) && (() => { try { return new URL(value).origin === window.location.origin } catch { return false } })()
+  if (!/^data:image\//i.test(value) && !sameOrigin) return null
+  try {
+    const { ImageRun } = await import('docx')
+    const response = await fetch(value)
+    if (!response.ok) return null
+    const bytes = new Uint8Array(await response.arrayBuffer())
+    if (!bytes.length) return null
+    const type = (response.headers.get('content-type') || 'image/png').split(';')[0]
+    const format = type.includes('png') ? 'png' : type.includes('jpeg') ? 'jpg' : type.includes('gif') ? 'gif' : type.includes('webp') ? 'webp' : ''
+    if (!format) return null
+    const size = await image_size(bytes)
+    return new Paragraph({ children: [new ImageRun({ data: bytes, transformation: { width: size.width, height: size.height } })] })
+  } catch { return null }
+}
+
+async function image_size(bytes) {
+  try {
+    const blob = new Blob([bytes])
+    const url = URL.createObjectURL(blob)
+    const measurement = await new Promise((resolve) => {
+      const img = new Image()
+      img.onload = () => resolve({ width: img.naturalWidth, height: img.naturalHeight })
+      img.onerror = () => resolve({ width: 320, height: 200 })
+      img.src = url
+    })
+    URL.revokeObjectURL(url)
+    const ratio = Math.min(1, 520 / Math.max(1, measurement.width))
+    return { width: Math.round(measurement.width * ratio), height: Math.round(measurement.height * ratio) }
+  } catch { return { width: 320, height: 200 } }
 }
 
 export function exportPdf({ title = 'COISLE 导出', markdown = '' } = {}) {

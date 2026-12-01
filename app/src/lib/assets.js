@@ -63,8 +63,24 @@ export async function uploadOriginal(file, options = {}) {
   })
 }
 
-export async function getOriginalAsset(id, options = {}) {
-  if (!id) throw new Error('缺少原文资产 ID')
+/**
+ * 生成的文档落库：Word/PPT/表格等产物必须是可再次打开的对象，
+ * 而不是浏览器里一次性下载后就消失的 blob。
+ */
+export async function uploadGeneratedDocument({ name = 'COISLE 文档.docx', bytes, type, notePath = '', tags = [] }, options = {}) {
+  if (!bytes?.length) throw new Error('生成的文档为空')
+  if (bytes.length > MAX_ASSET_BYTES) throw new Error('文档超过 8 MiB，无法持久化')
+  const extension = String(name).split('.').pop().toLowerCase()
+  const mime = type || FILE_TYPES[extension]
+  if (!mime) throw new Error(`暂不支持持久化 .${extension} 文档`)
+  return assetRequest('/api/assets', {
+    method: 'PUT', signal: options.signal,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, type: mime, data: bytesToBase64(new Uint8Array(bytes)), notePath, tags }),
+  })
+}
+
+export async function getOriginalAsset(id, options = {}) {  if (!id) throw new Error('缺少原文资产 ID')
   const asset = await assetRequest(`/api/assets/${encodeURIComponent(id)}`, { signal: options.signal })
   const bytes = base64ToBytes(asset.data)
   if (bytes.byteLength > MAX_ASSET_BYTES || bytes.byteLength !== Number(asset.size)) throw new Error('原文数据校验失败')
