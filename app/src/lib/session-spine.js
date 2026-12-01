@@ -6,7 +6,11 @@
  * 这一轮在学什么、走到哪一步、下一步是什么、产物落在哪、有哪些作答证据。
  */
 import { getOwnerScope } from './owner-scope.js'
-import { normalizeArtifact as normalizeRegistryArtifact, mergeArtifact } from '../../../functions/artifact-registry.mjs'
+import {
+  ARTIFACT_LABELS,
+  normalizeArtifact as normalizeRegistryArtifact,
+  mergeArtifact,
+} from '../../../functions/artifact-registry.mjs'
 
 export const SPINE_VERSION = 1
 const KEY = 'coisle.sessions.v1'
@@ -25,15 +29,8 @@ export const STAGE_LABEL = {
   done: '完成',
 }
 
-export const ARTIFACT_LABEL = {
-  note: '笔记',
-  card: '闪卡',
-  plan: '计划',
-  mindmap: '导图',
-  palace: '知栖',
-  team: '专家团',
-  quiz: '小测',
-}
+// 产物类型标签与注册表保持同一份来源，避免新增类型在界面上显示英文 kind。
+export const ARTIFACT_LABEL = ARTIFACT_LABELS
 
 const nowIso = (now = Date.now()) => new Date(now).toISOString()
 const text = (value, max = 400) => String(value ?? '').trim().slice(0, max)

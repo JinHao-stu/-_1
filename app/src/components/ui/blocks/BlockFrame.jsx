@@ -13,6 +13,8 @@ const LABELS = {
   sim: '交互实验',
   game: '小游戏',
   quiz: '主动考核',
+  diagnostic: '前测',
+  post_check: '后测',
   steps: '分步例题',
   compare: '对比',
   video: '视频伴看',

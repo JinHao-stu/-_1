@@ -571,7 +571,7 @@ function renderBlock(block, { onQuiz, onEvent }) {
     case 'game': return <GameBlock block={block} />
     case 'quiz': return <QuizBlock block={block} onQuiz={onQuiz} />
     case 'diagnostic': return <QuizBlock block={block} onQuiz={onQuiz} frameType="diagnostic" lead="先测一下：不要求全对，只用来决定怎么讲。" />
-    case 'post_check': return <QuizBlock block={block} onQuiz={onQuiz} frameType="post_check" lead="后测：换一个情境，不看提示再做一次。" />
+    case 'post_check': return <QuizBlock block={block} onQuiz={onQuiz} frameType="post_check" lead="后测：不看提示，再做一次。" />
     case 'steps': return <StepsBlock block={block} />
     case 'compare': return <CompareBlock block={block} />
     case 'video': return <VideoBlock block={block} />

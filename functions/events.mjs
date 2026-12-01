@@ -14,6 +14,8 @@ import { sha256Hex } from './site-logs.mjs'
 export const EVENT_VERSION = 1
 export const MAX_EVENTS = 2000
 export const MAX_ARCHIVE = 8000
+// 归档按条数还不够：每次追加都要整篇重写文档，体积必须封顶。
+export const MAX_ARCHIVE_CHARS = 1_000_000
 export const MAX_BATCH = 50
 export const MAX_EVENT_CHARS = 8000
 export const TRUNCATE_RATIO = 0.25
@@ -148,12 +150,12 @@ export function normalizeEventDoc(input, { now = new Date() } = {}) {
   events.sort((a, b) => a.seq - b.seq)
   const lastSeq = Math.max(Number(raw.lastSeq) || 0, maxSeq)
   const archiveSeen = new Set()
-  const archive = (Array.isArray(raw.archive) ? raw.archive : []).slice(-MAX_ARCHIVE).map((item) => {
+  const archive = trimArchive((Array.isArray(raw.archive) ? raw.archive : []).slice(-MAX_ARCHIVE).map((item) => {
     const event = normalizeEvent(item, { seq: Number(item?.seq) || 0 })
     if (!event || archiveSeen.has(event.id)) return null
     archiveSeen.add(event.id)
     return event
-  }).filter(Boolean)
+  }).filter(Boolean))
   return {
     version: EVENT_VERSION,
     lastSeq,
@@ -166,6 +168,18 @@ export function normalizeEventDoc(input, { now = new Date() } = {}) {
 
 function dedupeKey(event) {
   return event.requestId ? `${event.type}:${event.requestId}` : event.id
+}
+
+/** 归档同时按条数和字符数封顶：超出就从最旧的一条开始丢。 */
+function trimArchive(archive) {
+  const list = archive.slice(-MAX_ARCHIVE)
+  let total = 0
+  for (const event of list) total += chainPayload(event).length + 160
+  while (list.length && total > MAX_ARCHIVE_CHARS) {
+    const dropped = list.shift()
+    total -= chainPayload(dropped).length + 160
+  }
+  return list
 }
 
 export function verifyEvents(input) {
@@ -222,7 +236,7 @@ export function appendEvents(input, incoming = [], { now = new Date() } = {}) {
     const drop = Math.max(1, Math.floor(MAX_EVENTS * TRUNCATE_RATIO))
     truncated = Math.min(drop, events.length - 1)
     const dropped = events.splice(0, truncated)
-    archive = [...archive, ...dropped].slice(-MAX_ARCHIVE)
+    archive = trimArchive([...archive, ...dropped])
     truncatedBeforeSeq = dropped[dropped.length - 1]?.seq || truncatedBeforeSeq
   }
 

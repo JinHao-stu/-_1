@@ -87,8 +87,9 @@ test('restored point lesson renders only the current Markdown point and an ackno
   assert.match(html, /<strong>仅显示当前点<\/strong>/)
   assert.match(html, /解释逼近与等于/)
   assert.doesNotMatch(html, /后续点的正文不应提前显示/)
-  assert.doesNotMatch(html, /textarea/)
-  assert.match(html, /我已理解这一点/)
+  // 复述门现在是自由文本检索练习：没写复述就不能继续。
+  assert.match(html, /textarea/)
+  assert.match(html, /复述完了，继续下一点/)
 })
 
 test('dismissed restored lesson renders nothing until another concept is selected', async () => {

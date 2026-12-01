@@ -23,7 +23,7 @@ const { createLocalAssetStore } = require('./assets')
 const PORT = Number(process.env.PORT || 8787)
 const HOST = '127.0.0.1'
 const DIST = path.join(store.ROOT, 'app', 'dist')
-const VERSION = '6.0.0'
+const VERSION = '6.1.0'
 const LOCAL_RESEARCH_OWNER = 'local-user'
 
 // ---------------------------------------------------------------------------
@@ -887,7 +887,7 @@ async function handleDirectorDecide(req, res) {
   const twin = body.twin && typeof body.twin === 'object' ? body.twin : {}
   const stance = director.chooseStance(signals, { ...twin, motivation: twin.motivation || learner.motivation })
   const ranked = director.rankMoves(director.proposeMoves(signals, stance.stance, twin, { budget: 10 }), { stance: stance.stance, twin, budget: 10 })
-  return json(res, 200, { signals, learner, stance, moves: ranked.slice(0, 4), decision: director.decide(ranked), prompt: learnerMod.learnerStatePrompt ? '' : '' })
+  return json(res, 200, { signals, learner, stance, moves: ranked.slice(0, 4), decision: director.decide(ranked), prompt: learnerMod.learnerStatePrompt(learner) })
 }
 
 async function handlePlan(req, res, action) {

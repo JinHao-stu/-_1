@@ -54,11 +54,26 @@ export function buildLearnerState({ plan = null, twin = null, coach = null, even
   }
 }
 
-/** 给模型/决策器用的紧凑文本；不塞原始事件。 */
+/**
+ * 给模型/决策器用的紧凑文本；不塞原始事件。
+ * 同时兼容两种入参：学情投影（concepts/weak/counts）与导演读到的跨轮状态（evidence/recentErrors）。
+ */
 export function learnerStatePrompt(state) {
-  const weak = (state?.concepts || []).filter((concept) => state.weak.includes(concept.id)).slice(0, 4)
-  return [
-    `概念 ${state?.counts?.concepts || 0} 个；弱项 ${state?.counts?.weak || 0} 个；近期错误 ${state?.counts?.errors || 0} 次。`,
-    ...weak.map((concept) => `- ${concept.name}：掌握度 ${Math.round(concept.mastery * 100)}%，作答 ${concept.attempts} 次`),
-  ].join('\n').slice(0, 1200)
+  if (!state || typeof state !== 'object') return ''
+  const concepts = Array.isArray(state.concepts) ? state.concepts : []
+  const weakIds = Array.isArray(state.weak) ? state.weak : []
+  const counts = state.counts && typeof state.counts === 'object' ? state.counts : {}
+  const lines = []
+  if (counts.concepts !== undefined || counts.weak !== undefined || counts.errors !== undefined) {
+    lines.push(`概念 ${counts.concepts || 0} 个；弱项 ${counts.weak || 0} 个；近期错误 ${counts.errors || 0} 次。`)
+  }
+  for (const concept of concepts.filter((item) => weakIds.includes(item.id)).slice(0, 4)) {
+    lines.push(`- ${concept.name}：掌握度 ${Math.round(concept.mastery * 100)}%，作答 ${concept.attempts} 次`)
+  }
+  const evidence = Array.isArray(state.evidence) ? state.evidence : []
+  for (const item of evidence.slice(0, 4)) lines.push(`- ${text(item, 80)}`)
+  const recentErrors = Math.max(0, Math.trunc(num(state.recentErrors, 0)))
+  if (recentErrors && counts.errors === undefined) lines.push(`- 连续答错 ${recentErrors} 次`)
+  if (!lines.length) return '暂无学情信号：还没有作答记录或近期情绪线索。'
+  return lines.join('\n').slice(0, 1200)
 }

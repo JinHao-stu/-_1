@@ -14,6 +14,9 @@ export default defineConfig({
     port: 5173,
     open: false,
     forwardConsole: false,
+    // 前端直接复用仓库根的 functions/ 纯函数（director、learner-state、artifact-registry 等），
+    // 开发服务器默认不允许访问 app/ 之外的文件，会把模块请求挡成 403。
+    fs: { allow: ['..'] },
     proxy,
   },
   preview: {

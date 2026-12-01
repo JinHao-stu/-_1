@@ -85,6 +85,8 @@ export const useRef = (...args) => host().useRef(...args)
 export const useEffect = (...args) => host().useEffect(...args)
 export const useMemo = (...args) => host().useMemo(...args)
 export const useCallback = (...args) => host().useCallback(...args)
+export const useId = () => 'id'
+export const useLayoutEffect = (...args) => host().useEffect(...args)
 export const createContext = (...args) => host().createContext(...args)
 export const useContext = (context) => context.value
 export const createElement = (...args) => host().createElement(...args)
@@ -92,16 +94,181 @@ export default { createElement }
 `
 
 const apiNames = [
-  'getConfig', 'getVault', 'getCards', 'getConversations', 'getMemory', 'getRuns',
-  'getSkills', 'getExperiences', 'listPlugins', 'getPlan', 'getTeams', 'getSocial',
-  'getCanvas', 'getWorkflows', 'getMcp', 'getSignals', 'recordMasteryApi',
-  'reviewCardApi', 'savePlanApi', 'saveMasteryApi', 'saveCanvasApi', 'getJson',
-  'synthesizeBoundResearch', 'api',
+  'API_BASE',
+  'CLOUD',
+  'addAdminOwner',
+  'addCardsApi',
+  'addMemoryApi',
+  'addTeamSourceApi',
+  'addTeamTaskApi',
+  'answerAssessment',
+  'api',
+  'apiUrl',
+  'appendEventsApi',
+  'askAgentApi',
+  'callMcpTool',
+  'checkEvidence',
+  'clearAdminCache',
+  'clearRunsApi',
+  'clearTeamChat',
+  'coachAct',
+  'coachDismiss',
+  'createAssessment',
+  'createExperienceApi',
+  'createNoteApi',
+  'createPlugin',
+  'createProjectApi',
+  'createSeedApi',
+  'createSkillApi',
+  'deleteCardApi',
+  'deleteCommunityApi',
+  'deleteConversationApi',
+  'deleteExperienceApi',
+  'deleteMcpApi',
+  'deleteMemoryApi',
+  'deleteNoteApi',
+  'deletePlugin',
+  'deleteProjectApi',
+  'deleteSeedApi',
+  'deleteSkillApi',
+  'deleteTeamApi',
+  'deleteTeamSourceApi',
+  'deleteTeamTaskApi',
+  'deleteTextbook',
+  'desensitizeExperienceApi',
+  'disableAdminSite',
+  'disableAdminTotp',
+  'discoverSkillsApi',
+  'dreamApi',
+  'enableAdminTotp',
+  'exportExperiencePackApi',
+  'extractFileApi',
+  'feedbackExperienceApi',
+  'getAdminAuth',
+  'getAdminIdentity',
+  'getAdminLogs',
+  'getAdminOwners',
+  'getAdminRestrictions',
+  'getAdminSite',
+  'getAdminToken',
+  'getAdminUsageSeries',
+  'getAdminUser',
+  'getAdminUsers',
+  'getAssessmentDue',
+  'getCanvas',
+  'getCards',
+  'getCoachToday',
+  'getCommitment',
+  'getCommunity',
+  'getConfig',
+  'getConversation',
+  'getConversations',
+  'getEvents',
+  'getExperiences',
+  'getHealth',
+  'getJson',
+  'getMarketCatalog',
+  'getMcp',
+  'getMemory',
+  'getMyUsage',
+  'getNote',
+  'getPendingAssessment',
+  'getPlan',
+  'getProjects',
+  'getRuns',
+  'getSeeds',
+  'getSignals',
+  'getSkills',
+  'getSocial',
+  'getTeamApps',
+  'getTeamChat',
+  'getTeamSourceApi',
+  'getTeamSources',
+  'getTeamTasks',
+  'getTeams',
+  'getTextbookChapter',
+  'getTextbooks',
+  'getTwin',
+  'getVault',
+  'getWeeklyReview',
+  'getWorkflows',
+  'importCommunityApi',
+  'importExperiencePackApi',
+  'importMcpApi',
+  'importNotesApi',
+  'importPlanApi',
+  'importPlugin',
+  'ingestTextbook',
+  'installMarket',
+  'learnGithub',
+  'listMcpTools',
+  'listPlugins',
+  'listProfileModels',
+  'logRunApi',
+  'loginAdmin',
+  'loginUrl',
+  'patchProjectApi',
+  'patchRunApi',
+  'patchSeedApi',
+  'patchTeamChatMeta',
+  'patchTeamTaskApi',
+  'patchTwinApi',
+  'pickFolder',
+  'promoteSeedApi',
+  'publishCommunityApi',
+  'rateSocialApi',
+  'readUrlApi',
+  'recomputeTwin',
+  'recordCommitmentSessionApi',
+  'recordFocusSession',
+  'recordMasteryApi',
+  'removeAdminOwner',
+  'revealPath',
+  'reviewCardApi',
+  'rotateAdminPassword',
+  'runAdminDiagnose',
+  'runTeamApi',
+  'saveAdminSite',
+  'saveAdminSitePolicy',
+  'saveCanvasApi',
+  'saveCommitmentApi',
+  'saveConfigApi',
+  'saveConversationApi',
+  'saveDonateApi',
+  'saveMasteryApi',
+  'saveNoteApi',
+  'savePlanApi',
+  'saveTeamApi',
+  'saveWorkflowsApi',
+  'searchMarket',
+  'sendTeamChat',
+  'setAdminToken',
+  'setAdminUserRestriction',
+  'setupAdminTotp',
+  'streamChat',
+  'streamTeamChat',
+  'synthesizeBoundResearch',
+  'teamBrowserApi',
+  'testAdminSite',
+  'testMcpConnection',
+  'testProfile',
+  'toggleStarApi',
+  'transcribeAudio',
+  'updateCardApi',
+  'updateExperienceApi',
+  'updateMcpApi',
+  'updateMemoryApi',
+  'updatePlugin',
+  'updateSkillApi',
+  'updateTeamApi',
+  'verifyAdversarial',
+  'voteCommunityApi',
+  'webReadApi',
+  'webSearchApi',
+  'wikiApi',
 ]
 const apiModule = `
-export const CLOUD = false
-export const loginUrl = () => '/login'
-${apiNames.map((name) => `export const ${name} = (...args) => globalThis.__api.${name}(...args)`).join('\n')}
+${apiNames.map((name) => `export const ${name} = (...args) => globalThis.__api?.${name}?.(...args)`).join('\n')}
 `
 
 async function loadFrontend(entry, kind) {
@@ -121,16 +288,19 @@ async function loadFrontend(entry, kind) {
         if (/lib\/exporters\.js$/.test(id)) return { id: 'exporters', external: false }
         if (id === './api.js' || /lib\/api\.js$/.test(id)) return { id: 'api', external: false }
         if (/lib\/app-context\.jsx$/.test(id) && kind === 'canvas' && importer?.endsWith('CanvasView.jsx')) return { id: 'app-context', external: false }
+        // Vite 的 ?url / ?raw 与 OCR worker 依赖在这套裸 rolldown 里无法解析，测试里用空模块顶替。
+        if (/[?&](url|raw)(\b|$)/.test(id) || /tesseract|pdf\.worker/.test(id)) return { id: `stub:${id}`, external: false }
         return null
       },
       load(id) {
+        if (id.startsWith('stub:')) return 'export default ""'
         if (id === 'react') return reactModule
         if (id === 'api') return apiModule
         if (id === 'app-context') return 'export const useApp = () => globalThis.__canvasApp'
         if (id === 'style') return ''
         if (id === 'exporters') return 'export const exportDoc = async () => {}; export const exportMarkdown = () => {}; export const exportPdf = () => {}'
         if (id === 'icons') {
-          const names = ['DoorOpen', 'Download', 'Frame', 'Layers', 'Link2', 'Map', 'Maximize2', 'MousePointer2', 'Network', 'Plus', 'Search', 'StickyNote', 'Trash2', 'Type', 'Wand2', 'X', 'ZoomIn', 'ZoomOut']
+          const names = ['Activity', 'AlarmClock', 'AlertCircle', 'AlertTriangle', 'Archive', 'ArchiveRestore', 'ArrowDown', 'ArrowDownRight', 'ArrowDownToLine', 'ArrowLeft', 'ArrowRight', 'ArrowRightLeft', 'ArrowUp', 'ArrowUpRight', 'AtSign', 'BadgeCheck', 'Bell', 'BellOff', 'BellRing', 'Bold', 'BookMarked', 'BookOpen', 'BookOpenCheck', 'Bookmark', 'Bot', 'Brain', 'BrainCircuit', 'Brush', 'Cable', 'CalendarCheck', 'CalendarCheck2', 'CalendarClock', 'CalendarDays', 'Camera', 'Captions', 'Castle', 'ChartLine', 'Check', 'CheckCircle2', 'ChevronDown', 'ChevronLeft', 'ChevronRight', 'ChevronUp', 'ChevronsLeft', 'ChevronsRight', 'Circle', 'CircleCheck', 'CircleDot', 'Clapperboard', 'ClipboardCheck', 'ClipboardList', 'ClipboardPaste', 'Clock3', 'Cloud', 'Code2', 'Coffee', 'Coins', 'Columns2', 'Command', 'Compass', 'Cookie', 'Copy', 'CornerDownLeft', 'Database', 'Diamond', 'DoorOpen', 'Download', 'Eraser', 'ExternalLink', 'Eye', 'EyeOff', 'Figma', 'FileCheck2', 'FileCode2', 'FileJson', 'FileMusic', 'FilePlus2', 'FileText', 'FileUp', 'Fingerprint', 'Flag', 'Flame', 'FlaskConical', 'Focus', 'Folder', 'FolderClosed', 'FolderOpen', 'FolderPlus', 'FolderTree', 'Frame', 'Gamepad2', 'Gauge', 'GitBranch', 'Github', 'Globe', 'Globe2', 'GraduationCap', 'Grid3x3', 'GripVertical', 'Hand', 'Hash', 'Heading2', 'Heart', 'HelpCircle', 'Highlighter', 'History', 'Home', 'Image', 'ImageIcon', 'Import', 'Inbox', 'Info', 'Italic', 'KeyRound', 'Languages', 'Layers', 'Layers3', 'LayoutGrid', 'LayoutTemplate', 'Library', 'Lightbulb', 'Link2', 'List', 'ListChecks', 'ListTodo', 'ListTree', 'ListVideo', 'Loader2', 'Lock', 'LockKeyhole', 'LogIn', 'LogOut', 'Map', 'Maximize2', 'Menu', 'MessageCircle', 'MessageCircleQuestion', 'MessageSquare', 'MessageSquarePlus', 'MessageSquareQuote', 'MessagesSquare', 'Mic', 'Minimize2', 'Minus', 'MinusCircle', 'Moon', 'MoonStar', 'MoreHorizontal', 'MousePointer2', 'Music', 'Music2', 'Network', 'NotebookPen', 'NotebookText', 'Package', 'PackagePlus', 'Palette', 'PanelLeft', 'PanelRight', 'PanelRightClose', 'Paperclip', 'Pause', 'PenLine', 'PenTool', 'Pencil', 'PencilLine', 'Phone', 'PhoneOutgoing', 'Pin', 'PinOff', 'Play', 'Plug', 'PlugZap', 'Plus', 'Presentation', 'Puzzle', 'QrCode', 'Quote', 'ReceiptText', 'Redo2', 'RefreshCw', 'Reply', 'RotateCcw', 'RotateCw', 'Route', 'Save', 'ScrollText', 'Search', 'Send', 'Server', 'Settings', 'Settings2', 'Share2', 'ShieldAlert', 'ShieldCheck', 'ShieldQuestion', 'Sigma', 'SkipBack', 'SkipForward', 'Slack', 'SlidersHorizontal', 'Sparkles', 'Sprout', 'Square', 'SquarePen', 'Star', 'Stethoscope', 'StickyNote', 'Sun', 'Table2', 'Tags', 'Target', 'ThumbsDown', 'ThumbsUp', 'Timer', 'Trash2', 'TrendingUp', 'Trophy', 'Type', 'Undo2', 'Upload', 'User', 'UserRound', 'Users', 'UsersRound', 'Volume2', 'VolumeX', 'Wand2', 'WandSparkles', 'WifiOff', 'Workflow', 'Wrench', 'X', 'XCircle', 'Zap', 'ZoomIn', 'ZoomOut']
           return names.map((name) => `export const ${name} = () => null`).join('\n')
         }
         if (id === 'component') return 'export const Btn = () => null; export const EmptyState = () => null; export const IconBtn = () => null; export default () => null'
@@ -138,10 +308,12 @@ async function loadFrontend(entry, kind) {
       },
     }],
   })
-  const code = result.output.find((output) => output.type === 'chunk').code
   const directory = mkdtempSync(join(tmpdir(), `coisle-${kind}-`))
-  const filename = join(directory, 'bundle.mjs')
-  writeFileSync(filename, code)
+  // rolldown 可能额外产出 runtime 分片：所有分片都要落盘，入口才能 import 到。
+  const chunks = result.output.filter((output) => output.type === 'chunk')
+  const entryChunk = chunks.find((output) => output.isEntry) || chunks[0]
+  for (const chunk of chunks) writeFileSync(join(directory, chunk.fileName), chunk.code)
+  const filename = join(directory, entryChunk.fileName)
   try {
     return await import(pathToFileURL(filename).href)
   } finally {
@@ -149,6 +321,22 @@ async function loadFrontend(entry, kind) {
   }
 }
 
+// 这套测试在 node 里跑组件：浏览器全局对象要补齐，否则 effect 里的 window.* 直接抛错。
+globalThis.window = globalThis.window || {
+  addEventListener: () => {},
+  removeEventListener: () => {},
+  dispatchEvent: () => {},
+  location: { href: '', protocol: 'http:', hostname: 'localhost', search: '' },
+  matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
+}
+if (!globalThis.localStorage) {
+  const store = new Map()
+  globalThis.localStorage = {
+    getItem: (key) => (store.has(key) ? store.get(key) : null),
+    setItem: (key, value) => { store.set(key, String(value)) },
+    removeItem: (key) => { store.delete(key) },
+  }
+}
 globalThis.__hookHost = createHookHost().host
 const { AppProvider } = await loadFrontend('../app/src/lib/app-context.jsx', 'app')
 const { default: CanvasView } = await loadFrontend('../app/src/views/canvas/CanvasView.jsx', 'canvas')

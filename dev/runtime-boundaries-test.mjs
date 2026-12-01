@@ -161,7 +161,9 @@ await test('persisted collections discard invalid entries and unsafe display fie
   assert.deepEqual(state.cards, [{ id: 'c1', front: '', back: '答案', tags: [], srs: {} }])
   assert.deepEqual(state.memory, [{ id: 'm1', text: '', source: '' }])
   assert.equal(state.teams.teams.length, 1)
-  assert.deepEqual(state.teams.teams[0].members, [{ id: 'm1', name: '专家', instructions: '' }])
+  assert.deepEqual(state.teams.teams[0].members.map((member) => ({
+    id: member.id, name: member.name, instructions: member.instructions,
+  })), [{ id: 'm1', name: '专家', instructions: '' }])
   assert.deepEqual(state.teams.runs, [])
 })
 

@@ -122,6 +122,7 @@ add('接口兼容', unmatched.length === 0, unmatched.length
 const CRITICAL_ROUTES = [
   '/api/health', '/api/chat', '/api/agent', '/api/ai/json', '/api/teach/lesson',
   '/api/teams/run', '/api/mastery/attempt', '/api/transcribe', '/api/reader', '/api/web/search',
+  '/api/learner-state', '/api/director/decide',
 ]
 const cloudSource = read('functions/routes.mjs')
 const localSource = read('server/index.js')

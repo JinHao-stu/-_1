@@ -21,7 +21,7 @@ function createSendHarness({ text, files = [], conversations = [], loadConversat
   const start = source.indexOf(marker)
   assert.ok(start >= 0, 'ChatView send callback exists')
   const callbackStart = start + marker.length
-  const callbackEnd = source.indexOf('\n  }, [input, attachments, streaming', callbackStart)
+  const callbackEnd = source.indexOf('\n  }, [input, attachments', callbackStart)
   assert.ok(callbackEnd > callbackStart, 'ChatView send callback boundary exists')
   const callback = source.slice(callbackStart, callbackEnd + 4)
   const calls = { assistants: [], teams: [], tools: [], imports: [], saves: [], toasts: [], events: [] }
@@ -30,10 +30,12 @@ function createSendHarness({ text, files = [], conversations = [], loadConversat
   const commitMessages = createMessageStore(() => {}, threads).commit
   const saveConversation = async (record) => { calls.events.push('save'); calls.saves.push(record) }
   const scope = {
-    input: text, attachments: files, streaming: false, canChat: true, toolChips: [], conversations,
+    input: text, attachments: files, streaming: false, canChat: true, toolChips: [], conversations, quotes: [],
     mentionItems: buildMentionCatalog({ conversations, teamsData: { teams: teamsFixture } }),
     currentConcept: null, plan: { mastery: { concepts: [] } },
+    mode: undefined, offline: false, planMode: false, activeProfile: null, agent: null,
     threadsRef: { current: threads }, messagesRef, sendingRef: { current: null }, loadingRequestRef: { current: null },
+    figureGateRef: { current: false }, coursePendingRef: { current: false }, handoffRef: { current: null },
     convMetaRef: { current: { id: 'conv_existing', title: '现有对话', createdAt: '2026-11-24T09:00:00Z' } },
     scrollRef: { current: null }, buildConversationContext, resolveMentions, buildMentionTask,
     prepareMentionRoute: async (...args) => {
@@ -70,7 +72,11 @@ function createSendHarness({ text, files = [], conversations = [], loadConversat
     saveConversation, refreshConversations: () => {}, refreshVault: () => {},
     setCurrentConcept: () => {}, setConversationId: () => {}, setConversationTitle: () => {}, setCreatedAt: () => {},
     setAskFx: () => {}, setInput: () => {}, setAttachments: () => {}, setShowSetup: () => {}, setQuotaNotice: () => {},
-    setLoadingConv: () => {}, setToolChips: () => {},
+    setLoadingConv: () => {}, setToolChips: () => {}, setQueued: () => {}, setQuotes: () => {},
+    updateMessage: () => {}, advanceSession: () => {}, writeScoped: () => {},
+    ensureSession: () => ({ stage: 'intake', conceptId: '', conceptName: '' }),
+    api: async () => ({}), readReasoningEffort: () => '', runCollab: async () => false,
+    logRunQuietly: () => {}, webQueryOf: (value) => String(value || ''),
     localStorage: { setItem: () => {} }, requestAnimationFrame: (callback) => callback(), setTimeout: (callback) => { callback(); return 1 },
   }
   const send = new Function(...Object.keys(scope), `return (${callback})`)(...Object.values(scope))

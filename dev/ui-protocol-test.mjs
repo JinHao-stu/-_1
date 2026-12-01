@@ -35,13 +35,16 @@ test('valid document keeps blocks and strips quiz answers', () => {
   assert.equal(dropped.length, 0)
 })
 
-test('unknown and invalid blocks are dropped without killing the document', () => {
+test('unknown and invalid blocks degrade to prose without killing the document', () => {
   const { doc, dropped } = normalizeUiDocument({
     protocol: UI_PROTOCOL,
     blocks: [{ type: 'script', code: 'alert(1)' }, { type: 'prose', md: '正文' }],
   })
-  assert.equal(doc.blocks.length, 1)
+  // 未知块不再直接丢弃：降级成 prose（保留文字摘要），其余块不受影响。
+  assert.equal(doc.blocks.length, 2)
   assert.equal(doc.blocks[0].type, 'prose')
+  assert.equal(doc.blocks[1].type, 'prose')
+  assert.equal(doc.blocks[1].md, '正文')
   assert.equal(dropped[0].reason, 'unknown_type')
 })
 
@@ -324,13 +327,15 @@ test('sim model engine validates the declarative model expressions', () => {
   assert.equal(bad.doc, null)
 })
 
-test('unknown blocks are dropped and fallbackText is always available', () => {
+test('unknown blocks degrade to prose and fallbackText is always available', () => {
   const { doc, dropped } = normalizeUiDocument({
     protocol: UI_PROTOCOL,
     blocks: [{ type: 'hologram', md: '降级文字' }, { type: 'prose', md: '正文仍然保留' }],
   })
-  assert.equal(doc.blocks.length, 1)
+  assert.equal(doc.blocks.length, 2)
   assert.equal(doc.blocks[0].type, 'prose')
+  assert.equal(doc.blocks[0].md, '降级文字')
+  assert.equal(doc.blocks[1].type, 'prose')
   assert.equal(dropped[0].reason, 'unknown_type')
   assert.ok(doc.meta.fallbackText.includes('正文仍然保留'))
 })

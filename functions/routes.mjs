@@ -3802,7 +3802,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         const twin = body.twin && typeof body.twin === 'object' ? body.twin : {}
         const stance = chooseStance(signals, { ...twin, motivation: twin.motivation || learner.motivation })
         const ranked = rankMoves(proposeMoves(signals, stance.stance, twin, { budget: 10 }), { stance: stance.stance, twin, budget: 10 })
-        return json({ signals, learner, stance, moves: ranked.slice(0, 4), decision: decide(ranked) })
+        return json({ signals, learner, stance, moves: ranked.slice(0, 4), decision: decide(ranked), prompt: learnerStatePrompt(learner) })
       }
 
       if (path === '/api/plan/import' && method === 'POST') {

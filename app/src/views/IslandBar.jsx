@@ -110,6 +110,16 @@ export default function IslandBar({
     return () => window.removeEventListener('coisle:focus-complete', onComplete)
   }, [])
 
+  // 岛上的音乐按钮与首页「音乐」快捷入口都靠这个事件把声音面板叫出来。
+  useEffect(() => {
+    const onOpenSound = () => {
+      setTab('sound')
+      setOpen(true)
+    }
+    window.addEventListener('coisle:player-open', onOpenSound)
+    return () => window.removeEventListener('coisle:player-open', onOpenSound)
+  }, [])
+
   const importFile = async (file) => {
     if (!file) return
     setImporting(true)

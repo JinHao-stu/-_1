@@ -1120,11 +1120,11 @@ function makeProbeBlock(type, concept, outline) {
   const item = type === 'diagnostic' ? items[0] : items[items.length - 1]
   const raw = {
     type,
-    title: type === 'diagnostic' ? '前测：先看看你卡在哪' : '后测：换一个情境再做一次',
+    title: type === 'diagnostic' ? '前测：先看看你卡在哪' : '后测：不看提示再做一次',
     items: [{
       question: type === 'diagnostic'
         ? `先测一下：${item.question}`
-        : `变式：${item.question}`,
+        : `不看提示再做一次：${item.question}`,
       options: item.options,
     }],
   }
