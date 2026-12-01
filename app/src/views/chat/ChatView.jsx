@@ -908,6 +908,24 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
   const lastAssistantMeta = useMemo(() => [...messages].reverse().find((message) => message.role === 'assistant' && message.meta)?.meta || null, [messages])
   const usedContextTokens = Number(lastAssistantMeta?.contextTokens) || 0
   const contextTokenBudget = Number(lastAssistantMeta?.contextBudget?.totalTokens) || 8000
+  // 侧栏统计必须是“现在就生效”的：之前只读上一条回复的 meta，
+  // 于是用户打字、加引用、加附件时数字一动不动，看起来像装饰。
+  const liveContext = useMemo(() => {
+    const chars = (list, pick) => (list || []).reduce((sum, item) => sum + String(pick(item) || '').length, 0)
+    const historyChars = chars(messages.slice(-8), (message) => message.content)
+    const quoteChars = chars(quotes, (quote) => quote.text)
+    const attachmentChars = chars(attachments, (file) => file.content)
+    const toolChars = chars(toolChips, (chip) => chip.instructions || chip.description)
+    const parts = [
+      { id: 'history', name: '对话历史', tokens: Math.ceil(historyChars / 1.6), hint: '最近 8 条会随本轮发送' },
+      { id: 'quotes', name: '引用段落', tokens: Math.ceil(quoteChars / 1.6), hint: `${quotes.length} 段` },
+      { id: 'attachments', name: '附件正文', tokens: Math.ceil(attachmentChars / 1.6), hint: `${attachments.length} 个` },
+      { id: 'tools', name: '技能与插件', tokens: Math.ceil(toolChars / 1.6), hint: `${toolChips.length} 项` },
+      { id: 'input', name: '正在输入', tokens: Math.ceil(input.length / 1.6), hint: '实时' },
+    ]
+    return { parts, tokens: parts.reduce((sum, part) => sum + part.tokens, 0) }
+  }, [messages, quotes, attachments, toolChips, input])
+
   const contextBudgetItems = useMemo(() => [
     { id: 'quotes', name: '引用段落', value: quotes.length, unit: '段', file: { name: quotes[0]?.source || '尚未引用', detail: '发送时作为【引用上下文】注入' }, hint: '来自划词或历史对话', actionLabel: '清空引用' },
     { id: 'attachments', name: '附件', value: attachments.length, unit: '个', file: { name: attachments[0]?.name || '尚未添加附件', detail: '会先解析正文再进入上下文' }, hint: 'PDF / DOCX / 图片 / 文本', actionLabel: '移除附件' },
@@ -927,7 +945,11 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
   })), [messages])
 
   const contextRows = useMemo(() => {
-    const items = lastMeta?.retrieval?.items?.length ? lastMeta.retrieval.items : (lastMeta?.contextNotes || [])
+    const items = lastMeta?.retrieval?.items?.length
+      ? lastMeta.retrieval.items
+      : (lastMeta?.contextNotes || []).length
+        ? lastMeta.contextNotes
+        : liveContext.parts.filter((part) => part.tokens > 0).map((part) => ({ id: part.id, title: part.name, type: '本轮将发送', tokens: part.tokens, excerpt: part.hint }))
     return items.slice(0, 6).map((item, index) => ({
       id: item.id || item.path || `ctx-${index}`,
       title: item.title || item.path || '上下文片段',
@@ -938,7 +960,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
       actionLabel: item.path ? '打开笔记' : '',
       path: item.path,
     }))
-  }, [lastMeta])
+  }, [lastMeta, liveContext])
 
   useEffect(() => {
     setMode('auto')
@@ -1816,17 +1838,41 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
 
   const [studioAsk, setStudioAsk] = useState(null)
   const [exportFor, setExportFor] = useState(null)
+  const [linkRead, setLinkRead] = useState(null)
 
   // 分档生成：标准/精做走服务端任务，每步一个请求，进度实时写回这条气泡。
   const runStudioJob = useCallback(async ({ kind, topic, tier, placeholderId, token }) => {
-    const created = await api('/api/game/jobs', { method: 'POST', body: { topic, kind, tier, concept: currentConcept ? { id: currentConcept.id, name: currentConcept.name } : null } })
+    // 代理/VPN 掐断长请求时浏览器只会抛 network error；任务状态在服务端，重试同一步是安全的。
+    const withRetry = async (label, action) => {
+      let lastError = null
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try { return await action() } catch (error) {
+          lastError = error
+          if (!threadsRef.current.isCurrent(token)) throw error
+          await new Promise((resolve) => setTimeout(resolve, 900 * (attempt + 1)))
+        }
+      }
+      throw lastError || new Error(`${label}失败`)
+    }
+    const created = await withRetry('创建任务', () => api('/api/game/jobs', {
+      method: 'POST',
+      body: { topic, kind, tier, concept: currentConcept ? { id: currentConcept.id, name: currentConcept.name } : null },
+    }))
     let job = created?.job
     if (!job?.id) throw new Error('任务没有创建成功')
+    const stepLabels = { spec: '玩法设计', palette: '配色与特效', code: '写代码', check: '自检可玩性', polish: '按自检修复' }
     for (let round = 0; round < 8 && job.status !== 'done' && job.status !== 'failed'; round += 1) {
       if (!threadsRef.current.isCurrent(token)) return job
-      const advanced = await api(`/api/game/jobs/${job.id}/advance`, { method: 'POST' })
+      // 单步失败不再让整单报废：已经写出 HTML 就直接交付。
+      let advanced = null
+      try {
+        advanced = await withRetry('生成步骤', () => api(`/api/game/jobs/${job.id}/advance`, { method: 'POST' }))
+      } catch (error) {
+        const fresh = await api(`/api/game/jobs/${encodeURIComponent(job.id)}`).catch(() => null)
+        if (fresh?.job?.html) return { ...fresh.job, notes: `${fresh.job.notes || ''}\n网络中断，交付已完成部分。` }
+        throw error
+      }
       job = advanced?.job || job
-      const stepLabels = { spec: '玩法设计', palette: '配色与特效', code: '写代码', check: '自检可玩性', polish: '按自检修复' }
       const doneSteps = (job.stepsDone || []).map((step) => stepLabels[step] || step).join(' → ')
       commitMessages((current) => current.map((message) => (message.id === placeholderId ? {
         ...message,
@@ -3253,6 +3299,27 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
     }
   }
 
+  // 链接不能只是“跳出去”：多数站点拒绝被嵌、还要登录，用户点进去就是空白。
+  // 这里走服务端读取（/api/reader），把正文读进站内，再让用户决定引用还是原站打开。
+  const readLink = async (url) => {
+    setLinkRead({ url, loading: true, title: '', text: '', error: '' })
+    try {
+      const data = await api('/api/reader', { method: 'POST', body: { url } })
+      const body = String(data?.source?.text || data?.text || '')
+      setLinkRead({
+        url,
+        loading: false,
+        title: data?.source?.title || data?.title || '',
+        text: body,
+        chars: body.length,
+        media: data?.media || null,
+        error: body ? '' : '这个页面没有可读正文（可能需要登录或纯脚本渲染）。',
+      })
+    } catch (error) {
+      setLinkRead({ url, loading: false, title: '', text: '', error: String(error?.message || '读取失败').slice(0, 200) })
+    }
+  }
+
   // 回答里的好内容要能变成真正的交付物：Markdown / Word / PDF，并把 Word 落到云端原文存储。
   const exportMessage = async (msg, format) => {
     if (!msg?.content) { showToast('这条回复没有可导出的正文', 'warn'); return }
@@ -4133,16 +4200,25 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
                   let host = url
                   try { host = new URL(url).hostname.replace(/^www\./i, '') } catch { /* keep raw */ }
                   return (
-                    <button
-                      key={url}
-                      type="button"
-                      className="msg-action"
-                      style={{ border: '1px solid var(--line)', borderRadius: 999, background: 'var(--bg-1)' }}
-                      onClick={() => onNavigate?.('browser', { url })}
-                      title={`在内置浏览器打开：${url}`}
-                    >
-                      <Compass size={11} /> {host} <span style={{ color: 'var(--accent)' }}>内置浏览器打开</span>
-                    </button>
+                    <React.Fragment key={url}>
+                      <button
+                        type="button"
+                        className="msg-action"
+                        style={{ border: '1px solid var(--line)', borderRadius: 999, background: 'var(--bg-1)' }}
+                        onClick={() => readLink(url)}
+                        title={`先在站内读取正文：${url}`}
+                      >
+                        <BookOpen size={11} /> {host} 读正文
+                      </button>
+                      <button
+                        type="button"
+                        className="msg-action"
+                        onClick={() => onNavigate?.('browser', { url })}
+                        title={`在内置浏览器打开：${url}`}
+                      >
+                        <Compass size={11} /> 原站打开
+                      </button>
+                    </React.Fragment>
                   )
                 })}
                 {msg.meta.links.length > 4 ? <span className="ui-mono" style={{ opacity: 0.6, fontSize: 10 }}>+{msg.meta.links.length - 4}</span> : null}
@@ -4626,12 +4702,14 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
             </section>
 
             <section className="side-section">
-              <div className="ui-section-label">本轮真实用量</div>
-              <div className="side-kv"><span>上下文 tokens</span><span>{usedContextTokens || 0} / {contextTokenBudget}</span></div>
-              <div className="side-kv"><span>草稿预计</span><span>{Math.ceil((input.length + quotes.reduce((sum, quote) => sum + String(quote.text || '').length, 0)) / 1.6) || 0} tokens</span></div>
-              <div className="side-kv"><span>发送后预计</span><span>{Math.min(contextTokenBudget, (usedContextTokens || 0) + Math.ceil((input.length + quotes.reduce((sum, quote) => sum + String(quote.text || '').length, 0)) / 1.6))} / {contextTokenBudget}</span></div>
+              <div className="ui-section-label">本轮上下文（实时）</div>
+              {liveContext.parts.map((part) => (
+                <div key={part.id} className="side-kv"><span>{part.name}</span><span>{part.tokens} tokens <em className="ui-mono" style={{ opacity: 0.55, fontSize: 10 }}>{part.hint}</em></span></div>
+              ))}
+              <div className="side-kv"><span>合计将发送</span><span>{liveContext.tokens} / {contextTokenBudget} tokens</span></div>
+              <div className="side-kv"><span>上次实际</span><span>{usedContextTokens || 0} tokens</span></div>
               <div className="side-kv"><span>消息</span><span>{messages.length} 条</span></div>
-              <div className="side-kv"><span>确认事件</span><span>{eventQueue.confirmed().length} 条</span></div>
+              <div className="side-kv"><span>待确认事件</span><span>{eventQueue.pendingCount()} 条</span></div>
             </section>
             <section className="side-section">
               <div className="ui-section-label">本轮上下文项</div>
@@ -4853,6 +4931,27 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
         </Modal>
 
       <Modal
+        open={Boolean(linkRead)}
+        onClose={() => setLinkRead(null)}
+        title={linkRead?.title || '站内读取正文'}
+        subtitle={linkRead?.url ? `${linkRead.url.slice(0, 90)}${linkRead.chars ? ` · 读到 ${linkRead.chars} 字` : ''}` : ''}
+        width={760}
+        footer={(
+          <>
+            <Btn variant="ghost" size="sm" onClick={() => setLinkRead(null)}>关闭</Btn>
+            {linkRead?.text ? <Btn variant="ghost" size="sm" onClick={() => { pushQuote({ text: `${linkRead.title || linkRead.url}\n\n${linkRead.text.slice(0, 1800)}`, source: linkRead.title || '网页正文', role: 'assistant' }); setLinkRead(null); showToast('正文已引用到输入框', 'success') }}>引用这段正文</Btn> : null}
+            {linkRead?.url ? <Btn variant="primary" size="sm" onClick={() => { onNavigate?.('browser', { url: linkRead.url }); setLinkRead(null) }}>在内置浏览器打开</Btn> : null}
+          </>
+        )}
+      >
+        {!linkRead?.loading && linkRead?.error ? <div className="ui-muted">{linkRead.error}</div> : null}
+        {linkRead?.loading ? <div className="ui-row"><span className="ui-spin" /> 正在服务端读取正文…</div> : null}
+        {linkRead?.text ? (
+          <div style={{ maxHeight: '46vh', overflowY: 'auto', whiteSpace: 'pre-wrap', lineHeight: 1.7, fontSize: 13.5 }}>{linkRead.text.slice(0, 20000)}</div>
+        ) : null}
+      </Modal>
+
+      <Modal
         open={Boolean(exportFor)}
         onClose={() => setExportFor(null)}
         title="导出这条回答"
@@ -4974,18 +5073,15 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
         />
 
       {lessonConcept ? (
-        <div className="lesson-overlay" role="dialog" aria-modal="true" aria-label="掌握检查">
-          <div className="lesson-overlay-inner">
-            <LessonSession
-              conceptId={lessonConcept.id}
-              onClose={() => {
-                scheduleHomework(lessonConcept.name || '当前概念')
-                setLessonConcept(null)
-              }}
-              onNavigate={onNavigate}
-            />
-          </div>
-        </div>
+        <LessonSession
+          overlay
+          conceptId={lessonConcept.id}
+          onClose={() => {
+            scheduleHomework(lessonConcept.name || '当前概念')
+            setLessonConcept(null)
+          }}
+          onNavigate={onNavigate}
+        />
       ) : null}
 
       <SwipeToast toast={toast} />

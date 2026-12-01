@@ -44,7 +44,7 @@ export function shouldShowLessonSession(conceptId, stored, dismissedSessionId) {
   return Boolean(stored?.sessionId && stored.dismissed !== true && stored.sessionId !== dismissedSessionId)
 }
 
-export default function LessonSession({ conceptId = null, dismissedSessionId = null, onClose, onStartConcept, onNavigate, onScheduleReview }) {
+export default function LessonSession({ conceptId = null, dismissedSessionId = null, onClose, onStartConcept, onNavigate, onScheduleReview, overlay = false }) {
   const { plan, notes, cards, recordMastery, reviewCard, canChat, offline, config, saveConfig } = useApp()
   const [initialStored] = useState(readStored)
   const [answer, setAnswer] = useState('')
@@ -155,15 +155,18 @@ export default function LessonSession({ conceptId = null, dismissedSessionId = n
     })
   }, [snapshot?.phase, snapshot?.sessionId])
 
+  // 浮层由组件自己在「真的有内容要显示」时包上：
+  // 之前浮层由调用方无条件渲染，会话被关掉或还没建立时，全屏遮罩会盖住整站，看起来就是“点什么都没反应，只能刷新”。
+  const shell = (node) => (overlay
+    ? <div className="lesson-overlay" role="dialog" aria-modal="true" aria-label="掌握检查"><div className="lesson-overlay-inner">{node}</div></div>
+    : node)
   if (!visible || !controller) return null
   if (controller.error) {
-    return (
-      <section className="glass lesson-session" role="alert">
+    return shell(<section className="glass lesson-session" role="alert">
         <div className="ui-between"><span className="ui-row"><AlertCircle size={16} /> 自动学习无法开始</span><IconBtn label="关闭" onClick={() => onClose?.(initialStored?.sessionId)}><X size={14} /></IconBtn></div>
         <p className="ui-muted">{controller.error.message}</p>
         {onNavigate ? <Btn size="sm" variant="ghost" onClick={() => onNavigate('settings')}>检查模型设置</Btn> : null}
-      </section>
-    )
+      </section>)
   }
   if (!snapshot) return null
 
@@ -190,7 +193,7 @@ export default function LessonSession({ conceptId = null, dismissedSessionId = n
   }
   const retry = () => controller.retry()
 
-  return (
+  return shell(
     <section className="glass lesson-session" aria-label="自动学习会话">
       <header className="lesson-session-head">
         <div>
