@@ -188,6 +188,17 @@ function CustomGameCard({ game }) {
   )
 }
 
+function stripCorrect(value) {
+  if (Array.isArray(value)) return value.map(stripCorrect)
+  if (!value || typeof value !== 'object') return value
+  const out = {}
+  for (const [key, item] of Object.entries(value)) {
+    if (key === 'correct') continue
+    out[key] = stripCorrect(item)
+  }
+  return out
+}
+
 function toSaved(messages) {
   return messages
     .filter((m) => m.role === 'user' || m.content || m.error || m.tools?.length || m.ui?.length || m.labs?.length || m.cards?.length || m.courseDoc)
@@ -197,14 +208,14 @@ function toSaved(messages) {
       content: m.content || '',
       display: m.display,
       source: m.source,
-      cards: m.cards,
+      cards: stripCorrect(m.cards),
       meta: m.meta,
       error: m.error,
       stopped: m.stopped,
       diagnosis: m.diagnosis,
       labs: m.labs,
-      ui: m.ui,
-      courseDoc: m.courseDoc,
+      ui: stripCorrect(m.ui),
+      courseDoc: stripCorrect(m.courseDoc),
       reasoning: m.reasoning,
       trace: m.trace,
       plan: m.plan,
