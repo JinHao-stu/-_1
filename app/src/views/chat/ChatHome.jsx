@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react'
 import {
-  ArrowUpRight, BookOpen, CalendarCheck, Clock3, FlaskConical, Gamepad2, KeyRound, Layers, ReceiptText,
+  ArrowUpRight, BookOpen, CalendarCheck, Clock3, FlaskConical, Frame, Gamepad2, Globe2, GraduationCap, KeyRound, Layers, Music2, ReceiptText,
   Search, Stethoscope, StickyNote, WifiOff,
 } from 'lucide-react'
 import Composer from './Composer.jsx'
@@ -429,6 +429,18 @@ export default function ChatHome({
             </button>
             <button type="button" className="quick-chip" onClick={onTimer}>
               <Clock3 size={13} /> 专注计时
+            </button>
+            <button type="button" className="quick-chip" onClick={() => onNavigate?.('canvas')}>
+              <Frame size={13} /> 画图
+            </button>
+            <button type="button" className="quick-chip" onClick={() => window.dispatchEvent(new CustomEvent('coisle:player-open'))}>
+              <Music2 size={13} /> 音乐
+            </button>
+            <button type="button" className="quick-chip" onClick={() => onNavigate?.('browser')}>
+              <Globe2 size={13} /> 网页快照
+            </button>
+            <button type="button" className="quick-chip" onClick={() => onNavigate?.('cards', { review: true })}>
+              <GraduationCap size={13} /> 考试
             </button>
           </div>
         </div>

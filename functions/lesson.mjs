@@ -380,7 +380,7 @@ function capLessonBlocks(blocks) {
   if (nonProseIndexes.length < LESSON_LIMITS.maxBlocks) {
     const room = LESSON_LIMITS.maxBlocks - nonProseIndexes.length
     const chosen = new Set()
-    for (const variant of ['summary', 'counterexample', 'example']) {
+    for (const variant of ['summary', 'formal', 'counterexample', 'example']) {
       const index = proseIndexes.find((candidate) => list[candidate].variant === variant)
       if (index !== undefined && chosen.size < room) chosen.add(index)
     }
@@ -1113,6 +1113,24 @@ function makeQuizBlock(concept, outline) {
   }
 }
 
+function makeProbeBlock(type, concept, outline) {
+  const quiz = makeQuizBlock(concept, outline)
+  const items = Array.isArray(quiz.items) ? quiz.items : []
+  if (!items.length) return null
+  const item = type === 'diagnostic' ? items[0] : items[items.length - 1]
+  const raw = {
+    type,
+    title: type === 'diagnostic' ? '前测：先看看你卡在哪' : '后测：换一个情境再做一次',
+    items: [{
+      question: type === 'diagnostic'
+        ? `先测一下：${item.question}`
+        : `变式：${item.question}`,
+      options: item.options,
+    }],
+  }
+  return normalizeUiDocument({ protocol: UI_PROTOCOL, blocks: [raw] }).doc?.blocks?.[0] || null
+}
+
 function genericMindmapTree(concept) {
   const name = inline(concept, 24) || '这个概念'
   return {
@@ -1715,6 +1733,13 @@ function ensureModalities(draft, { concept = '', outline = null, question = '', 
     blocks.unshift(makeConclusionBlock(oneLine))
     repaired.push('conclusion')
   }
+  if (!blocks.some((block) => block.type === 'diagnostic')) {
+    const probe = makeProbeBlock('diagnostic', concept, outline)
+    if (probe) {
+      blocks.splice(Math.min(1, blocks.length), 0, probe)
+      repaired.push('diagnostic')
+    }
+  }
   // 实验库入口：新用户第一次就能看到有哪些实验可以试玩。
   if (!blocks.some((block) => block.type === 'lab_library')) {
     const insertAt = blocks[0]?.type === 'prose' && blocks[0].variant === 'summary' ? 1 : 0
@@ -1773,6 +1798,14 @@ function ensureModalities(draft, { concept = '', outline = null, question = '', 
   if (!initial.checklist.video_suggestion) {
     blocks.push(makeVideoSuggestion(concept, outline))
     repaired.push('video_suggestion')
+  }
+  if (!blocks.some((block) => block.type === 'post_check')) {
+    const probe = makeProbeBlock('post_check', concept, outline)
+    if (probe) {
+      const closingIndex = blocks.findIndex((block) => ['review_note', 'mistake_set', 'flashcards', 'one_page'].includes(block.type))
+      blocks.splice(closingIndex >= 0 ? closingIndex : blocks.length, 0, probe)
+      repaired.push('post_check')
+    }
   }
   if (!initial.checklist.closing) {
     for (const block of makeClosingBlocks(concept, outline)) {

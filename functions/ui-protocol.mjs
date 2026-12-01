@@ -20,7 +20,7 @@ export const UI_BLOCK_TYPES = Object.freeze([
   'video_suggestion', 'review_note', 'mistake_set', 'flashcards', 'one_page',
   // v12 向后兼容新增：实验库入口与严格老师的作业/日程卡。
   // 旧客户端遇到未知块会按协议丢弃，不影响正文。
-  'lab_library', 'plan_tasks',
+  'lab_library', 'plan_tasks', 'diagnostic', 'post_check',
   // 交互图表向后兼容新增：三维曲面/散点。旧客户端会按 unknown_type 丢弃该块。
   'plot3d',
 ])
@@ -1065,7 +1065,7 @@ function normalizeGame(block) {
 // quiz / steps / compare / video
 // ------------------------------------------------------------------
 
-function normalizeQuiz(block) {
+function normalizeQuiz(block, type = 'quiz') {
   const outAnswers = []
   const items = (Array.isArray(block.items) ? block.items : []).slice(0, UI_LIMITS.quizItems).reduce((out, item) => {
     const question = text(item?.question, 500)
@@ -1088,7 +1088,7 @@ function normalizeQuiz(block) {
     return out
   }, [])
   if (!items.length) return null
-  return withMeta({ type: 'quiz', items, answers: outAnswers }, block)
+  return withMeta({ type, items, answers: outAnswers }, block)
 }
 function normalizeSteps(block) {
   const items = (Array.isArray(block.items) ? block.items : []).slice(0, UI_LIMITS.steps).map((item) => ({
@@ -1311,6 +1311,8 @@ export function normalizeUiDocument(input) {
       case 'sim': normalized = normalizeSim(block); break
       case 'game': normalized = normalizeGame(block); break
       case 'quiz': normalized = normalizeQuiz(block); break
+      case 'diagnostic': normalized = normalizeQuiz(block, 'diagnostic'); break
+      case 'post_check': normalized = normalizeQuiz(block, 'post_check'); break
       case 'steps': normalized = normalizeSteps(block); break
       case 'compare': normalized = normalizeCompare(block); break
       case 'video': normalized = normalizeVideo(block); break

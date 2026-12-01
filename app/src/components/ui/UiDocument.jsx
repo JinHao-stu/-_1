@@ -168,7 +168,7 @@ function GameBlock({ block }) {
   )
 }
 
-function QuizBlock({ block, onQuiz }) {
+function QuizBlock({ block, onQuiz, frameType = 'quiz', lead = '' }) {
   const [answers, setAnswers] = useState({})
   const [submitted, setSubmitted] = useState({})
   const correctAnswers = Array.isArray(block.answers) ? block.answers : []
@@ -176,7 +176,8 @@ function QuizBlock({ block, onQuiz }) {
     && correctAnswers[index] >= 0
     && correctAnswers[index] < (block.items?.[index]?.options?.length || 0)
   return (
-    <BlockFrame type="quiz" title={block.title} caption={block.caption} evidence={block.evidence}>
+    <BlockFrame type={frameType} title={block.title} caption={block.caption} evidence={block.evidence}>
+      {lead ? <p className="ui-muted" style={{ marginBottom: 8 }}>{lead}</p> : null}
       {block.items.map((item, index) => (
         <div key={index} style={{ marginBottom: 14 }}>
           <div style={{ marginBottom: 6 }}><MathText text={item.question} /></div>
@@ -314,6 +315,8 @@ function VideoBlock({ block }) {
       ) : (
         <iframe
           title="伴看视频"
+          data-frame-kind="external-video"
+          className="ui-external-embed"
           src={src}
           style={{ width: '100%', aspectRatio: '16 / 9', border: 0, borderRadius: 10 }}
           sandbox="allow-scripts allow-same-origin allow-presentation"
@@ -348,6 +351,8 @@ function VideoSuggestionBlock({ block }) {
         ) : (
           <iframe
             title={block.title}
+            data-frame-kind="external-video"
+            className="ui-external-embed"
             src={playerUrl}
             style={{ width: '100%', aspectRatio: '16 / 9', border: 0, borderRadius: 10 }}
             sandbox="allow-scripts allow-same-origin allow-presentation"
@@ -565,6 +570,8 @@ function renderBlock(block, { onQuiz, onEvent }) {
       return <SimBlock block={block} onEvent={onEvent} />
     case 'game': return <GameBlock block={block} />
     case 'quiz': return <QuizBlock block={block} onQuiz={onQuiz} />
+    case 'diagnostic': return <QuizBlock block={block} onQuiz={onQuiz} frameType="diagnostic" lead="先测一下：不要求全对，只用来决定怎么讲。" />
+    case 'post_check': return <QuizBlock block={block} onQuiz={onQuiz} frameType="post_check" lead="后测：换一个情境，不看提示再做一次。" />
     case 'steps': return <StepsBlock block={block} />
     case 'compare': return <CompareBlock block={block} />
     case 'video': return <VideoBlock block={block} />

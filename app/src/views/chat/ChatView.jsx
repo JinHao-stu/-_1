@@ -1058,6 +1058,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
     let directorMoves = proposeMoves(directorSignals, directorStance.stance, directorTwin, { budget: 10 })
     let directorDecision = decide(rankMoves(directorMoves, { stance: directorStance.stance, twin: directorTwin, budget: 10 }))
     // 服务端 Director 是同一份决策的权威版本；离线/旧服务时回退到本地纯函数。
+    const localStanceSnapshot = directorStance.stance
     try {
       const decision = await api('/api/director/decide', {
         method: 'POST',
@@ -1069,6 +1070,9 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
         },
       })
       if (decision?.stance?.stance) {
+        if (decision.stance.stance !== localStanceSnapshot) {
+          logEvent({ type: 'stance.taken', payload: { shadow: true, local: localStanceSnapshot, server: decision.stance.stance, reason: decision.stance.reason } })
+        }
         directorStance = decision.stance
         directorMoves = Array.isArray(decision.moves) ? decision.moves : directorMoves
         directorDecision = decision.decision || directorDecision

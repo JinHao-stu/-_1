@@ -116,3 +116,15 @@ test('计划导入按内容幂等并推进 revision', () => {
   assert.equal(second.doc.todos.filter((item) => item.text === '读一章').length, 1)
   assert.equal(second.doc.revision, first.doc.revision + 1)
 })
+
+
+test('课程包含前测与后测，且不泄漏正确答案', async () => {
+  const { buildLessonFallback } = await import('../functions/lesson.mjs')
+  const lesson = buildLessonFallback('贝叶斯定理')
+  const diagnostic = lesson.ui.blocks.find((block) => block.type === 'diagnostic')
+  const postCheck = lesson.ui.blocks.find((block) => block.type === 'post_check')
+  assert.ok(diagnostic, '缺前测块')
+  assert.ok(postCheck, '缺后测块')
+  assert.ok(Array.isArray(diagnostic.answers) && diagnostic.answers.length === 1)
+  assert.equal(JSON.stringify(diagnostic).includes('"correct"'), false)
+})
