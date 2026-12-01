@@ -18,6 +18,7 @@ import { focusTimer } from '../../lib/focus-timer.js'
 import { eventQueue, logEvent } from '../../lib/event-log.js'
 import { summarizeThread } from '../../../../functions/context-engine.mjs'
 import { buildLearnerState, learnerStatePrompt } from '../../../../functions/learner-state.mjs'
+import { flagOn } from '../../lib/runtime-flags.js'
 import { chooseStance, decide, listen, proposeMoves, rankMoves, readLearnerState } from '../../lib/director.js'
 import { parseUiDocument } from '../../lib/ui-protocol.js'
 import UiDocument from '../../components/ui/UiDocument.jsx'
@@ -1060,6 +1061,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
     // 服务端 Director 是同一份决策的权威版本；离线/旧服务时回退到本地纯函数。
     const localStanceSnapshot = directorStance.stance
     try {
+      if (!flagOn('serverDirector', true)) throw new Error('server director disabled')
       const decision = await api('/api/director/decide', {
         method: 'POST',
         body: {
