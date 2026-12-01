@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import './labs.css'
 import { buildHtmlDocument } from './InteractiveLab.jsx'
 import { LAB_PROTOCOL } from './registry.js'
@@ -31,9 +31,18 @@ export default function SandboxFrame({
   const [reloadKey, setReloadKey] = useState(0)
   const frameRef = useRef(null)
   const timerRef = useRef(null)
-  const dark = useMemo(() => (
+  const [darkMode, setDarkMode] = useState(() => (
     typeof document !== 'undefined' && document.documentElement.getAttribute('data-theme') === 'dark'
-  ), [reloadKey])
+  ))
+  const dark = darkMode
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return undefined
+    const sync = () => setDarkMode(document.documentElement.getAttribute('data-theme') === 'dark')
+    const observer = new MutationObserver(sync)
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+    return () => observer.disconnect()
+  }, [])
 
   useEffect(() => {
     setDoc(buildHtmlDocument(html))
@@ -41,11 +50,13 @@ export default function SandboxFrame({
     setHeight(minHeight)
   }, [html, minHeight])
 
+  // 现场生成的游戏首屏可能很重：给 6 秒，且任何来自沙箱的回信都算「活着」，
+  // 否则正常运行的游戏会被误报成「沙箱脚本没有响应」。
   useEffect(() => {
     if (timerRef.current) clearTimeout(timerRef.current)
     timerRef.current = setTimeout(() => {
       setStatus((prev) => (prev === 'ready' ? prev : 'blocked'))
-    }, 2200)
+    }, 6000)
     return () => {
       if (timerRef.current) clearTimeout(timerRef.current)
     }
@@ -73,6 +84,8 @@ export default function SandboxFrame({
         }
         postInit()
       } else if (data.type === 'height') {
+        // 高度上报同样证明沙箱脚本在跑：不能只有 ready 才算数。
+        setStatus('ready')
         const next = Number(data.height)
         if (Number.isFinite(next)) setHeight(clamp(Math.round(next), minHeight, maxHeight))
       } else if (data.type === 'event') {
@@ -121,7 +134,7 @@ export default function SandboxFrame({
           if (timerRef.current) clearTimeout(timerRef.current)
           timerRef.current = setTimeout(() => {
             setStatus((prev) => (prev === 'ready' ? prev : 'blocked'))
-          }, 1800)
+          }, 6000)
         }}
       />
     </div>

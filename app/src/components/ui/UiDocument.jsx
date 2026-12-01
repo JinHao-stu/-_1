@@ -5,6 +5,7 @@ import LabCard from '../labs/LabCard.jsx'
 import ExperimentLibrary from '../labs/ExperimentLibrary.jsx'
 import { getBuiltinLab } from '../labs/registry.js'
 import { importPlanApi, apiUrl } from '../../lib/api.js'
+import { embedUrlFor } from '../../lib/browser.js'
 import { useApp } from '../../lib/app-context.jsx'
 import { Btn } from './ui.jsx'
 import BlockFrame from './blocks/BlockFrame.jsx'
@@ -292,9 +293,11 @@ function VideoBlock({ block }) {
   const [native, setNative] = useState(false)
   const [failed, setFailed] = useState('')
   const bvid = bvidOf(block)
+  // 与站内浏览器共用同一个播放器地址构造：带 page/high_quality/danmaku，
+  // 少了 page 时 B 站多 P 视频常直接报「视频链接失效」。
   const src = block.provider === 'youtube'
-    ? `https://www.youtube-nocookie.com/embed/${encodeURIComponent(block.id)}?rel=0`
-    : `https://player.bilibili.com/player.html?bvid=${encodeURIComponent(block.id)}&autoplay=0&danmaku=0&high_quality=1`
+    ? embedUrlFor('youtube', { videoId: block.id }, '', 0)
+    : embedUrlFor('bilibili', { bvid: block.id, videoId: block.id }, block.url || '', 0)
   const href = block.provider === 'bilibili' && bvid ? `https://www.bilibili.com/video/${bvid}` : (block.url || '')
   return (
     <BlockFrame type="video" title={block.title} caption={block.caption} evidence={block.evidence}>

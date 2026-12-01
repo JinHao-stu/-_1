@@ -1323,7 +1323,7 @@ function makeRetellBlock(concept, outline) {
 /** 视频/百科建议（video_suggestion）。模型给过 outline.videoSuggestion 优先用，否则用稳定百科页。 */
 const VIDEO_HOST_RULES = {
   bilibili: ['bilibili.com', 'b23.tv'],
-  youtube: ['youtube.com', 'youtu.be'],
+  youtube: ['youtube.com', 'youtu.be', 'youtube-nocookie.com'],
   baike: ['baike.baidu.com'],
   wiki: ['wikipedia.org'],
 }
@@ -1343,10 +1343,18 @@ function safeVideoUrl(provider, value) {
 function videoIdFromUrl(provider, value) {
   try {
     const url = new URL(String(value || ''))
-    if (provider === 'bilibili') return url.pathname.match(/BV[0-9A-Za-z]{10}/)?.[0] || ''
+    if (provider === 'bilibili') {
+      // 播放器嵌入地址把 BV 号放在查询参数里（player.bilibili.com/player.html?bvid=…），
+      // 只看 pathname 会取不到 id，可播放块就退化成一条“建议链接”。
+      return url.pathname.match(/BV[0-9A-Za-z]{10}/)?.[0]
+        || url.searchParams.get('bvid')?.slice(0, 20)
+        || ''
+    }
     if (provider === 'youtube') {
       if (url.hostname === 'youtu.be') return url.pathname.split('/').filter(Boolean)[0]?.slice(0, 20) || ''
-      return url.searchParams.get('v')?.slice(0, 20) || ''
+      return url.searchParams.get('v')?.slice(0, 20)
+        || (url.pathname.startsWith('/embed/') ? url.pathname.split('/')[2]?.slice(0, 20) : '')
+        || ''
     }
   } catch { /* ignore */ }
   return ''

@@ -6,6 +6,7 @@ import {
   UI_PROTOCOL,
   evaluateExpression,
   normalizeUiDocument,
+  videoRefFromUrl,
   parseUiDocument,
   validateBlocksForServer,
   validateExpression,
@@ -64,11 +65,15 @@ test('figure only accepts whitelisted shapes', () => {
   assert.equal(doc.blocks[0].shapes[0].type, 'circle')
 })
 
-test('video requires a whitelisted host', () => {
+test('video keeps only whitelisted hosts in the url but stays playable', () => {
+  // 非白名单链接不能留在块里（前端会拿它做「打开原页」），但视频本身按 id 还能播，
+  // 所以剥掉 url 而不是整块丢弃。
   const bad = normalizeUiDocument({ protocol: UI_PROTOCOL, blocks: [{ type: 'video', provider: 'youtube', id: 'x', url: 'https://evil.example/watch?v=x' }] })
-  assert.equal(bad.doc, null)
+  assert.equal(bad.doc.blocks[0].url, '')
+  assert.equal(bad.dropped.length, 0)
   const good = normalizeUiDocument({ protocol: UI_PROTOCOL, blocks: [{ type: 'video', provider: 'youtube', id: 'abc', url: 'https://www.youtube.com/watch?v=abc', checkpoints: [{ t: 10, ask: '这里为什么？' }] }] })
   assert.equal(good.doc.blocks[0].type, 'video')
+  assert.equal(good.doc.blocks[0].url, 'https://www.youtube.com/watch?v=abc')
   assert.equal(good.doc.blocks[0].checkpoints.length, 1)
 })
 
@@ -383,4 +388,38 @@ test('quiz without a correct option records null instead of guessing', () => {
     blocks: [{ type: 'quiz', items: [{ question: 'Q', options: [{ text: 'A' }, { text: 'B' }] }] }],
   })
   assert.deepEqual(doc.blocks[0].answers, [null])
+})
+
+test('video blocks survive embed URLs and recover the id from the query', () => {
+  assert.deepEqual(videoRefFromUrl('https://player.bilibili.com/player.html?bvid=BV1yaxKedn2U&autoplay=0'), { provider: 'bilibili', id: 'BV1yaxKedn2U' })
+  assert.deepEqual(videoRefFromUrl('https://www.bilibili.com/video/BV1yaxKedn2U/?spm_id_from=333'), { provider: 'bilibili', id: 'BV1yaxKedn2U' })
+  assert.deepEqual(videoRefFromUrl('https://m.bilibili.com/video/BV1yaxKedn2U'), { provider: 'bilibili', id: 'BV1yaxKedn2U' })
+  assert.deepEqual(videoRefFromUrl('https://www.youtube.com/embed/dQw4w9WgXcQ'), { provider: 'youtube', id: 'dQw4w9WgXcQ' })
+  assert.deepEqual(videoRefFromUrl('https://example.com/video/BV1yaxKedn2U'), {})
+
+  // 模型只给播放器链接、没写 id 时，也必须留下一个能播的 video 块。
+  const { doc, dropped } = normalizeUiDocument({
+    protocol: UI_PROTOCOL,
+    blocks: [{ type: 'video', url: 'https://player.bilibili.com/player.html?bvid=BV1yaxKedn2U', title: '极限' }],
+  })
+  assert.equal(dropped.length, 0)
+  assert.equal(doc.blocks[0].provider, 'bilibili')
+  assert.equal(doc.blocks[0].id, 'BV1yaxKedn2U')
+})
+
+test('open-source sandbox games are kept and stat game ranges match the UI', () => {
+  const { doc } = normalizeUiDocument({
+    protocol: UI_PROTOCOL,
+    blocks: [
+      { type: 'game', game: 'open_2048', prompt: '合成到 2048' },
+      { type: 'game', game: 'math_defender' },
+      { type: 'game', game: 'plinko', ballCount: 99999, n: 8 },
+      { type: 'game', game: 'dice_heavy', throws: 20 },
+    ],
+  })
+  assert.equal(doc.blocks[0].game, 'open_2048')
+  assert.equal(doc.blocks[1].game, 'math_defender')
+  // 协议层不能放行前端会静默重夹的参数区间。
+  assert.equal(doc.blocks[2].ballCount, 2000)
+  assert.equal(doc.blocks[3].throws, 200)
 })

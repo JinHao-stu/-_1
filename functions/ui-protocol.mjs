@@ -42,9 +42,9 @@ export const UI_MODEL_PROTOCOL = [
   '- plot3d：三维曲面或三维散点。expr 为 z=f(x,y)（变量 x、y），mode 取 surface（曲面）/scatter（散点），x/y 给定义域 {min,max}，可带 params；points:[[x,y,z],…] 可直接画三维散点。用于多变量函数、地形、回归残差、参数空间。',
   '- image：只接受 https 图片或内联 SVG data URL；加载失败会显示 alt 与说明。',
   '- sim：交互实验。engine 取 clt/regression/bayes/projectile（内置），或 model（声明式“参数 → 模型 → 曲线”：给 params、model.var、model.range、model.series 的 x/y 表达式）。覆盖物理、统计、经济等可用公式表达的模型，例如抛体 x=v0*cos(a)*t、y=v0*sin(a)*t-0.5*g*t^2；指数增长 y=a*exp(r*t)；线性供需 y=a-b*x。',
-  '- game：可玩小游戏。game 取 memory（配对翻牌）/connect（概念连线）/rush（限时选择闯关）/matching（配对）/ordering（排序）/sorting（分类排序）、统计游戏 plinko（弹球板：小球随机下落落槽，直观展示样本均值→钟形，可改 n/小球数/重放）与 dice_heavy（重骰子：掷 n 枚骰子取平均，n 可拖，右侧直方图）；以及真实沙箱 HTML 游戏 market_shop（开小店/当市长：定价、进货、供需、预算与分数）与 plinko_challenge（弹球板挑战：有限小球、目标槽、得分与反馈）。给出 items（配对项）或 questions（闯关题），纯前端计分。',
+  '- game：可玩小游戏。game 取 memory（配对翻牌）/connect（概念连线）/rush（限时选择闯关）/matching（配对）/ordering（排序）/sorting（分类排序）、统计游戏 plinko（弹球板：小球随机下落落槽，直观展示样本均值→钟形，可改 n/小球数/重放）与 dice_heavy（重骰子：掷 n 枚骰子取平均，n 可拖，右侧直方图）；以及真实沙箱 HTML 游戏 market_shop（开小店/当市长：定价、进货、供需、预算与分数）与 plinko_challenge（弹球板挑战：有限小球、目标槽、得分与反馈）；另有现成益智沙箱游戏 open_2048（数字合成）、open_hanoi（汉诺塔）、open_nim（尼姆博弈）、open_life（生命游戏）、math_defender（数学守卫），选中即玩、不需要额外素材。给出 items（配对项）或 questions（闯关题），纯前端计分。',
   '- quiz：主动考核（正确项会被服务端剥离），每个选项必须写 feedback。',
-  '- steps：分步例题；compare：对比表；video：白名单视频（尽量不用）。',
+  '- steps：分步例题；compare：对比表；video：有真实 B 站/YouTube 链接或 BV 号/视频 id 时优先给可播放 video 块（provider + id + url），站内会直接起播放器；没有真实链接时改用 video_suggestion，绝不编造视频 id。',
   '- video_suggestion：视频/百科建议。provider 取 bilibili/youtube（播放器）/baike/wiki（百科页链接），给 title、reason（“你也可以看这个：…”）与 https url；bilibili/youtube 另给 id（BV 号等）用于播放器。每节课建议 1–2 个。',
   '- review_note 复习笔记（items:[{k,v}]）；mistake_set 错题集（items:[{wrong,right,why}]）；flashcards 闪卡（items:[{q,a}]）；one_page 一页小结（md，很短）。结尾四件套：复习笔记 + 错题集 + 闪卡 + 一页小结。',
   '- lab_library：实验库入口卡（标题 + 可选 labs id 列表），让新用户看到 clt/regression/bayes/projectile/经济学模型/自建模型与 HTML 小游戏，一键试玩；不需要正文解释。',
@@ -99,20 +99,22 @@ export const UI_LIMITS = Object.freeze({
   videoCheckpoints: 10,
   mistakeRows: 10,
   flashCards: 20,
-  plinkoBalls: 5000,
+  plinkoBalls: 2000,
   plinkoRows: 16,
   diceDice: 12,
-  diceThrows: 6000,
+  diceThrows: 2000,
   planTasks: 20,
   labLibrary: 16,
 })
 
-const VIDEO_HOSTS = ['youtube.com', 'www.youtube.com', 'youtu.be', 'bilibili.com', 'www.bilibili.com', 'b23.tv']
 const FIGURE_SHAPES = new Set(['rect', 'circle', 'line', 'path', 'polyline', 'text'])
 const GAME_TYPES = [
   'ordering', 'matching', 'sorting', 'memory', 'connect', 'rush',
   'plinko', 'dice_heavy', 'market_shop', 'mayor', 'plinko_challenge',
 ]
+
+// 内置开源沙箱游戏：前端 games/open-source.js 有实现，模型只选游戏，不需要素材。
+export const OPEN_GAME_TYPES = ['open_2048', 'open_hanoi', 'open_nim', 'open_life', 'math_defender']
 
 const text = (value, max = UI_LIMITS.text) => String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max)
 // Markdown 字段保留换行，只清掉除 \n 外的控制字符。
@@ -981,7 +983,15 @@ function normalizeRushQuestion(raw) {
 }
 
 function normalizeGame(block) {
-  if (!GAME_TYPES.includes(block.game)) return null
+  if (!GAME_TYPES.includes(block.game) && !OPEN_GAME_TYPES.includes(block.game)) return null
+  // 内置开源沙箱游戏：只需要选题目，素材由前端游戏库自带。
+  if (OPEN_GAME_TYPES.includes(block.game)) {
+    return withMeta({
+      type: 'game',
+      game: block.game,
+      prompt: text(block.prompt, 300),
+    }, block)
+  }
   if (block.game === 'rush') {
     const questions = (Array.isArray(block.questions) ? block.questions : Array.isArray(block.items) ? block.items : [])
       .slice(0, 6)
@@ -1012,7 +1022,7 @@ function normalizeGame(block) {
       type: 'game',
       game: 'dice_heavy',
       dice: Math.round(num(block.dice ?? block.n, 1, UI_LIMITS.diceDice, 3)),
-      throws: Math.round(num(block.throws ?? block.batch ?? block.rounds, 40, UI_LIMITS.diceThrows, 800)),
+      throws: Math.round(num(block.throws ?? block.batch ?? block.rounds, 200, UI_LIMITS.diceThrows, 800)),
       prompt: text(block.prompt, 300),
     }, block)
   }
@@ -1107,19 +1117,45 @@ function normalizeCompare(block) {
   return columns.length && rows.length ? withMeta({ type: 'compare', columns, rows }, block) : null
 }
 
+// 视频域名按后缀判断：player.bilibili.com / m.bilibili.com / www.youtube-nocookie 都要认，
+// 否则模型给出嵌入地址时整块被静默丢弃，聊天里就「什么都不显示」。
+const isVideoHost = (host) => {
+  const name = String(host || '').toLowerCase()
+  return ['bilibili.com', 'b23.tv', 'youtube.com', 'youtu.be', 'youtube-nocookie.com']
+    .some((root) => name === root || name.endsWith(`.${root}`))
+}
+
+/** 从视频链接反解 provider 与播放 id（BV 号可能在路径里，也可能在 bvid= 查询参数里）。 */
+export function videoRefFromUrl(value) {
+  let url = null
+  try { url = new URL(String(value || '')) } catch { return {} }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return {}
+  if (!isVideoHost(url.hostname)) return {}
+  const host = url.hostname.toLowerCase()
+  if (host.includes('bilibili.com') || host.endsWith('b23.tv')) {
+    const bv = url.searchParams.get('bvid') || (url.pathname.match(/BV[0-9A-Za-z]{10}/) || [])[0] || ''
+    return bv ? { provider: 'bilibili', id: text(bv, 40) } : {}
+  }
+  const vid = url.searchParams.get('v')
+    || (url.pathname.startsWith('/embed/') ? url.pathname.split('/')[2] : '')
+    || (host === 'youtu.be' ? url.pathname.slice(1) : '')
+  return vid ? { provider: 'youtube', id: text(vid, 40) } : {}
+}
+
 function normalizeVideo(block) {
-  const provider = block.provider === 'bilibili' ? 'bilibili' : block.provider === 'youtube' ? 'youtube' : null
+  const fromUrl = videoRefFromUrl(block.url)
+  const declared = block.provider === 'bilibili' || block.provider === 'youtube' ? block.provider : ''
+  const provider = declared || fromUrl.provider || ''
   if (!provider) return null
-  const id = text(block.id, 120)
-  const urlHost = (() => {
-    try { return new URL(String(block.url || '')).hostname.toLowerCase() } catch { return '' }
-  })()
-  if (!id || (block.url && !VIDEO_HOSTS.includes(urlHost))) return null
+  const id = text(block.id, 120) || (fromUrl.provider === provider ? fromUrl.id : '')
+  if (!id) return null
+  const safeUrl = isVideoHost((() => { try { return new URL(String(block.url || '')).hostname } catch { return '' } })())
+    ? text(block.url, 500) : ''
   const checkpoints = (Array.isArray(block.checkpoints) ? block.checkpoints : []).slice(0, UI_LIMITS.videoCheckpoints).map((point) => ({
     t: num(point?.t, 0, 86400, 0),
     ask: text(point?.ask, 200),
   })).filter((point) => point.ask)
-  return withMeta({ type: 'video', provider, id, url: block.url ? text(block.url, 500) : '', checkpoints }, block)
+  return withMeta({ type: 'video', provider, id, url: safeUrl, checkpoints }, block)
 }
 
 // ------------------------------------------------------------------

@@ -170,10 +170,12 @@ function sanitizeGameHtml(raw) {
     .replace(/<base\b[^>]*>/gi, '')
     .replace(/<iframe\b[\s\S]*?<\/iframe>/gi, '')
     .replace(/<(object|embed)\b[\s\S]*?<\/\1>/gi, '')
-  const bridge = `<script>(function(){function h(){try{parent.postMessage({__coisleLab:'coisle.lab/v1',type:'height',height:Math.max(document.body.scrollHeight,320)},'*')}catch(e){}}window.addEventListener('load',function(){try{parent.postMessage({__coisleLab:'coisle.lab/v1',type:'ready'},'*')}catch(e){}h()});window.addEventListener('resize',h);setInterval(h,1500)})()</script>`
-  if (/<\/body>/i.test(html)) return html.replace(/<\/body>/i, `${bridge}</body>`)
-  if (/<html[\s>]/i.test(html)) return `${html}${bridge}`
-  return `${html}${bridge}`
+  // 桥接脚本由 SandboxFrame 的 buildHtmlDocument 统一注入，这里不再重复注入一份。
+  // 片段也要能跑：补上 doctype 与视口，浏览器才不会按 quirks 模式渲染成错位页面。
+  if (!/<html[\s>]/i.test(html)) {
+    return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head><body>${html}</body></html>`
+  }
+  return /<!doctype html>/i.test(html) ? html : `<!DOCTYPE html>${html}`
 }
 
 // 云端单次生成受边缘网关 60 秒上限约束：一次要写完，所以压小输出规模；
@@ -206,11 +208,16 @@ async function generateStudioHtml({ system, question, profileId, temperature }) 
 }
 
 function extractHtmlBlock(raw) {
-  const text = String(raw || '').replace(/^```(?:html)?/i, '').trim()
+  const text = String(raw || '').replace(/^```(?:html)?/i, '').replace(/```$/i, '').trim()
   const start = text.search(/<!doctype html|<html[\s>]/i)
-  if (start < 0) return ''
-  const end = text.toLowerCase().lastIndexOf('</html>')
-  return end > start ? text.slice(start, end + '</html>'.length) : text.slice(start)
+  if (start >= 0) {
+    const end = text.toLowerCase().lastIndexOf('</html>')
+    return end > start ? text.slice(start, end + '</html>'.length) : text.slice(start)
+  }
+  // 模型常只给片段（没有 <html> 包裹）：只要看得出是网页（有 style/script/canvas/div），
+  // 就交给 sanitizeGameHtml 补成完整文档，而不是直接判定「没有可运行 HTML」。
+  const looksLikeMarkup = /<(style|script|canvas|svg|main|section|button|div|body)[\s>]/i.test(text)
+  return looksLikeMarkup ? text : ''
 }
 
 function titleFromHtml(html, fallback) {
@@ -233,13 +240,18 @@ function CustomGameCard({ game }) {
   )
 }
 
-function stripCorrect(value) {
-  if (Array.isArray(value)) return value.map(stripCorrect)
+// 判分答案不能落进存档（客户端拿到就等于泄题），所以只剥「考核类」块与卡片的 correct；
+// game 块的 correct 是纯前端玩法数据，剥掉后刷新页面 rush 闯关会永远判错。
+const GRADED_TYPES = new Set(['quiz', 'diagnostic', 'post_check'])
+
+function stripCorrect(value, graded = false) {
+  if (Array.isArray(value)) return value.map((item) => stripCorrect(item, graded))
   if (!value || typeof value !== 'object') return value
+  const isGraded = graded || (typeof value.type === 'string' && GRADED_TYPES.has(value.type))
   const out = {}
   for (const [key, item] of Object.entries(value)) {
-    if (key === 'correct') continue
-    out[key] = stripCorrect(item)
+    if (isGraded && key === 'correct') continue
+    out[key] = stripCorrect(item, isGraded)
   }
   return out
 }
@@ -267,7 +279,7 @@ function toSaved(messages) {
       content: m.content || '',
       display: m.display,
       source: m.source,
-      cards: stripCorrect(m.cards),
+      cards: stripCorrect(m.cards, true),
       meta: m.meta,
       error: m.error,
       stopped: m.stopped,

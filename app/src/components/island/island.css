@@ -192,28 +192,6 @@
 .island-timer-quick button.is-on { border-color: color-mix(in srgb, var(--isl-warm) 55%, var(--isl-line)); background: var(--isl-warm-soft); color: var(--isl-warm); }
 
 .island-timer-main { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
-.island-timer-dial {
-  --pct: 0%;
-  width: 168px;
-  height: 168px;
-  flex: none;
-  border-radius: 50%;
-  background: conic-gradient(var(--isl-warm) var(--pct), var(--isl-line) 0);
-  display: grid;
-  place-items: center;
-  position: relative;
-}
-.island-timer-dial::after {
-  content: '';
-  position: absolute;
-  inset: 7px;
-  border-radius: 50%;
-  background: var(--isl-surface);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4);
-}
-.island-timer-dial-inner { position: relative; z-index: 1; display: grid; justify-items: center; gap: 2px; }
-.island-timer-big { font-family: var(--font-mono); font-size: 30px; letter-spacing: 0.01em; color: var(--isl-text); font-variant-numeric: tabular-nums; }
-.island-timer-pct { font-size: 10px; color: var(--isl-warm); font-family: var(--font-mono); }
 
 .island-wheel-wrap { position: relative; width: 104px; height: 200px; flex: 0 0 104px; }
 .island-wheel {
@@ -565,32 +543,6 @@
 .island-ambient-tile { white-space: nowrap; overflow: hidden; }
 .island-volume-line input[type='range'] { height: 4px; accent-color: var(--isl-warm); }
 
-/* 计时表盘：外圈刻度 + 进度环，像真的表 */
-.island-timer-dial {
-  position: relative;
-  background:
-    radial-gradient(circle at 50% 50%, transparent 63%, var(--isl-line) 63.5%, transparent 64%),
-    conic-gradient(from 0deg, var(--isl-warm) 0 var(--pct, 0%), var(--isl-line) var(--pct, 0%) 100%);
-  box-shadow: inset 0 0 0 1px var(--isl-line), 0 18px 40px -28px rgba(0,0,0,.55);
-}
-.island-timer-dial::before {
-  content: '';
-  position: absolute;
-  inset: 5px;
-  border-radius: 50%;
-  background: repeating-conic-gradient(from -0.5deg, var(--isl-faint) 0 1deg, transparent 1deg 6deg);
-  -webkit-mask: radial-gradient(circle, transparent 0 70%, #000 71% 74%, transparent 75%);
-  mask: radial-gradient(circle, transparent 0 70%, #000 71% 74%, transparent 75%);
-  opacity: .55;
-  pointer-events: none;
-}
-.island-timer-dial-inner {
-  background: radial-gradient(circle at 50% 42%, var(--isl-surface) 0%, var(--isl-surface-2) 70%, var(--isl-line) 130%);
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.06), inset 0 -10px 22px rgba(0,0,0,.25);
-  border-radius: 50%;
-}
-.island-timer-big { font-variant-numeric: tabular-nums; letter-spacing: .02em; }
-
 /* ---------- islandcn 式微动效：按下回弹、进度呼吸、面板换页 ---------- */
 .island-bar button,
 .island-panel button {
@@ -672,22 +624,32 @@
   .island-panel { position: fixed; left: 8px; right: 8px; top: 94px; width: auto; transform: none; max-height: calc(100dvh - 180px); }
 }
 
-/* 计时表盘：参考极简系统计时器——白底、细刻度、黑色大数字，不再用厚重彩色环 */
-.island-timer-dial {
+/* 计时表盘：极简环形刻度——白底、60 格细刻度、走过的刻度变长变深、黑色大数字、两行说明 */
+.island-focus-dial {
+  position: relative;
   width: 176px;
   height: 176px;
-  background: var(--isl-surface) !important;
-  box-shadow: inset 0 0 0 1px var(--isl-line), 0 22px 48px -34px rgba(0, 0, 0, .55) !important;
+  border-radius: 50%;
+  background: var(--isl-surface);
+  box-shadow: inset 0 0 0 1px var(--isl-line), 0 22px 48px -34px rgba(0, 0, 0, .55);
 }
-.island-timer-dial::before {
-  inset: 0 !important;
-  background: repeating-conic-gradient(from -0.6deg, var(--isl-faint) 0 .55deg, transparent .55deg 6deg) !important;
-  -webkit-mask: radial-gradient(circle, transparent 0 76%, #000 77% 84%, transparent 85%) !important;
-  mask: radial-gradient(circle, transparent 0 76%, #000 77% 84%, transparent 85%) !important;
-  opacity: .9 !important;
+.island-focus-ticks { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.island-focus-ticks line { stroke: var(--isl-faint); stroke-width: 1.5; stroke-linecap: round; transition: stroke .2s ease; }
+.island-focus-ticks line.is-on { stroke: var(--isl-text); stroke-width: 2.2; }
+.island-focus-center {
+  position: absolute; inset: 0;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
 }
-.island-timer-dial::after { inset: 0 !important; background: transparent !important; box-shadow: none !important; }
-.island-timer-dial-inner { background: var(--isl-surface) !important; box-shadow: inset 0 0 0 1px var(--isl-line) !important; width: 128px; height: 128px; border-radius: 50%; }
-.island-timer-sun { font-size: 16px; line-height: 1; color: var(--isl-muted); letter-spacing: 2px; }
-.island-timer-big { font-size: 38px !important; font-weight: 600; color: var(--isl-text) !important; letter-spacing: -.02em !important; }
-.island-timer-label { font-size: 10px; letter-spacing: .06em; color: var(--isl-muted); }
+.island-focus-sun { width: 20px; height: 20px; fill: none; stroke: var(--isl-muted); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.island-focus-time {
+  margin-top: 4px;
+  font-size: 40px; font-weight: 650; line-height: 1.05;
+  letter-spacing: -.02em; color: var(--isl-text);
+  font-variant-numeric: tabular-nums;
+}
+.island-focus-caption { font-size: 11px; letter-spacing: .05em; color: var(--isl-muted); }
+.island-focus-sub {
+  max-width: 124px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 10.5px; letter-spacing: .05em; color: var(--isl-faint);
+}
+@media (prefers-reduced-motion: reduce) { .island-focus-ticks line { transition: none; } }

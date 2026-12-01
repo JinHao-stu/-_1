@@ -2,13 +2,12 @@ import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } fro
 import { BellRing, Pause, Play, RotateCcw, Timer, Volume2 } from 'lucide-react'
 import { focusTimer } from '../../lib/focus-timer.js'
 import { unlockAlarm } from './alarm.js'
+import FocusDial from './FocusDial.jsx'
 import { islandStore } from './island-store.js'
 
 const WHEEL_MINUTES = [5, 10, 15, 20, 25, 30, 45, 50, 60, 90]
 const QUICK = [15, 25, 45]
 const ITEM_HEIGHT = 40
-
-function pad(value) { return String(Math.max(0, Math.floor(Number(value) || 0))).padStart(2, '0') }
 
 export default function TimerPane() {
   const timer = useSyncExternalStore(focusTimer.subscribe, focusTimer.getSnapshot, focusTimer.getSnapshot)
@@ -85,13 +84,14 @@ export default function TimerPane() {
       </div>
 
       <div className="island-timer-main">
-        <div className="island-timer-dial" style={{ '--pct': `${pct}%` }}>
-          <div className="island-timer-dial-inner">
-            <span className="island-timer-sun" aria-hidden="true">◐</span>
-            <span className="island-timer-big">{pad(mm)}:{pad(ss)}</span>
-            <span className="island-timer-label">{done ? '本轮已完成' : running ? '专注中' : '剩余时间'}</span>
-          </div>
-        </div>
+        <FocusDial
+          mm={mm}
+          ss={ss}
+          pct={pct}
+          done={done}
+          caption={done ? '本轮已完成' : running ? '剩余分钟' : '准备开始'}
+          sub={timer.task ? timer.task : '专注一轮'}
+        />
         <div className="island-wheel-wrap" aria-label="选择专注时长">
           <div className="island-wheel-mask" aria-hidden="true" />
           <div className="island-wheel" ref={wheelRef} onScroll={onWheelScroll} role="listbox" aria-label="专注时长（分钟）">

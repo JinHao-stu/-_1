@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { MathText } from '../../../lib/math.jsx'
-import { Btn } from '../ui.jsx'
+import { Btn, EmptyState } from '../ui.jsx'
 import SandboxFrame from '../../labs/SandboxFrame.jsx'
 import { getGame, getGameHtml } from '../../labs/games/index.js'
 import { plinkoTrial, diceMeanTrial, mulberry32, hashSeed, DICE_THEORY } from '../../../lib/stat-games.js'
@@ -244,7 +244,17 @@ function ConnectGame({ block }) {
     }
     measure()
     window.addEventListener('resize', measure)
-    return () => window.removeEventListener('resize', measure)
+    // 字体加载完成、面板展开、页面滚动都会改变条目位置；只看 window.resize 会连线漂移。
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null
+    if (observer && containerRef.current) observer.observe(containerRef.current)
+    if (typeof document !== 'undefined') document.fonts?.ready?.then?.(measure).catch(() => {})
+    const scrollParent = containerRef.current?.closest('.chat-scroll, .ui-scroll, main') || window
+    scrollParent.addEventListener?.('scroll', measure, { passive: true })
+    return () => {
+      window.removeEventListener('resize', measure)
+      observer?.disconnect()
+      scrollParent.removeEventListener?.('scroll', measure)
+    }
   }, [links])
 
   const reset = () => {
@@ -254,6 +264,9 @@ function ConnectGame({ block }) {
     setLines([])
     setWrong(null)
     setAttempts(0)
+    // 重开时清空引用：否则旧 DOM 尺寸还会被拿来画线。
+    leftRefs.current = []
+    rightRefs.current = []
   }
 
   const pickRight = (pair) => {
@@ -506,14 +519,7 @@ function PlinkoGame({ block }) {
   const [ballCount, setBallCount] = useState(Math.max(50, Math.min(2000, Number(block.ballCount) || 600)))
   const [distribution, setDistribution] = useState(block.distribution === 'skewed' ? 'skewed' : 'uniform')
   const [nonce, setNonce] = useState(0)
-  const [challenge, setChallenge] = useState(() => ({
-    target: Math.round((Math.max(2, Math.min(16, Number(block.n) || 8)) * (block.distribution === 'skewed' ? 0.62 : 0.5))),
-    score: 0,
-    drops: 0,
-    hits: 0,
-    best: 0,
-    finished: false,
-  }))
+  const [challenge, setChallenge] = useState(() => ({ score: 0, drops: 0, hits: 0, best: 0, finished: false, last: null }))
 
   const trial = useMemo(() => {
     const random = mulberry32(hashSeed(`plinko:${JSON.stringify({ n, ballCount, distribution })}:${nonce}`))
@@ -542,14 +548,17 @@ function PlinkoGame({ block }) {
     }
   }
 
+  // 目标槽随当前 n 与偏度派生：改滑块后目标必须跟着变，否则挑战与面板对不上。
+  const target = Math.round(rows * (distribution === 'skewed' ? 0.62 : 0.5))
+
   const dropOne = () => {
-    if (challenge.finished || challenge.drops >= 12) return
     // 单颗球的真实随机路径：复用同一个 plinko 纯函数，保持与直方图一致。
     const one = plinkoTrial({ ballCount: 1, n: rows, distribution, random: Math.random })
     const slot = one.slots.findIndex((count) => count > 0)
-    const distance = Math.abs(slot - challenge.target)
+    const distance = Math.abs(slot - target)
     const gain = distance === 0 ? 10 : distance === 1 ? 5 : 0
     setChallenge((prev) => {
+      if (prev.finished || prev.drops >= 12) return prev
       const drops = prev.drops + 1
       const hits = prev.hits + (gain > 0 ? 1 : 0)
       const score = prev.score + gain
@@ -566,14 +575,7 @@ function PlinkoGame({ block }) {
   }
 
   const resetChallenge = () => {
-    setChallenge({
-      target: Math.round(rows * (distribution === 'skewed' ? 0.62 : 0.5)),
-      score: 0,
-      drops: 0,
-      hits: 0,
-      best: challenge.best,
-      finished: false,
-    })
+    setChallenge((prev) => ({ score: 0, drops: 0, hits: 0, best: prev.best, finished: false, last: null }))
   }
 
   return (
@@ -585,7 +587,7 @@ function PlinkoGame({ block }) {
       ]} />
       <div className="ui-game-challenge">
         <div className="ui-game-challenge-head">
-          <span className="ui-game-stat">挑战：把球送进目标槽 <b>{challenge.target}</b></span>
+          <span className="ui-game-stat">挑战：把球送进目标槽 <b>{target}</b></span>
           <span className="ui-game-stat">得分 <b>{challenge.score}</b></span>
           <span className="ui-game-stat">剩余 <b>{Math.max(0, 12 - challenge.drops)}</b></span>
           <span className="ui-game-stat">最佳 <b>{challenge.best}</b></span>
@@ -601,7 +603,7 @@ function PlinkoGame({ block }) {
             {challenge.finished ? ` 挑战结束，得分 ${challenge.score}；目标槽本身概率高，但单颗仍可能偏。` : ''}
           </p>
         ) : (
-          <p className="ui-muted">先预测：目标槽在 {challenge.target}。投 12 颗球，能中几颗？</p>
+          <p className="ui-muted">先预测：目标槽在 {target}。投 12 颗球，能中几颗？</p>
         )}
       </div>
       <svg viewBox={`0 0 ${boardW} ${boardH}`} role="img" aria-label="弹球板：小球随机下落，底部槽位堆成钟形" className="ui-plinko-board">
@@ -619,10 +621,10 @@ function PlinkoGame({ block }) {
                 width={slotW - 10}
                 height={h}
                 rx={4}
-                fill={index === challenge.target ? 'var(--accent-2)' : 'var(--accent)'}
+                fill={index === target ? 'var(--accent-2)' : 'var(--accent)'}
                 opacity={0.85}
               />
-              <text x={x} y={pegArea + maxBar + 14} textAnchor="middle" fontSize={10} fill={index === challenge.target ? 'var(--accent-2)' : 'var(--ink-2)'}>{count}</text>
+              <text x={x} y={pegArea + maxBar + 14} textAnchor="middle" fontSize={10} fill={index === target ? 'var(--accent-2)' : 'var(--ink-2)'}>{count}</text>
             </g>
           )
         })}
@@ -754,5 +756,12 @@ export default function MiniGame({ block }) {
   if (block.game === 'matching') return <MatchingGame block={block} />
   if (block.game === 'plinko') return <PlinkoGame block={block} />
   if (block.game === 'dice_heavy') return <DiceHeavyGame block={block} />
-  return <OrderingGame block={block} />
+  if (block.game === 'ordering') return <OrderingGame block={block} />
+  // sorting 与未知玩法没有实现，不能拿排序题冒充：明说并给出可玩的兜底。
+  return (
+    <EmptyState
+      title={`暂不支持「${block.game || '未知'}」玩法`}
+      desc="这一版没有画出这个互动，但下面的讲解与题目仍然有效；可以让它换成配对、连线或排序。"
+    />
+  )
 }
