@@ -10,16 +10,17 @@ export function collectBackendRoutes(source) {
   const prefixes = new Set()
   const patterns = []
 
-  for (const match of source.matchAll(/path\s*===\s*['"]([^'"]*\/api\/[^'"]+)['"]/g)) literals.add(match[1])
-  for (const match of source.matchAll(/path\.startsWith\(\s*['"]([^'"]*\/api\/[^'"]+)['"]/g)) prefixes.add(match[1])
+  for (const match of source.matchAll(/(?:path|pathname)\s*===\s*['"]([^'"]*\/api\/[^'"]+)['"]/g)) literals.add(match[1])
+  for (const match of source.matchAll(/(?:path|pathname)\.startsWith\(\s*['"]([^'"]*\/api\/[^'"]+)['"]/g)) prefixes.add(match[1])
 
   // 直接扫描源码里的正则字面量文本，避免再写一个脆弱的“元正则”
   const NL = String.fromCharCode(10)
   const lines = source.split(NL)
   for (const line of lines) {
-    const at = line.indexOf('path.match(')
+    const marker = line.indexOf('pathname.match(')
+    const at = marker !== -1 ? marker : line.indexOf('path.match(')
     if (at === -1) continue
-    const open = line.indexOf('/', at + 'path.match('.length)
+    const open = line.indexOf('/', at + 'path'.length)
     if (open === -1) continue
     let close = -1
     let inClass = false

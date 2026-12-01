@@ -87,8 +87,9 @@ export default function TimerPane() {
       <div className="island-timer-main">
         <div className="island-timer-dial" style={{ '--pct': `${pct}%` }}>
           <div className="island-timer-dial-inner">
+            <span className="island-timer-sun" aria-hidden="true">◐</span>
             <span className="island-timer-big">{pad(mm)}:{pad(ss)}</span>
-            <span className="island-timer-pct">{pct}%</span>
+            <span className="island-timer-label">{done ? '本轮已完成' : running ? '专注中' : '剩余时间'}</span>
           </div>
         </div>
         <div className="island-wheel-wrap" aria-label="选择专注时长">

@@ -199,6 +199,20 @@ function stripCorrect(value) {
   return out
 }
 
+function CustomLabCard({ lab }) {
+  if (!lab?.html) return null
+  return (
+    <div className="chat-custom-game chat-custom-lab">
+      <div className="chat-custom-game-head">
+        <span className="ui-mono">LAB STUDIO · 现场生成</span>
+        <b>{lab.title || '现场生成的实验'}</b>
+        {lab.instructions ? <p>{lab.instructions}</p> : null}
+      </div>
+      <SandboxFrame html={lab.html} title={lab.title || '现场生成的实验'} minHeight={360} maxHeight={720} />
+    </div>
+  )
+}
+
 function toSaved(messages) {
   return messages
     .filter((m) => m.role === 'user' || m.content || m.error || m.tools?.length || m.ui?.length || m.labs?.length || m.cards?.length || m.courseDoc)
@@ -225,6 +239,7 @@ function toSaved(messages) {
       collabPlan: m.collabPlan,
       collabRuns: m.collabRuns,
       customGame: m.customGame,
+      customLab: m.customLab,
       sediment: m.sediment,
       suggestions: m.suggestions,
       connections: m.connections,
@@ -705,6 +720,9 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
   })), [mode])
 
   
+  const lastAssistantMeta = useMemo(() => [...messages].reverse().find((message) => message.role === 'assistant' && message.meta)?.meta || null, [messages])
+  const usedContextTokens = Number(lastAssistantMeta?.contextTokens) || 0
+  const contextTokenBudget = Number(lastAssistantMeta?.contextBudget?.totalTokens) || 8000
   const contextBudgetItems = useMemo(() => [
     { id: 'quotes', name: '引用段落', value: quotes.length, unit: '段', file: { name: quotes[0]?.source || '尚未引用', detail: '发送时作为【引用上下文】注入' }, hint: '来自划词或历史对话', actionLabel: '清空引用' },
     { id: 'attachments', name: '附件', value: attachments.length, unit: '个', file: { name: attachments[0]?.name || '尚未添加附件', detail: '会先解析正文再进入上下文' }, hint: 'PDF / DOCX / 图片 / 文本', actionLabel: '移除附件' },
@@ -1696,6 +1714,87 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
       setStreaming(false)
     }
   }, [canChat, activeProfile, input, currentConcept, conversationTitle, showToast, commitMessages, refreshConversations, advanceSession, ensureSession])
+
+  const generateExperiment = useCallback(async (topicArg = '') => {
+    if (!canChat || !activeProfile) { showToast('先接入一个模型，再现场生成实验', 'warn'); return }
+    const lastAssistant = [...messagesRef.current].reverse().find((message) => message.role === 'assistant' && message.content)
+    const topic = String(topicArg || input || currentConcept?.name || conversationTitle || lastAssistant?.content || '一个可操作的实验').slice(0, 600)
+    const token = threadsRef.current.beginRun()
+    sendingRef.current = token
+    setStreaming(true)
+    setInput('')
+    const userMsg = {
+      id: uid(),
+      role: 'user',
+      content: `现场生成一个可操作的「${topic}」实验：有参数、有实时结果、有预测和检查。`,
+      display: `现场实验 · ${topic.slice(0, 40)}`,
+      createdAt: new Date().toISOString(),
+    }
+    const placeholderId = uid()
+    const prior = [...messagesRef.current, userMsg]
+    commitMessages([...prior, {
+      id: placeholderId,
+      role: 'assistant',
+      content: '正在生成一个可操作实验：参数 → 运行 → 观察 → 检查…',
+      streaming: true,
+      meta: { model: 'Lab Studio', profile: '现场生成', labStudio: true },
+      createdAt: new Date().toISOString(),
+    }], token)
+    try {
+      const data = await getJson({
+        system: [
+          '你是 COISLE 的实验设计师。只输出 JSON，不要代码块：{"title":"实验名","instructions":"一句话怎么用","html":"完整单文件 HTML"}',
+          'html 要求：自包含，内联 CSS/JS，不用外部资源/网络；至少有一个可拖/可输入的参数，参数变化后图表、数值或可视结果实时更新；包含预测提示、结果读数、重置按钮和一道检查问题；适配 320–1200px；body 不滚动。',
+          '实验必须直接演示用户给的概念，不要只放静态文字。',
+        ].join('\n'),
+        messages: [{ role: 'user', content: `概念/任务：${topic}\n请设计并实现这个实验。` }],
+        profileId: activeProfile.id,
+        temperature: 0.4,
+        maxTokens: 6000,
+        task: 'json',
+      })
+      const parsed = parseJsonLoose(data?.text || data?.message || data)
+      const html = sanitizeGameHtml(parsed?.html)
+      if (!html) throw new Error('模型没有返回可运行的实验 HTML')
+      const lab = {
+        title: String(parsed?.title || '现场生成的实验').slice(0, 80),
+        instructions: String(parsed?.instructions || '').slice(0, 240),
+        html,
+      }
+      const finalMsg = {
+        id: placeholderId,
+        role: 'assistant',
+        content: `给你生成了一个「${lab.title}」实验：${lab.instructions || '先预测，再拖参数验证。'}`,
+        streaming: false,
+        customLab: lab,
+        meta: { model: 'Lab Studio', profile: '现场生成', labStudio: true },
+        createdAt: new Date().toISOString(),
+      }
+      const finalMessages = commitMessages((current) => current.map((message) => (message.id === placeholderId ? finalMsg : message)), token)
+      await saveConversation({ id: convMetaRef.current.id || conversationId, title: convMetaRef.current.title || '现场实验', createdAt: convMetaRef.current.createdAt, messages: toSaved(finalMessages) }).catch(() => undefined)
+      refreshConversations()
+      advanceSession('interact', {
+        nextAction: { label: '做一次预测，再回来讲', view: 'chat', prompt: `我刚做完「${lab.title}」实验。请问我一个能区分“看懂了”和“真的会”的问题。` },
+      })
+      showToast('实验已生成 · 在沙箱里直接操作', 'success')
+    } catch (err) {
+      const message = String(err?.message || '现场生成实验失败').slice(0, 240)
+      const finalMessages = commitMessages((current) => current.map((item) => (item.id === placeholderId ? {
+        id: placeholderId, role: 'assistant', content: '', streaming: false, error: message, createdAt: new Date().toISOString(),
+      } : item)), token)
+      await saveConversation({ id: convMetaRef.current.id || conversationId, title: convMetaRef.current.title || '现场实验', createdAt: convMetaRef.current.createdAt, messages: toSaved(finalMessages) }).catch(() => undefined)
+      showToast(message, 'warn')
+    } finally {
+      if (sendingRef.current === token) sendingRef.current = null
+      setStreaming(false)
+    }
+  }, [canChat, activeProfile, input, currentConcept, conversationTitle, conversationId, showToast, commitMessages, refreshConversations, advanceSession])
+
+  const openExperimentStudio = useCallback(() => {
+    const topic = String(input || '').trim() || currentConcept?.name || conversationTitle || ''
+    if (!topic) { showToast('先输入一个想实验的概念，再点「现场实验」', 'info'); return }
+    generateExperiment(topic)
+  }, [input, currentConcept, conversationTitle, generateExperiment, showToast])
 
   const openGameStudio = useCallback(() => {
     const topic = String(input || '').trim() || currentConcept?.name || conversationTitle || ''
@@ -3424,6 +3523,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
               </div>
             ) : null}
             {msg.customGame ? <CustomGameCard game={msg.customGame} /> : null}
+            {msg.customLab ? <CustomLabCard lab={msg.customLab} /> : null}
             {msg.teamRun ? (
               <div className="chat-team-run"><RunCard run={msg.teamRun} onNavigate={onNavigate} /></div>
             ) : null}
@@ -3843,6 +3943,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
               onOpenSettings={() => onNavigate?.('settings')}
               onResearch={openResearch}
               onOpenLab={openLab}
+              onOpenExperiment={openExperimentStudio}
               onOpenGame={openGameStudio}
               onTimer={() => window.dispatchEvent(new CustomEvent('coisle:focus-open'))}
               planMode={planMode}
@@ -4107,7 +4208,13 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
             </section>
 
             <section className="side-section">
-              <div className="ui-section-label">上下文预算</div>
+              <div className="ui-section-label">本轮真实用量</div>
+              <div className="side-kv"><span>上下文 tokens</span><span>{usedContextTokens || 0} / {contextTokenBudget}</span></div>
+              <div className="side-kv"><span>消息</span><span>{messages.length} 条</span></div>
+              <div className="side-kv"><span>确认事件</span><span>{eventQueue.confirmed().length} 条</span></div>
+            </section>
+            <section className="side-section">
+              <div className="ui-section-label">本轮上下文项</div>
               <StorageMeter
                 items={contextBudgetItems}
                 cap={12}

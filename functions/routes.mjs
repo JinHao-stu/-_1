@@ -86,6 +86,7 @@ import { normalizeCanvas, publicCanvas } from './canvas.mjs'
 import { normalizeWorkflowsDoc } from './workflows.mjs'
 import { fetchEvidenceUrl, fetchEvidenceContent, fetchImportLink } from './outbound-url.mjs'
 import { searchNetease, resolveNetease, fetchNeteaseAudio, parseMediaLink } from './media-proxy.mjs'
+import { searchPreview } from './music-preview.mjs'
 import { createCloudAssetStore } from './assets.mjs'
 import { vetMemoryCandidate } from './memory-system.mjs'
 
@@ -3259,8 +3260,10 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
       if ((path === '/api/assessment/create' || path === '/api/assessment/next') && method === 'POST') {
         const body = await readJson(request)
         const current = normalizeAssessment(await readDoc(db, ownerId, DOC_KEYS.assessment))
+        const batchId = String(body.batchId || '').slice(0, 80)
         const gate = evaluateAssessmentDue(current, {})
-        if (['paused', 'cooldown', 'daily_cap', 'pending'].includes(gate.reason)) {
+        const blocked = ['paused', 'cooldown', 'daily_cap', 'pending'].includes(gate.reason)
+        if (blocked && (!batchId || ['paused', 'daily_cap'].includes(gate.reason))) {
           return fail(gate.reason === 'pending' ? 409 : 429, gate.reason === 'pending'
             ? '已有一道未完成的考核题，先答完它'
             : gate.reason === 'daily_cap'
@@ -3269,7 +3272,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
                 ? '两题之间需要间隔，稍后再来'
                 : '主动考核已暂停', 'ASSESSMENT_CADENCE', { due: gate })
         }
-        const created = createAssessmentProbe(current, body.quiz, { conceptId: body.conceptId })
+        const created = createAssessmentProbe(current, body.quiz, { conceptId: body.conceptId, batchId })
         await writeDoc(db, ownerId, DOC_KEYS.assessment, created.doc)
         return json({ probe: created.probe })
       }
@@ -4246,6 +4249,17 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
 
       if (path === '/api/media/bilibili/stream' && method === 'GET') {
         return await handleBilibiliStream(request)
+      }
+
+      if (path === '/api/media/preview/search') {
+        const q = method === 'GET'
+          ? new URL(request.url).searchParams.get('q')
+          : (await readJson(request).catch(() => ({}))).q
+        try {
+          return json(await searchPreview(String(q || ''), { limit: 12 }))
+        } catch (error) {
+          return fail(error?.status || 502, String(error?.message || '试听搜索失败').slice(0, 180), error?.code || 'PREVIEW_SEARCH_FAILED')
+        }
       }
 
       if (path === '/api/media/link/resolve') {

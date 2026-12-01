@@ -2592,11 +2592,12 @@ export async function buildLesson({
     delete final.meta.quality.report
     return final
   } catch (error) {
-    const fallback = buildLessonFallback(topic, { question: asked, plan, now })
-    fallback.meta.stages = stages
-    fallback.meta.reason = `model_failed: ${inline(error?.message || error, 160)}`
-    fallback.meta.model = profileSnapshot(profile)
-    return fallback
+    // 模型失败时不再冒充“完整课程”：把错误交给上层，让主对话明确重试。
+    const failure = new Error(`课程生成失败：${inline(error?.message || error, 160)}`)
+    failure.code = 'LESSON_MODEL_FAILED'
+    failure.statusCode = 502
+    failure.cause = error
+    throw failure
   }
 }
 

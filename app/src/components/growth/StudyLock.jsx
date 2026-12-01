@@ -248,8 +248,9 @@ export default function StudyLock({ wakeSignal = 0, onNavigate }) {
       const list = (Array.isArray(generated) ? generated : []).slice(0, 3)
       if (list.length < 2) throw new Error('这次只生成到 1 道题，请再试一次')
       const probes = []
+      const batchId = `lock:${task.id || 'task'}:${Math.floor(Date.now() / 60000)}`
       for (const quiz of list) {
-        const created = await createAssessment({ quiz, conceptId: task.conceptId || '' })
+        const created = await createAssessment({ quiz, conceptId: task.conceptId || '', batchId })
         if (created?.probe) probes.push(created.probe)
       }
       if (probes.length < 2) throw new Error('题目创建失败，请再试一次')

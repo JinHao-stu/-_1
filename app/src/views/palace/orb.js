@@ -5,7 +5,7 @@
  * 坐标都是屏幕坐标（宫殿根元素内）。
  */
 
-export const SIZE = 77
+export const SIZE = 96
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v))
 const overlaps = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
 

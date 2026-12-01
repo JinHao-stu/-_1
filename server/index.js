@@ -1268,6 +1268,19 @@ async function handleMediaSearch(req, res, url) {
   }
 }
 
+async function handlePreviewSearch(req, res, url) {
+  if (req.method !== 'GET' && req.method !== 'POST') return fail(res, 405, '方法不允许')
+  const body = req.method === 'POST' ? await readBody(req) : {}
+  const query = String(body.q || body.query || url.searchParams.get('q') || '').trim().slice(0, 120)
+  if (!query) return fail(res, 400, '检索词不能为空', 'NO_QUERY')
+  const mod = await import('../functions/music-preview.mjs')
+  try {
+    return json(res, 200, await mod.searchPreview(query, { limit: url.searchParams.get('limit') || 12 }))
+  } catch (error) {
+    return fail(res, error?.status || 502, String(error?.message || '试听搜索失败').slice(0, 180), error?.code || 'PREVIEW_SEARCH_FAILED')
+  }
+}
+
 async function handleMediaResolve(req, res, url) {
   const body = req.method === 'POST' ? await readBody(req) : {}
   const id = String(body.id || url.searchParams.get('id') || '').trim().slice(0, 24)
@@ -2633,6 +2646,27 @@ async function handleWebRead(req, res) {
   return json(res, 200, result)
 }
 
+async function handleBrowserOpen(req, res) {
+  if (req.method !== 'POST') return fail(res, 405, '方法不允许')
+  const body = await readBody(req)
+  let target
+  try { target = new URL(String(body.url || '').trim()) } catch { return fail(res, 400, '网址不合法', 'INVALID_URL') }
+  if (!/^https?:$/.test(target.protocol)) return fail(res, 400, '只支持 http(s)', 'INVALID_SCHEME')
+  const app = String(body.app || 'default').toLowerCase()
+  const apps = { chrome: 'Google Chrome', firefox: 'Firefox', cloak: 'CloakBrowser', edge: 'Microsoft Edge', safari: 'Safari' }
+  const args = process.platform === 'darwin'
+    ? (apps[app] ? ['-a', apps[app], target.toString()] : [target.toString()])
+    : [target.toString()]
+  try {
+    execFile(process.platform === 'darwin' ? 'open' : 'xdg-open', args, (error) => {
+      if (error) { /* response already sent; nothing to do */ }
+    })
+    return json(res, 200, { ok: true, app: app || 'default', url: target.toString() })
+  } catch (error) {
+    return fail(res, 500, String(error?.message || '无法打开系统浏览器').slice(0, 180), 'BROWSER_OPEN_FAILED')
+  }
+}
+
 async function handlePalaceState(req, res) {
   const rawOwner = String(req.headers['x-owner'] || 'local-user')
   const owner = /^[A-Za-z0-9_-]{1,64}$/.test(rawOwner) ? rawOwner : 'local-user'
@@ -3907,8 +3941,10 @@ async function handleLocalAssessment(req, res, url) {
   if ((url.pathname === '/api/assessment/create' || url.pathname === '/api/assessment/next') && req.method === 'POST') {
     const body = await readBody(req)
     try {
+      const batchId = String(body.batchId || '').slice(0, 80)
       const gate = mod.evaluateAssessmentDue(doc, {})
-      if (['paused', 'cooldown', 'daily_cap', 'pending'].includes(gate.reason)) {
+      const blocked = ['paused', 'cooldown', 'daily_cap', 'pending'].includes(gate.reason)
+      if (blocked && (!batchId || ['paused', 'daily_cap'].includes(gate.reason))) {
         return fail(res, gate.reason === 'pending' ? 409 : 429, gate.reason === 'pending'
           ? '已有一道未完成的考核题，先答完它'
           : gate.reason === 'daily_cap'
@@ -3917,7 +3953,7 @@ async function handleLocalAssessment(req, res, url) {
               ? '两题之间需要间隔，稍后再来'
               : '主动考核已暂停', 'ASSESSMENT_CADENCE')
       }
-      const created = mod.createAssessmentProbe(doc, body.quiz, { conceptId: body.conceptId })
+      const created = mod.createAssessmentProbe(doc, body.quiz, { conceptId: body.conceptId, batchId })
       store.writeJSON('assessment.json', created.doc)
       return json(res, 200, { probe: created.probe })
     } catch (err) {
@@ -4038,6 +4074,7 @@ async function route(req, res) {
     if (pathname === '/api/assets' || pathname.startsWith('/api/assets/')) return await handleAsset(req, res, url)
     if (pathname === '/api/vault') return handleVault(req, res, url)
     if (pathname === '/api/palace/state') return await handlePalaceState(req, res)
+    if (pathname === '/api/browser/open') return await handleBrowserOpen(req, res)
     if (pathname === '/api/vault/note') return await handleVaultNote(req, res, url)
     if (pathname === '/api/vault/import') return await handleVaultImport(req, res)
     if (pathname === '/api/signals' && req.method === 'GET') return await handleSignals(req, res)
@@ -4174,6 +4211,7 @@ async function route(req, res) {
     if (pathname === '/api/evidence/check') return await handleEvidenceCheck(req, res)
     if (pathname === '/api/reader') return await handleReader(req, res)
     if (pathname === '/api/media/netease/search') return await handleMediaSearch(req, res, url)
+    if (pathname === '/api/media/preview/search') return await handlePreviewSearch(req, res, url)
     if (pathname === '/api/media/netease/resolve') return await handleMediaResolve(req, res, url)
     if (pathname === '/api/media/netease/stream') return await handleMediaStream(req, res, url)
     if (pathname === '/api/media/bilibili/stream') return await handleBilibiliStream(req, res, url)

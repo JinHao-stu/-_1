@@ -46,6 +46,7 @@ export function normalizeAssessment(input) {
       timeLimitSec: clampInt(item?.timeLimitSec, 30, 1800, 0),
       deadlineAt: Number.isFinite(Number(item?.deadlineAt)) ? Number(item.deadlineAt) : 0,
       usedAt: Number.isFinite(Number(item?.usedAt)) ? Number(item.usedAt) : 0,
+      ...(item?.batchId ? { batchId: text(item.batchId, 80) } : {}),
     })
     return out
   }, [])
@@ -88,7 +89,7 @@ export function publicProbe(probe) {
   }
 }
 
-export function createAssessmentProbe(input, quiz, { now = () => Date.now(), ttlMs = DEFAULT_TTL_MS, conceptId = '' } = {}) {
+export function createAssessmentProbe(input, quiz, { now = () => Date.now(), ttlMs = DEFAULT_TTL_MS, conceptId = '', batchId = '' } = {}) {
   const doc = normalizeAssessment(input)
   const question = text(quiz?.question, 2000)
   const options = (Array.isArray(quiz?.options) ? quiz.options : []).slice(0, 4).map((option, index) => ({
@@ -116,6 +117,7 @@ export function createAssessmentProbe(input, quiz, { now = () => Date.now(), ttl
     // 先给用户读完讲解的时间，再开始计时；前端点击「开始作答」后才显示倒计时。
     deadlineAt: timeLimitSec ? at + timeLimitSec * 1000 + READ_GRACE_MS : 0,
     usedAt: 0,
+    ...(batchId ? { batchId: text(batchId, 80) } : {}),
   }
   const period = dayKey(at)
   const cadence = {

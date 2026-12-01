@@ -409,16 +409,16 @@ test('质量门：正文太短时重写一次', async () => {
   assert.ok(calls.some((call) => call.includes('请重写一份完整课程')))
 })
 
-test('模型连续失败时回落到 CLT fallback', async () => {
+test('模型连续失败时明确报错，不再冒充完整课程', async () => {
   let attempts = 0
   const callModel = async () => {
     attempts += 1
     throw new Error('upstream down')
   }
-  const lesson = await buildLesson({ concept: '中心极限定理', callModel })
-  assert.equal(lesson.meta.source, 'fallback')
-  assert.match(lesson.meta.reason, /model_failed/)
-  assert.equal(validateLesson(lesson).ok, true)
+  await assert.rejects(
+    () => buildLesson({ concept: '中心极限定理', callModel }),
+    (error) => error.code === 'LESSON_MODEL_FAILED' && /upstream down/.test(error.message),
+  )
   assert.equal(attempts, 2) // 大纲阶段超时/失败后重试一次
 })
 

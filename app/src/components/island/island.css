@@ -671,3 +671,23 @@
   .island-audio-pill { margin-left: auto; }
   .island-panel { position: fixed; left: 8px; right: 8px; top: 94px; width: auto; transform: none; max-height: calc(100dvh - 180px); }
 }
+
+/* 计时表盘：参考极简系统计时器——白底、细刻度、黑色大数字，不再用厚重彩色环 */
+.island-timer-dial {
+  width: 176px;
+  height: 176px;
+  background: var(--isl-surface) !important;
+  box-shadow: inset 0 0 0 1px var(--isl-line), 0 22px 48px -34px rgba(0, 0, 0, .55) !important;
+}
+.island-timer-dial::before {
+  inset: 0 !important;
+  background: repeating-conic-gradient(from -0.6deg, var(--isl-faint) 0 .55deg, transparent .55deg 6deg) !important;
+  -webkit-mask: radial-gradient(circle, transparent 0 76%, #000 77% 84%, transparent 85%) !important;
+  mask: radial-gradient(circle, transparent 0 76%, #000 77% 84%, transparent 85%) !important;
+  opacity: .9 !important;
+}
+.island-timer-dial::after { inset: 0 !important; background: transparent !important; box-shadow: none !important; }
+.island-timer-dial-inner { background: var(--isl-surface) !important; box-shadow: inset 0 0 0 1px var(--isl-line) !important; width: 128px; height: 128px; border-radius: 50%; }
+.island-timer-sun { font-size: 16px; line-height: 1; color: var(--isl-muted); letter-spacing: 2px; }
+.island-timer-big { font-size: 38px !important; font-weight: 600; color: var(--isl-text) !important; letter-spacing: -.02em !important; }
+.island-timer-label { font-size: 10px; letter-spacing: .06em; color: var(--isl-muted); }

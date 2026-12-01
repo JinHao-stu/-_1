@@ -5,6 +5,7 @@ export const MUSIC_SOURCES = [
   { id: 'local', label: '本地', hint: '导入 MP3 / M4A / FLAC / MP4 音轨' },
   { id: 'direct', label: '直链', hint: '粘贴 https 音频直链' },
   { id: 'netease', label: '网易云', hint: '站内搜索，音频经 /api/media/netease/stream 转发' },
+  { id: 'preview', label: '公开试听', hint: '30 秒官方预览，不需要账号' },
   { id: 'official', label: '官方嵌入', hint: 'Spotify / QQ 音乐 / 酷狗 / 网易云官方播放器' },
 ]
 
@@ -14,6 +15,30 @@ export async function searchNeteaseSongs(query, { limit = 12 } = {}) {
     songs: Array.isArray(data?.songs) ? data.songs : [],
     note: String(data?.note || ''),
     error: data?.ok === false ? String(data?.error || '网易云搜索失败') : '',
+  }
+}
+
+export async function searchPreviewSongs(query, { limit = 12 } = {}) {
+  const data = await api(`/api/media/preview/search?q=${encodeURIComponent(query)}&limit=${limit}`)
+  return {
+    songs: Array.isArray(data?.songs) ? data.songs : [],
+    note: String(data?.note || ''),
+    error: data?.ok === false ? String(data?.error || '试听搜索失败') : '',
+  }
+}
+
+export function previewTrack(song) {
+  const id = String(song?.id || '')
+  return {
+    id: `preview-${id}`,
+    source: 'preview',
+    title: song?.title || '试听',
+    artist: song?.artist || '',
+    album: song?.album || '',
+    cover: song?.cover || '',
+    url: String(song?.previewUrl || ''),
+    durationMs: Number(song?.durationMs) || 30000,
+    notice: '30 秒官方试听；完整版请到对应平台。',
   }
 }
 
@@ -79,6 +104,7 @@ export function streamUrlFor(track) {
 export function providerLabel(source) {
   return {
     netease: '网易云',
+    preview: '公开试听',
     spotify: 'Spotify',
     qq: 'QQ 音乐',
     kugou: '酷狗',

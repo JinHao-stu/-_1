@@ -9,7 +9,7 @@ import CompanionPanel from './CompanionPanel.jsx'
 import TaskMode from './TaskMode.jsx'
 import { AiBrowseBar, HistoryPanel, SearchHome, SearchResults } from './SearchView.jsx'
 import { useApp } from '../../lib/app-context.jsx'
-import { readUrlApi, webSearchApi } from '../../lib/api.js'
+import { api, CLOUD, readUrlApi, webSearchApi } from '../../lib/api.js'
 import { streamChatWithReasoning } from '../../components/chat/chat-stream.js'
 import { collectImportedVideos } from '../../lib/plan-import.js'
 import {
@@ -137,6 +137,7 @@ function restoreCachedTabs() {
 }
 
 export default function BrowserView({ payload, onConsumePayload, onNavigate }) {
+  const [externalApp, setExternalApp] = useState('default')
   const { notes, activeProfile } = useApp()
   const initialRef = useRef()
   if (initialRef.current === undefined) initialRef.current = restoreCachedTabs()
@@ -584,11 +585,18 @@ export default function BrowserView({ payload, onConsumePayload, onNavigate }) {
     setSelectedText('')
   }, [])
 
-  const openExternal = useCallback((tab) => {
+  const openExternal = useCallback(async (tab) => {
     if (!tab?.url) return
     const target = watchUrlFor(tab.kind, tab.video, tab.media, tab.url, tab.video?.page)
+    if (!CLOUD) {
+      try {
+        await api('/api/browser/open', { method: 'POST', body: { url: target, app: externalApp } })
+        showToast(`已用${externalApp === 'default' ? '默认浏览器' : externalApp}打开`, 'success')
+        return
+      } catch { /* fall back to window.open */ }
+    }
     window.open(target, '_blank', 'noopener,noreferrer')
-  }, [])
+  }, [externalApp, showToast])
 
   const toggleFavorite = useCallback(() => {
     const tab = tabsRef.current.find((item) => item.id === activeIdRef.current)
@@ -1287,6 +1295,16 @@ export default function BrowserView({ payload, onConsumePayload, onNavigate }) {
                 </>
               ) : null}
             </div>
+            {!CLOUD ? (
+              <select className="browser-app-select" value={externalApp} onChange={(event) => setExternalApp(event.target.value)} aria-label="系统浏览器" title="选择系统浏览器">
+                <option value="default">默认</option>
+                <option value="chrome">Chrome</option>
+                <option value="firefox">Firefox</option>
+                <option value="cloak">CloakBrowser</option>
+                <option value="edge">Edge</option>
+                <option value="safari">Safari</option>
+              </select>
+            ) : null}
             <button type="button" className="browser-icon-btn" onClick={() => openExternal(active)} disabled={!active?.url} title="在系统浏览器打开" aria-label="在系统浏览器打开">
               <ExternalLink size={14} />
             </button>

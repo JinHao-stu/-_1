@@ -59,7 +59,7 @@ const VIEW_LABELS = {
 }
 
 export default function Shell({ pendingPrompt = null, onPromptConsumed = null }) {
-  const { status, statusError, config, offline, saveConfig, activeProfile, cloud, needsLogin, login } = useApp()
+  const { status, statusError, config, vault, offline, saveConfig, activeProfile, cloud, needsLogin, login } = useApp()
   const [view, setView] = useState('chat')
   const [payload, setPayload] = useState(null)
   const [chatKey, setChatKey] = useState(0)
@@ -147,6 +147,16 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
     if (pendingPrompt?.text) return false
     try { return !localStorage.getItem('coisle.onboarded') } catch { return false }
   })
+
+  // 已有模型或笔记的老用户，不再被首跑引导挡住整站。
+  useEffect(() => {
+    if (!onboardOpen || status !== 'ready') return
+    const hasProfile = (config?.profiles || []).length > 0
+    const hasNotes = (vault?.notes || []).length > 0
+    if (!hasProfile && !hasNotes) return
+    setOnboardOpen(false)
+    try { localStorage.setItem('coisle.onboarded', '1') } catch { /* ignore */ }
+  }, [onboardOpen, status, config, vault])
   const [morphOpen, setMorphOpen] = useState(false)
   const [morphGone, setMorphGone] = useState(false)
   const [assistantSignal, setAssistantSignal] = useState(0)

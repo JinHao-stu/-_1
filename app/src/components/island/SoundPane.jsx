@@ -8,7 +8,7 @@ import { ambientEngine } from './ambient-engine.js'
 import { musicEngine } from './music-engine.js'
 import {
   MUSIC_SOURCES, directTrack, formatDuration, localTracksFromFiles, neteaseTrack, providerLabel,
-  resolveMediaLink, searchNeteaseSongs,
+  previewTrack, resolveMediaLink, searchNeteaseSongs, searchPreviewSongs,
 } from './media-sources.js'
 
 function Waveform({ playing }) {
@@ -66,21 +66,21 @@ export default function SoundPane({ onOpenBrowser, showToast }) {
     setSearchError('')
     setSearchNote('')
     try {
-      const data = await searchNeteaseSongs(q)
+      const data = source === 'preview' ? await searchPreviewSongs(q) : await searchNeteaseSongs(q)
       setResults(data.songs)
       setSearchError(data.error)
       setSearchNote(data.note)
       if (!data.songs.length && !data.error) setSearchError('没有搜到歌曲，换一个歌名或歌手。')
     } catch (error) {
       setResults([])
-      setSearchError(String(error?.message || '网易云搜索失败').slice(0, 220))
+      setSearchError(String(error?.message || (source === 'preview' ? '试听搜索失败' : '网易云搜索失败')).slice(0, 220))
     } finally {
       setSearchBusy(false)
     }
   }
 
   const playNetease = (song) => {
-    const next = neteaseTrack(song)
+    const next = source === 'preview' ? previewTrack(song) : neteaseTrack(song)
     musicEngine.playTrack(next)
   }
 
@@ -200,11 +200,11 @@ export default function SoundPane({ onOpenBrowser, showToast }) {
           </form>
         ) : null}
 
-        {source === 'netease' ? (
+        {source === 'netease' || source === 'preview' ? (
           <div className="island-source-body">
             <form className="island-input-row" onSubmit={runNeteaseSearch}>
               <Search size={13} />
-              <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索网易云歌曲 / 歌手" aria-label="网易云搜索" />
+              <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={source === 'preview' ? '搜索歌名 / 歌手，直接试听 30 秒' : '搜索网易云歌曲 / 歌手'} aria-label="音乐搜索" />
               <button type="submit" className="island-btn island-btn-primary" disabled={!query.trim() || searchBusy}>
                 {searchBusy ? <Loader2 size={12} className="ui-spin" /> : <Search size={12} />} 搜索
               </button>
@@ -223,14 +223,16 @@ export default function SoundPane({ onOpenBrowser, showToast }) {
                       <b title={song.title}>{song.title}</b>
                       <em>{song.artist}{song.album ? ` · ${song.album}` : ''}</em>
                     </span>
-                    <button type="button" className="island-track-link" onClick={() => showOutchain(song.outchainUrl)} title="官方 outchain 播放器">
-                      <ExternalLink size={11} />
-                    </button>
+                    {source === 'netease' ? (
+                      <button type="button" className="island-track-link" onClick={() => showOutchain(song.outchainUrl)} title="官方 outchain 播放器">
+                        <ExternalLink size={11} />
+                      </button>
+                    ) : null}
                   </div>
                 ))}
               </div>
             ) : null}
-            <p className="island-source-note">网易云音频经站内代理转发；上游风控时会明确报错，并给出官方 outchain 播放器，不会假装播放成功。</p>
+            <p className="island-source-note">{source === 'preview' ? '公开试听来自官方 30 秒预览，不需要账号；点播放即可听，不会再被网易云风控挡住。' : '网易云音频经站内代理转发；上游风控时会明确报错，并给出官方 outchain 播放器，不会假装播放成功。'}</p>
           </div>
         ) : null}
 
