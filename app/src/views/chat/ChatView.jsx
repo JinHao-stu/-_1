@@ -17,6 +17,7 @@ import SedimentCard from '../../components/chat/SedimentCard.jsx'
 import { focusTimer } from '../../lib/focus-timer.js'
 import { eventQueue, logEvent } from '../../lib/event-log.js'
 import { summarizeThread } from '../../../../functions/context-engine.mjs'
+import { buildLearnerState, learnerStatePrompt } from '../../../../functions/learner-state.mjs'
 import { chooseStance, decide, listen, proposeMoves, rankMoves, readLearnerState } from '../../lib/director.js'
 import { parseUiDocument } from '../../lib/ui-protocol.js'
 import UiDocument from '../../components/ui/UiDocument.jsx'
@@ -63,6 +64,7 @@ import { createMessageStore, createStreamBatcher, createThreadCoordinator } from
 import { readScoped, removeScoped, writeScoped } from '../../lib/owner-scope.js'
 import { RunCard } from '../teams/TeamsView.jsx'
 import SandboxFrame from '../../components/labs/SandboxFrame.jsx'
+import PlotBlock from '../../components/ui/blocks/PlotBlock.jsx'
 import QuizCard from './cards/QuizCard.jsx'
 import GradedProbeCard from '../../components/GradedProbeCard.jsx'
 import { Btn, IconBtn, Spinner, Tag } from '../../components/ui/ui.jsx'
@@ -1052,12 +1054,29 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
       motivation: learnerState.motivation,
       recentErrors: learnerState.recentErrors,
     }
-    const directorStance = chooseStance(directorSignals, directorTwin)
+    let directorStance = chooseStance(directorSignals, directorTwin)
+    let directorMoves = proposeMoves(directorSignals, directorStance.stance, directorTwin, { budget: 10 })
+    let directorDecision = decide(rankMoves(directorMoves, { stance: directorStance.stance, twin: directorTwin, budget: 10 }))
+    // 服务端 Director 是同一份决策的权威版本；离线/旧服务时回退到本地纯函数。
+    try {
+      const decision = await api('/api/director/decide', {
+        method: 'POST',
+        body: {
+          signals: directorSignals,
+          twin: directorTwin,
+          concept: learningConcept ? { id: learningConcept.id, name: learningConcept.name, mastery: learningConcept.mastery, attempts: learningConcept.attempts } : null,
+          messages: prior.slice(-8).map((message) => ({ role: message.role, content: String(message.content || '').slice(0, 1200) })),
+        },
+      })
+      if (decision?.stance?.stance) {
+        directorStance = decision.stance
+        directorMoves = Array.isArray(decision.moves) ? decision.moves : directorMoves
+        directorDecision = decision.decision || directorDecision
+      }
+    } catch { /* 本地导演继续工作 */ }
     setTutorNudge(directorStance.stance === 'support' && (learnerState.motivation === 'low' || directorSignals.frustration)
       ? { reason: directorStance.reason, evidence: learnerState.evidence }
       : null)
-    const directorMoves = proposeMoves(directorSignals, directorStance.stance, directorTwin, { budget: 10 })
-    const directorDecision = decide(rankMoves(directorMoves, { stance: directorStance.stance, twin: directorTwin, budget: 10 }))
     const directionPrompt = `## 本轮姿态（内部判断，不要把标签说给用户）\n${STANCE_PROMPTS[directorStance.stance] || ''}${directorDecision.move ? `\n本轮优先动作：${MOVE_LABELS[directorDecision.move] || directorDecision.move}。` : ''}`
     logEvent({ type: 'stance.taken', payload: { stance: directorStance.stance, reason: directorStance.reason } })
     if (directorDecision.move) logEvent({ type: 'move.selected', payload: { move: directorDecision.move, reason: directorDecision.reason } })
@@ -1091,7 +1110,8 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
     })
     const contextManifest = bounded.manifest
     const retrievalManifest = contextManifest?.context || null
-    const system = [bounded.system, personaPrompt(buildPersona(loadProfileSettings())), studyMethodPrompt(config?.prefs), directionPrompt].filter(Boolean).join('\n\n')
+    const projectedState = buildLearnerState({ plan })
+    const system = [bounded.system, personaPrompt(buildPersona(loadProfileSettings())), studyMethodPrompt(config?.prefs), directionPrompt, learnerStatePrompt(projectedState)].filter(Boolean).join('\n\n')
     const apiMessages = threadHistory.keptMessages
       .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content)
 
@@ -3212,6 +3232,9 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
                 onOutcome={(correct, requestId) => recordQuizOutcome(card.conceptId || msg.conceptId, correct, requestId)}
               />
             )
+          }
+          if (card?.type === 'chart' && card.spec) {
+            return <div key={i} className="chat-chart-card"><PlotBlock block={card.spec} /></div>
           }
           if (card?.type === 'flashcards') {
             return (

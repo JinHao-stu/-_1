@@ -6,6 +6,7 @@
  * 这一轮在学什么、走到哪一步、下一步是什么、产物落在哪、有哪些作答证据。
  */
 import { getOwnerScope } from './owner-scope.js'
+import { normalizeArtifact as normalizeRegistryArtifact, mergeArtifact } from '../../../functions/artifact-registry.mjs'
 
 export const SPINE_VERSION = 1
 const KEY = 'coisle.sessions.v1'
@@ -56,21 +57,7 @@ function normalizeAction(raw) {
 }
 
 function normalizeArtifact(raw) {
-  if (!isRecord(raw)) return null
-  const kind = Object.keys(ARTIFACT_LABEL).includes(raw.kind) ? raw.kind : 'note'
-  const id = text(raw.id, 160)
-  if (!id) return null
-  return {
-    id,
-    kind,
-    title: text(raw.title, 160) || ARTIFACT_LABEL[kind],
-    view: text(raw.view, 40) || 'vault',
-    payload: isRecord(raw.payload) ? raw.payload : null,
-    version: Math.max(1, Math.trunc(Number(raw.version) || 1)),
-    source: text(raw.source, 120) || 'session',
-    baseVersion: Math.max(0, Math.trunc(Number(raw.baseVersion) || 0)),
-    at: text(raw.at, 40) || nowIso(),
-  }
+  return normalizeRegistryArtifact(raw)
 }
 
 function normalizeEvidence(raw) {
@@ -230,9 +217,7 @@ export function addArtifact(spine, id, artifact, now = Date.now()) {
   const item = normalizeArtifact({ ...artifact, at: artifact?.at || nowIso(now) })
   if (!item) return { spine, session: current }
   const previous = current.artifacts.find((entry) => entry.kind === item.kind && entry.id === item.id)
-  const nextItem = previous
-    ? { ...item, version: Math.max(1, previous.version || 1) + 1, baseVersion: previous.version || 1 }
-    : item
+  const nextItem = mergeArtifact(previous, item, new Date(now))
   const artifacts = [...current.artifacts.filter((entry) => !(entry.kind === item.kind && entry.id === item.id)), nextItem].slice(-80)
   return updateSession(spine, id, { artifacts }, now)
 }

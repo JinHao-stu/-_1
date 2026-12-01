@@ -75,6 +75,8 @@ const CHANNEL_SPEAKER_LIMIT = Math.min(2, SPEAKER_LIMIT)
 import { runAgentTurn, buildAgentSystem, KNOWLEDGE_TOOL_HINT, buildTeamCatalog, buildTeamActionHint, parseGlobalTeamAction, settleAgentOutput, shouldSuggestTeam } from './agent-runtime.mjs'
 import { webSearch, webRead, wikiLookup, buildWebSearchSummary } from './web-tools.mjs'
 import { videoMeta, resolveBilibiliPlayUrl } from './video-meta.mjs'
+import { listen, readLearnerState, chooseStance, proposeMoves, rankMoves, decide } from './director.mjs'
+import { buildLearnerState, learnerStatePrompt } from './learner-state.mjs'
 import { discoverSkills } from './skill-discovery.mjs'
 import { marketCandidates, installMarketItem } from './markets.mjs'
 import { buildDreamPair, runDream } from './dream.mjs'
@@ -3772,6 +3774,35 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           return json(publicPlan(next))
         }
         throw Object.assign(new Error('掌握度更新太频繁，请稍后重试'), { statusCode: 409, code: 'MASTERY_EDIT_CONFLICT' })
+      }
+
+      if (path === '/api/learner-state' && method === 'GET') {
+        const [planDoc, twinDoc, coachDoc, eventsDoc] = await Promise.all([
+          ensureDoc(db, ownerId, DOC_KEYS.plan).catch(() => null),
+          readDoc(db, ownerId, DOC_KEYS.twin).catch(() => null),
+          readDoc(db, ownerId, DOC_KEYS.coach).catch(() => null),
+          readDoc(db, ownerId, DOC_KEYS.events).catch(() => null),
+        ])
+        const state = buildLearnerState({
+          plan: planDoc,
+          twin: twinDoc,
+          coach: coachDoc,
+          events: Array.isArray(eventsDoc?.events) ? eventsDoc.events : [],
+        })
+        return json({ state, prompt: learnerStatePrompt(state) })
+      }
+
+      if (path === '/api/director/decide' && method === 'POST') {
+        const body = await readJson(request)
+        const signals = body.signals && typeof body.signals === 'object' ? body.signals : listen(String(body.text || ''))
+        const messages = Array.isArray(body.messages) ? body.messages.slice(-8) : []
+        const learner = body.learner && typeof body.learner === 'object'
+          ? body.learner
+          : readLearnerState({ messages, concept: body.concept || null })
+        const twin = body.twin && typeof body.twin === 'object' ? body.twin : {}
+        const stance = chooseStance(signals, { ...twin, motivation: twin.motivation || learner.motivation })
+        const ranked = rankMoves(proposeMoves(signals, stance.stance, twin, { budget: 10 }), { stance: stance.stance, twin, budget: 10 })
+        return json({ signals, learner, stance, moves: ranked.slice(0, 4), decision: decide(ranked) })
       }
 
       if (path === '/api/plan/import' && method === 'POST') {

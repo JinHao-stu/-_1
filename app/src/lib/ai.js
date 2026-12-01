@@ -446,6 +446,11 @@ export function normalizeCardEntries(json) {
     } else if (card.type === 'flashcards' && Array.isArray(card.flashcards)) {
       const flashcards = normalizeFlashcards({ cards: card.flashcards })
       if (flashcards.length) cards.push({ type: 'flashcards', flashcards })
+    } else if (card.type === 'chart') {
+      const spec = card.spec && typeof card.spec === 'object' ? card.spec : card
+      if (spec && (Array.isArray(spec.series) || spec.expr)) {
+        cards.push({ type: 'chart', title: String(card.title || spec.title || '图表').slice(0, 120), spec: { ...spec, type: 'plot' } })
+      }
     }
   }
   return cards

@@ -90,6 +90,7 @@ function snapshotOf(raw, now) {
   const lessonPoints = savedPointsOf(source.lessonPoints, source.lesson)
   return {
     version: 1,
+    revision: Math.max(0, Number(source.revision) || 0),
     sessionId: clip(source.sessionId, 160) || newId('lesson'),
     conceptId: clip(source.conceptId || source.context?.concept?.id, 160),
     phase: PHASES.has(source.phase) ? source.phase : 'idle',
@@ -285,7 +286,7 @@ class LessonSessionController {
   }
 
   commit(patch, { persist = true } = {}) {
-    this.snapshot = snapshotOf({ ...this.snapshot, ...patch, updatedAt: iso(this.now()) }, this.now())
+    this.snapshot = snapshotOf({ ...this.snapshot, ...patch, revision: (Number(this.snapshot.revision) || 0) + 1, updatedAt: iso(this.now()) }, this.now())
     if (persist && this.storage?.save) {
       try {
         this.storage.save(this.snapshot)

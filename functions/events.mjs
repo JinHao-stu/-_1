@@ -13,6 +13,7 @@ import { sha256Hex } from './site-logs.mjs'
 
 export const EVENT_VERSION = 1
 export const MAX_EVENTS = 2000
+export const MAX_ARCHIVE = 8000
 export const MAX_BATCH = 50
 export const MAX_EVENT_CHARS = 8000
 export const TRUNCATE_RATIO = 0.25
@@ -97,7 +98,7 @@ function chainPayload(event) {
 }
 
 export function emptyEventDoc() {
-  return { version: EVENT_VERSION, lastSeq: 0, truncatedBeforeSeq: 0, events: [], updatedAt: '' }
+  return { version: EVENT_VERSION, lastSeq: 0, truncatedBeforeSeq: 0, events: [], archive: [], updatedAt: '' }
 }
 
 export function normalizeEvent(input, { seq = 0 } = {}) {
@@ -146,11 +147,19 @@ export function normalizeEventDoc(input, { now = new Date() } = {}) {
   }
   events.sort((a, b) => a.seq - b.seq)
   const lastSeq = Math.max(Number(raw.lastSeq) || 0, maxSeq)
+  const archiveSeen = new Set()
+  const archive = (Array.isArray(raw.archive) ? raw.archive : []).slice(-MAX_ARCHIVE).map((item) => {
+    const event = normalizeEvent(item, { seq: Number(item?.seq) || 0 })
+    if (!event || archiveSeen.has(event.id)) return null
+    archiveSeen.add(event.id)
+    return event
+  }).filter(Boolean)
   return {
     version: EVENT_VERSION,
     lastSeq,
     truncatedBeforeSeq: Math.max(0, Math.floor(Number(raw.truncatedBeforeSeq) || 0)),
     events,
+    archive,
     updatedAt: iso(raw.updatedAt, ''),
   }
 }
@@ -208,10 +217,12 @@ export function appendEvents(input, incoming = [], { now = new Date() } = {}) {
 
   let truncated = 0
   let truncatedBeforeSeq = doc.truncatedBeforeSeq
+  let archive = doc.archive.slice()
   if (events.length > MAX_EVENTS) {
     const drop = Math.max(1, Math.floor(MAX_EVENTS * TRUNCATE_RATIO))
     truncated = Math.min(drop, events.length - 1)
     const dropped = events.splice(0, truncated)
+    archive = [...archive, ...dropped].slice(-MAX_ARCHIVE)
     truncatedBeforeSeq = dropped[dropped.length - 1]?.seq || truncatedBeforeSeq
   }
 
@@ -221,6 +232,7 @@ export function appendEvents(input, incoming = [], { now = new Date() } = {}) {
       lastSeq,
       truncatedBeforeSeq,
       events,
+      archive,
       updatedAt: iso(now),
     },
     appended,
@@ -232,7 +244,7 @@ export function appendEvents(input, incoming = [], { now = new Date() } = {}) {
 export function eventsAfter(input, sinceSeq = 0, limit = 200) {
   const doc = normalizeEventDoc(input)
   const since = Math.max(0, Math.floor(Number(sinceSeq) || 0))
-  return doc.events.filter((event) => event.seq > since).slice(0, Math.max(1, Math.min(500, Number(limit) || 200)))
+  return [...doc.archive, ...doc.events].filter((event) => event.seq > since).sort((a, b) => a.seq - b.seq).slice(0, Math.max(1, Math.min(500, Number(limit) || 200)))
 }
 
 /** 给 UI/读心用的摘要：不返回原始 payload，只返回计数与最近的事件类型。 */

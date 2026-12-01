@@ -858,6 +858,38 @@ async function handleAgent(req, res) {
 // 学习计划 / 专家团 / 站点互动（与云端同构，数据落在 data/*.json）
 // ---------------------------------------------------------------------------
 
+async function handleLearnerState(req, res) {
+  if (req.method !== 'GET') return fail(res, 405, '方法不允许')
+  const mod = await import('../functions/learner-state.mjs')
+  const plan = store.readJSON('plan.json', null)
+  const twin = store.readJSON('twin.json', null)
+  const coach = store.readJSON('coach.json', null)
+  const events = store.readJSON('events.json', null)
+  const state = mod.buildLearnerState({
+    plan,
+    twin,
+    coach,
+    events: Array.isArray(events?.events) ? events.events : [],
+  })
+  return json(res, 200, { state, prompt: mod.learnerStatePrompt(state) })
+}
+
+async function handleDirectorDecide(req, res) {
+  if (req.method !== 'POST') return fail(res, 405, '方法不允许')
+  const body = await readBody(req)
+  const director = await import('../functions/director.mjs')
+  const learnerMod = await import('../functions/learner-state.mjs')
+  const signals = body.signals && typeof body.signals === 'object' ? body.signals : director.listen(String(body.text || ''))
+  const messages = Array.isArray(body.messages) ? body.messages.slice(-8) : []
+  const learner = body.learner && typeof body.learner === 'object'
+    ? body.learner
+    : director.readLearnerState({ messages, concept: body.concept || null })
+  const twin = body.twin && typeof body.twin === 'object' ? body.twin : {}
+  const stance = director.chooseStance(signals, { ...twin, motivation: twin.motivation || learner.motivation })
+  const ranked = director.rankMoves(director.proposeMoves(signals, stance.stance, twin, { budget: 10 }), { stance: stance.stance, twin, budget: 10 })
+  return json(res, 200, { signals, learner, stance, moves: ranked.slice(0, 4), decision: director.decide(ranked), prompt: learnerMod.learnerStatePrompt ? '' : '' })
+}
+
 async function handlePlan(req, res, action) {
   const mod = await import('../functions/plan.mjs')
   const doc = store.readJSON('plan.json', mod.seedPlan())
@@ -4040,6 +4072,8 @@ async function route(req, res) {
       if (match) return await handleCommunity(req, res, null, match)
     }
     if (pathname === '/api/plan/import') return await handlePlan(req, res, 'import')
+    if (pathname === '/api/learner-state') return await handleLearnerState(req, res)
+    if (pathname === '/api/director/decide') return await handleDirectorDecide(req, res)
     if (pathname === '/api/mastery/attempt') return await handlePlan(req, res, 'attempt')
     if (pathname === '/api/canvas') return await handleCanvas(req, res)
     if (pathname === '/api/workflows') return await handleWorkflows(req, res)
