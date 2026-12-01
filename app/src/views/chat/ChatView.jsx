@@ -176,6 +176,35 @@ function sanitizeGameHtml(raw) {
   return `${html}${bridge}`
 }
 
+// 云端单次生成受边缘网关 60 秒上限约束：一次要写完，所以压小输出规模；
+// 失败再用更小的规模重试一次，而不是直接把「云端不可用」丢给用户。
+async function generateStudioHtml({ system, question, profileId, temperature }) {
+  const attempts = [
+    { scale: '规模硬限制：整个文档 ≤120 行，单一玩法/一组参数，不写注释、不做多余装饰。', maxTokens: 2000 },
+    { scale: '规模硬限制：压缩到 ≤70 行，只保留最核心的交互、反馈与重开。', maxTokens: 1200 },
+  ]
+  let lastError = null
+  for (const attempt of attempts) {
+    try {
+      const data = await getJson({
+        system: `${system}\n${attempt.scale}`,
+        messages: [{ role: 'user', content: question }],
+        profileId,
+        temperature,
+        maxTokens: attempt.maxTokens,
+        task: 'json',
+      })
+      const parsed = parseJsonLoose(data?.text || data?.message || data)
+      const html = sanitizeGameHtml(parsed?.html || extractHtmlBlock(data?.text || data?.message || ''))
+      if (!html) throw new Error('模型没有返回可运行的 HTML')
+      return { html, parsed }
+    } catch (err) {
+      lastError = err
+    }
+  }
+  throw lastError || new Error('生成失败')
+}
+
 function extractHtmlBlock(raw) {
   const text = String(raw || '').replace(/^```(?:html)?/i, '').trim()
   const start = text.search(/<!doctype html|<html[\s>]/i)
@@ -1807,21 +1836,16 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
       createdAt: new Date().toISOString(),
     }], token)
     try {
-      const data = await getJson({
+      const { html, parsed } = await generateStudioHtml({
         system: [
           '你是 COISLE 的游戏设计师。直接输出一个完整可运行的单文件 HTML 文档：从 <!DOCTYPE html> 开始，到 </html> 结束。不要 JSON，不要 Markdown 代码块，不要解释。',
           '要求：自包含，内联 CSS/JS，不用外部图片/字体/CDN/网络请求；用 canvas 或 DOM 实现 60fps 交互；键盘与触摸都能玩；有明确目标、分数、关卡或倒计时；有开始/重开；画面要像 4399 / 星露谷那样有反馈（粒子、动画、音效可选 WebAudio）；适配 320–1200px 宽；body 不要滚动；<title> 写游戏名。',
           '玩法必须直接练用户给的概念：把概念变成操作、决策或关卡，不要只换皮。',
         ].join('\n'),
-        messages: [{ role: 'user', content: `概念/任务：${topic}\n请设计并实现一个小游戏。` }],
+        question: `概念/任务：${topic}\n请设计并实现一个小游戏。`,
         profileId: activeProfile.id,
         temperature: 0.5,
-        maxTokens: 8000,
-        task: 'json',
       })
-      const parsed = parseJsonLoose(data?.text || data?.message || data)
-      const html = sanitizeGameHtml(parsed?.html || extractHtmlBlock(data?.text || data?.message || ''))
-      if (!html) throw new Error('模型没有返回可运行的 HTML')
       const game = {
         title: titleFromHtml(html, '现场编的小游戏'),
         instructions: String(parsed?.instructions || '先看目标，再动手；卡住时先预测下一步会发生什么。').slice(0, 240),
@@ -1882,21 +1906,16 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
       createdAt: new Date().toISOString(),
     }], token)
     try {
-      const data = await getJson({
+      const { html, parsed } = await generateStudioHtml({
         system: [
           '你是 COISLE 的实验设计师。直接输出一个完整可运行的单文件 HTML 文档：从 <!DOCTYPE html> 开始，到 </html> 结束。不要 JSON，不要 Markdown 代码块，不要解释。',
           '要求：自包含，内联 CSS/JS，不用外部资源/网络；至少有一个可拖/可输入的参数，参数变化后图表、数值或可视结果实时更新；包含预测提示、结果读数、重置按钮和一道检查问题；适配 320–1200px；body 不滚动；<title> 写实验名。',
           '实验必须直接演示用户给的概念，不要只放静态文字。',
         ].join('\n'),
-        messages: [{ role: 'user', content: `概念/任务：${topic}\n请设计并实现这个实验。` }],
+        question: `概念/任务：${topic}\n请设计并实现这个实验。`,
         profileId: activeProfile.id,
         temperature: 0.4,
-        maxTokens: 8000,
-        task: 'json',
       })
-      const parsed = parseJsonLoose(data?.text || data?.message || data)
-      const html = sanitizeGameHtml(parsed?.html || extractHtmlBlock(data?.text || data?.message || ''))
-      if (!html) throw new Error('模型没有返回可运行的实验 HTML')
       const lab = {
         title: titleFromHtml(html, '现场生成的实验'),
         instructions: String(parsed?.instructions || '先预测，再拖参数验证。').slice(0, 240),

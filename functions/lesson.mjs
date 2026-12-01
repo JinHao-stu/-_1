@@ -2458,7 +2458,9 @@ export async function buildLesson({
   }
 
   const stages = { outline: false, chapters: 0, sections: 0, rewrite: false, repair: false }
-  const deadline = Date.now() + 100000
+  // 模型轮次总预算必须留在云端 55 秒上限内：留 10 秒给组装与落库，
+  // 超预算的章节直接跳过，交付已生成的部分而不是整单失败。
+  const deadline = Date.now() + 45000
   const left = () => Math.max(0, deadline - Date.now())
   try {
     const outline = await generateOutline({

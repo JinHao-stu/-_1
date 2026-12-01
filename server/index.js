@@ -108,8 +108,19 @@ function readBody(req) {
   })
 }
 
+// 与云端 functions/routes.mjs 保持一致：单次模型调用不越过 55 秒，
+// 免得本地和线上在同一道题上给出完全不同的失败形态。
+const EDGE_UPSTREAM_MS = 55_000
+
 function withTimeout(ms) {
-  return AbortSignal.timeout(ms)
+  const wanted = Number(ms) > 0 ? Number(ms) : EDGE_UPSTREAM_MS
+  return AbortSignal.timeout(Math.min(wanted, EDGE_UPSTREAM_MS))
+}
+
+function aiFailure(res, err, fallback = 'AI 调用失败') {
+  const timedOut = err?.name === 'AbortError' || err?.code === 'TIMEOUT' || /timeout|timed out/i.test(String(err?.message || ''))
+  if (timedOut) return fail(res, 504, `单次生成超过 ${Math.round(EDGE_UPSTREAM_MS / 1000)} 秒上限：把任务拆小一点，或换更快的模型再试`, 'AI_TIMEOUT')
+  return fail(res, 502, String(err?.message || fallback).slice(0, 300), 'AI_FAILED')
 }
 
 function withRequestTimeout(req, res, ms) {
@@ -696,7 +707,7 @@ async function handleAIJSON(req, res) {
       profile: { name: profile.name, model: profile.model },
     })
   } catch (err) {
-    return fail(res, 502, err.message, 'AI_FAILED')
+    return aiFailure(res, err)
   }
 }
 
@@ -850,7 +861,7 @@ async function handleAgent(req, res) {
     }
     return json(res, 200, { text: settled.text, action: null, toolCalls: turn.toolCalls, sources: turn.sources, suggestions, teamCatalog, ms: Date.now() - started })
   } catch (err) {
-    return fail(res, 502, String(err?.message || 'AI 调用失败').slice(0, 300), 'AI_FAILED')
+    return aiFailure(res, err)
   }
 }
 
@@ -2800,8 +2811,14 @@ async function handleTeachLesson(req, res) {
   const cfg = store.loadConfig()
   const profile = store.getProfile(cfg, body.profileId)
   const useModel = body.useModel !== false && Boolean(profile) && (!needsKey(profile) || profile.apiKey)
+  // 完整课程要多轮调用模型：给整条链路一个 55 秒总预算，超了就停手让兜底课程顶上。
+  const lessonBudgetStart = Date.now()
   const callModel = useModel
-    ? async ({ system, messages, temperature, maxTokens }) => providers.callProvider(profile, { system, messages, temperature, maxTokens, reasoningEffort: body.reasoningEffort || '' }, withTimeout(90000))
+    ? async ({ system, messages, temperature, maxTokens }) => {
+        const left = EDGE_UPSTREAM_MS - (Date.now() - lessonBudgetStart)
+        if (left < 4000) throw Object.assign(new Error('课程生成预算已用完'), { code: 'TIMEOUT' })
+        return providers.callProvider(profile, { system, messages, temperature, maxTokens, reasoningEffort: body.reasoningEffort || '' }, withTimeout(Math.min(45000, left - 1500)))
+      }
     : null
   // 严格老师排期读取现有 plan.json；写回仍走 /api/plan/import，不新增路由。
   const plan = store.readJSON('plan.json', null)

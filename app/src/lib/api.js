@@ -44,6 +44,8 @@ export async function api(path, { method = 'GET', body, signal, headers = {} } =
   const contentType = res.headers.get('content-type') || ''
   if (!contentType.includes('application/json')) {
     if (res.status === 401) throw new ApiError('需要登录 Qoder 后访问云端数据', { code: 'login_required', status: 401 })
+    // 网关自己掐断的长生成（纯文本 504）：给出可执行的说明，而不是含糊的「不可用」。
+    if (res.status === 504) throw new ApiError('云端单次生成超过 60 秒上限：把任务拆小一点再试一次', { code: 'AI_TIMEOUT', status: 504 })
     throw new ApiError(CLOUD ? '云端服务暂不可用，请稍后重试' : '当前为静态预览：未连接本地服务', { code: 'OFFLINE', status: res.status })
   }
   const text = await res.text()

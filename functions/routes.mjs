@@ -116,13 +116,26 @@ function fail(status, message, code, extra = {}) {
   return json({ error: message, code: code || undefined, ...extra }, status)
 }
 
+// Qoder 边缘网关对单次请求有 60 秒硬上限（超了直接 504 upstream request timeout，
+// 前端只能看到「云端服务暂不可用」）。这里留 5 秒收尾，让超时由我们自己报出来。
+const EDGE_UPSTREAM_MS = 55_000
+
 function withTimeout(ms) {
-  return AbortSignal.timeout(ms)
+  const wanted = Number(ms) > 0 ? Number(ms) : EDGE_UPSTREAM_MS
+  return AbortSignal.timeout(Math.min(wanted, EDGE_UPSTREAM_MS))
 }
 
 function withRequestTimeout(request, ms) {
   const timeout = withTimeout(ms)
   return request?.signal ? AbortSignal.any([request.signal, timeout]) : timeout
+}
+
+/** 模型调用的失败出口：把「网关掐断」变成前端能直接展示的中文错误。 */
+function aiFailure(request, error, fallback = 'AI 调用失败') {
+  if (request?.signal?.aborted) return fail(499, '请求已取消', 'ABORTED')
+  const timedOut = error?.name === 'AbortError' || error?.code === 'TIMEOUT' || /timeout|timed out/i.test(String(error?.message || ''))
+  if (timedOut) return fail(504, `云端单次生成超过 ${Math.round(EDGE_UPSTREAM_MS / 1000)} 秒上限：把任务拆小一点，或换更快的模型再试`, 'AI_TIMEOUT')
+  return fail(502, String(error?.message || fallback).slice(0, 300), 'AI_FAILED')
 }
 
 async function readJson(request) {
@@ -912,7 +925,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         profile: { name: profile.name, model: profile.model },
       })
     } catch (error) {
-      return fail(502, String(error?.message || 'AI 调用失败').slice(0, 300), 'AI_FAILED')
+      return aiFailure(request, error)
     }
   }
 
@@ -993,7 +1006,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
       }
       return json({ text: settled.text, action: null, toolCalls: turn.toolCalls, sources: turn.sources, suggestions, teamCatalog, mcpCatalog, ms: Date.now() - started })
     } catch (error) {
-      return fail(502, String(error?.message || 'AI 调用失败').slice(0, 300), 'AI_FAILED')
+      return aiFailure(request, error)
     }
   }
 
@@ -2892,8 +2905,15 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           const access = await guardSiteAccess(ownerId, profile)
           if (access instanceof Response) useModel = false
         }
+        // 完整课程要多轮调用模型：给整条链路一个 55 秒总预算，超了就立刻停手，
+        // 让 lesson 的兜底课程顶上，而不是被网关掐成 504。
+        const lessonBudgetStart = Date.now()
         const callModel = useModel
-          ? async ({ system, messages, temperature, maxTokens }) => callProvider(profile, { system, messages, temperature, maxTokens, reasoningEffort: body.reasoningEffort || '' }, withTimeout(90000))
+          ? async ({ system, messages, temperature, maxTokens }) => {
+              const left = EDGE_UPSTREAM_MS - (Date.now() - lessonBudgetStart)
+              if (left < 4000) throw Object.assign(new Error('云端课程生成预算已用完'), { code: 'TIMEOUT' })
+              return callProvider(profile, { system, messages, temperature, maxTokens, reasoningEffort: body.reasoningEffort || '' }, withTimeout(Math.min(45000, left - 1500)))
+            }
           : null
         // 严格老师排期用现有 plan 数据（不新增路由）：课表/作业只读，写回仍走 /api/plan/import。
         const planDoc = await readDoc(db, ownerId, DOC_KEYS.plan).catch(() => null)
