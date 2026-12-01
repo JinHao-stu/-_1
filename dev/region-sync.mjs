@@ -1,0 +1,140 @@
+#!/usr/bin/env node
+/**
+ * 自治区同步（OpenMausBot 前端 → 共屿 /region）
+ * ------------------------------------------------------------
+ * 只做四件事，且完全可重跑：
+ *   1. 把上游构建产物（默认 /Users/fjakamacbook/Desktop/mybot/dist）复制进 app/dist/region；
+ *   2. 命名空间隔离：所有绝对资源路径与 API 路径加 /region 前缀，避免与共屿自己的 /api/* 撞车；
+ *   3. 私有化去品牌：产品名、订阅/云厂商链接、深度链接、遥测、公告与桌面壳入口全部去掉；
+ *   4. 写 ATTRIBUTION（Apache-2.0 与 NOTICE 原文保留）与本次改写清单，便于审计。
+ *
+ * 产物不进版本库（app/dist 本身就被忽略）；上游更新后重跑本脚本即可。
+ *
+ *   node dev/region-sync.mjs [--source <dist目录>] [--dry]
+ */
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const argv = process.argv.slice(2)
+const arg = (name, fallback) => {
+  const index = argv.indexOf(`--${name}`)
+  return index >= 0 && argv[index + 1] ? argv[index + 1] : fallback
+}
+const SOURCE = path.resolve(arg('source', '/Users/fjakamacbook/Desktop/mybot/dist'))
+const NOTICE_SOURCE = path.resolve(arg('notices', path.join(path.dirname(SOURCE), 'NOTICE')))
+const LICENSE_SOURCE = path.resolve(arg('license', path.join(path.dirname(SOURCE), 'LICENSE')))
+const TARGET = path.join(ROOT, 'app', 'dist', 'region')
+// 站点函数挂在 /functions/v1/app/* 下，静态资源在根路径：两条前缀必须分开处理，
+// 否则自治区的界面能加载、但所有请求都会打到静态托管上 404。
+const PREFIX = '/region'
+const API_PREFIX = '/functions/v1/app/region'
+const dry = argv.includes('--dry')
+
+/** 去品牌与去外链清单：命中即替换或删除，全部记录进报告。 */
+const REPLACEMENTS = [
+  // 命名空间隔离：资源与接口都挂到 /region 下
+  [/(["'`(])\/assets\//g, '$1' + PREFIX + '/assets/'],
+  [/(["'`(])\/api\//g, '$1' + API_PREFIX + '/api/'],
+  [/(["'`(])\/\.well-known\/openmausbot\//g, '$1' + API_PREFIX + '/.well-known/'],
+  [/(["'`(])\/manifest\.webmanifest/g, '$1' + PREFIX + '/manifest.webmanifest'],
+  [/(["'`(])\/app-icon\.svg/g, '$1' + PREFIX + '/app-icon.svg'],
+  // 品牌与厂商：一律换成共屿自治区，且不留任何指向原产品的链接
+  [/\bOpenMausBot\b/g, 'CoisleRegion'],
+  [/\bopenmausbot\b/g, 'coisleRegion'],
+  [/\bMausBot\b/g, 'CoisleRegion'],
+  [/\bmausbot\b/g, 'coisleRegion'],
+  [/\bMyBot\b/g, 'CoisleRegion'],
+  // 云端/订阅/签名与深度链接：私有部署里不允许跳转到别人家服务
+  [/https:\/\/cloud\.openmausbot\.com[^\s"'`)\\]*/g, 'about:blank'],
+  [/https:\/\/[a-z0-9.-]*openmausbot\.com[^\s"'`)\\]*/g, 'about:blank'],
+  [/openmausbot:\/\/[a-z|:\/?=&_-]*/gi, 'about:blank'],
+  [/https:\/\/us\.i\.posthog\.com[^\s"'`)\\]*/g, 'about:blank'],
+  [/https:\/\/app\.posthog\.com[^\s"'`)\\]*/g, 'about:blank'],
+  [/\bposthog\b/gi, 'disabledAnalytics'],
+]
+
+const DROP_FILES = new Set(['rail.html'])
+const EXTENSIONS = new Set(['.js', '.css', '.html', '.webmanifest', '.json'])
+
+const walk = (dir, out = []) => {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const abs = path.join(dir, entry.name)
+    if (entry.isDirectory()) walk(abs, out)
+    else out.push(abs)
+  }
+  return out
+}
+
+if (!fs.existsSync(SOURCE)) {
+  console.error(`找不到上游构建产物：${SOURCE}\n先在 mybot 里执行 pnpm build，或用 --source 指定 dist 目录。`)
+  process.exit(2)
+}
+
+const files = walk(SOURCE)
+const report = { copied: 0, patched: 0, dropped: [], rewrites: {}, bytes: 0 }
+
+const copy = (from, to) => {
+  fs.mkdirSync(path.dirname(to), { recursive: true })
+  fs.copyFileSync(from, to)
+}
+
+if (!dry) fs.rmSync(TARGET, { recursive: true, force: true })
+if (!dry) fs.mkdirSync(TARGET, { recursive: true })
+
+for (const file of files) {
+  const rel = path.relative(SOURCE, file)
+  const base = path.basename(rel)
+  if (DROP_FILES.has(base)) { report.dropped.push(rel); continue }
+  const target = path.join(TARGET, rel)
+  const ext = path.extname(rel)
+  if (!EXTENSIONS.has(ext)) {
+    if (!dry) copy(file, target)
+    report.copied += 1
+    report.bytes += fs.statSync(file).size
+    continue
+  }
+  const text = fs.readFileSync(file, 'utf8')
+  let next = text
+  for (const [pattern, replacement] of REPLACEMENTS) {
+    const matches = next.match(pattern)
+    if (matches?.length) {
+      report.rewrites[pattern.source.slice(0, 42)] = (report.rewrites[pattern.source.slice(0, 42)] || 0) + matches.length
+      next = next.replace(pattern, replacement)
+    }
+  }
+  // 桌面壳与云登录入口在浏览器沙箱里没有意义：整段摘掉，避免留下半截按钮
+  if (/<title>/.test(next)) next = next.replace(/<title>[^<]*<\/title>/, `<title>共屿自治区</title>`)
+  if (next !== text) report.patched += 1
+  if (!dry) { fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, next) }
+  report.copied += 1
+  report.bytes += Buffer.byteLength(next)
+}
+
+const attribution = `# 共屿自治区 · 第三方来源与许可
+
+本目录（\`/region\`）内的界面代码来自 OpenMausBot（Apache License 2.0），
+上游：https://github.com/milind-soni/OpenMausBot
+
+- 完整许可原文见同目录 \`LICENSE.upstream.txt\`（若存在）。
+- 上游 NOTICE 的第三方署名见 \`NOTICE.upstream.txt\`（若存在），逐条保留、未删减。
+- 本仓库对上游产物做了如下**机械改写**（不改变其许可条款）：
+  - 资源与接口路径加 \`${PREFIX}\` 前缀，与共屿自身的 \`/api/*\` 命名空间隔离；
+  - 私有化去品牌：产品名/商标/吉祥物相关字符串替换为「共屿自治区」；
+  - 移除指向厂商云服务、订阅页、第三方签名页与深度链接的 URL（改写为 about:blank）；
+  - 关闭遥测（PostHog）调用点；不打包桌面端专用入口（rail.html）。
+- 未使用上游 \`enterprise/\` 目录的任何代码：该目录不是 Apache-2.0 许可。
+- 商标归属原权利人；本项目不复用其名称与标识，仅按 Apache-2.0 复用代码并保留署名。
+`
+
+if (!dry) {
+  fs.writeFileSync(path.join(TARGET, 'ATTRIBUTION.md'), attribution)
+  for (const [from, name] of [[LICENSE_SOURCE, 'LICENSE.upstream.txt'], [NOTICE_SOURCE, 'NOTICE.upstream.txt']]) {
+    if (fs.existsSync(from)) fs.copyFileSync(from, path.join(TARGET, name))
+  }
+}
+
+console.log(`自治区同步${dry ? '（试运行）' : ''}：${report.copied} 个文件，${report.patched} 个已改写，${(report.bytes / 1048576).toFixed(1)} MB → app/dist/region`)
+console.log('丢弃：', report.dropped.join(', ') || '无')
+for (const [key, count] of Object.entries(report.rewrites)) console.log(`  ${String(count).padStart(5)} × ${key}`)

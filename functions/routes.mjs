@@ -81,6 +81,7 @@ import { discoverSkills } from './skill-discovery.mjs'
 import { marketCandidates, installMarketItem } from './markets.mjs'
 import { buildDreamPair, runDream } from './dream.mjs'
 import { handleLessonRequest } from './lesson.mjs'
+import { handleRegionApi } from './region-api.mjs'
 import { advanceJob, createJob, jobProgress, nextStep, normalizeJob, normalizeJobsDoc, upsertJob } from './game-jobs.mjs'
 import { buildStepPrompt, stepOutput } from './game-studio.mjs'
 import { SITE_SOCIAL, normalizeSocialGlobal, normalizeSocialUser, publicSocial, makeTicket } from './social.mjs'
@@ -2006,6 +2007,24 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     }
     const ownerId = String(user?.id || '')
     if (!ownerId) return fail(401, '登录 Qoder 后即可使用云端功能', 'login_required')
+
+    // 自治区（/region/*）：界面与数据都自成一套，配置不与全站共用。
+    if (path.startsWith('/region/')) {
+      const regionBody = ['POST', 'PUT', 'PATCH'].includes(method) ? await readJson(request).catch(() => ({})) : {}
+      const handled = await handleRegionApi({
+        path,
+        method,
+        body: regionBody,
+        user,
+        searchParams: new URL(request.url).searchParams,
+        readDoc: (key) => readDoc(db, ownerId, key),
+        writeDoc: (key, content) => writeDoc(db, ownerId, key, content),
+        json,
+        fail,
+      })
+      if (handled) return handled
+      return fail(404, '自治区接口不存在', 'NOT_FOUND')
+    }
 
     try {
       if (path === '/api/admin/identity' || path === '/api/admin/auth' || path === '/api/admin/auth/login' || path === '/api/admin/auth/password'

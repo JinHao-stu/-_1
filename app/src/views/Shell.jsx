@@ -32,6 +32,7 @@ const WorkflowsView = React.lazy(() => import('./workflows/WorkflowsView.jsx'))
 const CardsView = React.lazy(() => import('./cards/CardsView.jsx'))
 const PlanView = React.lazy(() => import('./plan/PlanView.jsx'))
 const TeamsView = React.lazy(() => import('./teams/TeamsView.jsx'))
+const RegionView = React.lazy(() => import('./region/RegionView.jsx'))
 const CommonsView = React.lazy(() => import('./commons/CommonsView.jsx'))
 const CommunityView = React.lazy(() => import('./community/CommunityView.jsx'))
 const ReceiptView = React.lazy(() => import('./receipt/ReceiptView.jsx'))
@@ -61,6 +62,8 @@ const VIEW_LABELS = {
 export default function Shell({ pendingPrompt = null, onPromptConsumed = null }) {
   const { status, statusError, config, vault, offline, saveConfig, activeProfile, cloud, needsLogin, login } = useApp()
   const [view, setView] = useState('chat')
+  // 默认进入自治区；旧版专家团保留入口，任何时刻都能切回来
+  const [regionLegacy, setRegionLegacy] = useState(false)
   const [payload, setPayload] = useState(null)
   const [chatKey, setChatKey] = useState(0)
   const [railWidth, setRailWidth] = useState(() => {
@@ -537,7 +540,7 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
       case 'workflows': return <WorkflowsView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />
       case 'cards': return <CardsView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />
       case 'plan': return <PlanView payload={payload} onConsumePayload={() => setPayload(null)} onNavigate={navigate} />
-      case 'teams': return (
+      case 'teams': return regionLegacy ? (
         <TeamsView
           payload={payload}
           onConsumePayload={() => setPayload(null)}
@@ -548,6 +551,13 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
             try { localStorage.setItem('coisle.agent', nextAgent.id) } catch { /* ignore */ }
             navigate('chat')
           }}
+        />
+      ) : (
+        <RegionView
+          cloud={cloud}
+          theme={theme}
+          onLegacy={() => setRegionLegacy(true)}
+          onNavigate={navigate}
         />
       )
       case 'commons': return <CommonsView />

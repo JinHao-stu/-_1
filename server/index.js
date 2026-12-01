@@ -2892,6 +2892,30 @@ async function handleGameJobs(req, res, url, pathname) {
   return json(res, 200, { job: { ...advanced, progress: jobs.jobProgress(advanced) }, next: jobs.nextStep(advanced), done: !jobs.nextStep(advanced) })
 }
 
+// ---------------------------------------------------------------------------
+// 自治区兼容接口（与云端 /region/* 同构）：独立配置与数据，不与全站共用
+// ---------------------------------------------------------------------------
+async function handleRegionApi(req, res, pathname) {
+  const mod = await import('../functions/region-api.mjs')
+  const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readBody(req) : {}
+  const localUser = { id: LOCAL_RESEARCH_OWNER, name: '本地用户' }
+  const readDoc = async (key) => store.readJSON(`${key}.json`, null)
+  const writeDoc = async (key, value) => { store.writeJSON(`${key}.json`, value); return value }
+  const handled = await mod.handleRegionApi({
+    path: pathname,
+    method: req.method,
+    body,
+    user: localUser,
+    searchParams: new URL(req.url, 'http://127.0.0.1').searchParams,
+    readDoc,
+    writeDoc,
+    json: (value) => json(res, 200, value),
+    fail: (status, message, code) => fail(res, status, message, code),
+  })
+  if (handled) return handled
+  return fail(res, 404, '自治区接口不存在', 'NOT_FOUND')
+}
+
 async function handleTeachLesson(req, res) {
   if (req.method !== 'POST') return fail(res, 405, '方法不允许')
   const body = await readBody(req)
@@ -4367,6 +4391,7 @@ async function route(req, res) {
     if (pathname === '/api/dream') return await handleDream(req, res)
     if (pathname === '/api/teach/lesson') return await handleTeachLesson(req, res)
     if (pathname === '/api/game/jobs' || pathname.startsWith('/api/game/jobs/')) return await handleGameJobs(req, res, url, pathname)
+    if (pathname.startsWith('/region/')) return await handleRegionApi(req, res, pathname)
     if (pathname === '/api/skills') {
       if (req.method === 'GET' || req.method === 'POST') return await handleSkills(req, res, null)
       return fail(res, 405, '方法不允许')
