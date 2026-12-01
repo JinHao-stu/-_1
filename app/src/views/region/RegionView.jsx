@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, ExternalLink, RefreshCw, ShieldCheck } from 'lucide-react'
+import { ExternalLink, RefreshCw, ShieldCheck } from 'lucide-react'
 import { Btn } from '../../components/ui/ui.jsx'
 import './region.css'
 
@@ -11,7 +11,7 @@ const BRIDGE = 'coisle.region.v1'
  * 两边只通过 postMessage 交换最小信息（主题、身份、任务、产物），
  * 存储与设置完全分开，升级一方不会拖垮另一方。
  */
-export default function RegionView({ onNavigate, onLegacy, cloud = true, user = null, theme = 'light', currentConcept = null, conversationTitle = '' }) {
+export default function RegionView({ onNavigate, cloud = true, user = null, theme = 'light', currentConcept = null, conversationTitle = '' }) {
   const frameRef = useRef(null)
   const [ready, setReady] = useState(false)
   const [log, setLog] = useState([])
@@ -68,7 +68,6 @@ export default function RegionView({ onNavigate, onLegacy, cloud = true, user = 
     <div className="region-shell">
       <header className="region-bar">
         <div className="ui-row" style={{ gap: 8 }}>
-          <Btn size="sm" variant="ghost" onClick={() => onLegacy?.()}><ArrowLeft size={12} /> 旧版专家团</Btn>
           <span className="ui-mono" style={{ fontSize: 10.5, opacity: 0.7 }}>自治区 · 独立沙箱</span>
           <span className={`ui-tag ${ready ? 'ui-tag-accent' : 'ui-tag-outline'}`}>{ready ? '桥已连接' : '等待加载'}</span>
         </div>

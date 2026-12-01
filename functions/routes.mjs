@@ -2021,6 +2021,28 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         writeDoc: (key, content) => writeDoc(db, ownerId, key, content),
         json,
         fail,
+        // 全站能力桥：自治区按需读真数据，不复制一份平行世界
+        site: {
+          listNotes: async () => {
+            const vaultDoc = await ensureDoc(db, ownerId, DOC_KEYS.vault)
+            return listNotes(vaultDoc).notes.map((note) => ({ path: note.path, title: note.title, updated: note.updated || '' }))
+          },
+          learnerState: async () => {
+            const [planDoc, twinDoc, coachDoc, eventsDoc] = await Promise.all([
+              ensureDoc(db, ownerId, DOC_KEYS.plan).catch(() => null),
+              readDoc(db, ownerId, DOC_KEYS.twin).catch(() => null),
+              readDoc(db, ownerId, DOC_KEYS.coach).catch(() => null),
+              readDoc(db, ownerId, DOC_KEYS.events).catch(() => null),
+            ])
+            const state = buildLearnerState({ plan: planDoc, twin: twinDoc, coach: coachDoc, events: Array.isArray(eventsDoc?.events) ? eventsDoc.events : [] })
+            return { prompt: learnerStatePrompt(state), counts: state.counts }
+          },
+          webSearch: async (query) => {
+            const data = await webSearch(query, { limit: 5, ...webToolOptions() })
+            return (data.results || []).map((item) => ({ title: item.title, url: item.url, snippet: item.snippet || '' }))
+          },
+          createNote: async ({ title, folder, content }) => createNote(db, ownerId, { title, folder, content }),
+        },
         // 自治区可以填自己的云端 API/订阅；没填就沿用共屿已配好的模型，两边互不影响。
         callModel: async ({ system, messages, maxTokens }) => {
           const regionConfig = normalizeRegionConfig(await readDoc(db, ownerId, REGION_DOC_KEYS.config).catch(() => null))

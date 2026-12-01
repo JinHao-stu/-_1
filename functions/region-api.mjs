@@ -105,7 +105,7 @@ const emptyList = (key) => ({ [key]: [] })
  * deps: { path, method, body, user, readDoc, writeDoc, json, fail, searchParams }
  */
 export async function handleRegionApi(deps) {
-  const { path, method, body, user, readDoc, writeDoc, json, fail, searchParams, callModel } = deps
+  const { path, method, body, user, readDoc, writeDoc, json, fail, searchParams, callModel, site } = deps
   if (!user) return fail(401, '需要登录后使用自治区', 'login_required')
 
   // 环境描述符：前端靠它决定要不要走云端登录/团队；私有部署里这些能力全部关闭，
@@ -146,6 +146,34 @@ export async function handleRegionApi(deps) {
   }
 
   // 实时事件：边缘函数没有常驻连接，这里做「带游标的长轮询」，一次最多挂 20 秒。
+  // 与全站的连接点：自治区不复制一份数据，而是按需读全站的真东西。
+  if (path.startsWith('/region/api/site/')) {
+    if (!site) return json({ ok: false, unavailable: true, reason: '当前部署未开放全站能力桥。' })
+    const capability = path.slice('/region/api/site/'.length)
+    if (capability === 'notes' && method === 'GET') {
+      const notes = await site.listNotes()
+      return json({ notes: notes.slice(0, 200) })
+    }
+    if (capability === 'learner' && method === 'GET') {
+      const state = await site.learnerState()
+      return json({ prompt: state.prompt, counts: state.counts })
+    }
+    if (capability === 'search' && method === 'POST') {
+      const query = text(body?.query, 300)
+      if (!query) return fail(400, '先说明要查什么', 'NO_QUERY')
+      const results = await site.webSearch(query)
+      return json({ results: results.slice(0, 8) })
+    }
+    if (capability === 'artifact' && method === 'POST') {
+      const title = text(body?.title, 160)
+      const content = String(body?.content || '').slice(0, 200000)
+      if (!title || !content) return fail(400, '产物需要标题与正文', 'NO_ARTIFACT')
+      const note = await site.createNote({ title: `自治区：${title}`, folder: '自治区', content })
+      return json({ ok: true, note })
+    }
+    return json({ ok: false, unavailable: true, capability })
+  }
+
   if (path === '/region/api/events') {
     const since = text(searchParams?.get('since') || body?.since || '0', 40)
     const cursor = Number(String(since).replace('cursor:', '')) || 0

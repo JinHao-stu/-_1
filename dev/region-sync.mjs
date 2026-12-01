@@ -36,6 +36,9 @@ const dry = argv.includes('--dry')
 const REPLACEMENTS = [
   // 命名空间隔离：资源与接口都挂到 /region 下
   [/(["'`(])\/assets\//g, '$1' + PREFIX + '/assets/'],
+  // Vite 预加载依赖表用的是相对路径（"assets/xxx.css"），运行时按 base('/') 解析成 /assets/… 而 404，
+  // 自治区界面会直接报「此页面出错了」。这里同样加前缀。
+  [/(["'])assets\//g, '$1' + PREFIX + '/assets/'],
   [/(["'`(])\/api\//g, '$1' + API_PREFIX + '/api/'],
   [/(["'`(])\/\.well-known\/openmausbot\//g, '$1' + API_PREFIX + '/.well-known/'],
   [/(["'`(])\/manifest\.webmanifest/g, '$1' + PREFIX + '/manifest.webmanifest'],

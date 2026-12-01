@@ -84,3 +84,25 @@ test('region environment and stubs are honest about the sandbox', async () => {
   const started = await api.call('/region/api/bots/bot_missing/start', 'POST', {})
   assert.equal(started.status, 404)
 })
+
+test('the region reads real site capabilities instead of a copy', async () => {
+  const api = createHarness()
+  api.deps.site = {
+    listNotes: async () => [{ path: '资料/a.md', title: '讲义 A', updated: '2026-12-01' }],
+    learnerState: async () => ({ prompt: '概念 2 个；弱项 1 个', counts: { concepts: 2, weak: 1, errors: 3 } }),
+    webSearch: async () => [{ title: '证据一', url: 'https://example.org/1', snippet: '摘要' }],
+    createNote: async ({ title }) => ({ path: `自治区/${title}.md` }),
+  }
+  const notes = await handleRegionApi({ ...api.deps, path: '/region/api/site/notes', method: 'GET' })
+  assert.equal(notes.body.notes[0].path, '资料/a.md')
+  const learner = await handleRegionApi({ ...api.deps, path: '/region/api/site/learner', method: 'GET' })
+  assert.equal(learner.body.counts.concepts, 2)
+  const search = await handleRegionApi({ ...api.deps, path: '/region/api/site/search', method: 'POST', body: { query: '中心极限定理' } })
+  assert.equal(search.body.results[0].url, 'https://example.org/1')
+  const saved = await handleRegionApi({ ...api.deps, path: '/region/api/site/artifact', method: 'POST', body: { title: '结论', content: '正文' } })
+  assert.match(saved.body.note.path, /自治区/)
+  const empty = await handleRegionApi({ ...api.deps, path: '/region/api/site/search', method: 'POST', body: {} })
+  assert.equal(empty.status, 400)
+  const offline = await handleRegionApi({ ...api.deps, site: undefined, path: '/region/api/site/notes', method: 'GET' })
+  assert.equal(offline.body.unavailable, true, '桥没接上时如实说明，不返回假数据')
+})

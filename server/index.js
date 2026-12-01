@@ -2911,6 +2911,24 @@ async function handleRegionApi(req, res, pathname) {
     writeDoc,
     json: (value) => json(res, 200, value),
     fail: (status, message, code) => fail(res, status, message, code),
+    site: (() => {
+      const vaultMod = () => import('../functions/notes.mjs')
+      const webMod = () => import('../functions/web-tools.mjs')
+      const learnerMod = () => import('../functions/learner-state.mjs')
+      return {
+        listNotes: async () => (await vaultMod()).listNotes(store.loadConfig()).notes.map((note) => ({ path: note.path, title: note.title, updated: note.updated || '' })),
+        learnerState: async () => {
+          const mod = await learnerMod()
+          const state = mod.buildLearnerState({ plan: store.readJSON('plan.json', null), twin: store.readJSON('twin.json', null), coach: store.readJSON('coach.json', null), events: [] })
+          return { prompt: mod.learnerStatePrompt(state), counts: state.counts }
+        },
+        webSearch: async (query) => {
+          const data = await (await webMod()).webSearch(query, { limit: 5 })
+          return (data.results || []).map((item) => ({ title: item.title, url: item.url, snippet: item.snippet || '' }))
+        },
+        createNote: async ({ title, folder, content }) => (await vaultMod()).createNote(store.loadConfig(), { title, folder, content }),
+      }
+    })(),
     callModel: async ({ system, messages, maxTokens }) => {
       const cfg = store.loadConfig()
       const regionConfig = mod.normalizeRegionConfig(store.readJSON('region_config.json', null))
