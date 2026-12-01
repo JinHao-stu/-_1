@@ -298,6 +298,7 @@ function toSaved(messages) {
       customGame: m.customGame,
       customLab: m.customLab,
       sediment: m.sediment,
+      evidence: m.evidence,
       suggestions: m.suggestions,
       connections: m.connections,
       seedSaved: m.seedSaved,
@@ -3128,6 +3129,26 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
         } catch { /* 单条对抗核验失败不影响其它链接结果 */ }
       }
       setEvidence((e) => ({ ...e, [msg.id]: { loading: false, results: res.results, adversarial } }))
+      // 核验结果必须写回消息本身：只存 React state 的话，刷新后链接又变回“没核过”。
+      const verdict = {
+        checkedAt: new Date().toISOString(),
+        results: res.results.slice(0, 12).map((item) => ({
+          url: String(item.url || '').slice(0, 300),
+          finalUrl: String(item.finalUrl || '').slice(0, 300),
+          ok: Boolean(item.ok),
+          level: item.level || 'L1',
+          status: Number(item.status) || 0,
+          reason: String(item.error || item.reason || '').slice(0, 160),
+        })),
+        adversarial: adversarial.slice(0, 6),
+      }
+      updateMessage(msg.id, (current) => ({ ...current, evidence: verdict }))
+      // 立刻落盘，否则刷新后核验结论又没了。
+      const meta = convMetaRef.current
+      if (meta?.id) {
+        await saveConversation({ id: meta.id, title: meta.title, createdAt: meta.createdAt, messages: toSaved(messagesRef.current) }).catch(() => {})
+        refreshConversations()
+      }
       updateRun(`run_${msg.id}`, {
         evidence: {
           checked: res.results.length, total: urls.length, claims: claims.length,
@@ -3714,7 +3735,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
         </motion.div>
       )
     }
-    const ev = evidence[msg.id]
+    const ev = evidence[msg.id] || msg.evidence || null
     const traceSteps = buildTraceSteps(msg, { evidence: ev })
     const courseBlocks = Array.isArray(msg.courseDoc?.blocks) ? msg.courseDoc.blocks : []
     const courseQuizItems = courseBlocks

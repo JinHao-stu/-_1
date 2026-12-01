@@ -11,6 +11,7 @@ import {
   normalizeLesson,
   pickLessonExperiment,
   validateLesson,
+  verifyLessonMedia,
 } from '../functions/lesson.mjs'
 import { UI_PROTOCOL } from '../functions/ui-protocol.mjs'
 import { plinkoTrial, diceMeanTrial, mulberry32 } from '../functions/stat-games.mjs'
@@ -837,4 +838,23 @@ test('v12 视频建议只给真实可核对的 host，不接受编造链接', ()
   const fallback = repaired.ui.blocks.find((block) => block.type === 'video_suggestion')
   assert.ok(fallback)
   assert.notEqual(new URL(fallback.url).hostname, 'example.com')
+})
+
+test('unverifiable video blocks degrade to a search page instead of a dead player', async () => {
+  const ui = { protocol: 'coisle.ui/v1', meta: {}, blocks: [{ type: 'video', provider: 'bilibili', title: '模型编的标题', id: 'BV1fakeFAKE1', url: 'https://www.bilibili.com/video/BV1fakeFAKE1', checkpoints: [] }] }
+  const downgraded = await verifyLessonMedia(ui, { concept: '极限', verify: async () => { throw new Error('BILIBILI_EMPTY') } })
+  assert.equal(downgraded.downgraded, 1)
+  assert.equal(ui.blocks[0].type, 'video_suggestion')
+  assert.match(ui.blocks[0].url, /search\.bilibili\.com/)
+  assert.equal(ui.blocks[0].verified, false)
+
+  const ok = { protocol: 'coisle.ui/v1', meta: {}, blocks: [{ type: 'video', provider: 'bilibili', title: '模型编的标题', id: 'BV1yaxKedn2U', url: 'https://www.bilibili.com/video/BV1yaxKedn2U', checkpoints: [] }] }
+  const verified = await verifyLessonMedia(ok, { concept: '极限', verify: async () => ({ title: '数学分析 01 极限的定义', author: '某老师' }) })
+  assert.equal(verified.verified, 1)
+  assert.equal(ok.blocks[0].title, '数学分析 01 极限的定义')
+  assert.equal(ok.blocks[0].author, '某老师')
+  assert.equal(ok.blocks[0].verified, true)
+
+  const skipped = await verifyLessonMedia(ok, { concept: '极限', verify: null })
+  assert.deepEqual(skipped, { verified: 0, downgraded: 0 })
 })

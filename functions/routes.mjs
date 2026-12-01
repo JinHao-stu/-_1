@@ -216,11 +216,21 @@ function literatureSearchTool(ownerId) {
         hits: items.length,
         evidenceStatus: 'sufficient',
         snapshotId: data.snapshotId,
+        // 把真实链接交给模型与界面：没有 url 时模型会自己编一个，用户点进去就是死链。
+        sources: items.map((item) => ({
+          title: item.title.slice(0, 200),
+          url: item.url,
+          doi: item.doi,
+          year: item.year,
+          venue: item.venue,
+          evidenceLevel: item.evidenceLevel,
+        })),
         summary: [
           '证据状态：sufficient（仅元数据/摘要，不代表全文核验）',
           ...items.map((item) => [
             `[${item.index}] ${item.title}`,
             `作者：${item.authors.join('、') || '未知'}；年份：${item.year ?? '未知'}；DOI：${item.doi || '无'}`,
+            `链接：${item.url || (item.doi ? `https://doi.org/${item.doi}` : '（本次检索没有可打开的链接，不要编造 URL）')}`,
             `snapshotId=${item.snapshotId}｜resultId=${item.resultId}｜证据级别=${item.evidenceLevel}`,
             `摘要：${item.abstract || '未提供'}`,
           ].join('\n')),
@@ -2922,6 +2932,8 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           callModel,
           profile,
           useModel,
+          // 视频块出街前用视频站自己的接口核验（存在 + 真实标题），核验不了自动降级为搜索页。
+          verifyMedia: useModel ? (url) => videoMeta(url) : null,
         })
         if (useModel && result.meta?.source !== 'fallback') {
           await trackUsage(ownerId, {

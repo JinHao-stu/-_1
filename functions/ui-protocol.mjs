@@ -1155,7 +1155,7 @@ function normalizeVideo(block) {
     t: num(point?.t, 0, 86400, 0),
     ask: text(point?.ask, 200),
   })).filter((point) => point.ask)
-  return withMeta({ type: 'video', provider, id, url: safeUrl, checkpoints }, block)
+  return withMeta({ type: 'video', provider, id, url: safeUrl, checkpoints, verified: block.verified === true, author: text(block.author, 120) }, block)
 }
 
 // ------------------------------------------------------------------
@@ -1164,12 +1164,27 @@ function normalizeVideo(block) {
 
 const VIDEO_SUGGESTION_PROVIDERS = new Set(['bilibili', 'youtube', 'baike', 'wiki'])
 
+// 建议链接的域名必须与 provider 对得上：否则模型给任何 https 站点都能伪装成「B 站视频」。
+const SUGGESTION_HOSTS = {
+  bilibili: ['bilibili.com', 'b23.tv'],
+  youtube: ['youtube.com', 'youtu.be', 'youtube-nocookie.com'],
+  baike: ['baike.baidu.com'],
+  wiki: ['wikipedia.org'],
+}
+
+function suggestionHostMatches(provider, url) {
+  try {
+    const host = new URL(String(url || '')).hostname.toLowerCase()
+    return (SUGGESTION_HOSTS[provider] || []).some((root) => host === root || host.endsWith(`.${root}`))
+  } catch { return false }
+}
+
 function normalizeVideoSuggestion(block) {
   const provider = VIDEO_SUGGESTION_PROVIDERS.has(block.provider) ? block.provider : ''
   const title = text(block.title || block.name || block.label, 120)
   if (!provider || !title) return null
   const url = String(block.url || '').trim()
-  const urlOk = /^https:\/\//i.test(url) && url.length <= 500
+  const urlOk = /^https:\/\//i.test(url) && url.length <= 500 && suggestionHostMatches(provider, url)
   const id = text(block.id ?? block.bvid ?? block.videoId, 120)
   // 百科/词条型必须有链接；播放器型至少有链接或视频 id 之一。
   if (provider === 'baike' || provider === 'wiki') {
@@ -1362,11 +1377,21 @@ export function normalizeUiDocument(input) {
       default: {
         const kind = text(block?.type || 'unknown', 40)
         dropped.push({ index, type: kind, reason: 'unknown_type' })
+        // 降级成文字时不能把材料本身丢掉：链接是用户要点开看的东西，必须留在正文里。
+        const keptLinks = [
+          typeof block?.url === 'string' && /^https?:\/\//i.test(block.url.trim()) ? block.url.trim().slice(0, 300) : '',
+          ...(Array.isArray(block?.items) ? block.items : []).slice(0, 8).map((item) => (
+            typeof item?.url === 'string' && /^https?:\/\//i.test(item.url.trim()) ? item.url.trim().slice(0, 300) : ''
+          )),
+        ].filter(Boolean)
         normalized = normalizeProse({
           type: 'prose',
           variant: 'summary',
           title: text(block?.title || `未支持的块：${kind}`, 120),
-          md: text(block?.md || block?.caption || block?.text || '当前版本无法渲染这个块，已保留文字摘要。', 1200),
+          md: blockText([
+            text(block?.md || block?.caption || block?.text || '当前版本无法渲染这个块，已保留文字摘要。', 1200),
+            keptLinks.length ? `可打开的链接：\n${keptLinks.map((link) => `- ${link}`).join('\n')}` : '',
+          ].filter(Boolean).join('\n\n'), 2000),
         })
       }
     }

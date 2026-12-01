@@ -419,6 +419,21 @@ export async function webRead(input, options = {}) {
     }
     const titleMatch = page.text.match(/<title[^>]*>([\s\S]*?)<\/title\s*>/i)
     const text = /html|xml/i.test(page.contentType) ? htmlToText(page.text) : page.text.replace(/\s+/g, ' ').trim()
+    // 完全空的响应（反爬壳页、纯脚本渲染、需登录）不能算来源；
+    // 正文很短则算“内容稀薄”，保留但明确标注，避免模型把它当充分证据。
+    if (!text) {
+      return {
+        ok: false,
+        url,
+        finalUrl: page.url,
+        title: titleMatch ? stripHtml(titleMatch[1]).slice(0, 200) : '',
+        siteName: domainOf(page.url),
+        text: '',
+        chars: 0,
+        error: '页面没有返回任何正文（可能是反爬壳页、需登录或纯脚本渲染）；不得据此编造正文结论。',
+        code: 'EMPTY_CONTENT',
+      }
+    }
     return {
       ok: true,
       url,
@@ -427,6 +442,8 @@ export async function webRead(input, options = {}) {
       siteName: domainOf(page.url),
       text: text.slice(0, 6000),
       chars: Math.min(6000, text.length),
+      thin: text.length < 200,
+      ...(text.length < 200 ? { note: '正文很短，可能只是摘要或页面未完整加载；引用时不要把它当成充分证据。' } : {}),
     }
   } catch (error) {
     return {

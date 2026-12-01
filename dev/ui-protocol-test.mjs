@@ -423,3 +423,25 @@ test('open-source sandbox games are kept and stat game ranges match the UI', () 
   assert.equal(doc.blocks[2].ballCount, 2000)
   assert.equal(doc.blocks[3].throws, 200)
 })
+
+test('video suggestions must come from the provider they claim', () => {
+  const fake = normalizeUiDocument({
+    protocol: UI_PROTOCOL,
+    blocks: [{ type: 'video_suggestion', provider: 'bilibili', title: '伪装成 B 站的链接', url: 'https://evil.example/watch' }],
+  })
+  assert.equal(fake.doc, null)
+  const real = normalizeUiDocument({
+    protocol: UI_PROTOCOL,
+    blocks: [{ type: 'video_suggestion', provider: 'bilibili', title: '真链接', url: 'https://www.bilibili.com/video/BV1yaxKedn2U' }],
+  })
+  assert.equal(real.doc.blocks[0].url, 'https://www.bilibili.com/video/BV1yaxKedn2U')
+})
+
+test('unknown blocks keep their links instead of dropping the material', () => {
+  const { doc } = normalizeUiDocument({
+    protocol: UI_PROTOCOL,
+    blocks: [{ type: 'reading_list', title: '延伸材料', md: '先看这两篇', url: 'https://example.org/a', items: [{ url: 'https://example.org/b' }] }],
+  })
+  assert.match(doc.blocks[0].md, /https:\/\/example\.org\/a/)
+  assert.match(doc.blocks[0].md, /https:\/\/example\.org\/b/)
+})

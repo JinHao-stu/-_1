@@ -2823,7 +2823,15 @@ async function handleTeachLesson(req, res) {
     : null
   // 严格老师排期读取现有 plan.json；写回仍走 /api/plan/import，不新增路由。
   const plan = store.readJSON('plan.json', null)
-  const result = await mod.handleLessonRequest({ body: { ...body, plan: body.plan || plan }, callModel, profile, useModel })
+  const mediaMod = await import('../functions/video-meta.mjs')
+  const result = await mod.handleLessonRequest({
+    body: { ...body, plan: body.plan || plan },
+    callModel,
+    profile,
+    useModel,
+    // 与云端一致：视频块出街前用视频站接口核验，核验不了自动降级为搜索页。
+    verifyMedia: useModel ? (url) => mediaMod.videoMeta(url) : null,
+  })
   if (useModel && result.meta?.source !== 'fallback') {
     recordLocalUsage({
       source: profile.site ? 'site' : 'own',

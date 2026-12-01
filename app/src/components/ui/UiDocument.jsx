@@ -322,6 +322,10 @@ function VideoBlock({ block }) {
             referrerPolicy="no-referrer"
           />
           <div className="ui-row" style={{ gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
+            <span className={`ui-tag ${block.verified ? 'ui-tag-accent' : 'ui-tag-outline'}`} title={block.verified ? '已用视频站接口确认这条视频存在，标题取自视频本身' : '没有核验到这条视频，可能打不开或与主题不符'}>
+              {block.verified ? '已核验' : '未核验'}
+            </span>
+            {block.verified && block.author ? <span className="ui-muted" style={{ fontSize: 11.5 }}>UP：{block.author}</span> : null}
             {bvid ? <Btn size="sm" variant="ghost" onClick={() => setNative(true)}>本地直连播放</Btn> : null}
             {href ? <a className="ui-btn ui-btn-subtle ui-btn-sm" href={href} target="_blank" rel="noreferrer">在站内浏览器打开</a> : null}
             <span className="ui-muted" style={{ fontSize: 11.5 }}>黑屏或提示无法播放时，用右侧按钮在站内浏览器继续。</span>

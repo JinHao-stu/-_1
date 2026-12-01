@@ -2631,11 +2631,47 @@ export async function buildLesson({
 }
 
 /**
- * 给 POST /api/teach/lesson 用的纯函数。
- * body: { concept?, topic?, question?, message?, context?, useModel? }
- * callModel: async ({ system, messages, temperature, maxTokens }) => string
+ * 视频真实性核验：模型给的 BV 号/链接必须由视频站自己确认存在，且标题与要讲的概念对得上。
+ * 核验不了就降级成「去 B 站/YouTube 搜索」链接，而不是留一个可能根本不存在或文不对题的播放器。
+ * verify 由调用方注入（云端/本地传 videoMeta），传空则跳过——保证纯函数测试不碰网络。
  */
-export async function handleLessonRequest({ body = {}, callModel = null, profile = null, useModel = true } = {}) {
+export async function verifyLessonMedia(ui, { concept = '', verify = null } = {}) {
+  if (!verify || !ui) return { verified: 0, downgraded: 0 }
+  const docs = Array.isArray(ui) ? ui : [ui]
+  let verified = 0
+  let downgraded = 0
+  for (const doc of docs) {
+    for (const block of (Array.isArray(doc?.blocks) ? doc.blocks : [])) {
+      if (!block || (block.type !== 'video' && block.type !== 'video_suggestion')) continue
+      if (!['bilibili', 'youtube'].includes(block.provider)) continue
+      const candidate = block.url || (block.provider === 'bilibili' && /^BV[0-9A-Za-z]{10}$/.test(String(block.id || ''))
+        ? `https://www.bilibili.com/video/${block.id}` : '')
+      if (!candidate) continue
+      let meta = null
+      try { meta = await verify(candidate) } catch { meta = null }
+      const realTitle = String(meta?.title || '').trim()
+      if (!realTitle) {
+        const query = encodeURIComponent(String(concept || block.title || '').trim() || '这个概念')
+        block.type = 'video_suggestion'
+        block.url = block.provider === 'bilibili'
+          ? `https://search.bilibili.com/all?keyword=${query}`
+          : `https://www.youtube.com/results?search_query=${query}`
+        block.id = ''
+        block.title = `在${block.provider === 'bilibili' ? ' B 站' : ' YouTube'}搜「${inline(concept, 40) || '这个概念'}」`
+        block.reason = '这个视频没能核验到（可能已删除、需要登录，或 id 不对），先给搜索页；找到对的那条再回来看。'
+        block.verified = false
+        downgraded += 1
+        continue
+      }
+      block.title = realTitle.slice(0, 200)
+      if (meta.author) block.author = String(meta.author).slice(0, 120)
+      block.verified = true
+      verified += 1
+    }
+  }
+  return { verified, downgraded }
+}
+export async function handleLessonRequest({ body = {}, callModel = null, profile = null, useModel = true, verifyMedia = null } = {}) {
   const source = body && typeof body === 'object' ? body : {}
   const question = inline(source.question || source.message || source.prompt || source.text, 800)
   const explicit = inline(source.concept || source.topic || source.subject, 120)
@@ -2664,5 +2700,8 @@ export async function handleLessonRequest({ body = {}, callModel = null, profile
     useModel: wantsModel,
     planAttached: Boolean(plan),
   }
+  // 视频必须经过真实核验才允许出现在课程里（由调用方注入 videoMeta）。
+  const media = await verifyLessonMedia(result.ui, { concept: result.meta.concept || concept, verify: verifyMedia })
+  if (media.verified || media.downgraded) result.meta.media = media
   return result
 }
