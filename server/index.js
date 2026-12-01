@@ -2824,11 +2824,22 @@ async function handleTeachLesson(req, res) {
   // 严格老师排期读取现有 plan.json；写回仍走 /api/plan/import，不新增路由。
   const plan = store.readJSON('plan.json', null)
   const mediaMod = await import('../functions/video-meta.mjs')
+  const learnerMod = await import('../functions/learner-state.mjs')
+  // 与云端一致：短问题走短讲，服务端算真实学情后再决定怎么讲。
+  const learnerState = learnerMod.buildLearnerState({
+    plan,
+    twin: store.readJSON('twin.json', null),
+    coach: store.readJSON('coach.json', null),
+    events: [],
+  })
   const result = await mod.handleLessonRequest({
     body: { ...body, plan: body.plan || plan },
     callModel,
     profile,
     useModel,
+    depth: body.depth,
+    learnerBrief: learnerMod.learnerStatePrompt(learnerState),
+    learnerState,
     // 与云端一致：视频块出街前用视频站接口核验，核验不了自动降级为搜索页。
     verifyMedia: useModel ? (url) => mediaMod.videoMeta(url) : null,
   })

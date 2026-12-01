@@ -2927,11 +2927,27 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           : null
         // 严格老师排期用现有 plan 数据（不新增路由）：课表/作业只读，写回仍走 /api/plan/import。
         const planDoc = await readDoc(db, ownerId, DOC_KEYS.plan).catch(() => null)
+        // 讲题要先知道学生卡在哪：服务端直接算真实学情，而不是靠前端拼一句上下文。
+        const [twinDocForLesson, coachDocForLesson, eventsDocForLesson] = await Promise.all([
+          readDoc(db, ownerId, DOC_KEYS.twin).catch(() => null),
+          readDoc(db, ownerId, DOC_KEYS.coach).catch(() => null),
+          readDoc(db, ownerId, DOC_KEYS.events).catch(() => null),
+        ])
+        const learnerState = buildLearnerState({
+          plan: planDoc,
+          twin: twinDocForLesson,
+          coach: coachDocForLesson,
+          events: Array.isArray(eventsDocForLesson?.events) ? eventsDocForLesson.events : [],
+        })
         const result = await handleLessonRequest({
           body: { ...body, plan: body.plan || planDoc },
           callModel,
           profile,
           useModel,
+          // 短问题不必给你一整节课：brief 一次调用、一屏读完、马上自测。
+          depth: body.depth === 'full' ? 'full' : (body.depth === 'brief' ? 'brief' : 'auto'),
+          learnerBrief: learnerStatePrompt(learnerState),
+          learnerState,
           // 视频块出街前用视频站自己的接口核验（存在 + 真实标题），核验不了自动降级为搜索页。
           verifyMedia: useModel ? (url) => videoMeta(url) : null,
         })

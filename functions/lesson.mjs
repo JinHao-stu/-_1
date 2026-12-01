@@ -18,6 +18,7 @@
 
 import { normalizeUiDocument, UI_PROTOCOL } from './ui-protocol.mjs'
 import {
+  buildBriefPrompt,
   buildOutlinePrompt,
   buildRepairPrompt,
   buildRewritePrompt,
@@ -2344,10 +2345,10 @@ function normalizeOutline(raw, concept) {
   }
 }
 
-async function generateOutline({ concept, question, context, callModel, timeoutMs = 30000 }) {
+async function generateOutline({ concept, question, context, callModel, learnerBrief = '', timeoutMs = 30000 }) {
   const json = await callJsonWithRetry(callModel, {
     system: LESSON_SYSTEM_PROMPT,
-    messages: [{ role: 'user', content: buildOutlinePrompt({ concept, question, context }) }],
+    messages: [{ role: 'user', content: buildOutlinePrompt({ concept, question, context, learnerBrief }) }],
     temperature: 0.5,
     maxTokens: 1800,
   }, {
@@ -2446,6 +2447,8 @@ export async function buildLesson({
   profile = null,
   plan = null,
   now = new Date(),
+  learnerBrief = '',
+  learnerState = null,
 } = {}) {
   const asked = inline(question, 800)
   const contextText = typeof context === 'string'
@@ -2476,6 +2479,7 @@ export async function buildLesson({
       question: asked,
       context: contextText,
       callModel,
+      learnerBrief,
       timeoutMs: Math.max(5000, Math.min(30000, left())),
     })
     stages.outline = true
@@ -2671,7 +2675,109 @@ export async function verifyLessonMedia(ui, { concept = '', verify = null } = {}
   }
   return { verified, downgraded }
 }
-export async function handleLessonRequest({ body = {}, callModel = null, profile = null, useModel = true, verifyMedia = null } = {}) {
+/**
+ * 短讲（brief）：一次模型调用，产出一屏读完的「结论 → 直觉 → 例子 → 常错点 → 下一步 → 检查题」。
+ * 存在的理由：问一个小问题不该被塞一整节课，而且单次调用能稳稳落在云端 55 秒预算内。
+ */
+export async function buildBriefLesson({
+  concept = '',
+  question = '',
+  callModel = null,
+  useModel = true,
+  profile = null,
+  learnerBrief = '',
+  now = new Date(),
+} = {}) {
+  // 保留换行的清洗：正文按行读，压成一行会毁掉可读性。
+  const soft = (value, max) => String(value ?? '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ')
+    .trim()
+    .slice(0, max)
+  const asked = inline(question, 800)
+  const topic = (usableConcept(normalizeConcept(concept)) && normalizeConcept(concept))
+    || extractConcept(asked) || normalizeConcept(concept) || '这个概念'
+  const name = inline(topic, 40) || '这个概念'
+  const canModel = useModel !== false && typeof callModel === 'function'
+  if (!canModel) {
+    return {
+      text: `关于「${name}」：还不清楚你卡在哪，先做下面这道 30 秒的题；答完我再决定往哪讲。`,
+      ui: {
+        protocol: UI_PROTOCOL,
+        meta: { fallbackText: `短讲：${name}` },
+        blocks: [{
+          type: 'quiz',
+          title: '30 秒检查题',
+          items: [{
+            question: `用一句话说清「${name}」在算什么，你现在的直觉是什么？`,
+            options: [
+              { text: '我说得出一个具体例子', correct: true, feedback: '手里有对象，可以从这里往下讲。' },
+              { text: '只能背名词', correct: false, feedback: '那先别急着推公式，我们从能抓到的例子开始。' },
+            ],
+          }],
+        }],
+      },
+      meta: { concept: name, depth: 'brief', source: 'fallback', reason: typeof callModel === 'function' ? 'model_disabled' : 'no_model', model: profileSnapshot(profile), generatedAt: now.toISOString() },
+    }
+  }
+  const json = await callJsonWithRetry(callModel, {
+    system: LESSON_SYSTEM_PROMPT,
+    messages: [{ role: 'user', content: buildBriefPrompt({ concept: topic, question: asked, learnerBrief }) }],
+    temperature: 0.5,
+    maxTokens: 900,
+  }, { label: 'lesson_brief', timeoutMs: 30000, retries: 1, accept: (value) => Boolean(value) && typeof value === 'object' })
+
+  const oneLine = inline(json.oneLine || json.conclusion, 120)
+  const intuition = soft(json.intuition || json.how, 900)
+  const example = soft(json.example, 1200)
+  const pitfall = soft(json.pitfall || json.mistake, 900)
+  const nextAction = inline(json.nextAction || json.next, 240)
+  const check = json.check && typeof json.check === 'object' ? json.check : null
+  const blocks = []
+  if (oneLine || intuition) {
+    blocks.push({ type: 'prose', variant: 'intuition', title: oneLine ? '一句话' : '先建直觉', md: soft([oneLine, intuition].filter(Boolean).join('\n\n'), 1200) })
+  }
+  if (example) blocks.push({ type: 'prose', variant: 'example', title: '能当场算一遍的例子', md: example })
+  if (pitfall) blocks.push({ type: 'prose', variant: 'counterexample', title: '这里最容易错', md: pitfall })
+  if (nextAction) blocks.push({ type: 'steps', title: '下一步（5 分钟内）', items: [{ title: '现在就做', md: '', action: nextAction }] })
+  if (check?.question && Array.isArray(check.options) && check.options.length >= 2) {
+    blocks.push({
+      type: 'quiz',
+      title: '30 秒检查题',
+      items: [{
+        question: inline(check.question, 500),
+        options: check.options.slice(0, 4).map((option) => ({
+          text: inline(option?.text ?? option, 300),
+          correct: option?.correct === true,
+          feedback: inline(option?.feedback, 300),
+        })),
+      }],
+    })
+  }
+  if (!blocks.length) throw Object.assign(new Error('短讲内容为空'), { code: 'BRIEF_EMPTY' })
+  const normalized = normalizeUiDocument({ protocol: UI_PROTOCOL, blocks })
+  const text = [oneLine, intuition, example, pitfall, nextAction ? `下一步：${nextAction}` : ''].filter(Boolean).join('\n\n')
+  return {
+    text: soft(text, 2000) || `关于「${name}」的短讲`,
+    ui: normalized.doc || { protocol: UI_PROTOCOL, meta: { fallbackText: name }, blocks: [] },
+    meta: { concept: name, depth: 'brief', source: 'model', reason: '', model: profileSnapshot(profile), generatedAt: now.toISOString() },
+  }
+}
+
+/** 讲题分级：默认仍给完整课程；只有「问法本身很窄」才走一屏短讲，避免把简单问题过度加工。 */
+export function lessonDepth({ concept = '', question = '', plan = null, depth = 'auto' } = {}) {
+  if (depth === 'brief' || depth === 'full') return depth
+  const asked = String(question || '').trim()
+  // 明确要系统学，或带着课程/计划上下文：整节课。
+  if (/完整一节|系统讲|从头讲|整套|课程|章节|第.章|规划|复习计划|备考|讲一下|讲讲|教我|带我学|推导|证明/.test(asked)) return 'full'
+  if (plan && Array.isArray(plan.courses) && plan.courses.length) return 'full'
+  // 窄问句：定义型、原因型、对比型、单步操作型，或一句话的小问句。
+  const narrow = /^(什么是|啥是|何谓|解释一下|怎么理解|如何理解|为什么不|为什么|什么区别|啥区别|区别是|怎么算|如何算|怎么证)/.test(asked)
+  const oneLiner = asked.length <= 24 && /^[^。！？\n]+[？?]$/.test(asked)
+  return (narrow || oneLiner) && asked.length <= 32 ? 'brief' : 'full'
+}
+
+export async function handleLessonRequest({ body = {}, callModel = null, profile = null, useModel = true, verifyMedia = null, learnerBrief = '', learnerState = null } = {}) {
   const source = body && typeof body === 'object' ? body : {}
   const question = inline(source.question || source.message || source.prompt || source.text, 800)
   const explicit = inline(source.concept || source.topic || source.subject, 120)
@@ -2684,20 +2790,34 @@ export async function handleLessonRequest({ body = {}, callModel = null, profile
   const plan = source.plan && typeof source.plan === 'object' ? source.plan : null
   const now = source.now ? new Date(source.now) : new Date()
   const wantsModel = useModel !== false && source.useModel !== false
-  const result = await buildLesson({
-    concept,
-    question,
-    context,
-    callModel,
-    useModel: wantsModel,
-    profile,
-    plan,
-    now,
-  })
+  const depth = lessonDepth({ concept, question, plan, depth: inline(source.depth || 'auto', 12) })
+  const result = depth === 'brief'
+    ? await buildBriefLesson({
+      concept,
+      question,
+      callModel: wantsModel ? callModel : null,
+      useModel: wantsModel,
+      profile,
+      learnerBrief,
+      now,
+    })
+    : await buildLesson({
+      concept,
+      question,
+      context,
+      callModel,
+      useModel: wantsModel,
+      profile,
+      plan,
+      now,
+      learnerBrief,
+      learnerState,
+    })
   result.meta.request = {
     concept: result.meta.concept || concept,
     question: inline(question, 200),
     useModel: wantsModel,
+    depth,
     planAttached: Boolean(plan),
   }
   // 视频必须经过真实核验才允许出现在课程里（由调用方注入 videoMeta）。

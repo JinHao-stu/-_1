@@ -49,6 +49,13 @@ export const LESSON_SYSTEM_PROMPT = [
   '6. 结尾四件套：全篇结束时自动给出 复习笔记（review_note）+ 错题集（mistake_set）+ 闪卡（flashcards）+ 一页小结（one_page），方便学生存成笔记或卡来复习。',
   '7. 视频：放在对应讲解之后，补 1–2 个 video_suggestion（bilibili/youtube/baike/wiki）；只给真实可点开的链接（可用官方搜索页/百科页），不编造视频 id，理由写“你也可以看这个”。',
 
+  '【怎么说话才像人（语气硬规则）】',
+  '1. 像一起复习的同学，不像辅导员训话：不用“你应该/你必须/这很简单”，不空洞表扬（“真棒”“很好”一律不写）。',
+  '2. 禁用词：显然、众所周知、很容易看出、显然可得、不难、大家都知道。',
+  '3. 答错时先说清“哪一步是对的”，再指出一处具体偏差，只给一处；不要一次纠正五点。',
+  '4. 每段不超过 3 行；每节只讲一件事；结尾必须给一个具体的下一步动作（不超过 5 分钟能做完）。',
+  '5. 开场要从这个学生真实的状态说起（答过几次、卡在哪、最近错在哪）；没有数据就直说“还不清楚你卡在哪，先做一道 30 秒的题”，不要假装知道。',
+
   '【美术与接口】',
   '1. 数学公式用 Markdown + KaTeX：行内 $...$，独立公式 $$...$$。',
   '2. 只输出要求的 JSON，不要额外解释，不要用 Markdown 代码围栏包住 JSON。',
@@ -70,11 +77,13 @@ const BLOCK_CHEATSHEET = [
   '- 结尾四件套：review_note = { "type":"review_note","items":[{"k":"要点","v":"…"}] }（复习笔记）；mistake_set = { "type":"mistake_set","items":[{"wrong":"错答","right":"正确","why":"为什么"}] }（错题集）；flashcards = { "type":"flashcards","items":[{"q":"正面","a":"背面"}] }（闪卡）；one_page = { "type":"one_page","md":"一页小结（很短）" }。',
 ].join('\n')
 
-export function buildOutlinePrompt({ concept, question = '', context = '' } = {}) {
+export function buildOutlinePrompt({ concept, question = '', context = '', learnerBrief = '' } = {}) {
   const topic = String(concept || question || '这个概念').slice(0, 120)
   return [
     `要讲的概念：${topic}`,
     question ? `学习者原话：${String(question).slice(0, 500)}` : '',
+    // 真实作答记录优先于任何画像假设：这就是“先诊断再讲”的依据。
+    learnerBrief ? `学习者真实状态（来自作答与错误记录，不要当成标签，也不要编造）：\n${String(learnerBrief).slice(0, 900)}` : '',
     context ? `背景材料（只作参考，不要照抄）：${String(context).slice(0, 1200)}` : '',
     '',
     '第一步：先做课程设计，不要写全文。只输出一个 JSON 对象，结构如下：',
@@ -203,5 +212,33 @@ export function buildRewritePrompt({ concept, question = '', draftText = '' } = 
     '只输出 JSON：{ "title": "", "oneLine": "≤40 字", "blocks": [ ... ] }。',
     '',
     BLOCK_CHEATSHEET,
+  ].filter(Boolean).join('\n')
+}
+/**
+ * 短讲（brief）模式：一句话结论 + 一个具体例子 + 一处最常错的地方 + 一道检查题。
+ * 目标是「问一个小问题不必给你一整节课」：一次模型调用、一屏读完、马上能自测。
+ */
+export function buildBriefPrompt({ concept, question = '', learnerBrief = '' } = {}) {
+  const topic = String(concept || question || '这个概念').slice(0, 120)
+  return [
+    `要讲的问题：${topic}`,
+    question ? `学习者原话：${String(question).slice(0, 400)}` : '',
+    learnerBrief ? `学习者真实状态（来自作答记录，不要当成标签）：\n${String(learnerBrief).slice(0, 700)}` : '',
+    '',
+    '只输出一个 JSON 对象，不要代码围栏：',
+    '{',
+    '  "oneLine": "一句话结论，≤30 个汉字，大白话，不带公式",',
+    '  "intuition": "手能抓到的具体对象或生活场景，≤3 行",',
+    '  "example": "一个能当场算一遍的小例子，数字要小、可复算，≤4 行",',
+    '  "pitfall": "这里最容易错的一步：写清错在哪、对的那一步是什么，≤3 行",',
+    '  "nextAction": "一个 5 分钟内能做完的动作（拿笔算什么、拖哪个滑块、说哪句口诀）",',
+    '  "check": { "question": "一道 30 秒检查题", "options": [ { "text": "…", "correct": true, "feedback": "为什么对" }, { "text": "…", "correct": false, "feedback": "为什么错" } ] }',
+    '}',
+    '',
+    '硬性要求：',
+    '- check 恰好 2–3 个选项，恰有一个 correct:true，每个选项都写 feedback。',
+    '- 不许出现：显然、众所周知、很容易看出、不难、真棒。不写长文，不堆小标题。',
+    '- 如果学习者状态里显示最近答错过，intuition 或 pitfall 必须正面回应那个卡点；没有数据就直说“先做这道检查题，我根据你的答案决定下一步讲什么”。',
+    '- 只输出 JSON。',
   ].filter(Boolean).join('\n')
 }

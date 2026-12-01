@@ -2155,7 +2155,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
         commitMessages((current) => [...current, {
           id: coursePendingId,
           role: 'assistant',
-          content: '正在准备完整课程：讲解 → 公式 → 实验 → 例题 → 导图 → 小测…\n\n这可能需要十几秒；如果模型不可用，会自动用内置课程兜底。',
+          content: '正在准备讲解：小问题给一屏短讲（结论 → 例子 → 常错点 → 30 秒检查题），明确要系统学才展开成完整课程…\n\n如果要完整课程，说「系统讲一遍」即可；模型不可用时会用内置内容兜底。',
           streaming: true,
           meta: { profile: activeProfile.name, model: activeProfile.model, agent: agent?.name || '通用助手', coursePending: true },
           conceptId: learningConcept?.id || '',

@@ -5,7 +5,9 @@ import {
   buildLesson,
   buildLessonFallback,
   extractConcept,
+  buildBriefLesson,
   handleLessonRequest,
+  lessonDepth,
   LESSON_LIMITS,
   needsLesson,
   normalizeLesson,
@@ -857,4 +859,63 @@ test('unverifiable video blocks degrade to a search page instead of a dead playe
 
   const skipped = await verifyLessonMedia(ok, { concept: '极限', verify: null })
   assert.deepEqual(skipped, { verified: 0, downgraded: 0 })
+})
+
+// --------------------------------------------------------------------------
+// 讲题分级与短讲（batch 2）
+// --------------------------------------------------------------------------
+
+test('narrow questions go brief, explicit course requests stay full', () => {
+  assert.equal(lessonDepth({ question: '什么是极限' }), 'brief')
+  assert.equal(lessonDepth({ question: '导数和微分什么区别？' }), 'brief')
+  assert.equal(lessonDepth({ question: '讲一下中心极限定理' }), 'full')
+  assert.equal(lessonDepth({ question: '我不懂，帮我从头讲贝叶斯' }), 'full')
+  assert.equal(lessonDepth({ question: '随便聊点什么长的内容超过三十二个字符的问句呢呢呢' }), 'full')
+  assert.equal(lessonDepth({ question: '什么是极限', depth: 'full' }), 'full')
+  assert.equal(lessonDepth({ question: '讲一下中心极限定理', plan: { courses: [{ id: 'c1' }] } }), 'full')
+})
+
+test('brief lesson returns one screen with a check question', async () => {
+  const lesson = await buildBriefLesson({
+    concept: '极限',
+    question: '什么是极限',
+    learnerBrief: '概念 1 个；弱项 1 个；近期错误 2 次。\n- 极限：掌握度 30%，作答 4 次',
+    callModel: async () => JSON.stringify({
+      oneLine: '极限就是“越靠越近时，答案稳定在哪”。',
+      intuition: '把 0.9, 0.99, 0.999 写成一列，它们一直在往 1 靠。',
+      example: '算 (1+1/n)^n 前，先看 1/n：n=10 是 0.1，n=1000 是 0.001。',
+      pitfall: '把“等于 1”和“无限接近 1”混为一谈。',
+      nextAction: '拿笔算 1/n 到 n=100，写下你看到的趋势。',
+      check: { question: '0.999… 无限下去是什么？', options: [{ text: '就是 1', correct: true, feedback: '极限值就是它稳定到的数。' }, { text: '比 1 小一点点', correct: false, feedback: '没有“一点点”这个位置。' }] },
+    }),
+    useModel: true,
+  })
+  assert.equal(lesson.meta.depth, 'brief')
+  assert.equal(lesson.meta.source, 'model')
+  const types = lesson.ui.blocks.map((block) => block.type)
+  assert.ok(types.includes('prose') && types.includes('quiz') && types.includes('steps'))
+  assert.ok(lesson.text.includes('越靠越近'))
+  assert.equal(lesson.ui.blocks.filter((block) => block.type === 'prose').length, 3)
+})
+
+test('brief lesson degrades to a diagnostic question without a model', async () => {
+  const lesson = await buildBriefLesson({ concept: '极限', question: '什么是极限', useModel: false })
+  assert.equal(lesson.meta.depth, 'brief')
+  assert.equal(lesson.meta.source, 'fallback')
+  assert.equal(lesson.ui.blocks[0].type, 'quiz')
+})
+
+test('handleLessonRequest routes a narrow question to the brief path', async () => {
+  let sawBriefPrompt = false
+  const lesson = await handleLessonRequest({
+    body: { question: '什么是极限' },
+    profile: { name: 'p', model: 'm' },
+    callModel: async (payload) => {
+      sawBriefPrompt = /一句话结论/.test(payload.messages[0].content)
+      return JSON.stringify({ oneLine: '逼近的稳定值。', intuition: '0.9, 0.99, 0.999 一直往 1 靠。', check: { question: '极限是什么？', options: [{ text: '稳定到的数', correct: true, feedback: '对' }, { text: '最大的数', correct: false, feedback: '不对' }] } })
+    },
+  })
+  assert.equal(sawBriefPrompt, true)
+  assert.equal(lesson.meta.request.depth, 'brief')
+  assert.ok(lesson.ui.blocks.length >= 2)
 })
