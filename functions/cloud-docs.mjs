@@ -462,14 +462,12 @@ export async function writeDoc(db, ownerId, key, content) {
     return
   }
   const row = { owner_id: ownerId, doc_key: key, content, updated_at: now }
+  // 只用标准 insert / update：insertIfAbsent 在部分托管数据接口上会返回
+  // database_invalid_operation，既写不进去，也会在日志里刷满错误。
   try {
-    const { error } = await db
-      .from('coisle_docs')
-      .insertIfAbsent(row, { onConflict: 'owner_id,doc_key' })
-    if (!error) return
-  } catch {}
-  const { error } = await db.from('coisle_docs').insert(row)
-  if (!error) return
+    const inserted = await db.from('coisle_docs').insert(row)
+    if (!inserted?.error) return
+  } catch { /* 并发下可能已被别的请求插入，继续尝试 update */ }
   const retry = await db
     .from('coisle_docs')
     .update({ content, updated_at: now })

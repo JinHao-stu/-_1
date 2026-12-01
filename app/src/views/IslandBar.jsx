@@ -224,11 +224,11 @@ export default function IslandBar({
             type="button"
             className="island-audio-pill"
             onClick={() => openTab('sound')}
-            title={music.playing ? `正在播放：${music.currentTrack()?.title || '音乐'}` : `环境声 ${ambient.active.length} 种在播`}
+            title={music.playing ? `正在播放：${musicEngine.currentTrack()?.title || '音乐'}` : `环境声 ${ambient.active.length} 种在播`}
           >
             <Volume2 size={12} />
             <Waveform />
-            {music.playing ? <span className="island-audio-label">{music.currentTrack()?.title?.slice(0, 12) || '音乐'}</span> : null}
+            {music.playing ? <span className="island-audio-label">{musicEngine.currentTrack()?.title?.slice(0, 12) || '音乐'}</span> : null}
           </button>
         ) : null}
         <span className="island-divider" />
@@ -274,7 +274,7 @@ export default function IslandBar({
           ) : (
             <Music2 size={13} />
           )}
-          {music.currentTrack?.()?.title ? <span className="island-music-name">{music.currentTrack().title}</span> : null}
+          {musicEngine.currentTrack()?.title ? <span className="island-music-name">{musicEngine.currentTrack().title}</span> : null}
         </button>
         <span className="island-divider" />
         <button

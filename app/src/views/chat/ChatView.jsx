@@ -4462,6 +4462,8 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
             <section className="side-section">
               <div className="ui-section-label">本轮真实用量</div>
               <div className="side-kv"><span>上下文 tokens</span><span>{usedContextTokens || 0} / {contextTokenBudget}</span></div>
+              <div className="side-kv"><span>草稿预计</span><span>{Math.ceil((input.length + quotes.reduce((sum, quote) => sum + String(quote.text || '').length, 0)) / 1.6) || 0} tokens</span></div>
+              <div className="side-kv"><span>发送后预计</span><span>{Math.min(contextTokenBudget, (usedContextTokens || 0) + Math.ceil((input.length + quotes.reduce((sum, quote) => sum + String(quote.text || '').length, 0)) / 1.6))} / {contextTokenBudget}</span></div>
               <div className="side-kv"><span>消息</span><span>{messages.length} 条</span></div>
               <div className="side-kv"><span>确认事件</span><span>{eventQueue.confirmed().length} 条</span></div>
             </section>
