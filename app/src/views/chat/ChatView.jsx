@@ -1813,7 +1813,28 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
     return true
   }, [teamsData, canChat, activeProfile?.id, commitMessages, updateMessage, runTeam, saveConversation, refreshConversations, addSessionArtifact, advanceSession, showToast])
 
-  const generateGame = useCallback(async (topicArg = '') => {
+  const [studioAsk, setStudioAsk] = useState(null)
+
+  // 分档生成：标准/精做走服务端任务，每步一个请求，进度实时写回这条气泡。
+  const runStudioJob = useCallback(async ({ kind, topic, tier, placeholderId, token }) => {
+    const created = await api('/api/game/jobs', { method: 'POST', body: { topic, kind, tier, concept: currentConcept ? { id: currentConcept.id, name: currentConcept.name } : null } })
+    let job = created?.job
+    if (!job?.id) throw new Error('任务没有创建成功')
+    for (let round = 0; round < 8 && job.status !== 'done' && job.status !== 'failed'; round += 1) {
+      if (!threadsRef.current.isCurrent(token)) return job
+      const advanced = await api(`/api/game/jobs/${job.id}/advance`, { method: 'POST' })
+      job = advanced?.job || job
+      const stepLabels = { spec: '玩法设计', palette: '配色与特效', code: '写代码', check: '自检可玩性', polish: '按自检修复' }
+      const doneSteps = (job.stepsDone || []).map((step) => stepLabels[step] || step).join(' → ')
+      commitMessages((current) => current.map((message) => (message.id === placeholderId ? {
+        ...message,
+        content: `正在分步生成（${job.progress || 0}%）：${doneSteps || '准备中'}\n\n这一步做完会自动继续；选「精做」会多花一两分钟，但成品更完整。`,
+      } : message)), token)
+    }
+    return job
+  }, [api, commitMessages, currentConcept])
+
+  const generateGame = useCallback(async (topicArg = '', tierArg = 'fast') => {
     if (!canChat || !activeProfile) { showToast('先接入一个模型，再现场编游戏', 'warn'); return }
     const lastAssistant = [...messagesRef.current].reverse().find((message) => message.role === 'assistant' && message.content)
     const topic = String(topicArg || input || currentConcept?.name || conversationTitle || lastAssistant?.content || '一个能练手的学习游戏').slice(0, 600)
@@ -1850,16 +1871,29 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
       createdAt: new Date().toISOString(),
     }], token)
     try {
-      const { html, parsed } = await generateStudioHtml({
-        system: [
-          '你是 COISLE 的游戏设计师。直接输出一个完整可运行的单文件 HTML 文档：从 <!DOCTYPE html> 开始，到 </html> 结束。不要 JSON，不要 Markdown 代码块，不要解释。',
-          '要求：自包含，内联 CSS/JS，不用外部图片/字体/CDN/网络请求；用 canvas 或 DOM 实现 60fps 交互；键盘与触摸都能玩；有明确目标、分数、关卡或倒计时；有开始/重开；画面要像 4399 / 星露谷那样有反馈（粒子、动画、音效可选 WebAudio）；适配 320–1200px 宽；body 不要滚动；<title> 写游戏名。',
-          '玩法必须直接练用户给的概念：把概念变成操作、决策或关卡，不要只换皮。',
-        ].join('\n'),
-        question: `概念/任务：${topic}\n请设计并实现一个小游戏。`,
-        profileId: activeProfile.id,
-        temperature: 0.5,
-      })
+      let html = ''
+      let parsed = null
+      if (tierArg === 'fast') {
+        const shot = await generateStudioHtml({
+          system: [
+            '你是 COISLE 的游戏设计师。直接输出一个完整可运行的单文件 HTML 文档：从 <!DOCTYPE html> 开始，到 </html> 结束。不要 JSON，不要 Markdown 代码块，不要解释。',
+            '要求：自包含，内联 CSS/JS，不用外部图片/字体/CDN/网络请求；用 canvas 或 DOM 实现 60fps 交互；键盘与触摸都能玩；有明确目标、分数、关卡或倒计时；有开始/重开；画面要像 4399 / 星露谷那样有反馈（粒子、动画、音效可选 WebAudio）；适配 320–1200px 宽；body 不要滚动；<title> 写游戏名。',
+            '玩法必须直接练用户给的概念：把概念变成操作、决策或关卡，不要只换皮。',
+          ].join('\n'),
+          question: `概念/任务：${topic}\n请设计并实现一个小游戏。`,
+          profileId: activeProfile.id,
+          temperature: 0.5,
+        })
+        html = shot.html
+        parsed = shot.parsed
+      } else {
+        const job = await runStudioJob({ kind: 'game', topic, tier: tierArg, placeholderId, token })
+        if (job.status === 'failed') throw new Error(job.error || '分步生成失败')
+        if (!threadsRef.current.isCurrent(token)) return
+        html = sanitizeGameHtml(job.html)
+        parsed = null
+        if (!html) throw new Error('任务完成了但没有产出 HTML')
+      }
       const game = {
         title: titleFromHtml(html, '现场编的小游戏'),
         instructions: String(parsed?.instructions || '先看目标，再动手；卡住时先预测下一步会发生什么。').slice(0, 240),
@@ -1894,7 +1928,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
     }
   }, [canChat, activeProfile, input, currentConcept, conversationTitle, showToast, commitMessages, refreshConversations, advanceSession, ensureSession])
 
-  const generateExperiment = useCallback(async (topicArg = '') => {
+  const generateExperiment = useCallback(async (topicArg = '', tierArg = 'fast') => {
     if (!canChat || !activeProfile) { showToast('先接入一个模型，再现场生成实验', 'warn'); return }
     const lastAssistant = [...messagesRef.current].reverse().find((message) => message.role === 'assistant' && message.content)
     const topic = String(topicArg || input || currentConcept?.name || conversationTitle || lastAssistant?.content || '一个可操作的实验').slice(0, 600)
@@ -1920,16 +1954,29 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
       createdAt: new Date().toISOString(),
     }], token)
     try {
-      const { html, parsed } = await generateStudioHtml({
-        system: [
-          '你是 COISLE 的实验设计师。直接输出一个完整可运行的单文件 HTML 文档：从 <!DOCTYPE html> 开始，到 </html> 结束。不要 JSON，不要 Markdown 代码块，不要解释。',
-          '要求：自包含，内联 CSS/JS，不用外部资源/网络；至少有一个可拖/可输入的参数，参数变化后图表、数值或可视结果实时更新；包含预测提示、结果读数、重置按钮和一道检查问题；适配 320–1200px；body 不滚动；<title> 写实验名。',
-          '实验必须直接演示用户给的概念，不要只放静态文字。',
-        ].join('\n'),
-        question: `概念/任务：${topic}\n请设计并实现这个实验。`,
-        profileId: activeProfile.id,
-        temperature: 0.4,
-      })
+      let html = ''
+      let parsed = null
+      if (tierArg === 'fast') {
+        const shot = await generateStudioHtml({
+          system: [
+            '你是 COISLE 的实验设计师。直接输出一个完整可运行的单文件 HTML 文档：从 <!DOCTYPE html> 开始，到 </html> 结束。不要 JSON，不要 Markdown 代码块，不要解释。',
+            '要求：自包含，内联 CSS/JS，不用外部资源/网络；至少有一个可拖/可输入的参数，参数变化后图表、数值或可视结果实时更新；包含预测提示、结果读数、重置按钮和一道检查问题；适配 320–1200px；body 不滚动；<title> 写实验名。',
+            '实验必须直接演示用户给的概念，不要只放静态文字。',
+          ].join('\n'),
+          question: `概念/任务：${topic}\n请设计并实现这个实验。`,
+          profileId: activeProfile.id,
+          temperature: 0.4,
+        })
+        html = shot.html
+        parsed = shot.parsed
+      } else {
+        const job = await runStudioJob({ kind: 'lab', topic, tier: tierArg, placeholderId, token })
+        if (job.status === 'failed') throw new Error(job.error || '分步生成失败')
+        if (!threadsRef.current.isCurrent(token)) return
+        html = sanitizeGameHtml(job.html)
+        parsed = null
+        if (!html) throw new Error('任务完成了但没有产出 HTML')
+      }
       const lab = {
         title: titleFromHtml(html, '现场生成的实验'),
         instructions: String(parsed?.instructions || '先预测，再拖参数验证。').slice(0, 240),
@@ -1967,14 +2014,15 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
   const openExperimentStudio = useCallback(() => {
     const topic = String(input || '').trim() || currentConcept?.name || conversationTitle || ''
     if (!topic) { showToast('先输入一个想实验的概念，再点「现场实验」', 'info'); return }
-    generateExperiment(topic)
-  }, [input, currentConcept, conversationTitle, generateExperiment, showToast])
+    setStudioAsk({ kind: 'lab', topic })
+  }, [input, currentConcept, conversationTitle, showToast])
 
   const openGameStudio = useCallback(() => {
     const topic = String(input || '').trim() || currentConcept?.name || conversationTitle || ''
     if (!topic) { showToast('先输入一个想练的概念，再点「现场编游戏」', 'info'); return }
-    generateGame(topic)
-  }, [input, currentConcept, conversationTitle, generateGame, showToast])
+    // 先让用户选「快」还是「值」：愿意等就分步生成更好的成品。
+    setStudioAsk({ kind: 'game', topic })
+  }, [input, currentConcept, conversationTitle, showToast])
 
   // 路由决策优先给服务端 director（它看得到学情、预算与最近错误）；
   // 只有它不可用时才退回关键词正则，避免“所有功能都靠措辞触发”。
@@ -4775,6 +4823,38 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
             <div className="ui-muted">分享只包含最近 12 条消息的纯文本摘要；不会上传附件与笔记正文。</div>
           </div>
         </Modal>
+
+      <Modal
+        open={Boolean(studioAsk)}
+        onClose={() => setStudioAsk(null)}
+        title={studioAsk?.kind === 'lab' ? '现场实验：要做多细？' : '现场编游戏：要做多细？'}
+        subtitle="愿意多等一会儿，就分步生成：先定玩法，再写代码，最后自检可玩性并按问题修复。"
+      >
+        <div className="ui-stack">
+          <div className="ui-muted">{studioAsk ? `主题：${String(studioAsk.topic).slice(0, 80)}` : ''}</div>
+          {[
+            { tier: 'fast', label: '快速', eta: '约 25 秒', desc: '一次写完，能玩但较薄。' },
+            { tier: 'standard', label: '标准', eta: '约 1–2 分钟', desc: '玩法设计 → 写代码 → 自检可玩性。' },
+            { tier: 'rich', label: '精做', eta: '约 3–5 分钟', desc: '再加配色与特效设计、按自检修复一轮，成品更完整。' },
+          ].map((option) => (
+            <Btn
+              key={option.tier}
+              variant={option.tier === 'standard' ? 'primary' : 'ghost'}
+              size="sm"
+              onClick={() => {
+                const ask = studioAsk
+                setStudioAsk(null)
+                if (!ask) return
+                if (ask.kind === 'lab') generateExperiment(ask.topic, option.tier)
+                else generateGame(ask.topic, option.tier)
+              }}
+            >
+              {option.label} · {option.eta}
+              <span className="ui-muted" style={{ marginLeft: 8 }}>{option.desc}</span>
+            </Btn>
+          ))}
+        </div>
+      </Modal>
 
       <Modal
         open={Boolean(rememberFor)}

@@ -2822,6 +2822,76 @@ async function handleSkillDiscover(req, res, url) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// 现场生成任务（与云端 /api/game/jobs 同构）：一次请求只做一步，档位决定步数。
+// ---------------------------------------------------------------------------
+async function handleGameJobs(req, res, url, pathname) {
+  const jobs = await import('../functions/game-jobs.mjs')
+  const studio = await import('../functions/game-studio.mjs')
+  const readJobs = () => jobs.normalizeJobsDoc(store.readJSON('game_jobs.json', { version: 1, jobs: [] }))
+  const saveJobs = (doc) => store.writeJSON('game_jobs.json', doc)
+
+  if (pathname === '/api/game/jobs') {
+    if (req.method === 'GET') {
+      const doc = readJobs()
+      return json(res, 200, { jobs: doc.jobs.slice(-20).reverse().map((item) => ({ ...item, progress: jobs.jobProgress(item) })) })
+    }
+    if (req.method !== 'POST') return fail(res, 405, '方法不允许')
+    const body = await readBody(req)
+    const topic = String(body.topic || body.question || '').trim().slice(0, 600)
+    if (!topic) return fail(res, 400, '先说明要生成什么', 'NO_TOPIC')
+    const cfg = store.loadConfig()
+    const profile = store.getProfile(cfg, body.profileId)
+    if (!profile || (needsKey(profile) && !profile.apiKey)) return fail(res, 400, '尚未配置可用模型', 'NO_PROFILE')
+    const created = jobs.createJob({
+      id: `gj_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+      kind: body.kind === 'lab' ? 'lab' : 'game',
+      tier: ['fast', 'standard', 'rich'].includes(body.tier) ? body.tier : 'standard',
+      topic,
+      concept: body.concept && typeof body.concept === 'object' ? body.concept : null,
+    })
+    saveJobs(jobs.upsertJob(readJobs(), created))
+    await appendLocalEvents([{ type: 'game.job.created', at: new Date().toISOString(), actor: 'agent', payload: { id: created.id, tier: created.tier, kind: created.kind, topic: created.topic.slice(0, 120) } }])
+    return json(res, 200, { job: { ...created, progress: jobs.jobProgress(created) } })
+  }
+
+  const match = pathname.match(/^\/api\/game\/jobs\/([^/]+)(\/advance)?$/)
+  if (!match) return fail(res, 404, '接口不存在', 'NOT_FOUND')
+  let jobId
+  try { jobId = decodeURIComponent(match[1]) } catch { return fail(res, 400, '任务 ID 无效', 'INVALID_JOB') }
+  const doc = readJobs()
+  const found = doc.jobs.find((item) => item.id === jobId)
+  if (!found) return fail(res, 404, '任务不存在', 'JOB_NOT_FOUND')
+  if (!match[2]) {
+    if (req.method !== 'GET') return fail(res, 405, '方法不允许')
+    return json(res, 200, { job: { ...found, progress: jobs.jobProgress(found) }, next: jobs.nextStep(found) })
+  }
+  if (req.method !== 'POST') return fail(res, 405, '方法不允许')
+  const step = jobs.nextStep(found)
+  if (!step) return json(res, 200, { job: { ...found, progress: jobs.jobProgress(found) }, done: true })
+  const cfg = store.loadConfig()
+  const profile = store.getProfile(cfg, null)
+  if (!profile || (needsKey(profile) && !profile.apiKey)) {
+    saveJobs(jobs.upsertJob(doc, { ...found, status: 'failed', error: '尚未配置可用模型' }))
+    return fail(res, 400, '尚未配置可用模型', 'NO_PROFILE')
+  }
+  const advanced = await jobs.advanceJob(found, {
+    run: async (currentStep, draft) => {
+      const prompt = studio.buildStepPrompt({ step: currentStep, job: draft })
+      const raw = await providers.callProvider(profile, {
+        system: prompt.system,
+        messages: prompt.messages,
+        temperature: prompt.temperature,
+        maxTokens: prompt.maxTokens,
+      }, withTimeout(50000))
+      return studio.stepOutput(currentStep, raw)
+    },
+  })
+  saveJobs(jobs.upsertJob(doc, advanced))
+  await appendLocalEvents([{ type: 'game.job.advanced', at: new Date().toISOString(), actor: 'agent', payload: { id: advanced.id, step, status: advanced.status, progress: jobs.jobProgress(advanced) } }])
+  return json(res, 200, { job: { ...advanced, progress: jobs.jobProgress(advanced) }, next: jobs.nextStep(advanced), done: !jobs.nextStep(advanced) })
+}
+
 async function handleTeachLesson(req, res) {
   if (req.method !== 'POST') return fail(res, 405, '方法不允许')
   const body = await readBody(req)
@@ -4296,6 +4366,7 @@ async function route(req, res) {
     }
     if (pathname === '/api/dream') return await handleDream(req, res)
     if (pathname === '/api/teach/lesson') return await handleTeachLesson(req, res)
+    if (pathname === '/api/game/jobs' || pathname.startsWith('/api/game/jobs/')) return await handleGameJobs(req, res, url, pathname)
     if (pathname === '/api/skills') {
       if (req.method === 'GET' || req.method === 'POST') return await handleSkills(req, res, null)
       return fail(res, 405, '方法不允许')

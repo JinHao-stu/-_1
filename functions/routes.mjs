@@ -81,6 +81,8 @@ import { discoverSkills } from './skill-discovery.mjs'
 import { marketCandidates, installMarketItem } from './markets.mjs'
 import { buildDreamPair, runDream } from './dream.mjs'
 import { handleLessonRequest } from './lesson.mjs'
+import { advanceJob, createJob, jobProgress, nextStep, normalizeJob, normalizeJobsDoc, upsertJob } from './game-jobs.mjs'
+import { buildStepPrompt, stepOutput } from './game-studio.mjs'
 import { SITE_SOCIAL, normalizeSocialGlobal, normalizeSocialUser, publicSocial, makeTicket } from './social.mjs'
 import { normalizeCanvas, publicCanvas } from './canvas.mjs'
 import { normalizeWorkflowsDoc } from './workflows.mjs'
@@ -2986,6 +2988,76 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           payload: { concept: result.meta?.concept || '', source: result.meta?.source || '', blocks: result.ui?.blocks?.length || 0, useModel },
         }]).catch(() => {})
         return json(result)
+      }
+
+      // 现场生成任务：一次请求只做一步，用户选「标准/精做」时多等一会儿换更好的成品。
+      if (path === '/api/game/jobs' || path.startsWith('/api/game/jobs/')) {
+        const cfg = await loadConfigDoc(ownerId)
+        if (path === '/api/game/jobs' && method === 'GET') {
+          const list = normalizeJobsDoc(await readDoc(db, ownerId, DOC_KEYS.gameJobs).catch(() => null))
+          return json({ jobs: list.jobs.slice(-20).reverse().map((item) => ({ ...item, progress: jobProgress(item) })) })
+        }
+        if (path === '/api/game/jobs' && method === 'POST') {
+          const body = await readJson(request)
+          const topic = String(body.topic || body.question || '').trim().slice(0, 600)
+          if (!topic) return fail(400, '先说明要生成什么', 'NO_TOPIC')
+          const profile = getProfile(cfg, body.profileId, env)
+          if (!profile || (needsKey(profile) && !profile.apiKey)) return fail(400, '尚未配置可用模型', 'NO_PROFILE')
+          const access = await guardSiteAccess(ownerId, profile)
+          if (access instanceof Response) return access
+          const created = createJob({
+            id: `gj_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+            kind: body.kind === 'lab' ? 'lab' : 'game',
+            tier: ['fast', 'standard', 'rich'].includes(body.tier) ? body.tier : 'standard',
+            topic,
+            concept: body.concept && typeof body.concept === 'object' ? body.concept : null,
+          })
+          const doc = normalizeJobsDoc(await readDoc(db, ownerId, DOC_KEYS.gameJobs).catch(() => null))
+          await writeDoc(db, ownerId, DOC_KEYS.gameJobs, upsertJob(doc, created))
+          appendOwnerEvents(ownerId, [{
+            type: 'game.job.created', at: nowISO(), actor: 'agent',
+            payload: { id: created.id, tier: created.tier, kind: created.kind, topic: created.topic.slice(0, 120) },
+          }]).catch(() => {})
+          return json({ job: { ...created, progress: jobProgress(created) } })
+        }
+        const jobMatch = path.match(/^\/api\/game\/jobs\/([^/]+)(\/advance)?$/)
+        if (!jobMatch) return fail(404, '接口不存在', 'NOT_FOUND')
+        let jobId
+        try { jobId = decodeURIComponent(jobMatch[1]) } catch { return fail(400, '任务 ID 无效', 'INVALID_JOB') }
+        const jobsDoc = normalizeJobsDoc(await readDoc(db, ownerId, DOC_KEYS.gameJobs).catch(() => null))
+        const found = jobsDoc.jobs.find((item) => item.id === jobId)
+        if (!found) return fail(404, '任务不存在或不属于当前账号', 'JOB_NOT_FOUND')
+        if (!jobMatch[2]) {
+          if (method !== 'GET') return fail(405, '方法不允许')
+          return json({ job: { ...found, progress: jobProgress(found) }, next: nextStep(found) })
+        }
+        if (method !== 'POST') return fail(405, '方法不允许')
+        const step = nextStep(found)
+        if (!step) return json({ job: { ...found, progress: jobProgress(found) }, done: true })
+        const jobProfile = getProfile(cfg, null, env)
+        if (!jobProfile || (needsKey(jobProfile) && !jobProfile.apiKey)) {
+          const stopped = { ...found, status: 'failed', error: '尚未配置可用模型' }
+          await writeDoc(db, ownerId, DOC_KEYS.gameJobs, upsertJob(jobsDoc, stopped))
+          return fail(400, '尚未配置可用模型', 'NO_PROFILE')
+        }
+        const advanced = await advanceJob(found, {
+          run: async (currentStep, draft) => {
+            const prompt = buildStepPrompt({ step: currentStep, job: draft })
+            const raw = await callProvider(jobProfile, {
+              system: prompt.system,
+              messages: prompt.messages,
+              temperature: prompt.temperature,
+              maxTokens: prompt.maxTokens,
+            }, withRequestTimeout(request, 50000))
+            return stepOutput(currentStep, raw)
+          },
+        })
+        await writeDoc(db, ownerId, DOC_KEYS.gameJobs, upsertJob(jobsDoc, advanced))
+        appendOwnerEvents(ownerId, [{
+          type: 'game.job.advanced', at: nowISO(), actor: 'agent',
+          payload: { id: advanced.id, step, status: advanced.status, progress: jobProgress(advanced) },
+        }]).catch(() => {})
+        return json({ job: { ...advanced, progress: jobProgress(advanced) }, next: nextStep(advanced), done: !nextStep(advanced) })
       }
 
       if (path === '/api/dream' && method === 'POST') {

@@ -38,10 +38,11 @@ export const DOC_KEYS = {
   projects: 'projects',
   commitment: 'commitment',
   palace: 'palace',
+  gameJobs: 'game_jobs',
 }
 
 
-export const VERSION = '6.6.0'
+export const VERSION = '6.7.0'
 
 const DEFAULT_CONFIG = {
   version: 4,
@@ -370,6 +371,7 @@ export function seedDoc(key) {
   if (key === DOC_KEYS.projects) return normalizeProjectsDoc(null)
   if (key === DOC_KEYS.commitment) return normalizeCommitmentDoc(null)
   if (key === DOC_KEYS.palace) return { version: 1, at: '', entries: {} }
+  if (key === DOC_KEYS.gameJobs) return { version: 1, jobs: [] }
   return null
 }
 
