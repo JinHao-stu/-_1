@@ -576,53 +576,6 @@ export default function ChatHome({
         cells={bentoCells}
       />
 
-      <section className="design-note">
-        <div className="design-note-expand is-open">
-          <div className="design-note-inner">
-            <div className="design-note-eyebrow">DESIGN NOTE · 设计立场</div>
-            <h2 className="design-note-title">为什么 COISLE 不是另一个聊天框</h2>
-            <p>
-              COISLE 把一次提问变成一条可回看的成长链：诊断卡点 → 讲解与探针 → 沉淀为 Obsidian 笔记 → 生成可调度的闪卡 → 留下可导出的学习回执。
-              对话不是终点，而是知识库、记忆与复习计划的入口。视觉上保留纸张的温度和书的层级——衬线负责叙事，无衬线负责效率，玫瑰色只标记你此刻的注意力。
-            </p>
-            <div className="design-note-points">
-              <div>
-                <div className="design-note-idx">01</div>
-                <h3>Why-Stuck 卡点诊断</h3>
-                <p>不是贴「你不会」，而是给出 K1–K8 假设、置信度与一道最小探针；诊断可证伪、可讨论，答错也不算失败。</p>
-              </div>
-              <div>
-                <div className="design-note-idx">02</div>
-                <h3>Obsidian-native 知识库</h3>
-                <p>直接读写你的 .md：[[双链]]、反链、标签、frontmatter 与力导向图谱；重命名会同步改写全库链接，不把你锁进新软件。</p>
-              </div>
-              <div>
-                <div className="design-note-idx">03</div>
-                <h3>会学习的记忆</h3>
-                <p>Fact / Lesson / Pattern 三类记忆，只有允许引用的条目进入上下文；你随时可改、可删、可停用。</p>
-              </div>
-              <div>
-                <div className="design-note-idx">04</div>
-                <h3>SM-2 智能复习</h3>
-                <p>从笔记或对话生成最小问答卡，按真实回忆评分调度；热力图与记得率只服务学习，不制造打卡焦虑。</p>
-              </div>
-              <div>
-                <div className="design-note-idx">05</div>
-                <h3>Auditable Growth 回执</h3>
-                <p>每次真实调用留下 AgentRun：问了什么、检索了哪些笔记、用了哪个模型、是否失败；可导出 Markdown，学术诚信友好。</p>
-              </div>
-              <div>
-                <div className="design-note-idx">06</div>
-                <h3>{cloud ? 'Cloud sync · BYO API' : 'Local-first · BYO API'}</h3>
-                <p>{cloud
-                  ? 'OpenAI 兼容 / Anthropic / Gemini / 百炼任选，密钥只在服务端；笔记、闪卡、对话与回执随 Qoder 账号同步。'
-                  : 'OpenAI 兼容 / Anthropic / Gemini / Ollama 任选，密钥只在本机；笔记、闪卡、对话与回执都在你的磁盘上。'}</p>
-              </div>
-            </div>
-            <div className="design-note-foot">DESIGN NOTE · 完整说明，无需展开</div>
-          </div>
-        </div>
-      </section>
 
       {offline && statusError && (
         <div className="ui-muted" style={{ marginTop: 18, textAlign: 'center', maxWidth: 640 }}>
