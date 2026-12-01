@@ -117,8 +117,9 @@ function withTimeout(ms) {
   return AbortSignal.timeout(Math.min(wanted, EDGE_UPSTREAM_MS))
 }
 
-function aiFailure(res, err, fallback = 'AI 调用失败') {
-  const timedOut = err?.name === 'AbortError' || err?.code === 'TIMEOUT' || /timeout|timed out/i.test(String(err?.message || ''))
+function aiFailure(req, res, err, fallback = 'AI 调用失败') {
+  const abortedByClient = Boolean(req?.destroyed)
+  const timedOut = !abortedByClient && (err?.name === 'AbortError' || err?.code === 'TIMEOUT' || /timeout|timed out/i.test(String(err?.message || '')))
   if (timedOut) return fail(res, 504, `单次生成超过 ${Math.round(EDGE_UPSTREAM_MS / 1000)} 秒上限：把任务拆小一点，或换更快的模型再试`, 'AI_TIMEOUT')
   return fail(res, 502, String(err?.message || fallback).slice(0, 300), 'AI_FAILED')
 }
@@ -707,7 +708,7 @@ async function handleAIJSON(req, res) {
       profile: { name: profile.name, model: profile.model },
     })
   } catch (err) {
-    return aiFailure(res, err)
+    return aiFailure(req, res, err)
   }
 }
 
@@ -861,7 +862,7 @@ async function handleAgent(req, res) {
     }
     return json(res, 200, { text: settled.text, action: null, toolCalls: turn.toolCalls, sources: turn.sources, suggestions, teamCatalog, ms: Date.now() - started })
   } catch (err) {
-    return aiFailure(res, err)
+    return aiFailure(req, res, err)
   }
 }
 

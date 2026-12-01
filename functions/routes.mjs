@@ -132,8 +132,8 @@ function withRequestTimeout(request, ms) {
 
 /** 模型调用的失败出口：把「网关掐断」变成前端能直接展示的中文错误。 */
 function aiFailure(request, error, fallback = 'AI 调用失败') {
-  if (request?.signal?.aborted) return fail(499, '请求已取消', 'ABORTED')
-  const timedOut = error?.name === 'AbortError' || error?.code === 'TIMEOUT' || /timeout|timed out/i.test(String(error?.message || ''))
+  const abortedByClient = Boolean(request?.signal?.aborted)
+  const timedOut = !abortedByClient && (error?.name === 'AbortError' || error?.code === 'TIMEOUT' || /timeout|timed out/i.test(String(error?.message || '')))
   if (timedOut) return fail(504, `云端单次生成超过 ${Math.round(EDGE_UPSTREAM_MS / 1000)} 秒上限：把任务拆小一点，或换更快的模型再试`, 'AI_TIMEOUT')
   return fail(502, String(error?.message || fallback).slice(0, 300), 'AI_FAILED')
 }
