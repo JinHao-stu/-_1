@@ -382,12 +382,18 @@ export function buildSupervisorSynthesisPrompt({ supervisor, message, plan, resu
     `### ${item.teamName} · ${item.memberNames.join('、')}`,
     `子任务：${item.task}`,
     item.error ? `执行失败：${item.error}` : item.synthesis || '（没有返回内容）',
-  ].join('\n')).join('\n\n')
+    // 交叉检查：链接的可达性由服务端实测给出，不由专家自己声称。
+    Array.isArray(item.links) && item.links.length
+      ? `链接实测：${item.links.map((link) => `${link.url} → ${link.ok ? `可达(${link.status || 200})` : `不可达(${link.reason || link.status || '失败'})`}`).join('；')}`
+      : '',
+  ].filter(Boolean).join('\n')).join('\n\n')
   return [
     `你是「${supervisor?.name || '大总管'}」，刚刚把用户的顶层任务拆给多个专家并收回了结果。现在只做合并与验收。`,
     '规则：',
     '- 先给结论，再给分工；保留各团队之间的分歧与失败，不要掩盖。',
     '- 不得引入结果之外的新事实、数字或链接；没有来源就写「缺乏依据」。',
+    '- 实测标记为「不可达」的链接不得作为依据引用；需要引用时改写为「该来源当前打不开，需人工确认」。',
+    '- 两个团队结论冲突时，明确写出冲突与各自依据，不要自行折中。',
     '- 最后必须给出 5 行回执，每行以 `- ` 开头：任务 / 派单 / 产出 / 证据与来源 / 下一步。',
     '- 用中文 Markdown，控制在 900 字以内。',
     '',

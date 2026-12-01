@@ -31,6 +31,8 @@ const IDEA = /我在想|我想到|我觉得|我认为|在我看来|是不是|能
 const ABSOLUTE = /一定|必然|所有|从来|永远|绝对|肯定|完全/
 const CORRECTION = /不对|错了|不是这样|你说错|搞错/
 const FACTUAL = /是什么|为什么|怎么|多少|区别|定义|证明|推导|原理/
+// 明确要“被讲明白”的说法：这类请求的正确答案是讲，不是反问，也不是先去检索。
+const LESSON = /讲讲|讲一下|讲透|系统讲|从头讲|仔细讲|教我|带我学|解释一下|怎么理解|如何理解|什么是|是什么|什么区别|怎么证|怎么求|推导一遍|证明一下|看不懂|没听懂|不会做|通俗点|简单点/
 const TASK = /作业|截止|考试|复习|明天|今天|周[一二三四五六日]|deadline|ddl/i
 const FRUSTRATION = /烦|累|焦虑|崩溃|不想学|学不下去|来不及|受不了|没动力|摆烂|放弃/
 const AVOIDANCE = /随便|都行|不知道|无所谓|不想|不想动|学不动|没意思|无聊|休息|明天再说|刷手机|刷会|逃避|太难了|好难|算了/
@@ -51,6 +53,7 @@ export function listen(input) {
     absolute: ABSOLUTE.test(text),
     correction: CORRECTION.test(text),
     factual: FACTUAL.test(text),
+    lesson: LESSON.test(text),
     task: TASK.test(text),
     frustration: FRUSTRATION.test(text),
     vague: text.length > 0 && text.length <= 6,
@@ -148,9 +151,15 @@ export function proposeMoves(signals, stance, twin = {}, { budget = 10 } = {}) {
     add('research', '查一下这个方向已经有什么', 0.9)
     add('ask', '问一个能让想法更具体的问题', 0.85)
   }
-  if (signals.factual) {
+  if (signals.factual && !signals.lesson) {
     add('research', '需要外部证据，不能凭印象回答', 1.2)
     add('explain', '先给直觉，再给证据', 0.9)
+  }
+  // 要听讲解时，先讲，再检查；反问一句会把人堵在原地。
+  if (signals.lesson) {
+    add('explain', '用户要的是被讲明白：先给一个能抓住的版本，再决定要不要展开', 1.3)
+    add('quiz', '讲完立刻用一道最小题确认是否真的通了', 0.95)
+    if (mastery < 0.4) add('retrieve', '先补上这块的前置，否则讲了也接不住', 0.85)
   }
   if (signals.task) {
     add('plan', '把截止拆成今天能完成的一步', 1.1)
@@ -169,7 +178,7 @@ export function proposeMoves(signals, stance, twin = {}, { budget = 10 } = {}) {
  * 评分：目标相关 × 学情匹配 × 预期收益 × 把握 − 打扰成本 − 延迟。
  * v1 用可解释权重，不引入黑箱；分数只用于排序与解释。
  */
-export function rankMoves(candidates, { stance, twin = {}, budget = 10 } = {}) {
+export function rankMoves(candidates, { stance, twin = {}, budget = 10, signals = null } = {}) {
   const mastery = clamp01(twin?.mastery)
   const preference = twin?.preference || ''
   const stanceBoost = {
@@ -185,7 +194,11 @@ export function rankMoves(candidates, { stance, twin = {}, budget = 10 } = {}) {
       const relevance = candidate.weight
       const fit = candidate.move === 'explain' ? (mastery < 0.5 ? 1.15 : 0.9) : candidate.move === 'quiz' ? (mastery > 0.5 ? 1.1 : 1) : 1
       const preferenceFit = preference && candidate.move === preference ? 1.1 : 1
-      const stanceFit = stanceBoost[candidate.move] || 1
+      // 明确要讲解时，把 explain 抬上来、把“先反问”压下去；否则用户会觉得一直在被审问。
+      const lessonFit = signals?.lesson
+        ? ({ explain: 1.35, quiz: 1.05, ask: 0.8, research: 0.85 }[candidate.move] || 1)
+        : 1
+      const stanceFit = (stanceBoost[candidate.move] || 1) * lessonFit
       const cost = candidate.cost ? 1 - Math.min(0.4, candidate.cost / (budget * 2)) : 1
       const score = relevance * fit * preferenceFit * stanceFit * cost
       return { ...candidate, score: Math.round(score * 1000) / 1000, why: `${candidate.reason}（匹配度 ${fit.toFixed(2)}，姿态 ${stance}）` }

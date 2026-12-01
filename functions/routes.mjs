@@ -130,6 +130,27 @@ function withRequestTimeout(request, ms) {
   return request?.signal ? AbortSignal.any([request.signal, timeout]) : timeout
 }
 
+/** 收回专家结果后实测它们引用的链接：交叉检查只认证据，不认专家自己的说法。 */
+async function crossCheckResultLinks(results, options = {}) {
+  const list = Array.isArray(results) ? results : []
+  await Promise.all(list.map(async (item) => {
+    if (!item || item.error) return
+    const corpus = `${item.synthesis || ''}\n${(item.outputs || []).map((entry) => entry?.output || '').join('\n')}`
+    const urls = [...new Set(String(corpus).match(/https?:\/\/[^\s)）\]，。；]+/g) || [])].slice(0, 6)
+    if (!urls.length) { item.links = []; return }
+    item.links = await Promise.all(urls.map(async (url) => {
+      try {
+        const response = await fetchEvidenceUrl(url, { ...options, timeoutMs: 8000 })
+        const status = Number(response?.status) || 0
+        return { url: String(url).slice(0, 200), ok: status >= 200 && status < 400, status, reason: status >= 400 ? `HTTP ${status}` : '' }
+      } catch (error) {
+        return { url: String(url).slice(0, 200), ok: false, status: 0, reason: String(error?.message || error).slice(0, 80) }
+      }
+    }))
+  }))
+  return list
+}
+
 /** 模型调用的失败出口：把「网关掐断」变成前端能直接展示的中文错误。 */
 function aiFailure(request, error, fallback = 'AI 调用失败') {
   const abortedByClient = Boolean(request?.signal?.aborted)
@@ -1318,6 +1339,8 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
 
       let finalText = plan?.reply || ''
       if (results.length) {
+        // 合并之前先做交叉检查：链接可达性由服务端实测，而不是由专家声称。
+        await crossCheckResultLinks(results, webToolOptions())
         try {
           const merged = await callProvider(supervisorProfile, {
             messages: [{ role: 'user', content: buildSupervisorSynthesisPrompt({ supervisor, message, plan, results }) }],
@@ -3893,7 +3916,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           : readLearnerState({ messages, concept: body.concept || null })
         const twin = body.twin && typeof body.twin === 'object' ? body.twin : {}
         const stance = chooseStance(signals, { ...twin, motivation: twin.motivation || learner.motivation })
-        const ranked = rankMoves(proposeMoves(signals, stance.stance, twin, { budget: 10 }), { stance: stance.stance, twin, budget: 10 })
+        const ranked = rankMoves(proposeMoves(signals, stance.stance, twin, { budget: 10 }), { stance: stance.stance, twin, budget: 10, signals })
         return json({ signals, learner, stance, moves: ranked.slice(0, 4), decision: decide(ranked), prompt: learnerStatePrompt(learner) })
       }
 

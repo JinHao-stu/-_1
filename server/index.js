@@ -898,7 +898,7 @@ async function handleDirectorDecide(req, res) {
     : director.readLearnerState({ messages, concept: body.concept || null })
   const twin = body.twin && typeof body.twin === 'object' ? body.twin : {}
   const stance = director.chooseStance(signals, { ...twin, motivation: twin.motivation || learner.motivation })
-  const ranked = director.rankMoves(director.proposeMoves(signals, stance.stance, twin, { budget: 10 }), { stance: stance.stance, twin, budget: 10 })
+  const ranked = director.rankMoves(director.proposeMoves(signals, stance.stance, twin, { budget: 10 }), { stance: stance.stance, twin, budget: 10, signals })
   return json(res, 200, { signals, learner, stance, moves: ranked.slice(0, 4), decision: director.decide(ranked), prompt: learnerMod.learnerStatePrompt(learner) })
 }
 
@@ -1924,6 +1924,23 @@ async function handleTeamChat(req, res, teamId, { emit = null } = {}) {
     }
     let finalText = plan?.reply || ''
     if (results.length) {
+      // 与云端一致：合并前实测专家引用的链接，交叉检查只认证据。
+      const outbound = await import('../functions/outbound-url.mjs')
+      await Promise.all(results.map(async (item) => {
+        if (!item || item.error) return
+        const corpus = `${item.synthesis || ''}\n${(item.outputs || []).map((entry) => entry?.output || '').join('\n')}`
+        const urls = [...new Set(String(corpus).match(/https?:\/\/[^\s)）\]，。；]+/g) || [])].slice(0, 6)
+        if (!urls.length) { item.links = []; return }
+        item.links = await Promise.all(urls.map(async (url) => {
+          try {
+            const response = await outbound.fetchEvidenceUrl(url, { timeoutMs: 8000 })
+            const status = Number(response?.status) || 0
+            return { url: String(url).slice(0, 200), ok: status >= 200 && status < 400, status, reason: status >= 400 ? `HTTP ${status}` : '' }
+          } catch (error) {
+            return { url: String(url).slice(0, 200), ok: false, status: 0, reason: String(error?.message || error).slice(0, 80) }
+          }
+        }))
+      }))
       try {
         finalText = String(await providers.callProvider(supervisorProfile, {
           messages: [{ role: 'user', content: tc.buildSupervisorSynthesisPrompt({ supervisor, message, plan, results }) }],

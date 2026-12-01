@@ -34,6 +34,7 @@ import { STAGE_LABEL } from '../../lib/session-spine.js'
 import {
   buildSystem, buildSystemBounded, parseCardsBlock, parseToolBlocks, searchNotes, searchExperiences, extractUrls,
   profileLabel, MODES, runJsonTask, detectToolIntents, detectDepthIntent, needsWebLookup, buildWebContextBlock,
+  routeFromDecision,
   webQueryOf, wantsSkillDiscovery, parseSuggestionLines, shouldSuggestTeam, suggestionPrompt, REWRITE_TASKS,
 } from '../../lib/ai.js'
 import { checkEvidence, createAssessment, importNotesApi, verifyAdversarial, webSearchApi, discoverSkillsApi, createSeedApi, api, getJson } from '../../lib/api.js'
@@ -1269,7 +1270,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
     }
     let directorStance = chooseStance(directorSignals, directorTwin)
     let directorMoves = proposeMoves(directorSignals, directorStance.stance, directorTwin, { budget: 10 })
-    let directorDecision = decide(rankMoves(directorMoves, { stance: directorStance.stance, twin: directorTwin, budget: 10 }))
+    let directorDecision = decide(rankMoves(directorMoves, { stance: directorStance.stance, twin: directorTwin, budget: 10, signals: directorSignals }))
     // 服务端 Director 是同一份决策的权威版本；离线/旧服务时回退到本地纯函数。
     const localStanceSnapshot = directorStance.stance
     try {
@@ -1975,6 +1976,38 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
     generateGame(topic)
   }, [input, currentConcept, conversationTitle, generateGame, showToast])
 
+  // 路由决策优先给服务端 director（它看得到学情、预算与最近错误）；
+  // 只有它不可用时才退回关键词正则，避免“所有功能都靠措辞触发”。
+  const decideRoute = useCallback(async ({ text, prior, concept }) => {
+    const signals = listen(text)
+    const learner = readLearnerState({ messages: prior, concept })
+    const twin = {
+      mastery: Number(concept?.mastery) || 0,
+      confidence: Number(concept?.mastery) || 0.5,
+      motivation: learner.motivation,
+      recentErrors: learner.recentErrors,
+    }
+    const local = () => {
+      const stance = chooseStance(signals, twin)
+      const ranked = rankMoves(proposeMoves(signals, stance.stance, twin, { budget: 10 }), { stance: stance.stance, twin, budget: 10, signals })
+      return { stance, decision: decide(ranked) }
+    }
+    let snapshot = local()
+    try {
+      const remote = await api('/api/director/decide', {
+        method: 'POST',
+        body: { signals, twin, concept: concept ? { id: concept.id, name: concept.name, mastery: concept.mastery, attempts: concept.attempts } : null, messages: prior.slice(-8).map((m) => ({ role: m.role, content: String(m.content || '').slice(0, 1200) })) },
+      })
+      if (remote?.stance?.stance) snapshot = { stance: remote.stance, decision: remote.decision || snapshot.decision, moves: remote.moves }
+    } catch { /* 本地导演兜底，绝不因为决策失败而堵死发送 */ }
+    return Object.assign(routeFromDecision(snapshot.decision), {
+      stance: snapshot.stance?.stance || '',
+      reason: snapshot.stance?.reason || '',
+      signals,
+      learner,
+    })
+  }, [])
+
   const send = useCallback(async (textArg, filesArg, opts = {}) => {
     const rawText = String(textArg ?? input).trim()
     const files = filesArg ?? attachments
@@ -2131,6 +2164,9 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
       // 多专家协作：显式选“多专家”，或用户明确要求分工/并行时，由大总管拆单后并行执行。
       const wantsCollab = activeMode === 'collab'
         || /多专家|多.?agent|几个专家|分工|并行|一起协作|superagent|大总管派单/i.test(rawText)
+      // 导演判定：teach/probe/research/lab/plan 等动作优先决定走哪条链路。
+      const turnRoute = await decideRoute({ text: rawText, prior, concept: learningConcept })
+      if (turnRoute.move) logEvent({ type: 'move.routed', payload: { move: turnRoute.move, stance: turnRoute.stance, teach: Boolean(turnRoute.teach) } })
       if (wantsCollab && !files.length && !isOffline && activeProfile && route.kind === 'model') {
         const handled = await runCollab({ prior, convId, title, createdAt: convCreatedAt, rawText, token, learningConcept })
         if (handled) return
@@ -2144,9 +2180,11 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
         && route.kind === 'model'
         && !route.parsed.mentions.length
         && rawText.length >= 6
-        && (depthIntent === 'teach'
-          || depthIntent === 'solve'
-          || /讲讲|讲一下|讲透|系统讲|从头讲|仔细讲|教我|我不懂|没听懂|看不懂|怎么理解|什么是|为什么|怎么|如何|原理|定理|推导|证明|解释一下|带我学|关系|区别/.test(rawText))
+        // 由导演动作决定是否进课程链路；正则只在没有动作时兜底。
+        && (turnRoute.teach
+          || (!turnRoute.move && (depthIntent === 'teach'
+            || depthIntent === 'solve'
+            || /讲讲|讲一下|讲透|系统讲|从头讲|仔细讲|教我|我不懂|没听懂|看不懂|怎么理解|什么是|为什么|怎么|如何|原理|定理|推导|证明|解释一下|带我学|关系|区别/.test(rawText))))
       if (wantsFullLesson && !isOffline && activeProfile) {
         // 课程生成最长约 100 秒：先落一条可见进度，期间不允许再发新消息，
         // 避免用户以为卡住而重复发送。失败时这条占位会被移除并回退普通聊天。

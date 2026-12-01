@@ -76,6 +76,8 @@ function createSendHarness({ text, files = [], conversations = [], loadConversat
     updateMessage: () => {}, advanceSession: () => {}, writeScoped: () => {},
     ensureSession: () => ({ stage: 'intake', conceptId: '', conceptName: '' }),
     api: async () => ({}), readReasoningEffort: () => '', runCollab: async () => false,
+    // 导演路由在组件内异步决策；测试里给一个「没有动作」的中性结果，让既有关键词兜底路径继续生效。
+    decideRoute: async () => ({ move: '', teach: false, probe: false, research: false, lab: false, assess: false, plan: false, capture: false, support: false, stance: '', reason: '', signals: {}, learner: { motivation: 'ok', recentErrors: 0, evidence: [] } }),
     logRunQuietly: () => {}, webQueryOf: (value) => String(value || ''),
     localStorage: { setItem: () => {} }, requestAnimationFrame: (callback) => callback(), setTimeout: (callback) => { callback(); return 1 },
   }

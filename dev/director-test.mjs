@@ -82,3 +82,21 @@ test('readLearnerState detects sustained avoidance across turns', () => {
   assert.equal(state.motivation, 'low')
   assert.ok(state.avoidanceCount >= 2)
 })
+
+test('explanation requests pick explain instead of asking back', () => {
+  const pick = (text, twin = { mastery: 0.3, confidence: 0.4, motivation: 'ok', recentErrors: 1 }) => {
+    const signals = listen(text)
+    const stance = chooseStance(signals, twin)
+    const ranked = rankMoves(proposeMoves(signals, stance.stance, twin, { budget: 10 }), { stance: stance.stance, twin, budget: 10, signals })
+    return decide(ranked).move
+  }
+  assert.equal(listen('什么是极限').lesson, true)
+  assert.equal(pick('什么是极限'), 'explain')
+  assert.equal(pick('讲一下中心极限定理'), 'explain')
+  assert.equal(pick('这道题怎么求导 x^2 sin x'), 'explain')
+  // 检索类请求不应该被当成“要讲解”。
+  assert.equal(listen('帮我找三篇关于间隔重复的论文').lesson, false)
+  // 不传 signals 时保持旧排序，兼容既有调用。
+  const legacy = rankMoves(proposeMoves(listen('什么是极限'), 'probe', { mastery: 0.3 }, { budget: 10 }), { stance: 'probe', twin: { mastery: 0.3 }, budget: 10 })
+  assert.ok(legacy.length >= 2)
+})

@@ -170,6 +170,29 @@ export function detectDepthIntent(text) {
   return null
 }
 
+/**
+ * 导演动作 → 执行路径。路由决策交给服务端 director（它看得见学情与预算），
+ * 关键词正则只作为 director 不可用时的兜底，不再是唯一触发方式。
+ */
+export const MOVE_ROUTES = Object.freeze({
+  explain: { teach: true },
+  retrieve: { teach: true },
+  ask: { probe: true },
+  research: { research: true },
+  simulate: { lab: true },
+  quiz: { assess: true },
+  plan: { plan: true },
+  note: { capture: true },
+  capture_seed: { capture: true },
+  rest: { support: true },
+})
+
+export function routeFromDecision(decision) {
+  const move = String(decision?.move || '')
+  return Object.assign({ move, teach: false, probe: false, research: false, lab: false, assess: false, plan: false, capture: false, support: false }, MOVE_ROUTES[move] || {})
+}
+
+
 const LECTURE_RULE = `## 本轮包含用户上传的讲义 / 资料
 - 不要因为用户给了资料就停止讲解或只复述目录。先分析用户真正想解决的问题，再结合资料、笔记与记忆做完整讲解。
 - 先给出资料的结构与核心问题，再解释关键概念、推导或例子；指出资料中可能缺失的前提、反例与边界。
