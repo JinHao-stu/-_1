@@ -227,6 +227,12 @@ if (!fs.existsSync(path.join(ROOT, 'app/node_modules'))) {
   add('测试', false, '依赖缺失，跳过 dev/cloud-harness.mjs')
 } else {
   run('npm', ['run', 'build'], '构建', path.join(ROOT, 'app'))
+  // vite build 会清空 app/dist，自治区产物必须在其后重新注入，否则发出去就是「接口在、界面 404」
+  if (fs.existsSync(path.join(ROOT, 'functions', 'region-api.mjs'))) {
+    run('node', ['dev/region-sync.mjs'], '自治区产物注入')
+    const regionIndex = path.join(ROOT, 'app', 'dist', 'region', 'index.html')
+    add('自治区入口存在', fs.existsSync(regionIndex), fs.existsSync(regionIndex) ? 'app/dist/region/index.html 就绪' : '注入后仍找不到 region/index.html，检查 dev/region-sync.mjs 输出')
+  }
   run('node', ['dev/cloud-harness.mjs'], '接口与调度测试')
 }
 
