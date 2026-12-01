@@ -48,7 +48,8 @@ export function normalizeRegionConfig(raw) {
     baseUrl: text(source.baseUrl, 300),
     model: text(source.model, 120),
     // 密钥只在服务端，接口返回时永远脱敏；浏览器拿不到明文
-    apiKeyPresent: Boolean(source.apiKey) || source.apiKeyPresent === true,
+    apiKey: text(source.apiKey, 300),
+    apiKeyPresent: Boolean(source.apiKey),
     subscription: Boolean(source.subscription),
     temperature: Math.max(0, Math.min(1.5, Number(source.temperature) || 0.4)),
     maxTokens: Math.max(256, Math.min(16000, Number(source.maxTokens) || 2000)),
@@ -63,7 +64,7 @@ export function normalizeRegionConfig(raw) {
 export function publicRegionConfig(config) {
   const next = normalizeRegionConfig(config)
   delete next.apiKeyPresent
-  return { ...next, hasKey: Boolean(config?.apiKeyPresent), apiKey: null }
+  return { ...next, hasKey: Boolean(config?.apiKey), apiKey: null }
 }
 
 export function normalizeBot(raw) {
@@ -104,7 +105,7 @@ const emptyList = (key) => ({ [key]: [] })
  * deps: { path, method, body, user, readDoc, writeDoc, json, fail, searchParams }
  */
 export async function handleRegionApi(deps) {
-  const { path, method, body, user, readDoc, writeDoc, json, fail, searchParams } = deps
+  const { path, method, body, user, readDoc, writeDoc, json, fail, searchParams, callModel } = deps
   if (!user) return fail(401, '需要登录后使用自治区', 'login_required')
 
   // 环境描述符：前端靠它决定要不要走云端登录/团队；私有部署里这些能力全部关闭，
@@ -135,9 +136,9 @@ export async function handleRegionApi(deps) {
     if (method === 'GET') return json(publicRegionConfig({ ...current, apiKeyPresent: Boolean(current.apiKeyPresent) }))
     if (method === 'PUT' || method === 'POST') {
       const next = normalizeRegionConfig({ ...current, ...body, updatedAt: new Date().toISOString() })
-      // 明文密钥只在写入时接受，读取永远脱敏
-      if (typeof body?.apiKey === 'string' && body.apiKey.trim()) next.apiKeyPresent = true
-      else if (body && 'apiKey' in body && !body.apiKey) next.apiKeyPresent = false
+        // 明文密钥只存在服务端文档里，任何读取都脱敏
+      if (typeof body?.apiKey === 'string' && body.apiKey.trim()) next.apiKey = body.apiKey.trim().slice(0, 300)
+      else if (body && 'apiKey' in body && !body.apiKey) delete next.apiKey
       await writeDoc(REGION_DOC_KEYS.config, next)
       return json(publicRegionConfig(next))
     }
@@ -182,8 +183,32 @@ export async function handleRegionApi(deps) {
       await writeDoc(REGION_DOC_KEYS.bots, { version: 1, bots })
       return json({ ok: true, id: removed.id })
     }
+    const sub = botMatch[2] || ''
+    if (sub === 'messages' && method === 'POST') {
+      if (typeof callModel !== 'function') return fail(400, '尚未配置可用模型', 'NO_PROFILE')
+      const prompt = text(body?.text || body?.content || body?.message, 8000)
+      if (!prompt) return fail(400, '说点什么再发送', 'NO_MESSAGE')
+      const bot = bots[index]
+      const memory = await readDoc(REGION_DOC_KEYS.memory).catch(() => null)
+      const thread = (Array.isArray(memory?.threads?.[bot.id]) ? memory.threads[bot.id] : []).slice(-12)
+      const answer = text(await callModel({
+        system: `你是自治区里的「${bot.name}」。${bot.role || ''}\n${bot.soul || ''}\n只说你被赋予的角色该说的话；不确定就说不确定，不要编造。`.slice(0, 4000),
+        messages: [...thread.map((item) => ({ role: item.author === bot.id ? 'assistant' : 'user', content: item.text })), { role: 'user', content: prompt }],
+        maxTokens: 900,
+      }) || '', 8000)
+      const at = new Date().toISOString()
+      const entries = [
+        { id: id('msg'), author: text(body?.author || user.id, 60), text: prompt, at },
+        { id: id('msg'), author: bot.id, text: answer, at },
+      ]
+      const threads = { ...(memory?.threads || {}) }
+      threads[bot.id] = [...thread, ...entries].slice(-200)
+      await writeDoc(REGION_DOC_KEYS.memory, { ...(memory || {}), threads, updatedAt: at })
+      return json({ messages: entries, engine: 'coisle' })
+    }
+    if (sub === 'read' || sub === 'interrupt') return json({ ok: true })
     // 需要子进程的操作在沙箱里明确拒绝，而不是假装成功
-    return json({ ok: false, unavailable: true, reason: '自治区跑在浏览器沙箱的边缘函数里，不能启动本地引擎进程。工程级执行请走桌面端或外部 agent 服务。' })
+    return json({ ok: false, unavailable: true, reason: '自治区跑在浏览器沙箱的边缘函数里，不能启动本地引擎进程；对话执行已接共屿模型运行时，工程级执行请走桌面端或外部 agent 服务。' })
   }
 
   if (path === '/region/api/groups') {
@@ -208,15 +233,35 @@ export async function handleRegionApi(deps) {
     const tail = groupMatch[2] || ''
     if (!tail && method === 'GET') return json({ group })
     if (tail === '/messages' && method === 'GET') return json({ messages: [], hasMore: false })
-    if (tail === '/messages' && method === 'POST') {
-      // 团队发言在自治区内先落自己的文档；真正的多智能体编排是下一片要接的能力
+    if (tail === '/queue' && method === 'POST') return json({ ok: false, unavailable: true, reason: '自治区没有常驻队列；请直接发消息，由服务端按成员顺序执行。' })
+    if (tail.startsWith('/queue/') || tail === '/steer' || tail === '/interrupt') return json({ ok: true })
+    if (typeof callModel === 'function') {
+      // 团队回合：成员逐个发言（最多 3 位，留在云端 55 秒预算内），最后一句串联
+      const doc = await readDoc(REGION_DOC_KEYS.bots).catch(() => null)
+      const bots = (Array.isArray(doc?.bots) ? doc.bots : []).map(normalizeBot).filter(Boolean)
+      const roster = (group.members.length ? group.members : bots.map((item) => item.id))
+        .map((memberId) => bots.find((item) => item.id === memberId))
+        .filter(Boolean)
+        .slice(0, 3)
+      const prompt = text(body?.text || body?.content || body?.message, 4000)
+      if (!prompt) return fail(400, '说点什么再发送', 'NO_MESSAGE')
+      const at = new Date().toISOString()
+      const messages = [{ id: id('msg'), author: text(body?.author || user.id, 60), text: prompt, at }]
+      for (const member of roster) {
+        const answer = text(await callModel({
+          system: `你是自治区团队「${group.title}」里的「${member.name}」。${member.role || ''}\n只从你的职责出发说 3 句以内，允许指出别人的漏洞；不确定就说不确定。`.slice(0, 3000),
+          messages: [...messages.slice(-8).map((item) => ({ role: item.author === member.id ? 'assistant' : 'user', content: item.text })), { role: 'user', content: prompt }],
+          maxTokens: 420,
+        }) || '', 3000)
+        if (answer) messages.push({ id: id('msg'), author: member.id, text: answer, at })
+      }
       const memory = await readDoc(REGION_DOC_KEYS.memory).catch(() => null)
-      const list = Array.isArray(memory?.messages) ? memory.messages : []
-      const entry = { id: id('msg'), groupId: group.id, author: text(body?.author || user.id, 60), text: text(body?.text || body?.content, 8000), at: new Date().toISOString() }
-      await writeDoc(REGION_DOC_KEYS.memory, { ...memory || {}, messages: [...list, entry].slice(-400) })
-      return json({ message: entry })
+      const threads = { ...(memory?.threads || {}) }
+      threads[group.id] = [...(Array.isArray(threads[group.id]) ? threads[group.id] : []), ...messages].slice(-200)
+      await writeDoc(REGION_DOC_KEYS.memory, { ...(memory || {}), threads, updatedAt: at })
+      return json({ messages, engine: 'coisle', roster: roster.map((item) => item.name) })
     }
-    return json({ ok: false, unavailable: true, reason: '该操作需要常驻队列或本地引擎，当前沙箱不提供。' })
+    return json({ ok: false, unavailable: true, reason: '尚未配置可用模型，团队回合无法执行。' })
   }
 
   if (path === '/region/api/board') {

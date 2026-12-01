@@ -2911,6 +2911,16 @@ async function handleRegionApi(req, res, pathname) {
     writeDoc,
     json: (value) => json(res, 200, value),
     fail: (status, message, code) => fail(res, status, message, code),
+    callModel: async ({ system, messages, maxTokens }) => {
+      const cfg = store.loadConfig()
+      const regionConfig = mod.normalizeRegionConfig(store.readJSON('region_config.json', null))
+      const own = regionConfig.provider !== 'coisle' && regionConfig.apiKey && regionConfig.baseUrl && regionConfig.model
+      const profile = own
+        ? { id: 'region', name: '自治区自带 API', type: 'openai', baseUrl: regionConfig.baseUrl, apiKey: regionConfig.apiKey, model: regionConfig.model }
+        : store.getProfile(cfg, cfg.activeProfileId)
+      if (!profile || (needsKey(profile) && !profile.apiKey)) return fail(res, 400, '尚未配置可用模型', 'NO_PROFILE')
+      return providers.callProvider(profile, { system, messages, temperature: regionConfig.temperature, maxTokens: Math.min(maxTokens || 900, regionConfig.maxTokens) }, withTimeout(50000))
+    },
   })
   if (handled) return handled
   return fail(res, 404, '自治区接口不存在', 'NOT_FOUND')

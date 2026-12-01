@@ -910,6 +910,15 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
   const contextTokenBudget = Number(lastAssistantMeta?.contextBudget?.totalTokens) || 8000
   // 侧栏统计必须是“现在就生效”的：之前只读上一条回复的 meta，
   // 于是用户打字、加引用、加附件时数字一动不动，看起来像装饰。
+  // 事件队列在本地存储里，每次渲染都去读等于打字时反复同步读盘；只在消息数变化时取一次。
+  const pendingEvents = useMemo(() => eventQueue.pendingCount(), [messages.length])
+  // 默认只渲染最近 30 条：更早的消息点一下就能展开，内容一条都不会丢
+  const [showAll, setShowAll] = useState(false)
+  const visibleMessages = useMemo(() => (showAll ? messages : messages.slice(-30)), [messages, showAll])
+  const hiddenCount = Math.max(0, messages.length - visibleMessages.length)
+  // 换对话时收起早先消息，避免带着上一条对话的展开状态
+  useEffect(() => { setShowAll(false) }, [conversationId])
+
   const liveContext = useMemo(() => {
     const chars = (list, pick) => (list || []).reduce((sum, item) => sum + String(pick(item) || '').length, 0)
     const historyChars = chars(messages.slice(-8), (message) => message.content)
@@ -4470,7 +4479,12 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
           <>
             <div className="chat-scroll" ref={scrollRef}>
               <div className={`chat-thread is-${chatStyle}`}>
-                {messages.map(renderMessage)}
+                {hiddenCount > 0 ? (
+                  <button type="button" className="msg-action" style={{ margin: '4px auto', display: 'block' }} onClick={() => setShowAll(true)}>
+                    显示更早的 {hiddenCount} 条
+                  </button>
+                ) : null}
+                {visibleMessages.map(renderMessage)}
               </div>
               <SelectionToolbar
                 containerRef={scrollRef}
@@ -4709,7 +4723,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
               <div className="side-kv"><span>合计将发送</span><span>{liveContext.tokens} / {contextTokenBudget} tokens</span></div>
               <div className="side-kv"><span>上次实际</span><span>{usedContextTokens || 0} tokens</span></div>
               <div className="side-kv"><span>消息</span><span>{messages.length} 条</span></div>
-              <div className="side-kv"><span>待确认事件</span><span>{eventQueue.pendingCount()} 条</span></div>
+              <div className="side-kv"><span>待确认事件</span><span>{pendingEvents} 条</span></div>
             </section>
             <section className="side-section">
               <div className="ui-section-label">本轮上下文项</div>

@@ -81,7 +81,7 @@ import { discoverSkills } from './skill-discovery.mjs'
 import { marketCandidates, installMarketItem } from './markets.mjs'
 import { buildDreamPair, runDream } from './dream.mjs'
 import { handleLessonRequest } from './lesson.mjs'
-import { handleRegionApi } from './region-api.mjs'
+import { handleRegionApi, normalizeRegionConfig, REGION_DOC_KEYS } from './region-api.mjs'
 import { advanceJob, createJob, jobProgress, nextStep, normalizeJob, normalizeJobsDoc, upsertJob } from './game-jobs.mjs'
 import { buildStepPrompt, stepOutput } from './game-studio.mjs'
 import { SITE_SOCIAL, normalizeSocialGlobal, normalizeSocialUser, publicSocial, makeTicket } from './social.mjs'
@@ -2021,6 +2021,17 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         writeDoc: (key, content) => writeDoc(db, ownerId, key, content),
         json,
         fail,
+        // 自治区可以填自己的云端 API/订阅；没填就沿用共屿已配好的模型，两边互不影响。
+        callModel: async ({ system, messages, maxTokens }) => {
+          const regionConfig = normalizeRegionConfig(await readDoc(db, ownerId, REGION_DOC_KEYS.config).catch(() => null))
+          const own = regionConfig.provider !== 'coisle' && regionConfig.apiKey && regionConfig.baseUrl && regionConfig.model
+          const cfg = await loadConfigDoc(ownerId)
+          const profile = own
+            ? { id: 'region', name: '自治区自带 API', type: 'openai', baseUrl: regionConfig.baseUrl, apiKey: regionConfig.apiKey, model: regionConfig.model }
+            : getProfile(cfg, cfg.activeProfileId, env)
+          if (!profile || (needsKey(profile) && !profile.apiKey)) throw Object.assign(new Error('尚未配置可用模型'), { statusCode: 400, code: 'NO_PROFILE' })
+          return callProvider(profile, { system, messages, temperature: regionConfig.temperature, maxTokens: Math.min(maxTokens || 900, regionConfig.maxTokens) }, withRequestTimeout(request, 50000))
+        },
       })
       if (handled) return handled
       return fail(404, '自治区接口不存在', 'NOT_FOUND')
