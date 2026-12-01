@@ -809,7 +809,7 @@ export default function GlobalAssistant({ view, onNavigate, openSignal = 0 }) {
         <div className="assistant-panel glass is-siri" role="dialog" aria-label="COISLE 全局 AI">
             <div className="assistant-glow" aria-hidden="true"><i /><i /><i /></div>
             <div className="assistant-head">
-              <LiquidOrb size={46} hue={0.12} className="assistant-orb" />
+              <LiquidOrb size={64} hue={0.16} className="assistant-orb" />
               <div className="assistant-head-copy">
                 <div className="ui-mono assistant-kicker">COISLE SUPER AGENT · ⌘J</div>
                 <div className="assistant-title">我在，想做什么？<span className="assistant-wave" aria-hidden="true"><i /><i /><i /><i /><i /></span></div>
