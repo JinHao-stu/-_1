@@ -3616,9 +3616,12 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
     }
   }
 
-  const recordQuizOutcome = async (conceptId, correct, requestId) => {
+  const recordQuizOutcome = async (conceptId, correct, requestId, meta = {}) => {
     if (!conceptId) return null
     addSessionEvidence({ kind: 'quiz', correct, conceptId })
+    // requestId 的前缀就是来源凭证：实验、课程题、诊断探针各归各的账本列。
+    const prefix = String(requestId || '').split(':')[0]
+    const surface = meta.surface || ({ lab: 'sim', course: 'quiz', ui: 'quiz', assessment: 'probe' }[prefix] || 'quiz')
     if (correct === true) {
       advanceSession('consolidate', {
         nextAction: { label: '去闪卡复习', view: 'cards', payload: {} },
@@ -3632,7 +3635,12 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
         },
       })
     }
-    return recordMastery(conceptId, correct, requestId)
+    return recordMastery(conceptId, correct, requestId, {
+      surface,
+      itemKind: meta.itemKind || 'immediate',
+      hintUsed: meta.hintUsed === true,
+      itemIssuedAt: meta.itemIssuedAt || '',
+    })
   }
 
   const openLab = () => {

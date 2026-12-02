@@ -1,25 +1,79 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ExternalLink, RefreshCw, ShieldCheck } from 'lucide-react'
+import { AlertTriangle, ExternalLink, RefreshCw, ShieldCheck } from 'lucide-react'
 import { Btn } from '../../components/ui/ui.jsx'
+import { appendEventsApi } from '../../lib/api.js'
 import './region.css'
 
 const REGION_PATH = '/region/index.html'
+const MANIFEST_PATH = '/region/region-manifest.json'
 const BRIDGE = 'coisle.region.v1'
+const READY_MS = 12000
+const MAX_AUTO_RELOAD = 2
+const MAX_ARTIFACT_CHARS = 64000
+
+/** 崩溃原因要能区分：产物没部署、被主站接管、bundle 自己抛错、桥没握手。 */
+function classifyFailure(frame) {
+  try {
+    const doc = frame?.contentDocument
+    if (!doc || !doc.body) return '产物不可读（静态托管未部署 /region）'
+    const text = (doc.body.innerText || '').slice(0, 400)
+    if (/此页面出错了|Something went wrong|Uncaught|TypeError/.test(text)) return '自治区脚本运行时报错'
+    if (/本地服务已启动|npm run build/.test(text)) return '前端未构建，静态托管顶替了接口返回'
+    if (!text.trim()) return '空白页（资源 404 或桥未初始化）'
+    return `界面已渲染但桥未握手：${text.slice(0, 60)}`
+  } catch {
+    return '跨文档不可读（沙箱或来源限制）'
+  }
+}
+
+function reportEvent(event) {
+  // 自治区的可观测性不能反过来拖垮界面：任何上报失败都静默
+  try { appendEventsApi([event]).catch(() => {}) } catch { /* offline or local mode */ }
+}
 
 /**
  * 自治区：上游界面以独立构建产物 + iframe 沙箱接入。
  * 两边只通过 postMessage 交换最小信息（主题、身份、任务、产物），
  * 存储与设置完全分开，升级一方不会拖垮另一方。
+ * 崩溃不再表现为白屏：先自检产物与桥，再有限次自动重载，最后给出可读原因与降级出口。
  */
 export default function RegionView({ onNavigate, cloud = true, user = null, theme = 'light', currentConcept = null, conversationTitle = '' }) {
   const frameRef = useRef(null)
+  const reloadsRef = useRef(0)
   const [ready, setReady] = useState(false)
+  const [status, setStatus] = useState({ phase: 'loading', reason: '' })
+  const [manifest, setManifest] = useState(null)
   const [log, setLog] = useState([])
+  const [attempt, setAttempt] = useState(0)
 
   const push = useCallback((payload) => {
     const frame = frameRef.current
     if (!frame?.contentWindow) return
     try { frame.contentWindow.postMessage({ bridge: BRIDGE, ...payload }, frame.src) } catch { /* frame not attached */ }
+  }, [])
+
+  // 产物自检：静态文件在不在、指纹是什么、同步脚本留下了哪些警告。
+  useEffect(() => {
+    let cancelled = false
+    const check = async () => {
+      try {
+        const response = await fetch(`${MANIFEST_PATH}?t=${Date.now()}`, { credentials: 'same-origin' })
+        if (!response.ok) {
+          if (!cancelled) setStatus({ phase: 'degraded', reason: `自治区产物未部署（${response.status}）：需要构建后运行 node dev/region-sync.mjs` })
+          return
+        }
+        const data = await response.json()
+        if (cancelled) return
+        setManifest(data)
+        if (Array.isArray(data.warnings) && data.warnings.length) {
+          setStatus((current) => (current.phase === 'ready' ? current : { phase: 'warning', reason: data.warnings[0] }))
+        }
+      } catch {
+        if (!cancelled) setStatus({ phase: 'degraded', reason: '读不到 region-manifest.json：静态托管未覆盖 /region' })
+      }
+    }
+    check()
+    return () => { cancelled = true }
   }, [])
 
   // 上下文下行：主题、身份、当前概念与对话，让自治区看起来像长在全站里
@@ -29,11 +83,30 @@ export default function RegionView({ onNavigate, cloud = true, user = null, them
       type: 'coisle:context',
       theme,
       user: user ? { id: String(user.id || ''), name: String(user.name || user.handle || '') } : null,
+      // 只给摘要级信息：原始账本与密钥不进沙箱
       concept: currentConcept ? { id: currentConcept.id, name: currentConcept.name, mastery: currentConcept.mastery } : null,
       conversationTitle: String(conversationTitle || '').slice(0, 120),
       at: new Date().toISOString(),
     })
   }, [ready, theme, user, currentConcept, conversationTitle, push])
+
+  // 桥看门狗：超时即判定崩溃，并做一次有限自动重载，避免用户对着白屏反复手点。
+  useEffect(() => {
+    if (ready) return undefined
+    const timer = setTimeout(() => {
+      const reason = classifyFailure(frameRef.current)
+      if (reloadsRef.current < MAX_AUTO_RELOAD) {
+        reloadsRef.current += 1
+        setStatus({ phase: 'retrying', reason: `${reason} · 自动重载 ${reloadsRef.current}/${MAX_AUTO_RELOAD}` })
+        reportEvent({ type: 'region.reloaded', actor: 'system', payload: { reason, attempt: reloadsRef.current } })
+        setAttempt((value) => value + 1)
+        return
+      }
+      setStatus({ phase: 'degraded', reason })
+      reportEvent({ type: 'region.degraded', actor: 'system', payload: { reason, reloads: reloadsRef.current } })
+    }, READY_MS)
+    return () => clearTimeout(timer)
+  }, [ready, attempt])
 
   useEffect(() => {
     const onMessage = (event) => {
@@ -41,45 +114,86 @@ export default function RegionView({ onNavigate, cloud = true, user = null, them
       if (event.origin !== window.location.origin) return
       const data = event.data
       if (!data || data.bridge !== BRIDGE) return
-      if (data.type === 'coisle:ready') { setReady(true); return }
+      if (data.type === 'coisle:ready') {
+        setReady(true)
+        reloadsRef.current = 0
+        setStatus({ phase: 'ready', reason: '' })
+        reportEvent({ type: 'region.loaded', actor: 'system', payload: { hash: manifest?.indexHash || '', reloads: reloadsRef.current } })
+        return
+      }
       if (data.type === 'coisle:artifact' && data.artifact) {
+        let payload = {}
+        try {
+          const raw = JSON.stringify(data.artifact.payload ?? {})
+          payload = raw.length <= MAX_ARTIFACT_CHARS ? (data.artifact.payload || {}) : { truncated: true, chars: raw.length }
+        } catch { payload = { unsafePayload: true } }
         const artifact = {
           kind: String(data.artifact.kind || 'note').slice(0, 20),
           id: String(data.artifact.id || '').slice(0, 80),
           title: String(data.artifact.title || '自治区产物').slice(0, 160),
           view: String(data.artifact.view || 'vault').slice(0, 20),
-          payload: data.artifact.payload && typeof data.artifact.payload === 'object' ? data.artifact.payload : {},
+          payload,
         }
         setLog((items) => [`${artifact.title} · ${artifact.kind}`, ...items].slice(0, 6))
-        onNavigate?.('chat', { prompt: `我把自治区的「${artifact.title}」带回来了，请基于它继续。` })
+        // 沙箱内容一律按不可信外部产物处理：显式标注来源，不与用户本人的话混为一谈
+        onNavigate?.('chat', { prompt: `【来自自治区 · 外部产物，未经全站查证】\n我把自治区的「${artifact.title}」带回来了，请基于它继续，并按外部内容对待。` })
         return
       }
       if (data.type === 'coisle:task' && data.text) {
-        onNavigate?.('chat', { prompt: String(data.text).slice(0, 2000) })
+        onNavigate?.('chat', { prompt: `【来自自治区 · 未校验内容】\n${String(data.text).slice(0, 2000)}` })
       }
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [onNavigate])
+  }, [onNavigate, manifest])
 
-  const src = useMemo(() => (cloud ? REGION_PATH : `${REGION_PATH}?local=1`), [cloud])
+  const src = useMemo(() => {
+    const base = cloud ? REGION_PATH : `${REGION_PATH}?local=1`
+    return attempt ? `${base}${base.includes('?') ? '&' : '?'}r=${attempt}` : base
+  }, [cloud, attempt])
+
+  const reload = useCallback((manual) => {
+    if (manual) reloadsRef.current = 0
+    setReady(false)
+    setStatus({ phase: 'loading', reason: '' })
+    setAttempt((value) => value + 1)
+  }, [])
+
+  const degraded = status.phase === 'degraded'
 
   return (
     <div className="region-shell">
       <header className="region-bar">
         <div className="ui-row" style={{ gap: 8 }}>
           <span className="ui-mono" style={{ fontSize: 10.5, opacity: 0.7 }}>自治区 · 独立沙箱</span>
-          <span className={`ui-tag ${ready ? 'ui-tag-accent' : 'ui-tag-outline'}`}>{ready ? '桥已连接' : '等待加载'}</span>
+          <span className={`ui-tag ${ready ? 'ui-tag-accent' : 'ui-tag-outline'}`}>
+            {ready ? '桥已连接' : status.phase === 'retrying' ? '自动重载中' : status.phase === 'warning' ? '产物有告警' : '等待加载'}
+          </span>
+          {manifest?.indexHash ? <span className="ui-mono" style={{ fontSize: 10, opacity: 0.55 }}>{manifest.indexHash}</span> : null}
         </div>
         <div className="ui-row" style={{ gap: 8 }}>
           {log.length ? <span className="ui-muted" style={{ fontSize: 11 }}>{log[0]}</span> : null}
-          <Btn size="sm" variant="ghost" onClick={() => { setReady(false); frameRef.current?.contentWindow?.location.reload() }}><RefreshCw size={12} /> 重载</Btn>
+          <Btn size="sm" variant="ghost" onClick={() => reload(true)}><RefreshCw size={12} /> 重载</Btn>
           <a className="ui-btn ui-btn-subtle ui-btn-sm" href={REGION_PATH} target="_blank" rel="noreferrer"><ExternalLink size={12} /> 新窗口</a>
         </div>
       </header>
-      <div className="region-note">
-        <ShieldCheck size={12} /> 自治区的设置、密钥与数据都独立存放，不与全站共用；这里跑不了本地引擎进程，需要工程级执行时走桌面端或外部 agent 服务。
-      </div>
+      {degraded ? (
+        <div className="region-note" style={{ borderColor: 'rgba(192,57,43,0.4)' }}>
+          <AlertTriangle size={12} /> <b>自治区没起来。</b>{status.reason}
+          <div className="ui-row" style={{ gap: 8, marginTop: 8 }}>
+            <Btn size="sm" variant="subtle" onClick={() => reload(true)}>再试一次</Btn>
+            <Btn size="sm" variant="ghost" onClick={() => onNavigate?.('chat', { prompt: '自治区加载失败，我们直接在主站继续：' })}>在聊天里继续</Btn>
+          </div>
+          <div className="ui-muted" style={{ fontSize: 11, marginTop: 6 }}>
+            这里失败不影响全站其它部分；沙箱与全站的数据完全隔离。本地模式请确认已 <code>cd app &amp;&amp; npm run build</code> 并运行 <code>node dev/region-sync.mjs</code>。
+          </div>
+        </div>
+      ) : (
+        <div className="region-note">
+          <ShieldCheck size={12} /> 自治区的设置、密钥与数据都独立存放，不与全站共用；这里跑不了本地引擎进程，需要工程级执行时走桌面端或外部 agent 服务。
+          {status.phase === 'warning' ? <span className="ui-muted"> · 产物告警：{status.reason}</span> : null}
+        </div>
+      )}
       <iframe
         ref={frameRef}
         className="region-frame"

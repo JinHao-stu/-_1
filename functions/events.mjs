@@ -59,6 +59,22 @@ export const EVENT_TYPES = Object.freeze([
   'signal.raised',
   'signal.acted',
   'intervention.dismissed',
+  // 证据与查证：结论必须能在事实层被追溯（v7 S2）
+  'claim.created',
+  'evidence.linked',
+  'evidence.rejected',
+  'verification.stamped',
+  'learning.observation',
+  'disclosure.blocked',
+  'tool.approval.requested',
+  'tool.approval.approved',
+  'tool.approval.denied',
+  'memory.superseded',
+  'consolidation.completed',
+  // 自治区沙箱可观测：崩溃不再只是白屏
+  'region.loaded',
+  'region.degraded',
+  'region.reloaded',
 ])
 
 const ACTORS = new Set(['user', 'agent', 'system'])

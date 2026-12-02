@@ -113,6 +113,39 @@ export function normalizePlan(input) {
   }
 }
 
+const ATTEMPT_SURFACES = new Set(['lesson', 'quiz', 'card', 'probe', 'chat', 'sim', 'game', 'video'])
+const DELAY_MIN_HOURS = 20
+
+/**
+ * 四账本的证据必须自己站得住：客户端可以声明「这是迁移题 / 这是延迟重测」，
+ * 但没有题类标记或时间上说不通的，一律降级并留原因。否则 hintDependency、
+ * transfer、retention 三列会被刷成好看的空壳，后面的调度与奖励信号全建在沙上。
+ */
+export function normalizeAttemptMeta(payload, concept, now = new Date()) {
+  const meta = payload?.meta && typeof payload.meta === 'object' ? payload.meta : {}
+  const read = (key) => (payload?.[key] !== undefined ? payload[key] : meta[key])
+  const surface = ATTEMPT_SURFACES.has(String(read('surface') || '')) ? String(read('surface')) : 'quiz'
+  const itemKind = ['immediate', 'transfer', 'delayed'].includes(String(read('itemKind') || '')) ? String(read('itemKind')) : 'immediate'
+  const hintUsed = read('hintUsed') === true
+  const downgrades = []
+
+  const transfer = itemKind === 'transfer' && surface !== 'card'
+  if (read('transfer') === true && !transfer) downgrades.push({ field: 'transfer', reason: '缺少迁移题标记或来自自评卡片' })
+
+  let delayed = false
+  if (itemKind === 'delayed' && surface !== 'card') {
+    const issuedAt = Date.parse(String(read('itemIssuedAt') || ''))
+    const hours = Number.isFinite(issuedAt) ? (now.getTime() - issuedAt) / 3600000 : NaN
+    if (!Number.isFinite(hours) || hours < DELAY_MIN_HOURS) downgrades.push({ field: 'delayed', reason: `出题时间不足 ${DELAY_MIN_HOURS} 小时` })
+    else if (!concept?.attempts) downgrades.push({ field: 'delayed', reason: '该概念还没有历史尝试，谈不上延迟保持' })
+    else delayed = true
+  } else if (read('delayed') === true) {
+    downgrades.push({ field: 'delayed', reason: '缺少延迟重测题标记或来自自评卡片' })
+  }
+
+  return { meta: { surface, itemKind, hintUsed, transfer, delayed }, downgrades }
+}
+
 export function applyMasteryAttempt(input, payload = {}, now = new Date()) {
   const plan = normalizePlan(input, now)
   const supplied = str(payload?.requestId, 100).replace(/[^a-zA-Z0-9_-]/g, '')
@@ -122,14 +155,17 @@ export function applyMasteryAttempt(input, payload = {}, now = new Date()) {
   }
   const concept = plan.mastery.concepts.find((item) => item.id === payload?.conceptId || item.name === payload?.conceptId)
   if (!concept) return { plan, recorded: false, duplicate: false }
+  const { meta, downgrades } = normalizeAttemptMeta(payload, concept, now)
   return {
     plan: {
       ...advancePlan(plan, now),
-      mastery: recordMasteryAttempt(plan.mastery, concept.id, { correct: payload.correct === true, at: now, surface: str(payload.surface || payload.meta?.surface, 40), hintUsed: payload.hintUsed === true || payload.meta?.hintUsed === true, transfer: payload.transfer === true || payload.meta?.transfer === true, delayed: payload.delayed === true || payload.meta?.delayed === true }, now),
+      mastery: recordMasteryAttempt(plan.mastery, concept.id, { correct: payload.correct === true, at: now, ...meta }, now),
       attemptIds: [...plan.attemptIds, requestId].slice(-500),
     },
     recorded: true,
     duplicate: false,
+    metaApplied: meta,
+    downgrades,
   }
 }
 

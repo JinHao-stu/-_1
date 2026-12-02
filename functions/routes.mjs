@@ -3994,10 +3994,30 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
             requestId: body.requestId || '',
             payload: {
               correct: body.correct === true,
-              surface: String(body.surface || body.meta?.surface || 'manual').slice(0, 40),
+              surface: result.metaApplied?.surface || 'quiz',
+            },
+          }, {
+            // 四账本的每一次观测都单独落账，含被降级的字段：
+            // 站长巡检与 RSI 归因都靠这条区分「真证据」和「客户端随口一说」。
+            type: 'learning.observation',
+            at: nowISO(),
+            actor: 'user',
+            conceptId: String(body.conceptId || ''),
+            requestId: body.requestId || '',
+            payload: {
+              recorded: result.recorded === true,
+              meta: result.metaApplied || null,
+              downgraded: result.downgrades || [],
             },
           }]).catch(() => {})
-          return json({ mastery: publicPlan(result.plan).mastery, revision: result.plan.revision, recorded: result.recorded, duplicate: result.duplicate })
+          return json({
+            mastery: publicPlan(result.plan).mastery,
+            revision: result.plan.revision,
+            recorded: result.recorded,
+            duplicate: result.duplicate,
+            metaApplied: result.metaApplied || null,
+            downgrades: result.downgrades || [],
+          })
         }
         throw Object.assign(new Error('掌握度更新太频繁，请稍后重试'), { statusCode: 409, code: 'MASTERY_ATTEMPT_CONFLICT' })
       }

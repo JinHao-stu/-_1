@@ -3,7 +3,7 @@ import * as api from './api.js'
 import { CLOUD, loginUrl } from './api.js'
 import { fallbackCards, fallbackNotes } from '../data/fallback.js'
 import { activeProfileOf, hasAnyUsableProfile, normalizeCardEntries, normalizeDiagnosis } from './ai.js'
-import { findCardReviewConcept, normalizeMastery, recordMasteryAttempt } from './mastery.js'
+import { findCardReviewConcept, normalizeAttemptMeta, normalizeMastery, recordMasteryAttempt } from './mastery.js'
 import { createConversationSaveQueue } from './chat-concurrency.js'
 import { flushEvents, logEvent as enqueueEvent } from './event-log.js'
 import {
@@ -598,20 +598,22 @@ export function AppProvider({ children }) {
     return data.mastery
   }, [applyMasteryResult])
 
-  const recordMastery = useCallback(async (conceptId, correct, requestId = '') => {
+  const recordMastery = useCallback(async (conceptId, correct, requestId = '', meta = {}) => {
     const id = String(conceptId || '').trim()
     const attemptRequestId = String(requestId || '').trim().slice(0, 100)
       || `ma_${globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`}`
     if (offlineRef.current) {
-      setPlan((current) => ({
-        ...current,
-        mastery: recordMasteryAttempt(current.mastery, id, { correct: correct === true }),
-      }))
+      setPlan((current) => {
+        const state = normalizeMastery(current.mastery)
+        const concept = state.concepts.find((item) => item.id === id || item.name === id) || null
+        const applied = normalizeAttemptMeta({ ...meta, surface: meta.surface || 'quiz' }, concept)
+        return { ...current, mastery: recordMasteryAttempt(current.mastery, id, { correct: correct === true, ...applied.meta }) }
+      })
       persistOffline()
       return null
     }
     const sequence = ++masteryRequestsRef.current.sequence
-    const result = await api.recordMasteryApi(id, correct === true, attemptRequestId)
+    const result = await api.recordMasteryApi(id, correct === true, attemptRequestId, meta)
     applyMasteryResult(sequence, result)
     return result.mastery || null
   }, [applyMasteryResult, persistOffline])

@@ -649,7 +649,17 @@ class LessonSessionController {
     if (!pending.requestId || !grade) throw new Error('待保存的评分不完整，请重试')
     let result
     try {
-      result = await this.callSave('record', () => this.recordMastery(this.snapshot.conceptId, grade.correct === true, pending.requestId))
+      // 四账本的证据在这里落地：练习是自由作答迁移题，复验题是即时题，
+      // 回炉重讲视为受助。没有这些字段，hintDependency 与 transfer 永远是空的。
+      const asked = this.snapshot.questions[this.snapshot.questionIndex]
+      const isVerify = Boolean(this.snapshot.verificationQuestionId && asked?.id === this.snapshot.verificationQuestionId)
+      const evidence = {
+        surface: 'lesson',
+        itemKind: isVerify ? 'immediate' : 'transfer',
+        hintUsed: this.snapshot.reteachingUsed === true,
+        itemIssuedAt: this.snapshot.startedAt || '',
+      }
+      result = await this.callSave('record', () => this.recordMastery(this.snapshot.conceptId, grade.correct === true, pending.requestId, evidence))
     } catch (error) {
       if (!error?.operation) error.operation = 'record'
       throw error

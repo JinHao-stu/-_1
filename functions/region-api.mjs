@@ -126,6 +126,21 @@ export async function handleRegionApi(deps) {
     return json({ name: '共屿自治区', product: 'coisle-region', logo: '/region/app-icon.svg', docs: '', vendor: null, privateDeployment: true })
   }
 
+  // 自治区健康检查：崩溃排查时先分清「函数活着但产物没部署」和「整条链路都挂了」。
+  // 界面产物本身是静态文件，它的指纹由前端读 /region/region-manifest.json 得到。
+  if (path === '/region/api/health') {
+    // 动态导入避免与 cloud-docs 形成静态循环依赖
+    const { VERSION } = await import('./cloud-docs.mjs')
+    return json({
+      ok: true,
+      version: VERSION,
+      bridge: 'coisle.region.v1',
+      capabilities: REGION_CAPABILITIES,
+      manifest: '/region/region-manifest.json',
+      at: new Date().toISOString(),
+    })
+  }
+
   if (path === '/region/api/auth/session') {
     return json({ signedIn: true, user: { id: text(user.id, 60), name: text(user.name || user.handle || '共屿用户', 80), email: text(user.email, 160) }, pairing: false })
   }

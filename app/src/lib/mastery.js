@@ -30,11 +30,65 @@ const examGoalOf = (value) => {
 function masteryOf(record, now) {
   // Beta(1, 1) avoids claiming certainty from one answer. Retention decays
   // exponentially (120-day half-life), so old success cannot fast-forward forever.
-  const posterior = (record.correctCount + 1) / (record.attempts + 2)
+  // 与 functions/mastery.mjs 保持一致：卡片自评是弱证据，只按 0.35 权重计入。
+  const history = Array.isArray(record.history) ? record.history : []
+  const cardCount = history.filter((entry) => entry.surface === 'card').length
+  const cardCorrect = history.filter((entry) => entry.surface === 'card' && entry.correct).length
+  const adjustedAttempts = Math.max(0, record.attempts - cardCount * 0.65)
+  const adjustedCorrect = Math.max(0, record.correctCount - cardCorrect * 0.65)
+  const posterior = (adjustedCorrect + 1) / (adjustedAttempts + 2)
   const last = Date.parse(record.lastAttemptAt)
   const age = Number.isFinite(last) ? Math.max(0, (now.getTime() - last) / DAY) : 0
   const retention = Math.exp(-age * Math.LN2 / 120)
   return round(clamp(posterior * (0.75 + 0.25 * retention)))
+}
+
+const flag = (value) => value === true
+const rate = (list) => (list.length ? round(list.filter((entry) => entry.correct).length / list.length) : null)
+
+const ATTEMPT_SURFACES = new Set(['lesson', 'quiz', 'card', 'probe', 'chat', 'sim', 'game', 'video'])
+const DELAY_MIN_HOURS = 20
+
+/**
+ * 与 functions/plan.mjs 的 normalizeAttemptMeta 同构：离线记录也要做同样的降级，
+ * 否则本地模式可以刷出云端不允许的 transfer/delayed 证据。
+ */
+export function normalizeAttemptMeta(payload = {}, concept = null, now = new Date()) {
+  const meta = payload?.meta && typeof payload.meta === 'object' ? payload.meta : {}
+  const read = (key) => (payload?.[key] !== undefined ? payload[key] : meta[key])
+  const surface = ATTEMPT_SURFACES.has(String(read('surface') || '')) ? String(read('surface')) : 'quiz'
+  const itemKind = ['immediate', 'transfer', 'delayed'].includes(String(read('itemKind') || '')) ? String(read('itemKind')) : 'immediate'
+  const hintUsed = read('hintUsed') === true
+  const downgrades = []
+
+  const transfer = itemKind === 'transfer' && surface !== 'card'
+  if (read('transfer') === true && !transfer) downgrades.push({ field: 'transfer', reason: '缺少迁移题标记或来自自评卡片' })
+
+  let delayed = false
+  if (itemKind === 'delayed' && surface !== 'card') {
+    const issuedAt = Date.parse(String(read('itemIssuedAt') || ''))
+    const hours = Number.isFinite(issuedAt) ? (now.getTime() - issuedAt) / 3600000 : NaN
+    if (!Number.isFinite(hours) || hours < DELAY_MIN_HOURS) downgrades.push({ field: 'delayed', reason: `出题时间不足 ${DELAY_MIN_HOURS} 小时` })
+    else if (!concept?.attempts) downgrades.push({ field: 'delayed', reason: '该概念还没有历史尝试，谈不上延迟保持' })
+    else delayed = true
+  } else if (read('delayed') === true) {
+    downgrades.push({ field: 'delayed', reason: '缺少延迟重测题标记或来自自评卡片' })
+  }
+
+  return { meta: { surface, itemKind, hintUsed, transfer, delayed }, downgrades }
+}
+
+/** 与云端同构的四账本分面；离线时也能显示真实分面而不是空白。 */
+function facetsOf(history) {
+  const quiz = history.filter((entry) => entry.surface !== 'card')
+  const transfer = history.filter((entry) => entry.transfer)
+  const delayed = history.filter((entry) => entry.delayed)
+  return {
+    immediate: rate(quiz.filter((entry) => !entry.hintUsed && !entry.transfer)),
+    hintDependency: history.length ? round(history.filter((entry) => entry.hintUsed).length / history.length) : null,
+    transfer: rate(transfer),
+    retention: rate(delayed),
+  }
 }
 
 export function normalizeMastery(input, now = new Date()) {
@@ -56,7 +110,14 @@ export function normalizeMastery(input, now = new Date()) {
       .map((entry) => {
         const item = object(entry)
         const at = iso(item.at)
-        return at ? { at, correct: item.correct === true } : null
+        return at ? {
+          at,
+          correct: item.correct === true,
+          surface: text(item.surface).slice(0, 40),
+          hintUsed: flag(item.hintUsed),
+          transfer: flag(item.transfer),
+          delayed: flag(item.delayed),
+        } : null
       })
       .filter(Boolean)
       .slice(-HISTORY_LIMIT)
@@ -78,6 +139,7 @@ export function normalizeMastery(input, now = new Date()) {
       updatedAt: iso(value.updatedAt),
     }
     record.mastery = masteryOf(record, now)
+    record.facets = facetsOf(history)
     concepts.push(record)
   }
 
@@ -109,7 +171,14 @@ export function recordMasteryAttempt(input, conceptId, attempt = {}, now = new D
   const at = iso(attempt.at, iso(now))
   const correct = attempt.correct === true
   const previous = state.concepts[index]
-  const history = [...previous.history, { at, correct }].slice(-HISTORY_LIMIT)
+  const history = [...previous.history, {
+    at,
+    correct,
+    surface: text(attempt.surface).slice(0, 40),
+    hintUsed: flag(attempt.hintUsed),
+    transfer: flag(attempt.transfer),
+    delayed: flag(attempt.delayed),
+  }].slice(-HISTORY_LIMIT)
   const record = {
     ...previous,
     attempts: previous.attempts + 1,
@@ -119,6 +188,7 @@ export function recordMasteryAttempt(input, conceptId, attempt = {}, now = new D
     updatedAt: at,
   }
   record.mastery = masteryOf(record, now)
+  record.facets = facetsOf(history)
   state.concepts[index] = record
   state.updatedAt = at
   return state
@@ -253,7 +323,9 @@ export function buildMasteryLessonContext(input, conceptId, { notes = [], cards 
 export function buildMasteryPath(input, now = new Date()) {
   const state = normalizeMastery(input, now)
   const concepts = state.concepts.map((concept) => {
-    const mastered = concept.attempts >= MIN_MASTERY_ATTEMPTS && concept.mastery >= concept.examGoal
+    // 与 functions/mastery.mjs 同步：跨天证据才算掌握，避免一天内刷够次数就快进。
+    const days = new Set((concept.history || []).map((entry) => String(entry.at || '').slice(0, 10)).filter(Boolean))
+    const mastered = concept.attempts >= MIN_MASTERY_ATTEMPTS && concept.mastery >= concept.examGoal && (days.size === 0 || days.size >= 2)
     return { ...concept, mastered, unlocked: false, blockedBy: [] }
   })
   const annotated = new Map(concepts.map((concept) => [concept.id, concept]))

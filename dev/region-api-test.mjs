@@ -85,6 +85,16 @@ test('region environment and stubs are honest about the sandbox', async () => {
   assert.equal(started.status, 404)
 })
 
+test('region health separates a dead function from a missing bundle', async () => {
+  const api = createHarness()
+  const health = await api.call('/region/api/health')
+  assert.equal(health.body.ok, true)
+  assert.equal(health.body.bridge, 'coisle.region.v1')
+  assert.equal(health.body.manifest, '/region/region-manifest.json', '产物指纹由静态清单给出，函数只证明函数活着')
+  assert.match(health.body.version, /^\d+\.\d+\.\d+$/)
+  assert.equal(health.body.capabilities.localWorkspace, false)
+})
+
 test('the region reads real site capabilities instead of a copy', async () => {
   const api = createHarness()
   api.deps.site = {

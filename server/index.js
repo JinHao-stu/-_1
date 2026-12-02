@@ -917,10 +917,24 @@ async function handlePlan(req, res, action) {
         actor: 'user',
         conceptId: String(body.conceptId || ''),
         requestId: body.requestId || '',
-        payload: { correct: body.correct === true, surface: String(body.surface || body.meta?.surface || 'manual').slice(0, 40) },
+        payload: { correct: body.correct === true, surface: result.metaApplied?.surface || 'quiz' },
+      }, {
+        type: 'learning.observation',
+        at: new Date().toISOString(),
+        actor: 'user',
+        conceptId: String(body.conceptId || ''),
+        requestId: body.requestId || '',
+        payload: { recorded: true, meta: result.metaApplied || null, downgraded: result.downgrades || [] },
       }])
     }
-    return json(res, 200, { mastery: mod.publicPlan(result.plan).mastery, revision: result.plan.revision, recorded: result.recorded, duplicate: result.duplicate })
+    return json(res, 200, {
+      mastery: mod.publicPlan(result.plan).mastery,
+      revision: result.plan.revision,
+      recorded: result.recorded,
+      duplicate: result.duplicate,
+      metaApplied: result.metaApplied || null,
+      downgrades: result.downgrades || [],
+    })
   }
   if (action === 'mastery') {
     if (req.method !== 'POST') return fail(res, 405, '方法不允许')
@@ -4234,14 +4248,19 @@ async function handleLocalAssessment(req, res, url) {
 
 async function route(req, res) {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`)
-  const pathname = url.pathname
+  let pathname = url.pathname
 
   if (req.method === 'OPTIONS') {
     res.writeHead(204, { 'Access-Control-Allow-Methods': 'GET,POST,PUT,PATCH,DELETE,OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' })
     return res.end()
   }
 
-  if (!pathname.startsWith('/api/')) return serveStatic(req, res, pathname)
+  // 云端函数挂在 /functions/v1/app/* 下，自治区产物里烧死了这个前缀；
+  // 本地必须同样接受它，否则 /functions/v1/app/region/api/* 会掉进静态托管，
+  // 拿到主站 index.html 去 JSON.parse，自治区界面直接白屏。
+  if (pathname.startsWith('/functions/v1/app/')) pathname = pathname.slice('/functions/v1/app'.length)
+  const regionApiCall = pathname.startsWith('/region/api/') || pathname.startsWith('/region/.well-known/')
+  if (!pathname.startsWith('/api/') && !regionApiCall) return serveStatic(req, res, pathname)
 
   try {
     if (pathname === '/api/health' && req.method === 'GET') {

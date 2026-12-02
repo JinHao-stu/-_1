@@ -1,0 +1,501 @@
+# COISLE 统一链路 v7 · 纯生成、学研融合与纵深防御
+
+日期：2026-12-02 · 基线 v6.12.0 · 前置：v6（委派—组装主干）
+本轮处理三件事：① 你转来的 9 条批评逐条给机制（不给口号）；② **删掉所有"内置"和"降级课程"**，改纯生成；③ 学习与科研真正互相喂，教学体验该看视频看视频、该玩大游戏玩大游戏。
+截图那条我认了：呈现层在我图里只有读边没有写边，画出来就是一排孤岛——v7 里每个面都必须有「投影进来 + 观测写回」两条边。
+
+---
+
+## 1. 纯生成改造：把"垃圾内置"逐个点名删掉
+
+| 现状 | 代码位置 | 改成 |
+|---|---|---|
+| **兜底假课程**（无模型或超时就返回模板课） | [lesson.mjs:2257](file:///Users/fjakamacbook/Desktop/新建文件夹/coisle/functions/lesson.mjs#L2257) `buildLessonFallback`、[:2465](file:///Users/fjakamacbook/Desktop/新建文件夹/coisle/functions/lesson.mjs#L2465) `model_disabled` | **删除**。改为显式降级阶梯：说清「模型不可用/超时」+ 已生成的部分 + 一键重试。宁可缺一节，不造假课 |
+| 必选模态 checklist + 缺块自动补齐 | [lesson.mjs:363](file:///Users/fjakamacbook/Desktop/新建文件夹/coisle/functions/lesson.mjs#L363) / [:618](file:///Users/fjakamacbook/Desktop/新建文件夹/coisle/functions/lesson.mjs#L618) / [:1751](file:///Users/fjakamacbook/Desktop/新建文件夹/coisle/functions/lesson.mjs#L1751) | 全删，改 rubric 顾问（可被模型否决，否决写理由落事件） |
+| 强制替换 CLT 实验、强制补 plinko 游戏 | [lesson.mjs:1845-1860](file:///Users/fjakamacbook/Desktop/新建文件夹/coisle/functions/lesson.mjs#L1845) | 删。中心极限该画成什么由模型决定并生成代码 |
+| 内置实验库 24 条 | [labs/registry.js](file:///Users/fjakamacbook/Desktop/新建文件夹/coisle/app/src/components/labs/registry.js)（`LAB_KINDS = ['simulation','chart','html']`） | registry 只留**容器与桥协议**（参数面板、postMessage、持久化），内容全部生成；`html` 升为一等公民 |
+| 游戏白名单 11 种 | [ui-protocol.mjs:112-113](file:///Users/fjakamacbook/Desktop/新建文件夹/coisle/functions/ui-protocol.mjs#L112) | 删白名单。走**已有**的分步生成流水线 [`/api/game/jobs`](file:///Users/fjakamacbook/Desktop/新建文件夹/coisle/functions/routes.mjs#L3046)（`game-studio.mjs:18 buildStepPrompt` + 进度），产出大型可操作 HTML 应用，存进 vault 可再编辑 |
+| 视频只能"建议"、禁止编造 id | [ui-protocol.mjs:47-48](file:///Users/fjakamacbook/Desktop/新建文件夹/coisle/functions/ui-protocol.mjs#L47) | 新增 `search_video` 工具（Bilibili 搜索 + 已有 [`/api/media/bilibili/stream`](file:///Users/fjakamacbook/Desktop/新建文件夹/coisle/functions/routes.mjs#L4486) 代理）。**触发条件是模型判定"这段更适合看"**，不再"每节课建议 1–2 个" |
+| 图表只认 bars\|curves、figure 要 shapes 数组 | [runtime-data.js:596](file:///Users/fjakamacbook/Desktop/新建文件夹/coisle/app/src/lib/runtime-data.js#L596)、[ui-protocol.mjs:666](file:///Users/fjakamacbook/Desktop/新建文件夹/coisle/functions/ui-protocol.mjs#L666) | 删。图=代码（ECharts option / SVG / canvas / three），渲染失败把错误回喂自修 ≤2 轮 |
+| 每轮最多一个工具 | [agent-runtime.mjs:212](file:///Users/fjakamacbook/Desktop/新建文件夹/coisle/functions/agent-runtime.mjs#L212) `maxToolRounds=1` | 放开，按预算档给 3–12 轮，并允许并行调用 |
+
+**唯一保留的"兜底"是能力兜底，不是内容兜底**：模型不可用时如实告知并保留半成品；弱模型时降级为更少委派与更短答复，绝不塞模板内容。
+
+---
+
+## 2. 你转来的 9 条批评：逐条给机制
+
+### 2.1 SPEC 是模型写的，语义错误程序拦不住 → 承认，改成三层降概率
+- **预演（pre-flight）**：扇出前用一个便宜 worker 对 spec 做 30 秒 dry-run，产出「这会得到什么 / 可能在哪跑偏」，Lead 与 spec 的验收标准比对；差异必须落 `turn_decisions`，不静默。
+- **目标锚定**：worker 回传必须逐项引用 spec 的验收条目（`acceptance_ref[]`），缺项直接判未完成——不给它自由解释的空间。这是 MAST 42% 规格类失败的对症做法（**根因是规格质量，不是模型强度**）。
+- **分歧可见**：≥2 个 worker 对同一 spec 的解释冲突时，Lead 必须先消解再综合，不许平均。
+诚实结论：**语义错误只能降概率，不能消灭。** 所以它是纵深防御的一层，不是门；对应指标是「预演捕获率」与「自验卡拒收率」。
+
+### 2.2 Promise.all 不是 DAG，隐式依赖全靠 Lead → 加真实依赖结构，仍不引图引擎
+spec 增加 `depends_on[]`；服务端做**拓扑分层**：同层 `Promise.all`、跨层串行；出现环即拒（复用 [mastery.mjs:181](file:///Users/fjakamacbook/Desktop/新建文件夹/coisle/functions/mastery.mjs#L181) `reachesTarget` 那套环检测）。这样并行度是算出来的，不是 Lead 临场想象的。
+
+### 2.3 块级重生成的校验边界模糊，容易事实校验逃逸 → 可程序化，并入 G-证据
+从块内容抽取**事实原子集合**：数字、实体名、引文/DOI/URL、evidenceId。对旧块做集合 diff：
+- 集合无新增（只改措辞、配色、布局、尺寸）→ 允许复用旧查证戳；
+- 有任何新增原子 → 该块整块重新进 VER。
+判定是确定性的字符串/结构比对，不靠模型自觉。
+
+### 2.4 Verifier 作为并行 worker，工程上一不小心就拿到写权限 → 结构性隔离
+- verifier 走独立 profile，调用形如 `runAgentTurn(profile, { allowTools:false, writes:'evidence-only' })`；
+- **写出口只有一个** `stampEvidence()`，代码里不给它 plan/mastery/cards/artifact 的任何写句柄；
+- 加断言测试：verifier 尝试写账本必须抛错（这条进 `dev/` 回归，防止以后被人改回去）；
+- 上下文物理隔离：不传 Lead 草稿与推理，只传不可变的「论断—证据包」。
+
+### 2.5 capability_index 靠 embedding，召回偏差 + 索引膨胀 + 负样本维护贵 + MCP 重授权摩擦
+- **混合检索**：BM25 词面 + 向量 + 图邻接（沿用 v6 的 PPR 思路），三者投票合并，任何单一召回失败都不致命；
+- **常驻极小目录摘要**：每条能力一行元数据常驻上下文（Agent Skills 的三级披露第一级，约 100 token/条），Top-k 召回失败时模型仍可显式点名或请求 `k'=2k`；
+- **规模控制**：按 `last_used + utility` 做衰减，低于阈值自动下线，索引不无限长；
+- **负样本回归只维护两层**：高危工具（destructive/exec）全量 + 高频意图抽样（约 200 条），不做全组合覆盖；
+- **重授权只针对 `destructive` 注解**：只读工具描述变化走静默更新 + 日志，避免每次 MCP 更新都弹确认。
+
+### 2.6 AS1 拉全部原文 token 爆炸，工程必然截断，截断又丢上下文 → 证据分级
+`L0 摘要 / L1 span 定位 / L2 段落窗口（默认 900 字）/ L3 全文按需`。写作只能引 L1/L2 并带 span 偏移；需要更长窗口由 assembly 显式申请并计入预算；每次截断记 `truncated_at`，**被截断的证据不得作为唯一支撑**（要么补窗口要么标未证实）。
+
+### 2.7 教学调色板组合爆炸，评测集不可能全覆盖 → 换个东西评
+不评「块组合是否齐全」（那是 checklist 思维），改评两件事：
+- **动作-错因匹配度**（Bridge 的 错因→策略→意图 三元组，先有错因再选动作）；
+- **结果指标**：遮蔽导师话语后的近迁移后测（Eduardo），交织练习默认开（Rohrer d≈0.83）。
+评测集用 pairwise 组合采样（每个组件至少与 3 类上下文组合过）+ 在线日志持续更新策略先验。组合空间交给模型，评测只覆盖策略族。
+
+### 2.8 极深档扇出压力大 → 网关层全局限流，不只单 turn 内部
+站点级并发 worker 上限 + 每用户每分钟扇出预算 + **排队降级**：超限时自动降到标准档并告知用户"已降级，可稍后重试"，而不是把网关打爆。admin 侧保留站点上界（已有 `/api/admin/site/policy`）。
+
+### 2.9 这套不是绝对安全，是纵深防御 → 明写指标，别装作是屏障
+每层给一个可测失败率：spec 预演捕获率、自验卡拒收率、引用守恒拦截率、能力召回命中率、泄答累计拦截率、查证戳覆盖率。任何一层单独都不够，这是设计意图而非缺陷；文档与 UI 都要如实表述为"降低概率"。
+
+---
+
+## 3. 学习与科研真正融合（不是并列两条链）
+
+新增四个双向动作，全部由 Lead 按当下情境决定，不排流程：
+- `research_sidequest`：讲题讲到某个结论时，派一个 Researcher 现场找一篇相关文献，把「这篇文献的哪一步可疑」变成学生的任务。**学生交的是论证，不是答案**，由 Verifier 判其推理链（引文定位 + 反驳是否成立）。
+- `teach_back_from_research`：科研产物（综述、证据矩阵）自动生成「讲给这个水平学生听」的简化版，进 vault 与导图；反向 `research_to_course` 保留。
+- `gap_to_question`：账本里的弱概念与活跃误解自动生成研究问题（现在两边都不喂对方）。
+- `evidence_tier_for_learners`：学习材料也过证据分级，学生看到的"结论"能点开来源——把科研链的证据基础设施直接借给教学。
+读图要点：v6 里 `T29 → R1` 只有一条虚线，v7 是四条双向边。
+
+---
+
+## 4. 教学体验（视频/游戏/图示都变成"该上就上"）
+
+- 视频：`search_video` 命中真实 id 才起播放器；模型判定"这段看比读好"时触发，不再配额化。
+- 游戏：生成式大型 HTML 应用，学生可操作、可保存、可再编辑、可提交结果回账本（`transfer` 证据的一种来源）。
+- 图示：`draw_figure` 现场写代码，带 caption 与来源行；可缩放、可重生成单块。
+- 情绪：行为信号触发安抚，安抚后**必须回到认知动作**；音乐/休息作为用户选项呈现（证据弱，不宣称提升学习）。
+
+---
+
+## 5. 分期（v7 增量，接在 v6 的 S1–S8 之后）
+
+| 期 | 内容 | 判据 |
+|---|---|---|
+| S9 | 删内置与兜底：fallback 课程、模态 checklist、实验/游戏白名单、bars/curves | 连续 30 节生成课无两次块集合相同；无模型时返回明确降级说明而非模板 |
+| S10 | `search_video` + 生成式 HTML 游戏/实验进 vault | 学生说"找个视频"能真实播放；游戏是可操作大应用且结果能写回账本 |
+| S11 | spec 预演 + `acceptance_ref` + `depends_on` 拓扑分层与环检测 | 坏 spec 在扇出前被拦；并行度由拓扑算出 |
+| S12 | 块级重生成的事实原子 diff 规则 | 只改样式的块复用旧戳；新增任一原子即重查 |
+| S13 | verifier 能力隔离 + 断言测试 | verifier 写账本必抛错且进回归 |
+| S14 | 证据分级 L0–L3 与 `truncated_at` | 被截断证据不作唯一支撑 |
+| S15 | 学研融合四动作 | 一次讲题里能真实生成"找文献错误"任务并判论证 |
+| S16 | 网关全局扇出限流与排队降级 | 压测下不出现 504 雪崩，降级对用户可见 |
+| S17 | 呈现层写回边（每个面都回写观测） | 导图/宫殿/白板/浏览器/工作流的交互都进 `learning_observation` |
+
+---
+
+## 6. 全站总图 v7
+
+```mermaid
+flowchart TB
+classDef hard fill:#ffe9e9,stroke:#c0392b
+classDef soft fill:#eaf7ea,stroke:#3a9a3a
+classDef store fill:#e6f0ff,stroke:#2f6fd0
+classDef new stroke:#e69500,stroke-width:2px,stroke-dasharray:5 3
+classDef ui fill:#f4ecff,stroke:#7c4dc4
+classDef dead fill:#f2f2f2,stroke:#999,stroke-dasharray:3 3
+
+  subgraph ENTRY["入口 每个触点都既读投影也写观测"]
+    A1["主聊天"]
+    A2["语音STT"]
+    A3["灵动岛 Super Agent"]
+    A4["侧栏17视图 移动Dock ⌘K"]
+    A5["专家团群聊 点名 黑板"]
+    A6["自治区 Region iframe"]
+    A7["浏览器伴侣 页面框 任务模式"]
+    A8["计划页 今日教练 专注 承诺"]
+    A9["卡片墙 复习"]
+    A10["导图 白板 宫殿 阅读器 梦境"]
+    A11["Canvas 协作"]
+    A12["工作流编排"]
+    A13["社区 经验卡 市场"]
+    A14["导入 教材 PDF EPUB GitHub 代码仓 视频链接"]
+    BM["预算档 快 标准 深 极深<br/>扇出与轮数与查证强度 预估成本"]
+    GW{{"网关全局闸门 站点并发worker上限 每用户每分钟扇出 排队降级"}}
+  end
+
+  subgraph GATES["硬门 只有四道"]
+    G1{{"G-披露 跨轮累计泄答原子 拦分次泄答"}}
+    G2{{"G-证据 事实原子必须挂快照或commit 块重生成做原子diff"}}
+    G3{{"G-状态写 掌握度只由账本推进 状态自验"}}
+    G4{{"G-核心 verifier 评测集 权限 密钥不可提案"}}
+  end
+
+  subgraph CAP["能力索引 混合检索 常驻小目录"]
+    CI[("capability_index kind tool skill experience memory connector<br/>hash version trust utility preconditions annotations")]
+    HY["混合召回 BM25词面 向量 图邻接 三投票"]
+    DIR["常驻能力摘要 每条一行 约100token<br/>召回失败可点名或请求k加倍"]
+    DISC["discover_tools 缺口自主发现"]
+    MCP["MCP servers OAuth受众绑定<br/>destructive变化才重授权 只读静默更新加日志"]
+    SKL["Skills SKILL.md 三级披露 验证器"]
+    EXP["经验卡 insight context action outcome counter_example"]
+    MEM[("记忆四层 Core Recall Archival 双时间轴 TTL下线")]
+    NEG["负样本回归 高危全量 高频抽样约200条"]
+  end
+
+  subgraph LEAD["Lead 主干 委派与综合"]
+    L0["读 Context Pack 意图 effort分级 决定直答或委派"]
+    SP["spawn role spec 仅超纲时再分解"]
+    SPEC["spec 目标 输出schema 允许工具 边界 验收项 depends_on"]
+    PF["spec 预演 便宜worker干跑30秒 产出会拿到什么与可能跑偏处"]
+    TOPO["拓扑分层 同层并行 跨层串行 有环即拒"]
+    ROUND["收回 判不足 再派 轮数由预算档"]
+    FALLBK["降级阶梯 串行强的题不拆 模型不可用则如实告知加半成品"]
+    DIVERGE["worker解释冲突 先消解再综合 不平均"]
+  end
+
+  subgraph WORKERS["并行 worker 分档模型"]
+    W1["Researcher 文献 引文追链"]
+    W2["Engineer 代码检索 跑测试 构建"]
+    W3["Humanist 语料 版本化引文 原文定位"]
+    W4["Quant 符号推导 沙箱数值验证"]
+    W5["Tutor 讲解 例题 反例 表征 动作三元组"]
+    W6["Verifier 独立上下文 allowTools false writes evidence-only"]
+    W7["Curator 记忆整理 异步"]
+    W8["专家团成员 派生即降权"]
+    W9["ArtifactGen 图 游戏 实验 视频卡 报告 导图"]
+    CT["回传契约 findings evidence_ids acceptance_ref gaps self_check"]
+  end
+
+  subgraph ASSEM["组装"]
+    AS0["证据分级 L0摘要 L1span L2段落窗口 L3按需 截断记truncated_at"]
+    AS1["按节写作 引L1或L2带span偏移 不凭摘要复述"]
+    AS2["CitationAgent 终稿独立落引用"]
+    AS3["引用守恒 每句事实映射查证戳 新增原子即重查"]
+    AS4["冲突并列保留 去重按evidenceId"]
+    AS6["未证实显式标注 缺证不交付"]
+  end
+
+  subgraph GEN["纯生成产物层 无内置无兜底内容"]
+    GB["draw_figure 现场写代码 Mermaid SVG ECharts canvas three 带图注与来源行"]
+    GG["生成式大型HTML游戏 分步job 可操作 可存vault 可再编辑 结果回账本"]
+    GV["search_video 命中真实id才起播放器 模型判定该看时触发 不配额"]
+    GL["生成式实验与模拟 容器保留内容全生成"]
+    GM["生成式导图与白板 服务端化 可缩放可编辑入图谱"]
+    GF["渲染失败 错误回喂自修最多2轮"]
+    GZ["已删除 兜底假课程 模态checklist 实验库24条 游戏白名单11种 bars curves 白名单 shapes DSL"]
+  end
+
+  subgraph GUI["生成式 UI 装配"]
+    RU["read_me 按需取设计规范 layout chart diagram sim game style"]
+    RB["render_block code或spec mode inline或artifact"]
+    REG[("区块注册表 zod Block id type span title caption source props")]
+    SANDB["沙箱 iframe allow-scripts 禁allow-same-origin CSP白名单"]
+    STYLE["视觉纪律 色阶9乘7 字重400 500 流式禁渐变阴影 全CSS变量强制暗色 每图必有图注来源"]
+    REGEN["块级重生成 原子集合无新增才复用旧戳"]
+    SEND["sendPrompt 交互回注继续迭代"]
+  end
+
+  subgraph FUSE["学研融合 四条双向边"]
+    F1["research_sidequest 讲题现场派检索 把文献可疑处变成学生任务"]
+    F2["学生交论证不交答案 Verifier判推理链与引文定位"]
+    F3["teach_back_from_research 科研产物自动降级为可懂版本"]
+    F4["gap_to_question 弱概念与活跃误解生成研究问题"]
+    F5["evidence_tier_for_learners 学习结论也能点开来源"]
+  end
+
+  subgraph TEACH["教学 策略与调色板 无固定顺序"]
+    PAL["组件调色板 结论 例题 反例 类比 表征集 步骤 即时题 迁移题 延迟题<br/>视频 游戏 实验 图示 导图 teachback 反思 作业 复习包 音乐或休息"]
+    TRI["动作前 错因 策略 意图 三元组"]
+    POL["per-concept 动作臂 温度采样探索 非贪心 非contextual"]
+    CON["约束式纠错 违规集合现算反馈"]
+    INT["交织练习默认开 复习队列跨概念"]
+    REP["表征数按掌握度分档 低掌握单表征 高掌握并置"]
+    DISC2["开场契约 不直接给答案但可随时要"]
+    RUB["rubric-as-advisor 打分与理由 模型可否决须写原因"]
+    AFF["行为信号 连错 回删 停顿 时长 时段 专注"]
+    COMF["安抚后必须回到认知动作 每课打扰上限2"]
+    RWD["奖励 遮蔽导师话语后的近迁移后测"]
+  end
+
+  subgraph LEDGER["确定性账本"]
+    LB1[("四账本 immediate hintDependency transfer retention")]
+    LB2[("披露账本 跨轮累计")]
+    LB3[("误解树 candidate 需规则确认或二次观测晋级")]
+    LB4[("游戏与实验与视频完成度 作为transfer证据")]
+    FS["FSRS-6 DSR 稀疏回落HLR"]
+    KT["知识追踪由账本算 LLM不得判掌握"]
+    CAL["校准 Brier ECE"]
+    BR["learner_state 纯函数投影 LearnerBrief 禁调模型"]
+  end
+
+  subgraph VER["独立查证"]
+    V0{{"物理隔离 无Lead草稿 只收论断证据包 独立profile无写句柄"}}
+    V1["引用存在性 蕴含检查 快照比对"]
+    V2["原子事实拆分独立复核 验证问题不看草稿"]
+    V3{{"双向验证 forward backward"}}
+    V4["教学与工程验证 例题可复算 代码可跑测 结论与材料一致"]
+    V5{{"教学法审计 泄答 过度脚手架 表面个性化 是否真学会"}}
+    V6{{"红队 伪DOI 注入 记忆污染 分次泄答"}}
+    V7["裁决与查证戳 版本签名"]
+    V8{{"缺陷单 队列上限 背压 超限降级未证实"}}
+    V9{{"查证不可用 fail-closed 拒交付"}}
+    VA{{"写出口唯一 stampEvidence 写账本即抛错 断言测试常驻回归"}}
+  end
+
+  subgraph FACTS["事实层 每层都可回放"]
+    F1[("events 哈希链 seq dedupe 上限归档")]
+    F2[("turn_decisions spec 预演结果 否决理由 预算选择 冲突消解")]
+    F3[("artifacts 区块 沙箱应用 游戏 视频卡 版本化")]
+    F4[("evidence 主张图 claim到快照或commit行号 分级L0到L3")]
+    F5[("trace 采样 可回放区间 成本与扇出")]
+    MET["纵深指标 预演捕获率 自验拒收率 引用守恒拦截率 召回命中率 泄答拦截率 戳覆盖率"]
+  end
+
+  subgraph EVO["受控进化"]
+    Z1["trace与学习结果收集"]
+    Z2["失败归因 低置信转人工打标"]
+    Z3["提案 skill 工具描述 检索参数 调色板成本 动作先验"]
+    Z4{{"留出集与OOD 相对结构基线增益 罕见转移加权"}}
+    Z5{{"人工批准 金丝雀 回滚仅文本与参数"}}
+    Z6{{"日落测试 拆死规定需两轮一致"}}
+    Z7[("变体谱系 经验卡版本hash")]
+  end
+
+  subgraph INSPECT["站长 AI 巡检 owner-only"]
+    IN1["健康 provider 站点探测"]
+    IN2["一致性 verifyEvents verifySiteLogs 断链 CAS冲突"]
+    IN3["成本与扇出 网关排队 极深档压力"]
+    IN4["链路完整性 空列率 无戳主张 孤岛状态 兜底内容残留扫描"]
+    IN5{{"只诊断提案 修复全部人批"}}
+  end
+
+  subgraph SURF["呈现面 每个面都有读投影与写回观测"]
+    P1["答复流 区块化生成式UI"]
+    P2["计划 掌握度 复习队列"]
+    P3["卡片与SRS"]
+    P4["Vault 与图谱 双链"]
+    P5["导图 服务端化"]
+    P6["宫殿 阅读器"]
+    P7["Canvas 协作"]
+    P8["梦境 种子"]
+    P9["工作流"]
+    P10["社区 经验卡 徽章"]
+    P11["台账 成就 用量 成本曲线"]
+    P12["证据抽屉 限流 点论断看证据与回放"]
+    P13["我的画像与记忆 可查可改可删"]
+    P14["沙箱应用区 游戏 实验 视频 图示"]
+  end
+
+  subgraph GOV["治理"]
+    Q1["模型分档 worker便宜 lead critic强"]
+    Q2["MCP skills 插件 市场 OpenAPI agent-card"]
+    Q3["管理员TOTP 用户 配额 站点上界"]
+    Q4["日志诊断 健康"]
+    Q5{{"密钥不入源码 路由不改名 functions与server同构 无worker用pull续跑"}}
+  end
+
+  %% ---- 入口双向：读投影 + 写观测 ----
+  A1 & A3 & A4 & A7 & A8 & A9 & A10 & A11 & A12 & A13 & A14 --> BM
+  A2 --> A1
+  A5 --> SP
+  A6 --> SP
+  BM --> GW
+  GW --> L0
+  P2 -.->|"用户操作回写"| A8
+  P3 -.->|"复习作答回写"| A9
+  P5 -.->|"编辑与移动节点回写"| A10
+  P6 -.->|"阅读进度与标注回写"| A10
+  P7 -.->|"协作提案回写"| A11
+  P8 -.->|"种子采纳回写"| A10
+  P9 -.->|"节点运行结果回写"| A12
+  P10 -.->|"经验采纳回写"| A13
+  P14 -.->|"游戏与实验表现回写"| A1
+  P12 -.->|"质疑触发复核"| V0
+  P13 -.->|"修正删除记忆"| MEM
+
+  %% ---- 能力召回 ----
+  L0 -->|"按任务召回"| HY
+  HY --> CI
+  DIR --> L0
+  DISC -.->|"目录外发现"| CI
+  MCP & SKL & EXP & MEM --> CI
+  NEG -.->|"改目录后回归"| CI
+  CI -->|"命中能力"| WORKERS
+
+  %% ---- 委派与并行 ----
+  L0 --> SP
+  SP --> SPEC
+  SPEC --> PF
+  PF -->|"语义可疑先改spec"| SP
+  PF -->|"通过"| TOPO
+  TOPO -->|"有环即拒"| G2
+  TOPO -->|"同层并行"| W1 & W2 & W3 & W4 & W5 & W8 & W9
+  W1 & W2 & W3 & W4 & W5 & W8 --> CT
+  CT -->|"acceptance_ref缺项即判未完成"| ROUND
+  CT -->|"解释冲突"| DIVERGE
+  DIVERGE --> ROUND
+  ROUND -->|"预算内再派"| SP
+  ROUND -->|"够了"| AS1
+  L0 -->|"简单题直答"| FALLBK
+  FALLBK --> AS6
+
+  %% ---- 组装与UI ----
+  AS0 --> AS1
+  ROUND --> AS0
+  AS1 --> AS2 --> AS3
+  AS3 -->|"新增原子未查"| V0
+  AS3 -->|"守恒通过"| RB
+  AS4 --> AS1
+  AS6 --> RB
+  RU -.-> RB
+  RB --> REG --> SANDB
+  STYLE --> RB
+  REG --> REGEN
+  REGEN -->|"原子diff"| G2
+  REGEN -.->|"单块重生成"| RB
+  SEND -.-> L0
+  REG --> P1
+  SANDB --> P14
+
+  %% ---- 纯生成产物 ----
+  W9 --> GB & GG & GV & GL & GM
+  GB --> GF
+  GG --> GF
+  GL --> GF
+  GF -.->|"失败回喂"| W9
+  GB & GG & GV & GL & GM --> REG
+  GG --> LB4
+  GL --> LB4
+  GV -->|"看完即测"| LB1
+  GM --> P4
+  Z6 -.->|"S9 拆除"| GZ
+  GZ -.->|"残留由巡检发现"| IN4
+
+  %% ---- 教学 ----
+  L0 -->|"学习意图"| PAL
+  TRI --> POL
+  RUB -.->|"否决须写理由"| F2
+  POL --> PAL
+  CON --> PAL
+  INT --> LB1
+  REP --> PAL
+  DISC2 --> G1
+  PAL -->|"讲解例题"| G1
+  G1 --> LB2
+  AFF --> COMF
+  COMF -->|"重讲更小台阶或给能赢的题"| PAL
+  RWD --> POL
+  W5 --> TRI
+
+  %% ---- 学研融合 ----
+  W5 -->|"讲到可疑结论"| F1
+  F1 --> W1
+  F1 -->|"变成学生任务"| PAL
+  F2 --> V0
+  W1 --> F3
+  F3 -->|"简化版入课程"| P4
+  LB3 --> F4
+  F4 --> W1
+  F4 -->|"学生参与找错"| PAL
+  F5 --> P12
+  V7 --> F5
+
+  %% ---- 查证 ----
+  V0 --> V1 --> V2 --> V3 --> V4
+  V6 -.-> V0
+  V1 & V4 --> V5
+  V5 --> V7
+  V7 --> VA
+  VA ==> F4
+  V7 --> G2
+  V7 -->|"不通过"| V8
+  V7 -->|"服务不可用"| V9
+  V8 -.->|"缺陷单回Lead决定怎么补"| ROUND
+  V9 --> AS6
+  W6 --> V0
+  VA -->|"写账本即抛错 常驻断言"| G3
+
+  %% ---- 账本 ----
+  PAL -->|"观测"| G3
+  G3 --> LB1 & LB3
+  LB4 --> G3
+  LB1 --> FS & KT & CAL
+  CAL --> LB1
+  LB3 --> BR
+  KT --> BR
+  FS --> BR
+  BR -->|"简报"| L0
+  BR -.->|"顾问信号可否决"| TRI
+  BR --> P2 & P3
+
+  %% ---- 快照与事实 ----
+  W1 & W2 & W3 & W4 --> SNAP[("文献与代码快照 签名 owner隔离 不可变")]
+  SNAP --> F4
+  W7 -.-> MEM
+  CT ==> F5
+  ROUND ==> F2
+  AS1 ==> F3
+  G2 ==> F1
+  F1 & F2 & F3 & F4 --> BR
+  F1 & F4 & F5 --> MET
+  F5 --> P12
+  V7 --> P12
+  MET --> Z4
+
+  %% ---- 进化 ----
+  F5 & F4 & F2 --> Z1
+  Z1 --> Z2 --> Z3 --> G4
+  G4 --> Z4 --> Z5 --> Z7
+  Z2 -.->|"低置信"| V8
+  Z7 -->|"发布skill与参数"| SKL
+  Z7 -->|"经验卡"| EXP
+  Z6 -.->|"拆死规定"| RUB
+  Z5 -->|"回滚不回退事实层"| F1
+
+  %% ---- 巡检 ----
+  F1 --> IN1
+  F4 --> IN2
+  F5 --> IN3
+  LB1 --> IN4
+  IN1 & IN2 & IN3 & IN4 --> IN5
+  IN5 --> Z3
+  IN5 --> P11
+  Q3 --> IN5
+  Q4 --> IN2
+
+  %% ---- 团队与Region ----
+  W8 --> A5
+  A5 -->|"黑板论断共享 过来源打标"| V0
+  A6 -->|"上行打标并入registry"| F3
+  A6 -->|"下行learnerBrief摘要 不给原始账本"| L0
+
+  %% ---- 治理 ----
+  Q1 --> L0
+  Q1 --> V0
+  Q2 --> MCP & SKL
+  Q3 --> BM & GW
+  Q3 --> Q4
+  Q5 --> Q3
+  Q4 --> F1
+
+  class G1,G2,G3,G4,TOPO,PF,V0,V3,V5,V6,V8,V9,VA,DISC2,IN5,Z4,Z5,Z6,Q3,Q5,GW hard
+  class L0,SP,ROUND,FALLBK,DIVERGE,W1,W2,W3,W4,W5,W8,W9,CT,AS1,AS2,AS4,HY,DISC,DIR,PAL,TRI,POL,CON,RUB,COMF soft
+  class CI,MEM,SNAP,LB1,LB2,LB3,LB4,F1,F2,F3,F4,F5,Z7 store
+  class GB,GG,GV,GL,GM,GF,GZ,F1,F2,F3,F4,F5,FUSE,REGEN,SEND,MET,IN4,LB4 new
+  class REG,RB,SANDB,STYLE,GB,GG,GV,GL,GM ui
+```
+
+> 呈现层这次每个面都有两条边：`BR → P*`（投影进来）与 `P* -.-> A*`（观测写回）。截图里那条横带之所以像孤岛，就是因为原来只有前者。

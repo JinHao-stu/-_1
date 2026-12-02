@@ -14,6 +14,7 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import crypto from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -131,8 +132,53 @@ const attribution = `# 共屿自治区 · 第三方来源与许可
 - 商标归属原权利人；本项目不复用其名称与标识，仅按 Apache-2.0 复用代码并保留署名。
 `
 
+/**
+ * 产物自检：机械改写最容易留下「看起来成功、运行时才崩」的隐患。
+ * 这几项都是确定性字符串检查，命中即写进 manifest.warnings，
+ * RegionView 与站长巡检据此把「白屏」变成「有原因的降级面板」。
+ */
+function inspectBundle(target) {
+  const warnings = []
+  const indexFile = path.join(target, 'index.html')
+  if (!fs.existsSync(indexFile)) return { warnings: ['缺少 index.html：自治区界面必然 404'] }
+  const index = fs.readFileSync(indexFile, 'utf8')
+  const entry = index.match(/<script[^>]+src="([^"]+\.js)"/)
+  if (!entry) warnings.push('index.html 找不到入口 script 标签')
+  else if (!fs.existsSync(path.join(target, entry[1].replace(/^\/region\//, '')))) warnings.push(`入口脚本缺失：${entry[1]}`)
+  let unprefixedApi = 0
+  let unprefixedAssets = 0
+  for (const file of walk(target)) {
+    if (!['.js', '.css', '.html', '.webmanifest'].includes(path.extname(file))) continue
+    const text = fs.readFileSync(file, 'utf8')
+    unprefixedApi += (text.match(/["'`(](?!\/functions\/v1\/app)\/api\//g) || []).length
+    unprefixedAssets += (text.match(/["'`(](?!\/region)\/assets\//g) || []).length
+  }
+  if (unprefixedApi) warnings.push(`${unprefixedApi} 处 /api/ 未加前缀，本地会命中主站 HTML 导致 JSON 解析崩溃`)
+  if (unprefixedAssets) warnings.push(`${unprefixedAssets} 处 /assets/ 未加前缀，静态资源会 404`)
+  return {
+    indexHash: crypto.createHash('sha256').update(index).digest('hex').slice(0, 16),
+    entry: entry ? entry[1] : '',
+    warnings,
+  }
+}
+
+const inspection = dry ? { warnings: [] } : inspectBundle(TARGET)
+const manifest = {
+  product: 'coisle-region',
+  builtAt: new Date().toISOString(),
+  source: SOURCE,
+  files: report.copied,
+  patched: report.patched,
+  bytes: report.bytes,
+  indexHash: inspection.indexHash || '',
+  entry: inspection.entry || '',
+  warnings: inspection.warnings || [],
+  bridge: 'coisle.region.v1',
+}
+
 if (!dry) {
   fs.writeFileSync(path.join(TARGET, 'ATTRIBUTION.md'), attribution)
+  fs.writeFileSync(path.join(TARGET, 'region-manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
   for (const [from, name] of [[LICENSE_SOURCE, 'LICENSE.upstream.txt'], [NOTICE_SOURCE, 'NOTICE.upstream.txt']]) {
     if (fs.existsSync(from)) fs.copyFileSync(from, path.join(TARGET, name))
   }
@@ -141,3 +187,5 @@ if (!dry) {
 console.log(`自治区同步${dry ? '（试运行）' : ''}：${report.copied} 个文件，${report.patched} 个已改写，${(report.bytes / 1048576).toFixed(1)} MB → app/dist/region`)
 console.log('丢弃：', report.dropped.join(', ') || '无')
 for (const [key, count] of Object.entries(report.rewrites)) console.log(`  ${String(count).padStart(5)} × ${key}`)
+if (manifest.indexHash) console.log(`  入口指纹 ${manifest.indexHash} · ${manifest.entry}`)
+for (const warning of manifest.warnings) console.log(`  ⚠ ${warning}`)

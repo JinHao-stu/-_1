@@ -200,7 +200,9 @@ export const getPlan = () => api('/api/plan')
 export const savePlanApi = (plan) => api('/api/plan', { method: 'PUT', body: { plan } })
 export const saveMasteryApi = (mastery) => api('/api/plan/mastery', { method: 'POST', body: { mastery } })
 export const importPlanApi = (items, baseVersion) => api('/api/plan/import', { method: 'POST', body: baseVersion === undefined ? { items } : { items, baseVersion } })
-export const recordMasteryApi = (conceptId, correct, requestId) => api('/api/mastery/attempt', { method: 'POST', body: { conceptId, correct, requestId } })
+// meta 是四账本的证据来源：surface / hintUsed / itemKind / itemIssuedAt。
+// 服务端会校验并可能降级，缺了它三列永远是空的。
+export const recordMasteryApi = (conceptId, correct, requestId, meta = {}) => api('/api/mastery/attempt', { method: 'POST', body: { conceptId, correct, requestId, meta } })
 
 export const getCanvas = () => api('/api/canvas')
 export const saveCanvasApi = (canvas) => api('/api/canvas', { method: 'PUT', body: { canvas } })
