@@ -4796,6 +4796,25 @@ async function route(req, res) {
         mastery: planMod.publicPlan(result.plan).mastery,
       })
     }
+    if (pathname === '/api/reading') {
+      const readingMod = await import('../functions/reading.mjs')
+      const palaceDoc = store.readJSON('palace.json', null) || { version: 1, at: '', entries: {} }
+      const current = readingMod.normalizeReading(palaceDoc.reading)
+      if (req.method === 'GET') return json(res, 200, { reading: current, digest: readingMod.readingDigest(current) })
+      if (req.method !== 'PUT' && req.method !== 'POST') return fail(res, 405, '方法不允许')
+      const body = await readBody(req)
+      const incoming = readingMod.normalizeReading(body?.reading ?? body)
+      const { merged, changed } = readingMod.mergeReading(current, incoming)
+      if (JSON.stringify(merged).length > 2400000) return fail(res, 413, '阅读记录过大，请先清理房间对话', 'READING_TOO_LARGE')
+      store.writeJSON('palace.json', { ...palaceDoc, reading: merged })
+      await appendLocalEvents([{
+        type: 'reading.synced',
+        at: new Date().toISOString(),
+        actor: 'user',
+        payload: { locations: changed.locations.length, rooms: changed.rooms.length, prefs: changed.prefs },
+      }])
+      return json(res, 200, { ok: true, reading: merged, changed })
+    }
     if (pathname === '/api/palace/layout') {
       const planDoc = store.readJSON('palace.json', null) || { version: 1, at: '', entries: {} }
       if (req.method === 'GET') return json(res, 200, { version: 1, layout: planDoc.layout || null, updatedAt: planDoc.layout?.updatedAt || '' })

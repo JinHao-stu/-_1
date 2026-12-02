@@ -13,6 +13,7 @@ import { useSession } from '../../lib/session-context.jsx'
 import { streamChatWithReasoning } from '../../components/chat/chat-stream.js'
 import { readReasoningEffort } from '../../components/ai/chat-prefs.js'
 import { getOwnerScope } from '../../lib/owner-scope.js'
+import { pullReading, pushRoomChat, roomChatMessages } from '../../lib/reading.js'
 import { dueLabel } from '../../lib/srs.js'
 import { countWords } from './model.js'
 import { iconOf } from './icons.js'
@@ -362,7 +363,7 @@ export function Room({ cell, summary, note, cards = [], course, tab, onClose, on
 
   useEffect(() => {
     try {
-      const raw = JSON.parse(localStorage.getItem(`coisle.palace.roomChat.v1.${ownerScope}.${cell.id}`) || '[]')
+      const raw = roomChatMessages(cell.id)
       setRoomChat(Array.isArray(raw) ? raw.slice(-30) : [])
     } catch { setRoomChat([]) }
     roomLoadedRef.current = cell.id
@@ -373,6 +374,7 @@ export function Room({ cell, summary, note, cards = [], course, tab, onClose, on
   useEffect(() => {
     if (roomLoadedRef.current !== cell.id) return
     try { localStorage.setItem(`coisle.palace.roomChat.v1.${ownerScope}.${cell.id}`, JSON.stringify(roomChat.slice(-30))) } catch { /* ignore */ }
+    pushRoomChat(cell.id, roomChat.slice(-30))
   }, [cell.id, roomChat])
 
   useEffect(() => {

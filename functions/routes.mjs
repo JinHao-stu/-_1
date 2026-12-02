@@ -80,6 +80,7 @@ import { authorizeDispatch, recordDispatch } from './gateway.mjs'
 import { RENDER_TOOL_PROTOCOL, readMe } from './block-registry.mjs'
 import { attributeFailures, appendLineage, canaryPlan, evaluateCandidate, evolutionDigest, normalizeEvolution, proposeEdits, screenCandidate } from './evolution.mjs'
 import { observationFromActivity } from './performance.mjs'
+import { mergeReading, normalizeReading, readingDigest } from './reading.mjs'
 import { deleteDoc, mindmapDigest, normalizeMindmapLibrary, putDoc, removeLibraryEntry, upsertLibrary, upsertLibraryBatch } from './mindmaps.mjs'
 import { normalizeArtifact } from './artifact-registry.mjs'
 import { webSearch, webRead, wikiLookup, buildWebSearchSummary } from './web-tools.mjs'
@@ -2608,6 +2609,26 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         if (JSON.stringify(payload).length > 4 * 1024 * 1024) return fail(413, '知栖数据超过 4MB，请先导出备份并清理', 'TOO_LARGE')
         await writeDoc(db, ownerId, DOC_KEYS.palace, payload)
         return json({ ok: true, at: payload.at, entries: Object.keys(entries).length })
+      }
+
+      /* 阅读记录：EPUB 进度、阅读偏好、房间内对话，逐键取较新者合并。 */
+      if (path === '/api/reading') {
+        const doc = await ensureDoc(db, ownerId, DOC_KEYS.palace)
+        const current = normalizeReading(doc?.reading)
+        if (method === 'GET') return json({ reading: current, digest: readingDigest(current) })
+        if (method !== 'PUT' && method !== 'POST') return fail(405, '方法不允许')
+        const body = await readJson(request)
+        const incoming = normalizeReading(body?.reading ?? body)
+        const { merged, changed } = mergeReading(current, incoming)
+        if (JSON.stringify(merged).length > 2_400_000) return fail(413, '阅读记录过大，请先清理房间对话', 'READING_TOO_LARGE')
+        await writeDoc(db, ownerId, DOC_KEYS.palace, { ...(doc && typeof doc === 'object' ? doc : { version: 1, at: '', entries: {} }), reading: merged })
+        appendOwnerEvents(ownerId, [{
+          type: 'reading.synced',
+          at: nowISO(),
+          actor: 'user',
+          payload: { locations: changed.locations.length, rooms: changed.rooms.length, prefs: changed.prefs, total: readingDigest(merged) },
+        }]).catch(() => {})
+        return json({ ok: true, reading: merged, changed })
       }
 
       /* 知栖布局：只存用户摆出来的位置与视角，换设备不再对着空房间。 */

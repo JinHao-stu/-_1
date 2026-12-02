@@ -8,6 +8,7 @@ import { ArrowLeft, BookOpen, ChevronLeft, ChevronRight, Languages, List, Loader
 import { getJson } from '../../lib/api.js'
 import { useApp } from '../../lib/app-context.jsx'
 import { getOwnerScope } from '../../lib/owner-scope.js'
+import { pullReading, pushPrefs, pushProgress, savedLocationFor } from '../../lib/reading.js'
 import { loadEpubLib } from './files.js'
 
 const locationKey = (cellId) => `coisle.palace.epub.v1.${getOwnerScope()}.${cellId}`
@@ -128,13 +129,13 @@ export default function EpubReader({ open, cell, record, onClose, onAsk, onExcer
           setAtStart(Boolean(location?.atStart))
           setAtEnd(Boolean(location?.atEnd))
           setPercent(Math.max(0, Math.min(100, Math.round(Number(location?.start?.percentage || 0) * 100))))
-          try {
-            if (location?.start?.cfi) localStorage.setItem(locationKey(cell.id), location.start.cfi)
-          } catch { /* quota */ }
+          // 本地即时写 + 去抖上云：换设备还能回到同一页。
+          if (location?.start?.cfi) pushProgress(cell.id, location.start.cfi)
         })
 
-        let saved = ''
-        try { saved = localStorage.getItem(locationKey(cell.id)) || '' } catch { saved = '' }
+        // 打开前与云端对齐一次：拉不到就用本地缓存，不阻塞阅读。
+        await pullReading().catch(() => {})
+        const saved = savedLocationFor(cell.id)
         await rendition.display(saved || undefined)
         if (alive) setLoading(false)
       } catch (err) {
@@ -162,7 +163,9 @@ export default function EpubReader({ open, cell, record, onClose, onAsk, onExcer
       rendition.themes.override('background', theme === 'night' ? '#1c1a17' : theme === 'sepia' ? '#f4ecd8' : '#fbf8f1')
     } catch { /* theme after destroy */ }
     try { localStorage.setItem('coisle.palace.epub.font', String(fontSize)) } catch { /* ignore */ }
+    pushPrefs({ fontSize, theme })
     try { localStorage.setItem('coisle.palace.epub.theme', theme) } catch { /* ignore */ }
+    pushPrefs({ fontSize, theme })
   }, [fontSize, theme, loading])
 
   useEffect(() => {
