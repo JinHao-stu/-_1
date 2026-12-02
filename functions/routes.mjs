@@ -5598,6 +5598,11 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           actor: 'agent',
           payload: {
             claimId: result.claimId,
+            // 事件里必须留 claimKey/claim：证据抽屉的回放只能按这两样把"盖戳"这一步接回论断，
+            // 只留 claimId 的话，按论断原文查链永远看不到自己查过。
+            claimKey: result.claimKey || (result.claim ? `claim:${String(result.claim).trim().slice(0, 110)}` : ''),
+            claim: String(result.claim || '').slice(0, 200),
+            stampId: result.stampId || '',
             verdict: result.verdict,
             pass: result.pass === true,
             failClosed: result.failClosed === true,

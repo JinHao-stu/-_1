@@ -4332,6 +4332,10 @@ async function handleVerifierClaimPackage(req, res) {
     actor: 'agent',
     payload: {
       claimId: result.claimId,
+      // 与云端同构：留 claimKey/claim/stampId，抽屉的回放才能把盖戳这一步接回原论断。
+      claimKey: result.claimKey || (result.claim ? `claim:${String(result.claim).trim().slice(0, 110)}` : ''),
+      claim: String(result.claim || '').slice(0, 200),
+      stampId: result.stampId || '',
       verdict: result.verdict,
       pass: result.pass === true,
       failClosed: result.failClosed === true,

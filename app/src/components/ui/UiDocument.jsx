@@ -116,11 +116,22 @@ function ZoomFrame({ children, label = '图' }) {
 }
 
 function FigureBlock({ block }) {
+  const shapes = Array.isArray(block.shapes) ? block.shapes : []
+  const width = Number(block.width) > 0 ? Number(block.width) : 480
+  const height = Number(block.height) > 0 ? Number(block.height) : 260
+  if (!shapes.length) {
+    // 结构不完整的图必须自己降级：让它抛出去，用户看到的就是一句"展示块降级"而不是原有文字。
+    return (
+      <BlockFrame type="figure" title={block.title} caption={block.caption || '这张图缺少可绘制的形状，先保留文字说明'} evidence={block.evidence}>
+        {block.md ? <Markdown text={String(block.md).slice(0, 2000)} /> : null}
+      </BlockFrame>
+    )
+  }
   return (
     <BlockFrame type="figure" title={block.title} caption={block.caption} evidence={block.evidence}>
       <div className="ui-svg-wrap">
-        <svg viewBox={`0 0 ${block.width} ${block.height}`} role="img" style={{ width: '100%', height: 'auto' }} aria-label={block.title || '示意图'}>
-          {block.shapes.map((shape, index) => {
+        <svg viewBox={`0 0 ${width} ${height}`} role="img" style={{ width: '100%', height: 'auto' }} aria-label={block.title || '示意图'}>
+          {shapes.map((shape, index) => {
             const common = { key: index, stroke: 'var(--accent)', fill: 'none', strokeWidth: 1.5 }
             if (shape.type === 'rect') return <rect {...common} x={shape.x} y={shape.y} width={shape.width} height={shape.height} rx={shape.rx || 0} />
             if (shape.type === 'circle') return <circle {...common} cx={shape.cx} cy={shape.cy} r={shape.r} />

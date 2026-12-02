@@ -9,6 +9,7 @@
     "build": "npm --prefix app run build",
     "test": "node dev/cloud-harness.mjs",
     "dev:api": "node server/index.js",
-    "dev:web": "npm --prefix app run dev"
+    "dev:web": "npm --prefix app run dev",
+    "video:check": "node dev/video-live-check.mjs"
   }
 }

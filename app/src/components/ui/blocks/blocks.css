@@ -844,3 +844,7 @@
 .ui-block-actions button:hover { color: var(--ink-1); border-color: var(--accent); }
 .ui-block-actions button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) { .ui-block-actions { transition: none; } }
+/* 触屏没有 hover：动作行必须常驻，否则「看证据 / 重生成这一块」在手机上根本点不到。 */
+@media (hover: none) {
+  .ui-block-actions { opacity: 1; transform: none; pointer-events: auto; position: static; justify-content: flex-end; margin: -4px 2px 4px 0; }
+}
