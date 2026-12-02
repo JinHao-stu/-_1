@@ -180,6 +180,42 @@ function collectStamps({ messages = [], events = [], inline = [], claim, claimId
   return out.slice(0, TRACE_LIMITS.stamps)
 }
 
+/**
+ * 同一份文档里**别的论断**的戳。它们不能给本句背书，但必须说出来：
+ * 「这一句压根没查过」和「查过、核的是另一句」是两件事，
+ * 混成一句"还没有查证戳"会把用户推向重复复核，也会让站长把覆盖率读错。
+ */
+function collectAdjacentStamps({ messages = [], inline = [], claim, claimId, limit = 6 }) {
+  const mine = new Set([str(claimId, 100), claim ? factKey('claim', claim) : ''].filter(Boolean))
+  const rows = [...list(inline)]
+  for (const message of list(messages)) {
+    rows.push(...list(message?.meta?.stamps))
+    for (const doc of list(message?.ui)) rows.push(...list(doc?.meta?.stamps))
+  }
+  const out = []
+  const seen = new Set()
+  for (const raw of rows) {
+    if (!isRecord(raw) || !raw.signature || !str(raw.signature.value, 128)) continue
+    const normalized = normalizeVerifierStamp(raw)
+    if (!normalized || !normalized.id || seen.has(normalized.id)) continue
+    const isMine = mine.has(str(normalized.claimId, 100))
+      || mine.has(str(normalized.claimKey, 120))
+      || (claim && str(normalized.claim, TRACE_LIMITS.claim) === str(claim, TRACE_LIMITS.claim))
+    if (isMine) continue
+    seen.add(normalized.id)
+    out.push({
+      id: normalized.id,
+      claim: str(normalized.claim, TRACE_LIMITS.claim),
+      verdict: normalized.verdict,
+      pass: normalized.pass === true,
+      at: normalized.at,
+      signatureOk: verifyStampSignature(raw).ok === true,
+    })
+    if (out.length >= limit) break
+  }
+  return out
+}
+
 /* --------------------------- 决策回放 --------------------------- */
 
 const STEP_LABELS = {
@@ -331,9 +367,15 @@ export function traceEvidence(input = {}) {
             ? 'sources_only'
             : 'no_evidence'
 
+  // 本句没戳时，才去看同文档有没有"核的是别句"的戳——两种空缺必须分开说。
+  const adjacentStamps = stamps.length ? [] : collectAdjacentStamps({ messages, inline: list(src.stamps), claim, claimId })
   const missingSteps = []
   if (!claim && !claimId) missingSteps.push('没有传入论断，无法定位这条链路')
-  if (!stamps.length) missingSteps.push('这条论断还没有查证戳：有来源不等于已核实')
+  if (!stamps.length && adjacentStamps.length) {
+    missingSteps.push(`本句没有查证戳；同一份文档里有 ${adjacentStamps.length} 条戳，但核的是别的句子——不能拿来给这一句背书`)
+  } else if (!stamps.length) {
+    missingSteps.push('这条论断还没有查证戳：有来源不等于已核实')
+  }
   if (!replay.length) missingSteps.push('决策回放为空：这段时间内没有与该论断/该概念对得上的落账动作')
   if (!sources.length) missingSteps.push('没有任何可点开的来源')
 
@@ -356,6 +398,7 @@ export function traceEvidence(input = {}) {
     latestStamp: latest ? latest.id : '',
     latestVerdict: latest ? latest.verdict : '',
     signatureBroken: brokenChain,
+    adjacentStamps,
     missingSteps,
     note: explainTrace({
       claim,

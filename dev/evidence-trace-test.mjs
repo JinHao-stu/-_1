@@ -158,6 +158,29 @@ test('the stamp store dedupes the same stamp across message, event and request',
 
 /* --------------------------- 限流 --------------------------- */
 
+test('a stamp for another sentence is adjacent, never this claim\'s verification', () => {
+  const stamp = realStamp('另一句被核过的话')
+  const trace = traceEvidence({
+    claim: CLAIM,
+    now: NOW,
+    messages: [{ role: 'assistant', meta: { stamps: [stamp] } }],
+    stamps: [stamp],
+    evidence: [{ id: 'ex', url: 'https://x.example.org/e', title: 'E', tier: 'L2', chars: 900 }],
+  })
+  assert.equal(trace.stamps.length, 0, '别句的戳不能算到本句头上')
+  assert.equal(trace.verified, false)
+  assert.equal(trace.adjacentStamps.length, 1)
+  assert.equal(trace.adjacentStamps[0].signatureOk, true)
+  assert.ok(trace.missingSteps.some((line) => /核的是别的句子/.test(line)))
+})
+
+test('the adjacent list stays empty once this claim has its own stamp', () => {
+  const stamp = realStamp()
+  const trace = traceEvidence({ claim: CLAIM, claimId: stamp.claimId, now: NOW, messages: [{ role: 'assistant', meta: { stamps: [stamp] } }] })
+  assert.equal(trace.stamps.length, 1)
+  assert.deepEqual(trace.adjacentStamps, [])
+})
+
 test('sources recorded inside a stamp still show up in the drawer', () => {
   const stamp = realStamp()
   const trace = traceEvidence({ claim: CLAIM, claimId: stamp.claimId, now: NOW, messages: [{ role: 'assistant', meta: { stamps: [stamp] } }] })
