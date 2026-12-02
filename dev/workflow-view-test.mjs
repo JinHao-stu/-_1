@@ -22,6 +22,7 @@ let hookCursor
 let hookSlots
 let effectSlots
 let pendingEffects
+const observationCalls = []
 
 function useState(initial) {
   const index = hookCursor++
@@ -105,6 +106,11 @@ function resolveImport(id) {
     }
   }
   if (id.endsWith('/lib/workflow-runner.js')) return { runWorkflow, workflowRunMarkdown }
+  // 观测写回是「发一次就不管」的旁路：这里只记录调用，不发网络请求。
+  if (id.endsWith('/lib/observation.js')) return {
+    observeWorkflowStep: (flow, step, status) => { observationCalls.push({ flow: flow?.id, step: step?.id, status }) },
+    recordSurfaceObservation: (input) => { observationCalls.push(input) },
+  }
   if (id.endsWith('.css')) return {}
   throw new Error(`Unexpected component import: ${id}`)
 }
@@ -117,7 +123,7 @@ function loadWorkflowsView() {
       const { output } = await rolldownBuild({
         input,
         external: (id) => id === 'react' || id.startsWith('react/') || id === 'lucide-react'
-          || id.endsWith('.css') || id.endsWith('.jsx') || id.endsWith('shared.js') || id.endsWith('/workflow-executor.js') || id.endsWith('/workflow-runner.js'),
+          || id.endsWith('.css') || id.endsWith('.jsx') || id.endsWith('shared.js') || id.endsWith('/workflow-executor.js') || id.endsWith('/workflow-runner.js') || id.endsWith('/observation.js'),
         platform: 'node',
         output: { format: 'cjs' },
       })
@@ -178,6 +184,7 @@ function createHarness(WorkflowsView) {
   hookSlots = []
   effectSlots = []
   pendingEffects = []
+  observationCalls.length = 0
   return {
     calls: { executions: [], saves: [] },
     render() {
@@ -210,6 +217,9 @@ test('workflow view retries only report persistence without rerunning completed 
   await button(tree, '开始运行').props.onClick()
   tree = harness.render()
   assert.deepEqual(harness.calls.executions, ['s1', 's2'])
+  // 每个跑完的节点都往事实层写一次观测（画布 / 种子 / 工作流共用的第二条边）。
+  assert.deepEqual(observationCalls.map((item) => item.step), ['s1', 's2'])
+  assert.ok(observationCalls.every((item) => item.status === 'succeeded' && item.flow === 'wf-ui'))
   assert.match(textOf(tree), /报告保存失败/)
   assert.equal(harness.calls.saves.length, 1)
 

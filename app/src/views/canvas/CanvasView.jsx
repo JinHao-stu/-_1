@@ -19,6 +19,7 @@ import {
 import { exportDoc, exportMarkdown, exportPdf } from '../../lib/exporters.js'
 import { parseDocumentFile } from '../../lib/parse-file.js'
 import { extractFileApi, getJson } from '../../lib/api.js'
+import { observeCanvasProposals } from '../../lib/observation.js'
 import { createSaveQueue } from '../../lib/save-queue.js'
 import './canvas.css'
 
@@ -594,6 +595,7 @@ export default function CanvasView({ payload, onConsumePayload, onNavigate }) {
       note: '', manual: true, auto: false, bidirectional: true,
     }
     apply({ ...current, edges: buildEdges(current.nodes, [...current.edges, edge]) })
+    observeCanvasProposals('link', [{ from: connectFrom, to: node.id, reason: '手动建立双向关系' }], '手动连线 1 条')
     setConnectFrom(null)
     setActiveEdgeId(edge.id)
     showToast('已创建双向关系，可编辑标签与注解', 'success')
@@ -775,6 +777,8 @@ export default function CanvasView({ payload, onConsumePayload, onNavigate }) {
 
   const rejectProposal = (id) => {
     // Rejection only edits the transient suggestion list; it never saves the canvas.
+    const target = proposals.find((proposal) => proposal.id === id) || { id }
+    observeCanvasProposals('reject', [target], '驳回一条连线建议')
     setProposals((previous) => previous.filter((proposal) => proposal.id !== id))
     setSelectedProposals((previous) => {
       const next = new Set(previous)
@@ -795,6 +799,11 @@ export default function CanvasView({ payload, onConsumePayload, onNavigate }) {
     }
     apply({ ...current, edges: result.edges })
     setActiveEdgeId(result.edges[result.edges.length - 2]?.id || null)
+    // 观测写回：采纳建议 = 学习者主动确认了一组关系，进事实层当参与度证据；
+    // 建议里没有概念 id，所以它不会（也不该）改掌握度。失败只留控制台信息。
+    const approvedSet = new Set(result.approved)
+    observeCanvasProposals('link', items.filter((item) => approvedSet.has(item?.id)),
+      `确认 ${result.approved.length} 条建议${result.skipped.length ? ` · 跳过 ${result.skipped.length} 条` : ''}`)
     showToast(`已确认 ${result.approved.length} 条建议并创建双向手动关系${result.skipped.length ? `，跳过 ${result.skipped.length} 条失效建议` : ''}`, 'success')
   }
 

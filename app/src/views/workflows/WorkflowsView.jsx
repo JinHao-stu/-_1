@@ -10,6 +10,7 @@ import { useToast } from '../shared.js'
 import { useApp } from '../../lib/app-context.jsx'
 import { createWorkflowExecutor, saveWorkflowReport } from '../../lib/workflow-executor.js'
 import { runWorkflow, workflowRunMarkdown } from '../../lib/workflow-runner.js'
+import { observeWorkflowStep } from '../../lib/observation.js'
 import '../../styles/workflows.css'
 
 const STEP_KINDS = [
@@ -65,6 +66,7 @@ export default function WorkflowsView({ onNavigate, payload = null, onConsumePay
   const reportAttempt = useRef(null)
   const reportSavingRef = useRef(false)
   const liveOutput = useRef(new Map())
+  const observedSteps = useRef(new Set())
   const running = ['running', 'stopping'].includes(runResult?.status)
 
   useEffect(() => {
@@ -170,6 +172,7 @@ export default function WorkflowsView({ onNavigate, payload = null, onConsumePay
     runController.current = controller
     reportAttempt.current = null
     liveOutput.current = new Map()
+    observedSteps.current = new Set()
     setRunFlow(flow)
     setReportPath('')
     setReportError('')
@@ -191,7 +194,17 @@ export default function WorkflowsView({ onNavigate, payload = null, onConsumePay
         workflow: flow,
         execute,
         signal: controller.signal,
-        onStep: ({ run }) => {
+        onStep: ({ run, status, stepId, index }) => {
+          if (runToken.current === token && stepId && ['succeeded', 'failed', 'stopped'].includes(status)) {
+            const seen = observedSteps.current
+            const key = `${stepId}:${status}`
+            if (!seen.has(key)) {
+              seen.add(key)
+              // 观测写回：节点跑完记一次参与度。节点失败属于工程结果（模型超时、
+              // 检索没命中），不是「这个概念答错了」，所以不带 conceptId、不进掌握度。
+              observeWorkflowStep(flow, run?.results?.find((item) => item.id === stepId) || { id: stepId, index }, status)
+            }
+          }
           if (runToken.current === token) setRunResult(run)
         },
       })

@@ -78,9 +78,15 @@ import { degradedPlan, planLayers, resolveTurnBudget, validateSpec } from './sup
 import { dispatchDelegation, planDelegation, teamTaskText, workerSystemPrompt } from './delegation.mjs'
 import { authorizeDispatch, recordDispatch } from './gateway.mjs'
 import { RENDER_TOOL_PROTOCOL, readMe } from './block-registry.mjs'
+import { WRITE_DENIED_CODE, createVerifierContext, evidencePackageFrom, generatorFieldsOf, verifierAudit, verifyClaimPackage } from './verifier.mjs'
+import { conversationRegen, explainReuseDecision, regenerationPlan } from './atom-diff.mjs'
 import { attributeFailures, appendLineage, canaryPlan, evaluateCandidate, evolutionDigest, normalizeEvolution, proposeEdits, screenCandidate } from './evolution.mjs'
 import { buildCases, runOfflineEvaluation } from './evaluation.mjs'
 import { observationFromActivity } from './performance.mjs'
+import {
+  OBSERVATION_SURFACES, attemptPayloadFrom, ledgerConceptId, normalizeObservations, observationDigest,
+  recentObservations, recordObservation,
+} from './observation.mjs'
 import { mergeReading, normalizeReading, readingDigest } from './reading.mjs'
 import { deleteDoc, mindmapDigest, normalizeMindmapLibrary, putDoc, removeLibraryEntry, upsertLibrary, upsertLibraryBatch } from './mindmaps.mjs'
 import { normalizeArtifact } from './artifact-registry.mjs'
@@ -2064,6 +2070,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           '/api/focus/session': { get: { summary: '专注记录' }, post: { summary: '写入专注记录' } },
           '/api/assessment/answer': { post: { summary: '提交作答并评分' } },
           '/api/verify/adversarial': { post: { summary: '多路由对抗核验' } },
+          '/api/verify/claim-package': { post: { summary: '隔离查证与盖戳' } },
           '/api/web/search': { post: { summary: '联网搜索（Bing 主通道 / 百度降级 / DuckDuckGo 兜底）' } },
           '/api/media/netease/search': { get: { summary: '网易云歌曲搜索（站内代理）' }, post: { summary: '网易云歌曲搜索（站内代理）' } },
           '/api/media/netease/resolve': { get: { summary: '解析网易云歌曲音频（风控时返回明确错误）' }, post: { summary: '解析网易云歌曲音频' } },
@@ -2858,6 +2865,17 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
             updatedAt: nowISO(),
           }
           const next = [record, ...list.filter((c) => c.id !== id)].slice(0, 200)
+          /* S12 · 单块重生成的复用判定：只改排版可以沿用旧查证戳，新增/换来源/删事实必须重查。 */
+          const regen = conversationRegen(record.messages, existing?.messages)
+          if (regen) {
+            record.regen = { ok: regen.ok, reusable: regen.reusable, mustReverify: regen.mustReverify, atomsAdded: regen.atomsAdded, droppedFacts: regen.droppedFacts, note: regen.note }
+            appendOwnerEvents(ownerId, [{
+              type: regen.droppedFacts ? 'ui.regen.blocked' : regen.ok ? 'ui.regen.stamps_reused' : 'ui.regen.needs_reverify',
+              at: nowISO(),
+              actor: 'agent',
+              payload: { conversationId: id, blocks: regen.blocks, reusable: regen.reusable, mustReverify: regen.mustReverify, atomsAdded: regen.atomsAdded, atomsRemoved: regen.atomsRemoved, droppedFacts: regen.droppedFacts, note: regen.note.slice(0, 240) },
+            }]).catch(() => {})
+          }
           await writeDoc(db, ownerId, DOC_KEYS.conversations, next)
           return json(record)
         }
@@ -5042,6 +5060,115 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         })
       }
 
+      /* 统一观测写回 · 画布协作 / 梦境与种子 / 工作流编排共用的第二条边（v7）。
+         规则见 functions/observation.mjs：无 conceptId 只算参与度；结果型观测才转调
+         plan.mjs 的 applyMasteryAttempt，记账与降级一律复用现有那套，不另写规则。 */
+      if (path === '/api/learning/observation') {
+        if (method === 'GET') {
+          const storedDoc = normalizeObservations(await readDoc(db, ownerId, DOC_KEYS.observation).catch(() => null))
+          return json({
+            observations: recentObservations(storedDoc),
+            digest: observationDigest(storedDoc),
+            updatedAt: storedDoc.updatedAt,
+            surfaces: OBSERVATION_SURFACES,
+          })
+        }
+        if (method !== 'POST') return fail(405, '方法不允许')
+        const body = await readJson(request)
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          return fail(400, '观测请求体需是 JSON 对象', 'BAD_OBSERVATION')
+        }
+        const surface = String(body.surface || '').trim().slice(0, 20)
+        if (!OBSERVATION_SURFACES.includes(surface)) {
+          return fail(400, `未知的呈现面：${surface || '（空）'}`, 'BAD_OBSERVATION_SURFACE')
+        }
+        const stamp = nowISO()
+        const requestId = String(body.requestId || '').trim().slice(0, 100)
+        const payload = {
+          surface,
+          kind: String(body.kind || '').trim().slice(0, 20),
+          conceptId: String(body.conceptId || '').slice(0, 100),
+          correct: typeof body.correct === 'boolean' ? body.correct : null,
+          note: String(body.note || '').slice(0, 240),
+          refs: body.refs,
+          requestId,
+          at: stamp,
+        }
+        let observationResult = null
+        for (let round = 0; round < 6; round += 1) {
+          const meta = await readDocMeta(db, ownerId, DOC_KEYS.observation).catch(() => null)
+          const candidate = recordObservation(meta?.content, payload)
+          if (!candidate.recorded || candidate.duplicate) { observationResult = candidate; break }
+          const written = await writeDocIfUnchanged(db, ownerId, DOC_KEYS.observation, candidate.state, meta?.updated_at || null)
+          if (written) { observationResult = candidate; break }
+          if (round === 5) observationResult = candidate
+        }
+        const observationItem = observationResult?.observation || null
+        let mastery = null
+        let masteryApplied = null
+        let masteryError = ''
+        const attemptPayload = attemptPayloadFrom(observationItem, body)
+        if (attemptPayload) {
+          try {
+            await ensureDoc(db, ownerId, DOC_KEYS.plan)
+            for (let round = 0; round < 6; round += 1) {
+              const meta = await readDocMeta(db, ownerId, DOC_KEYS.plan)
+              const result = applyMasteryAttempt(meta?.content, attemptPayload)
+              if (!result.duplicate && result.recorded) {
+                const written = await writeDocIfUnchanged(db, ownerId, DOC_KEYS.plan, result.plan, meta?.updated_at || null)
+                if (!written) continue
+              }
+              mastery = publicPlan(result.plan).mastery
+              masteryApplied = result
+              break
+            }
+          } catch (error) {
+            // 账本冲突不能让观测消失：观测已经落进事件流，掌握度这次算没记上。
+            masteryError = String(error?.message || '掌握度写入失败').slice(0, 200)
+          }
+        }
+        appendOwnerEvents(ownerId, [{
+          type: 'learning.observation',
+          at: stamp,
+          actor: 'user',
+          // 只有真进了掌握度的观测才挂 conceptId：规则收在 observation.mjs 的 ledgerConceptId 里，
+          // 云端与本地共用，离线评测不会把参与度观测取成假负样本。
+          conceptId: ledgerConceptId(observationItem),
+          requestId: requestId || observationItem?.id || '',
+          payload: {
+            surface,
+            concept: observationItem?.conceptId || '',
+            kind: observationItem?.kind || 'engage',
+            recorded: observationResult?.recorded === true,
+            duplicate: observationResult?.duplicate === true,
+            countsForMastery: observationItem?.countsForMastery === true,
+            correct: observationItem?.correct ?? null,
+            reason: observationItem?.reason || observationResult?.reason || '',
+            refs: observationItem?.refs || [],
+            meta: masteryApplied?.metaApplied || null,
+            downgraded: masteryApplied?.downgrades || [],
+            stateRejected: masteryApplied?.stateRejected || [],
+            masteryError,
+          },
+        }]).catch(() => {})
+        return json({
+          ok: true,
+          surface,
+          recorded: observationResult?.recorded === true,
+          duplicate: observationResult?.duplicate === true,
+          countsForMastery: observationItem?.countsForMastery === true,
+          evidence: observationItem?.evidence || 'engagement',
+          reason: observationItem?.reason || observationResult?.reason || '',
+          observation: observationItem,
+          digest: observationDigest(observationResult?.state),
+          mastery,
+          metaApplied: masteryApplied?.metaApplied || null,
+          downgrades: masteryApplied?.downgrades || [],
+          stateRejected: masteryApplied?.stateRejected || [],
+          masteryError,
+        })
+      }
+
       if (path === '/api/mindmaps' && method === 'GET') {
         const [library, docs] = await Promise.all([
           readDoc(db, ownerId, DOC_KEYS.mindmapLibrary).catch(() => null),
@@ -5210,6 +5337,26 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         return await handleResearchSummarize(request, ownerId)
       }
 
+      /* 大总管线程服务端化：派单与结论进事实层，换设备不丢，巡检也看得见。 */
+      if (path === '/api/supervisor/thread') {
+        const doc = await ensureDoc(db, ownerId, DOC_KEYS.supervisor)
+        if (method === 'GET') return json({ version: 1, messages: Array.isArray(doc?.messages) ? doc.messages : [], updatedAt: doc?.updatedAt || '' })
+        if (method !== 'PUT' && method !== 'POST') return fail(405, '方法不允许')
+        const body = await readJson(request)
+        const messages = (Array.isArray(body.messages) ? body.messages : [])
+          .slice(-60)
+          .map((item, index) => ({
+            id: String(item?.id || `sup_${index}`).slice(0, 80),
+            role: ['user', 'assistant', 'system'].includes(String(item?.role)) ? String(item.role) : 'user',
+            text: String(item?.text || '').slice(0, 8000),
+            at: Number(item?.at) || Date.now(),
+            plan: item?.plan && typeof item.plan === 'object' ? { tasks: (item.plan.tasks || []).length, reason: String(item.plan.reason || '').slice(0, 300) } : null,
+          }))
+        const next = { version: 1, messages, updatedAt: new Date().toISOString() }
+        await writeDoc(db, ownerId, DOC_KEYS.supervisor, next)
+        return json({ ok: true, count: messages.length, updatedAt: next.updatedAt })
+      }
+
       /* 学研融合 · 讲题里派科研任务、学生交论证、科研产物降档成课程、弱概念生成研究问题。 */
       if (path.startsWith('/api/fusion/') && method === 'POST') {
         const fusion = await import('./fusion.mjs')
@@ -5316,6 +5463,77 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         } catch (err) {
           return fail(err.statusCode || 400, err.message, err.code || 'BAD_CLAIM')
         }
+      }
+
+      /* S13 · 隔离查证：查证者没有任何账本写句柄，唯一出口是盖戳；工具缺失即 fail-closed，绝不放行。 */
+      if (path === '/api/verify/claim-package' && method === 'POST') {
+        const body = await readJson(request)
+        /* 生成者字段（草稿/推理）只登记名字、不登记内容：按名字填 null 进会话入参，白名单会把它们挡在上下文外。 */
+        const generatorFields = generatorFieldsOf(body)
+        const session = createVerifierContext({
+          profile: body.profile,
+          modelTier: body.modelTier,
+          sessionId: body.sessionId,
+          rounds: body.rounds,
+          now: body.now,
+          ...Object.fromEntries(generatorFields.map((key) => [key, null])),
+        })
+        let pkg
+        try {
+          pkg = evidencePackageFrom({ claim: body.claim, claimId: body.claimId, sources: body.sources, atoms: body.atoms, rounds: body.rounds, localNotes: body.localNotes })
+        } catch (error) {
+          return fail(400, String(error?.message || '论断不可读').slice(0, 200), error?.code || 'BAD_CLAIM')
+        }
+        if (!pkg.claim) return fail(400, '没有论断，不产生戳', 'VERIFIER_EMPTY_CLAIM')
+        let result
+        try {
+          /*
+           * 戳里不落来源正文（verifier 只存 id/url/层级/字数），但三轮核验必须读到文本，
+           * 所以这里用请求侧的来源副本喂工具，落库的仍然是剥离正文的 pkg。
+           */
+          result = await verifyClaimPackage(session, pkg, {
+            runVerification: async (claim, options) => adversarialVerify(claim, {
+              sources: Array.isArray(body.sources) ? body.sources : options.sources,
+              rounds: options.rounds,
+              localNotes: options.localNotes,
+            }),
+          })
+        } catch (error) {
+          if (error?.code === WRITE_DENIED_CODE) {
+            appendOwnerEvents(ownerId, [{ type: 'verifier.write_denied', at: nowISO(), actor: 'agent', payload: { message: String(error?.message || error).slice(0, 200) } }]).catch(() => {})
+            return fail(403, String(error?.message || '查证会话被注入写句柄').slice(0, 200), WRITE_DENIED_CODE)
+          }
+          return fail(400, String(error?.message || '查证失败').slice(0, 200), error?.code || 'VERIFY_FAILED')
+        }
+        const audit = verifierAudit(session)
+        appendOwnerEvents(ownerId, [{
+          type: result.stamp ? 'verification.stamped' : 'verification.failed',
+          at: nowISO(),
+          actor: 'agent',
+          payload: {
+            claimId: result.claimId,
+            verdict: result.verdict,
+            pass: result.pass === true,
+            failClosed: result.failClosed === true,
+            reason: String(result.reason || '').slice(0, 160),
+            isolated: audit.isolated === true,
+            generatorFieldsDropped: generatorFields.slice(0, 12),
+          },
+        }]).catch(() => {})
+        return json({
+          ...result,
+          audit: {
+            isolated: audit.isolated,
+            ledgerWrites: audit.ledgerWrites,
+            writeHandles: audit.writeHandles,
+            deniedCalls: audit.deniedCalls,
+            stamps: audit.stamps,
+            failClosed: audit.failClosed,
+            ignoredGeneratorFields: audit.ignoredGeneratorFields,
+            requestGeneratorFields: generatorFields,
+            checks: audit.checks,
+          },
+        })
       }
 
       if (path === '/api/extract' && method === 'POST') {

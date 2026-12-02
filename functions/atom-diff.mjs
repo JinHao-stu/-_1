@@ -78,34 +78,47 @@ const asList = (value) => (Array.isArray(value) ? value : value === null || valu
  * 为什么必须有这张表：assembly 的 number 规则会把「任何裸数字」当事实原子。
  * 重生成的 99% 请求只是换配色、调字号、挪坐标，如果这些数字进了原子集合，
  * added 永远非空 → 每次改样式都要重查 → 校验边界没人用（一喊狼来了就没人听）。
- * 反过来，把真实数据当排版数字剔掉更糟（漏查）。所以规则只针对**明确的排版语法**：
- * 颜色字面量、带 CSS 长度单位的值、几何属性/路径数据、样式声明、动画与循环边界。
- * 有歧义的裸数字数组（可能是题面数据）一律**保留**，宁可多查一条也不放走一条。
+ * 反过来，把真实数据当排版数字剔掉更糟（漏查）。所以规则只针对**明确的排版语法**，
+ * 并且分两种作用域：
+ *   scope 'all'  —— 颜色字面量与带 CSS 量纲的值：无论在正文还是代码里都是排版；
+ *   scope 'code' —— 标记/脚本结构（样式表、几何属性、path、循环与定时）：
+ *                    只作用于 code/markup 通道。正文里写「移项得 x = 5」是数学结论，
+ *                    必须留在原子集合里，不能被当成坐标抹掉。
+ * 有歧义的裸数字数组（可能是题面数据）一律保留：宁可多查一条，不放走一条。
  * ------------------------------------------------------------------ */
 const CSS_UNITS = 'px|rem|em|pt|pc|vh|vw|vmin|vmax|ch|ex|fr|deg|grad|rad|turn|ms|dpi'
 const GEOM_ATTRS = 'x|y|x1|x2|y1|y2|cx|cy|r|rx|ry|dx|dy|width|height|viewBox|points|transform|preserveAspectRatio|stroke-width|stroke-dasharray'
+/* 裸等号形式只认「整数坐标」，且不含 r / z：
+ * 统计课里的 r=0.95（相关系数）、z=2.5（标准分）是真事实，不能被当成圆心半径抹掉。 */
+const COORD_NAMES = 'x|y|x1|x2|y1|y2|cx|cy|dx|dy|rx|ry|width|height|top|left|right|bottom'
 const STYLE_PROPS = 'font-size|font-weight|font-family|line-height|letter-spacing|margin|padding|border|border-radius|border-width|border-color|background|background-color|color|gap|row-gap|column-gap|top|left|right|bottom|inset|opacity|z-index|flex|flex-basis|grid-[a-z-]+|box-shadow|text-shadow|filter|backdrop-filter|transform|translate[XY]?|scale[XY]?|rotate|transition|transition-duration|animation|animation-duration|animation-delay|delay|duration|timing-function|easing|cursor|overflow|display|visibility'
 
 export const COSMETIC_RULES = Object.freeze([
-  ['style-tag', /<style[^>]*>[\s\S]{0,6000}?<\/style>/gi, '整段样式表：里面只有尺寸、配色、时长'],
-  ['inline-style', /\bstyle\s*=\s*(?:"[^"]{0,2000}"|'[^']{0,2000}')/gi, '内联 style 属性同上'],
-  ['css-color-fn', /\b(?:rgba?|hsla?|hwb|lab|lch|color-mix)\s*\([^)]{0,80}\)/gi, '函数式颜色：括号里是通道值与 alpha'],
-  ['css-color-hex', /#[0-9a-fA-F]{3,8}\b/g, '十六进制颜色：#1a2b3c 会被 number 规则读成「1」这种假原子'],
-  ['css-var-calc', /\b(?:var|calc)\s*\([^)]{0,120}\)/gi, 'CSS 变量与 calc：布局算式，不是事实'],
-  ['geom-attr', new RegExp(`\\b(?:${GEOM_ATTRS})\\s*=\\s*(?:"[^"]{0,200}"|'[^']{0,200}'|[+-]?\\d+(?:\\.\\d+)?)`, 'gi'), '几何属性：x=120、viewBox、points 这类坐标'],
-  ['path-data', /\b(?:d|path)\s*=\s*(?:"[MOZLCHVSTQAZzoclhvstq][^"]{0,800}"|'[MOZLCHVSTQAZzoclhvstq][^']{0,800}')/gi, 'SVG path 数据：纯轮廓'],
-  ['style-decl', new RegExp(`\\b(?:${STYLE_PROPS})\\s*[:=]\\s*(?:"[^"]{0,120}"|'[^']{0,120}'|[^;"'}\\n]{0,120})`, 'gi'), '样式声明与样式字段赋值：改字号/间距不该触发重查'],
-  ['css-unit', new RegExp(`(?<![\\w.])\\d+(?:\\.\\d+)?(?:${CSS_UNITS})\\b`, 'g'), '带 CSS 长度/角度/时长单位的值：排版量纲'],
-  ['js-loop', /\bfor\s*\([^{}]{0,160}\)|\bwhile\s*\(\s*[ij]\s*[<>]=?\s*\d+\s*\)/gi, '循环边界：动画与迭代实现细节'],
-  ['js-timer', /\b(?:setTimeout|setInterval|clearTimeout|clearInterval|requestAnimationFrame|sleep|wait)\s*\([^)]{0,120}\)/gi, '定时与帧调用：时长是交互参数'],
+  ['css-color-fn', /\b(?:rgba?|hsla?|hwb|lab|lch|color-mix)\s*\([^)]{0,80}\)/gi, 'all', '函数式颜色：括号里是通道值与 alpha'],
+  ['css-color-hex', /#[0-9a-fA-F]{3,8}\b/g, 'all', '十六进制颜色：#1a2b3c 会被 number 规则读成「1」这种假原子'],
+  ['css-var-calc', /\b(?:var|calc)\s*\([^)]{0,120}\)/gi, 'all', 'CSS 变量与 calc：布局算式，不是事实'],
+  ['css-unit', new RegExp(`(?<![\\w.])\\d+(?:\\.\\d+)?(?:${CSS_UNITS})\\b`, 'g'), 'all', '带 CSS 长度/角度/时长单位的值：排版量纲，不是题面数据'],
+  ['style-tag', /<style[^>]*>[\s\S]{0,6000}?<\/style>/gi, 'code', '整段样式表：里面只有尺寸、配色、时长'],
+  ['inline-style', /\bstyle\s*=\s*(?:"[^"]{0,2000}"|'[^']{0,2000}')/gi, 'code', '内联 style 属性同上'],
+  ['geom-quoted', new RegExp(`\\b(?:${GEOM_ATTRS})\\s*(?:=\\s*(?:"[^"]{0,200}"|'[^']{0,200}')|:\\s*[+-]?\\d+(?:\\.\\d+)?)`, 'gi'), 'code', '几何属性（x="120" / r: 9 / viewBox="0 0 320 200"）：画布尺寸与轮廓'],
+  ['setattribute-geom', new RegExp(`\\bsetAttribute\\s*\\(\\s*["'](?:${GEOM_ATTRS})["']\\s*,\\s*[+-]?\\d+(?:\\.\\d+)?\\s*\\)`, 'gi'), 'code', 'setAttribute 设的几何值：同属排版'],
+  ['coord-int', new RegExp(`\\b(?:${COORD_NAMES})\\s*=\\s*[+-]?\\d+\\b`, 'gi'), 'code', '整数坐标赋值（x=120）：布局量，不是可查证事实'],
+  ['path-data', /\b(?:d|path)\s*=\s*(?:"[MOZLCHVSTQAZzoclhvstq][^"]{0,800}"|'[MOZLCHVSTQAZzoclhvstq][^']{0,800}')/gi, 'code', 'SVG path 数据：纯轮廓'],
+  ['style-decl', new RegExp(`\\b(?:${STYLE_PROPS})\\s*[:=]\\s*(?:"[^"]{0,120}"|'[^']{0,120}'|[^;"'}\\n]{0,120})`, 'gi'), 'code', '样式声明与样式字段赋值：改字号/间距不该触发重查'],
+  ['js-loop', /\bfor\s*\([^{}]{0,160}\)|\bwhile\s*\(\s*[ij]\s*[<>]=?\s*\d+\s*\)/gi, 'code', '循环边界：动画与迭代实现细节'],
+  ['js-timer', /\b(?:setTimeout|setInterval|clearTimeout|clearInterval|requestAnimationFrame|sleep|wait)\s*\([^)]{0,120}\)/gi, 'code', '定时与帧调用：时长是交互参数'],
 ])
 
-/** 去掉排版数字（保留空格占位，避免相邻词被粘成新 token）。 */
-export function stripCosmetic(input, { keep = null } = {}) {
+/**
+ * 去掉排版数字（保留空格占位，避免相邻词被粘成新 token）。
+ * @param {string} input 原文
+ * @param {{scope?:'all'|'code'}} options scope='code' 时连标记/脚本规则一起剥（代码通道用）
+ */
+export function stripCosmetic(input, { scope = 'all' } = {}) {
   try {
     let body = str(input, MAX_BLOCK_CHARS)
-    for (const [, re] of COSMETIC_RULES) {
-      if (keep && keep.includes(re)) continue
+    for (const [, re, ruleScope] of COSMETIC_RULES) {
+      if (ruleScope !== 'all' && scope !== 'code') continue
       body = body.replace(re, ' ')
     }
     return body
@@ -114,11 +127,15 @@ export function stripCosmetic(input, { keep = null } = {}) {
   }
 }
 
+/* code 块的正文字段：这些字符串只在 code 通道里过一遍（先剥排版数字再抽事实），
+ * 不混进 prose 通道，否则同一串字符会被抽两遍、两边的截断口径还不一致。 */
+const CODE_TEXT_KEYS = new Set(['code', 'srcdoc', 'html', 'script', 'body', 'mermaid', 'svg'])
+
 /* code 块里「额外」要抓的事实：数字常量、带物理量纲的值、声称的统计量。
  * kind 一律映射回 assembly 的原子词表（number / percent），这样同一数字在
  * 正文与代码里算同一条原子（按 key 去重），不会因为换了通道就误判成新增事实。 */
 const CODE_FACT_PATTERNS = [
-  ['number', /(?:const|let|var)\s+[A-Za-z_$][\w$]{0,30}\s*=\s*[+-]?\d+(?:\.\d+)?/gi, (m) => m],
+  ['number', /(?:const|let|var)\s+[A-Za-z_$][\w$]{0,30}\s*=\s*[+-]?\d+(?:\.\d+)?/gi, (m) => (m.match(/[+-]?\d+(?:\.\d+)?$/) || [])[0] ?? ''],
   ['number', /(?<![A-Za-z0-9_.])[+-]?\d+(?:\.\d+)?\s*(?:m\/s(?:²|2|\/s)?|km\/h|kg|mg|μg|µg|mol\/L|mol\/m3|mol·L|g\/L|J\/kg|kPa|MPa|GPa|Hz|kHz|MHz|nm|μm|µm|℃|°C|°F|lx|cd|V\b|A\b|Ω)\b/gi, (m) => m],
   ['percent', /(?:通过率|合格率|准确率|精确率|成功率|命中率|召回率|转化率|回收率|错误率|失败率|满意度|完课率|复现率|置信度)\s*(?:约|达到|超过|低于|高于|为|是|=|:)?\s*[+-]?\d+(?:\.\d+)?\s*%/gi, (m) => (m.match(/\d+(?:\.\d+)?\s*%/)||[''])[0]],
   ['number', /(?:样本量|样本数|重复次数|题量|条目数|总人数|n)\s*(?:约|达到|超过|=|:)?\s*[+-]?\d+(?:\.\d+)?/gi, (m) => (m.match(/[+-]?\d+(?:\.\d+)?$/)||[''])[0]],
@@ -136,13 +153,15 @@ const PRESENTATION_KEYS = new Set([
   'duration', 'delay', 'transition', 'animation', 'easing', 'timingfunction', 'cursor',
   'display', 'overflow', 'visibility', 'zindex', 'loadingmessages', 'icon', 'emoji', 'avatar',
   'accent', 'columns', 'rowsperpage', 'page', 'index', 'order', 'priority', 'cost', 'modules',
-  'min', 'max', 'value', 'default', 'minvalue', 'maxvalue', 'unit',
+  'default', 'minvalue', 'maxvalue', 'unit', 'provider', 'type',
 ])
 
 /* 数据载体键：这些键下面的裸数字是「图上的点」，属于事实（题面数据/实验读数），要抽。
- * 轴域 {min,max} 与滑块参数在上面已被排除——区间端点是画布，不是主张。 */
+ * 轴域 {min,max} 与滑块 step 在上面已被排除——区间端点是画布，不是主张。
+ * value 故意放在这里而不是排版键：figure 的 {name,value:82} 是一条主张，
+ * 误判成排版的代价（漏查）比把滑块默认值多查一条（误伤）严重得多。 */
 const DATA_KEYS = new Set([
-  'points', 'data', 'values', 'series', 'dataset', 'rows', 'cells', 'table', 'matrix',
+  'points', 'data', 'values', 'value', 'series', 'dataset', 'rows', 'cells', 'table', 'matrix',
   'samples', 'measurements', 'observations', 'counts', 'bins', 'frequencies', 'readings',
 ])
 
@@ -159,12 +178,12 @@ function pushAtom(into, kind, raw, channel, seen, budget) {
 }
 
 /** 从块对象里收排版无关的文字（标题、图注、正文、题干、选项、反馈……）。 */
-function collectProse(value, depth, out, dataKey, presentationParent) {
+function collectProse(value, depth, out, skip) {
   if (value === null || value === undefined || depth > MAX_WALK_DEPTH || out.length >= 512) return
   if (typeof value === 'string') { out.push(value); return }
   if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') return
   if (Array.isArray(value)) {
-    for (const item of value) collectProse(item, depth + 1, out, dataKey, presentationParent)
+    for (const item of value) collectProse(item, depth + 1, out, skip)
     return
   }
   const obj = asObject(value)
@@ -172,31 +191,13 @@ function collectProse(value, depth, out, dataKey, presentationParent) {
   for (const [key, item] of Object.entries(obj)) {
     const name = key.toLowerCase()
     if (PRESENTATION_KEYS.has(name)) continue
-    if (presentationParent && presentationParent.has(name)) continue
+    if (skip && skip.has(name)) continue // 代码/标记正文走 code 通道，避免同一串字符被抽两遍
     if (typeof item === 'string') { out.push(item); continue }
-    collectProse(item, depth + 1, out, dataKey, presentationParent)
+    collectProse(item, depth + 1, out, skip)
   }
 }
 
 /** 图表数据点：只在承载数据的块类型里抽，svg/icon 的 points 已在排版键里被挡掉。 */
-function collectData(value, depth, out, dataKeyActive) {
-  if (depth > MAX_WALK_DEPTH || out.length >= 512) return
-  if (Array.isArray(value)) {
-    for (const item of value) collectData(item, depth + 1, out, dataKeyActive)
-    return
-  }
-  const obj = asObject(value)
-  if (!obj) {
-    if (dataKeyActive && typeof value === 'number' && Number.isFinite(value)) out.push(String(value))
-    return
-  }
-  for (const [key, item] of Object.entries(obj)) {
-    const name = key.toLowerCase()
-    if (PRESENTATION_KEYS.has(name)) continue
-    collectData(item, depth + 1, out, dataKeyActive || DATA_KEYS.has(name))
-  }
-}
-
 function collectDataStrings(value, depth, out, dataKeyActive) {
   if (depth > MAX_WALK_DEPTH || out.length >= 512) return
   if (typeof value === 'number' && Number.isFinite(value)) { if (dataKeyActive) out.push(String(value)); return }
@@ -207,8 +208,10 @@ function collectDataStrings(value, depth, out, dataKeyActive) {
   }
   for (const [key, item] of Object.entries(value)) {
     const name = key.toLowerCase()
-    if (PRESENTATION_KEYS.has(name)) continue
-    collectDataStrings(item, depth + 1, out, dataKeyActive || DATA_KEYS.has(name))
+    const active = dataKeyActive || DATA_KEYS.has(name)
+    // 数据键优先：{series:[{name,value:82}]} 里的 value 是主张，不是排版参数。
+    if (!active && PRESENTATION_KEYS.has(name)) continue
+    collectDataStrings(item, depth + 1, out, active)
   }
 }
 
@@ -236,18 +239,17 @@ function collectAtoms(block) {
 
   // 通道 1：文字（标题/图注/正文/题干/选项/反馈/来源行）。
   const proseBits = []
-  collectProse(obj, 0, proseBits, null, null)
+  collectProse(obj, 0, proseBits, CODE_TEXT_KEYS)
   const proseBody = stripCosmetic(proseBits.join('\n').slice(0, MAX_BLOCK_CHARS))
   for (const atom of extractFactAtoms(proseBody)) pushAtom(out, atom.kind, atom.text, 'prose', seen, budget)
 
   // 通道 2：代码正文（先剥排版数字，再抓常量/量纲/统计量宣称）。
   const codeBits = []
-  for (const key of ['code', 'source', 'srcdoc', 'html', 'script', 'body', 'mermaid', 'svg']) {
-    const raw = obj[key]
-    if (typeof raw === 'string' && raw.length) codeBits.push(raw)
+  for (const [key, raw] of Object.entries(obj)) {
+    if (CODE_TEXT_KEYS.has(key.toLowerCase()) && typeof raw === 'string' && raw.length) codeBits.push(raw)
   }
   if (type === 'code' || codeBits.length) {
-    const code = stripCosmetic(codeBits.join('\n').slice(0, MAX_BLOCK_CHARS))
+    const code = stripCosmetic(codeBits.join('\n').slice(0, MAX_BLOCK_CHARS), { scope: 'code' })
     for (const atom of extractFactAtoms(code)) pushAtom(out, atom.kind, atom.text, 'code', seen, budget)
     for (const [kind, re, pick] of CODE_FACT_PATTERNS) {
       const scan = new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`)
@@ -316,8 +318,9 @@ export function evidenceRefs(block) {
       }
     }
     // 正文里的 [e1] 也是引用：把「同一句话换个角标」算成来源变化。
+    // 代码/标记正文不参与——JS 里的 list[i] 会被读成角标，制造假「来源变了」。
     const bodyBits = []
-    collectProse(obj, 0, bodyBits, null, null)
+    collectProse(obj, 0, bodyBits, CODE_TEXT_KEYS)
     for (const m of bodyBits.join('\n').slice(0, MAX_BLOCK_CHARS).matchAll(/\[([A-Za-z][A-Za-z0-9_-]{0,63})\]/g)) addRef(out, 'cite', m[1])
     if (out.size === 0) {
       // 没有可登记的 id/url，只有人写的来源行：整行归一化后当引用，改写字就重查。
@@ -378,8 +381,10 @@ function dedupe(atoms) {
 
 /**
  * before → after 的原子差。
- * cosmeticOnly 为真 **当且仅当** added 为空：删掉一条事实不算 cosmetic，
- * 否则「把不利证据删掉」就能蒙过校验边界。
+ * cosmeticOnly 表示「这次改动只在样式/布局/措辞层面」，判定条件是 added 与 removed 同时为空：
+ * added 为空是必要条件（没有新事实才谈得上复用旧戳），但**只删不增也不算 cosmetic**——
+ * 「把不利的那条数字删掉」正是事实校验逃逸最常用的入口，必须让调用方看得见。
+ * （复用与否由 mayReuseStamps 按四条显式规则判：纯删除仍可沿用旧戳，但打 droppedFacts 警示。）
  */
 export function diffAtoms(before, after) {
   try {
@@ -390,7 +395,7 @@ export function diffAtoms(before, after) {
     const added = b.filter((atom) => !aKeys.has(atom.key)).slice(0, MAX_DIFF_LIST)
     const removed = a.filter((atom) => !bKeys.has(atom.key)).slice(0, MAX_DIFF_LIST)
     const unchanged = b.filter((atom) => aKeys.has(atom.key)).slice(0, MAX_DIFF_LIST)
-    return { added, removed, unchanged, cosmeticOnly: added.length === 0 }
+    return { added, removed, unchanged, cosmeticOnly: added.length === 0 && removed.length === 0 }
   } catch {
     // 算不出来就当「有新事实」：宁可重查。
     return { added: [], removed: [], unchanged: [], cosmeticOnly: false }
@@ -405,6 +410,17 @@ export function diffAtoms(before, after) {
  *  - 「这条原子有没有戳」用**数字签名**（'82' / '82%' / '约 82' 算同一条事实），
  *    否则图上的 82 与正文里的 82% 会被判成两条，任何重排都要重查。
  */
+function countIndexed(byKey) {
+  try {
+    if (byKey instanceof Map) return byKey.size
+    if (byKey && typeof byKey.size === 'number') return byKey.size
+    if (byKey && typeof byKey === 'object') return Object.keys(byKey).length
+    return 0
+  } catch {
+    return 0
+  }
+}
+
 function stampIndex(stamps) {
   const byKey = stamps instanceof Map ? stamps : normalizeStampedAtoms(stamps)
   const byNumber = new Map()
@@ -688,5 +704,54 @@ export function explainReuseDecision(decision) {
     return str(d.explanation && !str(d.reason, 40) ? d.explanation : explain(d), MAX_EXPLAIN_CHARS)
   } catch {
     return '重生成决策无法解释，按需要重查处理。'
+  }
+}
+
+/* --------------------------- 会话保存口共用封装（S12 接线） --------------------------- */
+
+/** 一条消息里所有承载内容的块：课程文档块 + 生成式 UI 文档块。 */
+export function messageBlocks(message) {
+  const doc = asObject(message) ?? {}
+  const course = asList(doc.courseDoc?.blocks ?? doc.blocks)
+  const ui = asList(doc.ui).flatMap((item) => asList(asObject(item)?.blocks))
+  return [...course, ...ui].slice(0, MAX_BLOCKS)
+}
+
+/** 从后往前找最后一条带块的 assistant 消息；没有带块的消息返回 null。 */
+function lastBlockedAssistant(messages) {
+  const list = asList(messages)
+  for (let index = list.length - 1; index >= 0; index -= 1) {
+    const message = asObject(list[index])
+    if (!message || str(message.role, 20) !== 'assistant') continue
+    if (messageBlocks(message).length) return message
+  }
+  return null
+}
+
+/**
+ * 会话保存口的判定：云端与本地共用，避免两边各写一套取块逻辑。
+ * 首次保存（没有旧块）返回 null——没有旧版本就没有「复用旧戳」这回事，不假装 diff 过。
+ */
+export function conversationRegen(nextMessages, previousMessages) {
+  try {
+    const current = lastBlockedAssistant(nextMessages)
+    const previous = lastBlockedAssistant(previousMessages)
+    const currentBlocks = current ? messageBlocks(current) : []
+    const previousBlocks = previous ? messageBlocks(previous) : []
+    if (!previousBlocks.length || !currentBlocks.length) return null
+    const result = regenerationPlan(currentBlocks, previousBlocks, asObject(previous?.meta)?.stamps ?? [])
+    const first = result.decisions.find((decision) => decision.reuse !== true) || result.decisions[0]
+    return {
+      ok: result.ok === true,
+      blocks: result.stats.blocks,
+      reusable: result.stats.reusable,
+      mustReverify: result.stats.mustReverifyBlocks,
+      atomsAdded: result.stats.atomsAdded,
+      atomsRemoved: result.stats.atomsRemoved,
+      droppedFacts: result.stats.droppedFacts,
+      note: explainReuseDecision(first),
+    }
+  } catch {
+    return null
   }
 }

@@ -222,6 +222,17 @@ await check('evolution approve requires passing evaluation', '/api/evolution/app
 await check('activity without concept binding only records engagement', '/api/learning/activity', { user, method: 'POST', body: { kind: 'game', score: 0.9 } }, 200, (d) => d.counted === false && d.countsForMastery === false)
 await check('watching a video is never mastery evidence', '/api/learning/activity', { user, method: 'POST', body: { kind: 'video', conceptId: 'concept_limits', passed: true, requestId: 'act-video-1' } }, 200, (d) => d.counted === false && /回忆/.test(d.reason))
 await check('tagged transfer lab records into the ledger', '/api/learning/activity', { user, method: 'POST', body: { kind: 'lab', conceptId: 'concept_other', score: 0.8, itemKind: 'transfer', requestId: 'act-lab-1' } }, 200, (d) => d.counted === true && d.meta.itemKind === 'transfer')
+// 统一观测写回（v7 每个面两条边的第二条边）：画布 / 梦境种子 / 工作流共用这一个入口。
+// 纪律：面名必须在白名单内；没有 conceptId 只算参与度；重复 requestId 不二次记账。
+{
+  const planBefore = await handle(ctx('/api/plan', { user })).then((res) => res.json())
+  const attemptsBefore = planBefore.mastery.concepts.find((item) => item.id === 'concept_limits')?.attempts || 0
+  await check('observation digest starts empty and publishes the surface whitelist', '/api/learning/observation', { user }, 200, (d) => d.digest.total === 0 && d.digest.masteryEvidence === 0 && d.surfaces.length === 14 && d.surfaces.includes('canvas'))
+  await check('observation rejects a surface outside the whitelist', '/api/learning/observation', { user, method: 'POST', body: { surface: 'activity', kind: 'engage' } }, 400, (d) => d.code === 'BAD_OBSERVATION_SURFACE')
+  await check('observation without a concept id is engagement only and survives dirty fields', '/api/learning/observation', { user, method: 'POST', body: { surface: 'canvas', kind: 'link', note: 'x'.repeat(5000), refs: Array.from({ length: 40 }, (_, index) => `n${index}`), correct: 'yes', requestId: 'obs-canvas-1' } }, 200, (d) => d.recorded === true && d.countsForMastery === false && d.evidence === 'engagement' && d.mastery === null && d.observation.note.length === 240 && d.observation.refs.length === 12 && d.digest.engagementOnly === 1 && d.digest.total === 1)
+  const obsWrite = await check('result observation records mastery through the plan rules', '/api/learning/observation', { user, method: 'POST', body: { surface: 'workflow', kind: 'attempt', conceptId: 'concept_limits', correct: true, requestId: 'obs-mastery-1' } }, 200, (d) => d.countsForMastery === true && d.evidence === 'mastery' && d.mastery?.concepts.find((item) => item.id === 'concept_limits')?.attempts === attemptsBefore + 1)
+  await check('repeated observation requestId stays idempotent in both ledgers', '/api/learning/observation', { user, method: 'POST', body: { surface: 'workflow', kind: 'attempt', conceptId: 'concept_limits', correct: true, requestId: 'obs-mastery-1' } }, 200, (d) => d.duplicate === true && d.recorded === false && d.mastery?.concepts.find((item) => item.id === 'concept_limits')?.attempts === obsWrite.mastery.concepts.find((item) => item.id === 'concept_limits').attempts && d.digest.total === 2)
+}
 await check('palace layout round-trips through the server', '/api/palace/layout', { user, method: 'PUT', body: { layout: { cells: [{ id: 'c1', itemId: 'note:1', kind: 'note', col: 2, row: 3 }], groups: {}, camera: { x: 1, y: 2, scale: 1 }, iso: false } } }, 200, (d) => d.ok === true && d.cells === 1)
 await check('palace layout can be read back', '/api/palace/layout', { user }, 200, (d) => d.layout && d.layout.cells[0].col === 2)
 await check('palace layout caps cells instead of accepting unlimited payloads', '/api/palace/layout', { user, method: 'PUT', body: { layout: { cells: Array.from({ length: 4200 }, (_, index) => ({ id: `c${index}`, itemId: `n${index}`, kind: 'note', col: index, row: 0 })) } } }, 200, (d) => d.ok === true && d.cells === 4000)
@@ -2019,6 +2030,47 @@ await check('donate save', '/api/social/donate', {
 }
 
 await check('dream generates three verifiable hypotheses', '/api/dream', { user, method: 'POST', body: { seed: 'harness-dream', useModel: false } }, 200, (d) => d.hypotheses?.length === 3 && d.hypotheses.every((item) => item.sources?.length === 2 && item.experiment && item.query))
+
+/* S13 查证者结构隔离：盖戳走独立会话，生成者草稿只留名字，写句柄为零。 */
+const verifiedSources = [
+  { id: 'v1', url: 'https://journals.elsevier.org/spacing-a', title: '间隔练习对保持率的影响 1', snippet: '实验表明间隔重复组的长期保持率约 82%，集中练习组约 57%，保持率提高约三成。', level: 'L1' },
+  { id: 'v2', url: 'https://proceedings.acm.org/spacing-b', title: '间隔练习对保持率的影响 2', snippet: '实验表明间隔重复组的长期保持率约 81%，集中练习组约 57%，保持率提高约三成。', level: 'L1' },
+  { id: 'v3', url: 'https://journals.plos.org/spacing-c', title: '间隔练习对保持率的影响 3', snippet: '实验表明间隔重复组的长期保持率约 80%，集中练习组约 57%，保持率提高约三成。', level: 'L2' },
+]
+await check('isolated verifier stamps a supported claim and self-proves zero ledger writes', '/api/verify/claim-package', {
+  user, method: 'POST',
+  body: { claim: '间隔重复能把长期保持率提高约三成', sources: verifiedSources, draft: '生成者草稿正文不该进入查证上下文', reasoning: '推理轨迹正文不该进入查证上下文' },
+}, 200, (d) => d.ok === true && d.verdict === 'supported' && String(d.stamp?.signature?.value || '').length === 64
+  && d.audit?.isolated === true && d.audit.ledgerWrites === 'none' && d.audit.writeHandles.length === 0
+  && d.audit.requestGeneratorFields.includes('draft') && d.audit.requestGeneratorFields.includes('reasoning')
+  && d.stamp.sources.every((item) => !item.snippet))
+await check('unsupported claim is stamped but never passes', '/api/verify/claim-package', {
+  user, method: 'POST', body: { claim: '每天喝三升红酒能治愈糖尿病', sources: [{ id: 'v0', url: 'https://blog.example.org/x', title: '个人博客', snippet: '我喝了三升红酒以后血糖正常了。', level: 'L2' }] },
+}, 200, (d) => d.ok === false && d.pass === false && d.verdict !== 'supported' && Boolean(d.stamp?.id) && d.audit?.isolated === true)
+await check('verifier refuses an empty claim without producing a stamp', '/api/verify/claim-package', { user, method: 'POST', body: { claim: '   ', sources: verifiedSources } }, 400, (d) => d.code === 'VERIFIER_EMPTY_CLAIM')
+await check('verifier rejects a claim with no usable source text', '/api/verify/claim-package', { user, method: 'POST', body: { claim: '纯口头断言没有任何来源' } }, 200, (d) => d.ok === false && d.pass === false && d.stamp?.verdict === 'insufficient_provenance')
+await check('verifier rejects a body without a claim', '/api/verify/claim-package', { user, method: 'POST', body: { sources: verifiedSources } }, 400, (d) => d.code === 'VERIFIER_EMPTY_CLAIM')
+
+/* S12 单块重生成：只改排版沿用旧戳，新增事实原子必须重查。 */
+const regenBase = [{ id: 'm1', role: 'user', content: '把这张图的说明改一下' }]
+const blockOf = (md) => [{ id: 'p1', type: 'prose', md, evidence: '校内问卷' }]
+const baseStamps = [{ text: '回收率为 82%', evidence: [{ id: 'e1' }] }, { text: '样本 240 例', evidence: [{ id: 'e1' }] }]
+await check('first save of a generated UI has no previous version to reuse', '/api/conversations/c_regen', {
+  user, method: 'POST',
+  body: { messages: [...regenBase, { id: 'a1', role: 'assistant', courseDoc: { blocks: blockOf('回收率为 82%，样本 240 例。') }, meta: { stamps: baseStamps } }] },
+}, 200, (d) => d.messages?.length === 2 && (d.regen === undefined || d.regen === null))
+await check('cosmetic-only regeneration reuses the old stamps', '/api/conversations/c_regen', {
+  user, method: 'POST',
+  body: { messages: [...regenBase, { id: 'a1', role: 'assistant', courseDoc: { blocks: blockOf('回收率为 82%，样本 240 例。') }, meta: { stamps: baseStamps } }] },
+}, 200, (d) => d.regen?.reusable === 1 && d.regen.mustReverify === 0 && d.regen.atomsAdded === 0 && d.regen.ok === true)
+await check('regeneration that adds a number must be reverified', '/api/conversations/c_regen', {
+  user, method: 'POST',
+  body: { messages: [...regenBase, { id: 'a1', role: 'assistant', courseDoc: { blocks: blockOf('回收率为 82%，样本 240 例；其中女生 96 人。') }, meta: { stamps: baseStamps } }] },
+}, 200, (d) => d.regen?.mustReverify === 1 && d.regen.atomsAdded >= 1 && d.regen.ok === false && /96/.test(d.regen.note))
+await check('changing only the evidence source must be reverified', '/api/conversations/c_regen', {
+  user, method: 'POST',
+  body: { messages: [...regenBase, { id: 'a1', role: 'assistant', courseDoc: { blocks: [{ id: 'p1', type: 'prose', md: '回收率为 82%，样本 240 例；其中女生 96 人。', evidence: '换成班级台账' }] }, meta: { stamps: baseStamps } }] },
+}, 200, (d) => d.regen?.mustReverify === 1 && /来源/.test(d.regen.note))
 
 let failed = 0
 for (const r of results) {

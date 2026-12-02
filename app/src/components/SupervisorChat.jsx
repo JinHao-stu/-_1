@@ -5,7 +5,7 @@ import {
 } from 'lucide-react'
 import Modal from './ui/Modal.jsx'
 import Markdown from '../lib/markdown.jsx'
-import { getJson, runTeamApi } from '../lib/api.js'
+import { api, getJson, runTeamApi } from '../lib/api.js'
 import { useApp } from '../lib/app-context.jsx'
 import { useToast } from '../views/shared.js'
 import './supervisor.css'
@@ -32,6 +32,34 @@ const SYNTH_SYSTEM = [
   '最后必须给出 5 行回执，每行以 `- ` 开头：任务 / 派单 / 产出 / 证据与来源 / 下一步。',
   '中文 Markdown，900 字以内。',
 ].join('\n')
+
+async function pullThread() {
+  // 云端为准：拉不到就沿用本地缓存，不打断使用。
+  try {
+    const data = await api('/api/supervisor/thread')
+    const messages = Array.isArray(data?.messages) ? data.messages : []
+    return messages.filter((item) => item && item.role && item.text).slice(-40)
+  } catch {
+    return null
+  }
+}
+
+async function pushThread(list) {
+  try {
+    await api('/api/supervisor/thread', {
+      method: 'PUT',
+      body: {
+        messages: list.slice(-60).map((item) => ({
+          id: item.id,
+          role: item.role,
+          text: String(item.text || '').slice(0, 8000),
+          at: item.at,
+          plan: item.plan ? { tasks: (item.plan.tasks || []).length, reason: String(item.plan.reason || '').slice(0, 300) } : null,
+        })),
+      },
+    })
+  } catch { /* 离线：本地缓存已写好，联网后再补 */ }
+}
 
 function readThread() {
   try {
@@ -123,6 +151,8 @@ export default function SupervisorChat({ open, onClose, onNavigateTeam }) {
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
   const [stage, setStage] = useState('')
+  const [budget, setBudget] = useState('standard')
+  const [gateway, setGateway] = useState(null)
   const [error, setError] = useState('')
   const scrollRef = useRef(null)
   const runRef = useRef(0)
@@ -131,7 +161,17 @@ export default function SupervisorChat({ open, onClose, onNavigateTeam }) {
 
   useEffect(() => {
     try { localStorage.setItem(STORE, JSON.stringify(thread.slice(-40))) } catch { /* ignore */ }
+    pushThread(thread)
   }, [thread])
+
+  useEffect(() => {
+    let cancelled = false
+    pullThread().then((remote) => {
+      if (cancelled || !remote?.length) return
+      setThread((current) => (remote.length > current.length ? remote : current))
+    })
+    return () => { cancelled = true }
+  }, [])
 
   useEffect(() => () => {
     runRef.current += 1
@@ -163,17 +203,29 @@ export default function SupervisorChat({ open, onClose, onNavigateTeam }) {
     push({ role: 'user', text: message })
     try {
       setStage('拆解任务')
+      // 规划交给服务端：spec 必须带验收项，预演告警与拓扑分层都在那里做，前端不再自己拼提示词。
       let plan = null
       try {
-        const data = await getJson({
-          system: PLAN_SYSTEM,
-          messages: [{ role: 'user', content: `全局名册：\n${rosterText(roster)}\n\n用户：${message}` }],
-          profileId: activeProfile?.id,
-          temperature: 0.2,
-          maxTokens: 1200,
-          task: 'json',
+        const data = await api('/api/supervisor/plan', {
+          method: 'POST',
+          body: { goal: `顶层目标：${message}\n\n可调度名册：\n${rosterText(roster)}`, budget },
+          signal: controller.signal,
         })
-        plan = normalizePlan(safeJson(data?.text || data?.message || data), roster)
+        if (data?.degraded) {
+          plan = { reply: data.reason || '模型不可用，未生成派单计划。', reason: '', tasks: [] }
+        } else {
+          plan = {
+            reply: '',
+            reason: (data?.warnings || []).map((item) => item.message || item.code).filter(Boolean).join('；').slice(0, 400),
+            tasks: (data?.tasks || []).map((task) => ({
+              ...task,
+              teamName: roster.find((entry) => entry.id === task.teamId)?.name || task.teamId || '未指定团队',
+              members: (task.members || []).map((name) => ({ name })),
+            })),
+            layers: data?.layers || [],
+            budget: data?.budget || null,
+          }
+        }
       } catch {
         plan = null
       }
@@ -187,33 +239,39 @@ export default function SupervisorChat({ open, onClose, onNavigateTeam }) {
         setStage('')
         return
       }
-      const results = []
-      for (let index = 0; index < plan.tasks.length; index += 1) {
-        if (runRef.current !== token) return
-        const task = plan.tasks[index]
-        setStage(`派单 ${index + 1}/${plan.tasks.length} · ${task.teamName}`)
-        const mention = task.members.map((member) => `@${member.name}`).join(' ')
-        try {
-          const data = await runTeamApi({ teamId: task.teamId, task: `${mention} ${task.task}` }, { signal: controller.signal })
-          const run = data?.run || null
-          results.push({
-            teamId: task.teamId,
-            teamName: task.teamName,
-            members: task.members.map((member) => member.name),
-            ok: Boolean(run && run.status !== 'error'),
-            synthesis: String(run?.synthesis || run?.text || '').slice(0, 5000),
-            error: run?.status === 'error' ? (run.agentOutputs?.find((item) => item?.error)?.error || '团队执行失败') : '',
-          })
-        } catch (err) {
-          results.push({
-            teamId: task.teamId,
-            teamName: task.teamName,
-            members: task.members.map((member) => member.name),
-            ok: false,
+      setStage(`派单 ${plan.tasks.length} 项 · 同层并行`)
+      let results = []
+      let divergence = null
+      let nextAction = ''
+      try {
+        const data = await api('/api/supervisor/dispatch', {
+          method: 'POST',
+          body: { tasks: plan.tasks.map((task) => ({ ...task, members: (task.members || []).map((member) => member.name) })), budget },
+          signal: controller.signal,
+        })
+        results = (data?.results || []).map((item) => {
+          const source = plan.tasks.find((task) => task.id === item.taskId) || {}
+          return {
+            teamId: source.teamId || '',
+            teamName: source.teamName || item.taskId,
+            members: (source.members || []).map((member) => member.name),
+            ok: item.complete === true,
             synthesis: '',
-            error: String(err?.message || err).slice(0, 300),
-          })
-        }
+            error: (item.issues || []).join('、') || item.error || '',
+          }
+        })
+        divergence = data?.divergence || null
+        nextAction = data?.nextAction || ''
+        setGateway(data?.gateway || null)
+      } catch (err) {
+        results = plan.tasks.map((task) => ({
+          teamId: task.teamId,
+          teamName: task.teamName,
+          members: (task.members || []).map((member) => member.name),
+          ok: false,
+          synthesis: '',
+          error: String(err?.message || err).slice(0, 300),
+        }))
       }
       if (runRef.current !== token) return
       setStage('合并结果')
@@ -226,6 +284,9 @@ export default function SupervisorChat({ open, onClose, onNavigateTeam }) {
             content: [
               `用户顶层任务：${message}`,
               `派单理由：${plan.reason || '未说明'}`,
+              nextAction ? `下一步：${nextAction}` : '',
+              divergence?.mustResolveBeforeMerge ? `分歧未消解：${(divergence.conflicts || []).slice(0, 3).map((item) => item.acceptance).join('；')}` : '',
+              gateway?.throttled ? `（本档扇出受限：${(gateway.reasons || []).join('；')}，已降为 ${gateway.tier}）` : '',
               '',
               ...results.map((item) => [
                 `### ${item.teamName} · ${item.members.join('、')}`,
@@ -271,6 +332,7 @@ export default function SupervisorChat({ open, onClose, onNavigateTeam }) {
     if (busy) return
     setThread([])
     try { localStorage.removeItem(STORE) } catch { /* ignore */ }
+    pushThread([])
     showToast('大总管对话已清空', 'success')
   }
 
@@ -348,6 +410,32 @@ export default function SupervisorChat({ open, onClose, onNavigateTeam }) {
             <div className="sup-msg is-assistant is-thinking" role="status" aria-live="polite"><Loader2 size={13} className="ui-spin" /> {stage || '调度中'}</div>
           ) : null}
           {error ? <div className="sup-error" role="alert">{error}</div> : null}
+        </div>
+
+        <div className="sup-budget-row" role="group" aria-label="预算档">
+          <span className="ui-muted" style={{ fontSize: 11 }}>预算档</span>
+          {[
+            { id: 'fast', label: '快', hint: '不拆单，单代理直答' },
+            { id: 'standard', label: '标准', hint: '最多 2 路并行与引用核验' },
+            { id: 'deep', label: '深', hint: '最多 4 路并行、双向验证与教学法审计' },
+            { id: 'max', label: '极深', hint: '最多 8 路并行与全量查证，成本最高' },
+          ].map((option) => (
+            <button
+              key={option.id}
+              type="button"
+              className={`ui-chip${budget === option.id ? ' is-active' : ''}`}
+              onClick={() => setBudget(option.id)}
+              title={option.hint}
+              aria-pressed={budget === option.id}
+            >
+              {option.label}
+            </button>
+          ))}
+          {gateway?.throttled ? (
+            <span className="ui-muted" style={{ fontSize: 11 }}>
+              扇出受限，已降为 {gateway.tier}：{(gateway.reasons || []).join('；')}
+            </span>
+          ) : null}
         </div>
 
         <div className="sup-input-row">

@@ -4,6 +4,7 @@ import { Btn, EmptyState, Spinner, Tag } from '../ui/ui.jsx'
 import {
   createSeedApi, deleteSeedApi, getSeeds, patchSeedApi, promoteSeedApi,
 } from '../../lib/api.js'
+import { observeSeed } from '../../lib/observation.js'
 
 const MAX_TEXT = 2000
 
@@ -70,6 +71,9 @@ export default function SeedBoard({ refreshKey = 0, onChanged, onNavigate }) {
       const data = await promoteSeedApi(seed.id, { as, ...extra })
       added(data?.items)
       setPromoting(null)
+      // 观测写回：采纳为新概念只是「选择相信这条联想」，没有对错判定，
+      // 因此只进参与度，不动掌握度；失败由 observation.js 静默兜住。
+      observeSeed('adopt', seed, `种子转成${as === 'project' ? '项目' : '笔记'}`)
     } catch (err) {
       setError(err.message || '转出失败，原文还在这里，可以再试')
     } finally {
@@ -78,10 +82,12 @@ export default function SeedBoard({ refreshKey = 0, onChanged, onNavigate }) {
   }
 
   const archive = async (seed) => {
+    const nextOpen = seed.status === 'archived'
     setBusy(`archive:${seed.id}`)
     try {
-      const data = await patchSeedApi(seed.id, { status: seed.status === 'archived' ? 'open' : 'archived' })
+      const data = await patchSeedApi(seed.id, { status: nextOpen ? 'open' : 'archived' })
       added(data?.items)
+      observeSeed(nextOpen ? 'adopt' : 'discard', seed, nextOpen ? '从归档恢复为待生长' : '丢弃：归档这条种子')
     } catch (err) {
       setError(err.message || '更新失败')
     } finally {
@@ -95,6 +101,7 @@ export default function SeedBoard({ refreshKey = 0, onChanged, onNavigate }) {
     try {
       const data = await deleteSeedApi(seed.id)
       added(data?.items)
+      observeSeed('discard', seed, '丢弃：删除这条种子')
     } catch (err) {
       setError(err.message || '删除失败')
     } finally {

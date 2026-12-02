@@ -196,7 +196,10 @@ function normalizeRounds(input) {
       name: text(item.name, 60),
       status: ['pass', 'fail', 'skipped'].includes(status) ? status : 'skipped',
       detail: text(item.detail, 200),
-      evidenceCount: list(item.evidence).length,
+      // 重放旧戳时没有 evidence 数组，只有存下来的计数——两条路都要得到同一个值，否则指纹漂移。
+      evidenceCount: item.evidence === undefined && item.evidenceCount === undefined
+        ? 0
+        : item.evidence !== undefined ? list(item.evidence).length : clamp(int(item.evidenceCount, 0), 0, 4096),
     })
   }
   return rounds
@@ -285,6 +288,7 @@ function scanHandles(state) {
 export function assertNoLedgerWrites(input) {
   const state = input && typeof input === 'object' ? SESSIONS.get(input) : null
   if (state) {
+    state.counters.isolationChecks += 1
     const handles = scanHandles(state)
     if (handles.length) throw typedError(WRITE_DENIED_CODE, `查证会话被塞进了写句柄：${handles.join(', ')}；唯一写出口是 stampEvidence()`)
     return { ok: true, isolated: true, handles: [], checked: SAFE_KEYS.size, sessionId: state.sessionId }
@@ -407,6 +411,19 @@ export function createVerifierContext(input = {}) {
   return self
 }
 
+/**
+ * 只看字段名、不看内容：告诉接线方「这次请求里带了哪些生成者字段」，
+ * 内容一律不进查证上下文（接线处按名字填 null 即可，不复制正文）。
+ */
+export function generatorFieldsOf(input) {
+  try {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return []
+    return Object.keys(input).filter((key) => GENERATOR_KEYS.has(key)).sort().slice(0, VERIFIER_LIMITS.ignoredFields)
+  } catch {
+    return []
+  }
+}
+
 export function isVerifierSession(value) {
   return !!value && typeof value === 'object' && SESSIONS.has(value)
 }
@@ -512,8 +529,16 @@ function buildSignable(state, fields) {
     model: fields.model,
     modelTier: fields.modelTier,
     isolation: { allowTools: false, writes: 'evidence-only', draftIncluded: false },
-    prevHash: fields.prevHash,
   })
+}
+
+/** 内容指纹：同内容必同值，用来去重；链式签名再把它和 prevHash 一起哈希。 */
+function contentFingerprint(state, fields) {
+  return sha256Hex(`${SIGN_ALGORITHM}|${JSON.stringify(buildSignable(state, fields))}`)
+}
+
+function chainFingerprint(content, prevHash) {
+  return sha256Hex(`${SIGN_ALGORITHM}|${content}|${prevHash}`)
 }
 
 /**
@@ -557,6 +582,10 @@ export function stampEvidence(session, payload = {}) {
     failClosed,
     reason,
     sources,
+    // assembly.normalizeStampedAtoms 读的是 evidence / evidenceIds：
+    // 用它的字段名落一份，引用守恒才能直接对账，本模块不再实现第二遍原子口径。
+    evidence: sources.map(({ id, tier, truncatedAt }) => ({ id, tier, truncatedAt })),
+    evidenceIds: sources.map((source) => source.id),
     atoms,
     rounds,
     metrics,
@@ -565,17 +594,18 @@ export function stampEvidence(session, payload = {}) {
     modelTier: state.tier,
     prevHash,
   }
-  const signature = sha256Hex(`${SIGN_ALGORITHM}\n${JSON.stringify(buildSignable(state, fields))}`)
-  const cached = state.index.get(signature)
+  const contentHash = contentFingerprint(state, fields)
+  const cached = state.index.get(contentHash)
   if (cached) {
     state.counters.deduped += 1
     return cached
   }
+  const signature = chainFingerprint(contentHash, prevHash)
 
   const record = Object.freeze({
     ...fields,
-    id: `vst_${signature.slice(0, 16)}`,
-    signature: Object.freeze({ algorithm: SIGN_ALGORITHM, value: signature, prevHash }),
+    id: `vst_${contentHash.slice(0, 16)}`,
+    signature: Object.freeze({ algorithm: SIGN_ALGORITHM, value: signature, contentHash, prevHash }),
     event: Object.freeze({
       type: 'verification.stamped',
       at,
@@ -591,7 +621,7 @@ export function stampEvidence(session, payload = {}) {
         atoms: atoms.length,
         rounds: rounds.length,
         model: state.model.model,
-        stampId: `vst_${signature.slice(0, 16)}`,
+        stampId: `vst_${contentHash.slice(0, 16)}`,
         stampHash: signature,
         ...(reason ? { reason } : {}),
       }),
@@ -601,7 +631,7 @@ export function stampEvidence(session, payload = {}) {
     throw typedError('VERIFIER_STAMP_LIMIT', `单个查证会话最多 ${VERIFIER_LIMITS.stamps} 条戳`, 413)
   }
   state.stamps.push(record)
-  state.index.set(signature, record)
+  state.index.set(contentHash, record)
   state.counters.stamped += 1
   if (record.failClosed) state.counters.failClosed += 1
   return record
@@ -629,10 +659,10 @@ export function verifyStampSignature(stamp) {
     versions: { ...plain(raw.versions) },
     model: normalizeModelProfile(raw.model),
     modelTier: text(raw.modelTier, 20),
-    prevHash: text(raw.prevHash, 120),
+    prevHash: text(raw.prevHash ?? plain(raw.signature).prevHash, 120),
   }
-  const expected = sha256Hex(`${SIGN_ALGORITHM}\n${JSON.stringify(buildSignable(state, fields))}`)
-  const actual = text(raw.signature && raw.signature.value, 120)
+  const expected = chainFingerprint(contentFingerprint(state, fields), fields.prevHash)
+  const actual = text(plain(raw.signature).value, 120)
   return { ok: Boolean(actual) && actual === expected, expected, actual, algorithm: SIGN_ALGORITHM }
 }
 
@@ -648,8 +678,8 @@ export async function verifyClaimPackage(session, pkg, options = {}) {
   const state = requireSession(session)
   assertNoLedgerWrites(state.self)
   const opts = plain(options)
-  const package_ = pickPackage(pkg, state.rounds)
-  const claim = package_.claim
+  const envelope = pickPackage(pkg, state.rounds)
+  const claim = envelope.claim
   const runVerification = opts.runVerification ?? opts.verify
 
   const base = {
@@ -657,20 +687,21 @@ export async function verifyClaimPackage(session, pkg, options = {}) {
     pass: false,
     failClosed: false,
     verdict: FAIL_CLOSED_VERDICT,
-    claimId: package_.claimId || `clm_${fnv1a(claim)}`,
+    claimId: envelope.claimId || `clm_${fnv1a(claim)}`,
     claim,
     stamp: null,
     stampId: '',
     reason: '',
-    sources: package_.sources.length,
-    atoms: package_.atoms.length,
-    ignoredFields: package_.ignoredFields,
-    ignoredGeneratorFields: package_.ignoredGeneratorFields,
+    sources: envelope.sources.length,
+    atoms: envelope.atoms.length,
+    rounds: [],
+    ignoredFields: envelope.ignoredFields,
+    ignoredGeneratorFields: envelope.ignoredGeneratorFields,
     isolation: { allowTools: false, writes: 'evidence-only', draftIncluded: false },
   }
   const close = (extra) => {
     state.counters.failClosed += 1
-    return { ...base, ...extra }
+    return { ...base, failClosed: true, ...extra }
   }
 
   if (!claim) return close({ reason: 'VERIFIER_EMPTY_CLAIM', note: '没有论断，不产生戳。' })
@@ -682,29 +713,29 @@ export async function verifyClaimPackage(session, pkg, options = {}) {
   let failure = ''
   try {
     outcome = await runVerification(claim, {
-      sources: package_.sources,
-      rounds: package_.rounds,
-      localNotes: package_.localNotes,
-      atoms: package_.atoms,
+      sources: envelope.sources,
+      rounds: envelope.rounds,
+      localNotes: envelope.localNotes,
+      atoms: envelope.atoms,
     })
   } catch (error) {
     failure = text(error?.message ?? error, 200) || 'VERIFICATION_FAILED'
   }
   const result = plain(outcome)
-  const unusable = Boolean(failure) || (!failure && outcome === null || outcome === undefined || typeof outcome !== 'object')
+  const unusable = Boolean(failure) || outcome === null || outcome === undefined || typeof outcome !== 'object'
   if (unusable) {
     return close({ reason: failure || 'VERIFICATION_UNREADABLE', note: '查证执行失败或返回不可读：按 fail-closed 处理。' })
   }
 
-  const mergedSources = normalizeSources(result.sources ?? package_.sources).sources
-  const mergedAtoms = normalizeAtoms(result.atoms ?? package_.atoms, claim)
+  const mergedSources = normalizeSources(result.sources ?? envelope.sources).sources
+  const mergedAtoms = normalizeAtoms(result.atoms ?? envelope.atoms, claim)
   const verdict = normalizeVerdict(result.verdict ?? result.status)
   const metrics = {
     ...normalizeMetrics({
       confidence: result.confidence,
       supportingSources: list(result.supportingSources).length,
       conflictingSources: list(result.conflictingSources).length,
-      notesIgnored: int(result.notesIgnored, package_.ignoredNotes),
+      notesIgnored: int(result.notesIgnored, envelope.ignoredNotes),
       ...plain(result.metrics),
     }),
   }
@@ -716,7 +747,7 @@ export async function verifyClaimPackage(session, pkg, options = {}) {
   try {
     stamp = stampEvidence(state.self, {
       claimId: base.claimId,
-      claimKey: package_.claimKey,
+      claimKey: envelope.claimKey,
       claim,
       verdict,
       sources: mergedSources,
@@ -783,7 +814,7 @@ export function verifierAudit(input) {
   for (const stamp of state.stamps) verdicts[stamp.verdict] = (verdicts[stamp.verdict] || 0) + 1
   const checks = [
     { name: '无账本写句柄', ok: handles.length === 0, detail: handles.length ? `发现句柄：${handles.join(', ')}` : `会话面只有 ${SAFE_KEYS.size} 个白名单键` },
-    { name: '上下文物理隔离', ok: state.ignoredGeneratorFields.length === 0 && handles.length === 0, detail: state.ignoredGeneratorFields.length ? `生成者字段已丢弃：${state.ignoredGeneratorFields.join(', ')}` : '未收到生成者草稿或推理轨迹' },
+    { name: '上下文物理隔离', ok: handles.length === 0, detail: state.ignoredGeneratorFields.length ? `收到并丢弃了生成者字段：${state.ignoredGeneratorFields.join(', ')}（只记字段名，内容未进上下文）` : '未收到生成者草稿或推理轨迹' },
     { name: '写权限仅 evidence-only', ok: state.counters.deniedWrites === 0, detail: state.counters.deniedWrites ? `被拦截的写请求 ${state.counters.deniedWrites} 次：${[...new Set(state.deniedCalls.concat(state.droppedKeys))].slice(0, 8).join(', ')}` : '没有越界写请求' },
     { name: '戳指纹自洽', ok: chain.every((item) => item.signatureOk && item.prevOk), detail: `${chain.length} 条戳` },
   ]

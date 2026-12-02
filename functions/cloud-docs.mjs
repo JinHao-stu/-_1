@@ -40,13 +40,15 @@ export const DOC_KEYS = {
   palace: 'palace',
   gameJobs: 'game_jobs',
   gateway: 'gateway',
+  supervisor: 'supervisor',
   evolution: 'evolution',
   mindmapLibrary: 'mindmap_library',
   mindmapDocs: 'mindmap_docs',
+  observation: 'observation',
 }
 
 
-export const VERSION = '6.25.0'
+export const VERSION = '6.26.0'
 
 const DEFAULT_CONFIG = {
   version: 4,

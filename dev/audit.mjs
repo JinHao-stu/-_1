@@ -125,7 +125,8 @@ const CRITICAL_ROUTES = [
   '/api/learner-state', '/api/director/decide', '/api/capabilities',
   '/api/supervisor/plan', '/api/supervisor/dispatch',
   '/api/assembly/draft', '/api/ui/read-me',
-  '/api/evolution', '/api/reading',
+  '/api/evolution', '/api/reading', '/api/supervisor/thread', '/api/verify/claim-package',
+  '/api/palace/layout', '/api/learning/activity', '/api/learning/observation',
 ]
 const cloudSource = read('functions/routes.mjs')
 const localSource = read('server/index.js')
@@ -213,6 +214,21 @@ const uiContract = read('docs/UI-CONTRACT.md')
 const auditBaseline = read('docs/AUDIT-BASELINE.md')
 add('UI 契约与审计基线', Boolean(uiContract) && Boolean(auditBaseline),
   uiContract && auditBaseline ? 'docs/UI-CONTRACT.md 与 docs/AUDIT-BASELINE.md 已存在' : '缺少 UI 契约或审计基线文档')
+
+// v7 S12/S13/S17：查证隔离、块级复用、统一观测写回必须真的挂在链路上，不能只是躺在模块里没人调。
+const w5 = (file) => read(file)
+const verifierWired = ['functions/routes.mjs', 'server/index.js'].filter((file) => {
+  const src = w5(file)
+  return src.includes("'/api/verify/claim-package'") && /createVerifierContext\(/.test(src) && /verifyClaimPackage\(/.test(src)
+})
+add('查证者结构隔离已接线', verifierWired.length === 2 && fs.existsSync(path.join(ROOT, 'functions/verifier.mjs')) && fs.existsSync(path.join(ROOT, 'dev/verifier-test.mjs')),
+  verifierWired.length === 2 ? '云端与本地都暴露 /api/verify/claim-package 并调用 createVerifierContext/verifyClaimPackage' : '缺运行时接线：' + verifierWired.join(', '))
+const regenWired = ['functions/routes.mjs', 'server/index.js'].filter((file) => /conversationRegen\(/.test(w5(file)))
+add('块级重生成复用判定已接线', regenWired.length === 2 && fs.existsSync(path.join(ROOT, 'functions/atom-diff.mjs')) && fs.existsSync(path.join(ROOT, 'dev/atom-diff-test.mjs')),
+  regenWired.length === 2 ? '会话保存口在云端与本地都跑 GUI.REGEN→G2 原子 diff，新增原子/换来源不得沿用旧戳' : '缺运行时接线：' + regenWired.join(', '))
+const observationWired = ['functions/routes.mjs', 'server/index.js'].filter((file) => /recordObservation|observationFromActivity/.test(w5(file)))
+add('统一观测写回已接线', observationWired.length === 2 && fs.existsSync(path.join(ROOT, 'functions/observation.mjs')) && fs.existsSync(path.join(ROOT, 'dev/observation-test.mjs')),
+  observationWired.length === 2 ? 'canvas / dream / workflow 三面复用同一观测写回口径（云端与本地都有）' : '缺运行时接线：' + observationWired.join(', '))
 
 // ---------- 6. 构建与测试 ----------
 const summarize = (output) => {

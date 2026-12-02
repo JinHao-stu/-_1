@@ -64,6 +64,15 @@ export const EVENT_TYPES = Object.freeze([
   'evidence.linked',
   'evidence.rejected',
   'verification.stamped',
+  'verification.failed',
+  // 查证者结构隔离（v7 S13）：会话上出现账本写句柄必须显形成事件，不能静默 500。
+  'verifier.write_denied',
+  // 单块重生成（v7 S12）：只改排版可沿用旧戳，新增原子/换来源/删事实必须重查。
+  'ui.regen.stamps_reused',
+  'ui.regen.needs_reverify',
+  'ui.regen.blocked',
+  // 统一观测写回（v7 每个面两条边的第二条边）：canvas / dream / workflow 三个面
+  // 都复用这一条，面名与行为放在 payload.surface / payload.kind 里，不再另造类型。
   'learning.observation',
   'disclosure.blocked',
   'tool.approval.requested',

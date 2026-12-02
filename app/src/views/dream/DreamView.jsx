@@ -5,6 +5,7 @@ import { Btn, Spinner, Tag } from '../../components/ui/ui.jsx'
 import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
 import { useToast } from '../shared.js'
 import { useApp } from '../../lib/app-context.jsx'
+import { observeSeed } from '../../lib/observation.js'
 import './dream.css'
 
 const todaySeed = () => new Date().toISOString().slice(0, 10)
@@ -51,6 +52,7 @@ export default function DreamView({ onNavigate }) {
         concepts: (hypothesis.sources || []).map((item) => item.title).filter(Boolean),
       })
       setSaved((prev) => ({ ...prev, [key]: 'done' }))
+      observeSeed('adopt', { id: `dream-${todaySeed()}-${index}`, concepts: (hypothesis.sources || []).map((item) => item.title) }, '梦境联想采纳为种子')
       showToast('已存为种子 · 可在「经验」里继续推进', 'success')
     } catch (err) {
       setSaved((prev) => ({ ...prev, [key]: '' }))

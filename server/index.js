@@ -2805,6 +2805,18 @@ async function handleConversations(req, res, url, match) {
       updatedAt: nowISO(),
     }
     const next = [record, ...list.filter((c) => c.id !== id)]
+    /* S12 · 与云端同构的单块重生成判定：只改排版沿用旧戳，新增原子/换来源/删事实必须重查。 */
+    const { conversationRegen } = await import('../functions/atom-diff.mjs')
+    const regen = conversationRegen(record.messages, existing?.messages)
+    if (regen) {
+      record.regen = { ok: regen.ok, reusable: regen.reusable, mustReverify: regen.mustReverify, atomsAdded: regen.atomsAdded, droppedFacts: regen.droppedFacts, note: regen.note }
+      appendLocalEvents([{
+        type: regen.droppedFacts ? 'ui.regen.blocked' : regen.ok ? 'ui.regen.stamps_reused' : 'ui.regen.needs_reverify',
+        at: nowISO(),
+        actor: 'agent',
+        payload: { conversationId: id, blocks: regen.blocks, reusable: regen.reusable, mustReverify: regen.mustReverify, atomsAdded: regen.atomsAdded, atomsRemoved: regen.atomsRemoved, droppedFacts: regen.droppedFacts, note: regen.note.slice(0, 240) },
+      }]).catch(() => {})
+    }
     saveConversations(next)
     return json(res, 200, record)
   }
@@ -4246,6 +4258,77 @@ async function handleAdversarialVerify(req, res) {
   }
 }
 
+/* S13 · 隔离查证（与云端同构）：查证会话由 functions/verifier.mjs 造，写句柄一出现即抛 VERIFIER_WRITE_DENIED。 */
+async function handleVerifierClaimPackage(req, res) {
+  if (req.method !== 'POST') return fail(res, 405, '方法不允许')
+  const body = await readBody(req)
+  const verifier = await import('../functions/verifier.mjs')
+  const verification = await import('../functions/verification.mjs')
+  /* 与云端同构：生成者字段只登记名字不登记内容，白名单把它们挡在查证上下文之外。 */
+  const generatorFields = verifier.generatorFieldsOf(body)
+  const session = verifier.createVerifierContext({
+    profile: body.profile,
+    modelTier: body.modelTier,
+    sessionId: body.sessionId,
+    rounds: body.rounds,
+    now: body.now,
+    ...Object.fromEntries(generatorFields.map((key) => [key, null])),
+  })
+  let pkg
+  try {
+    pkg = verifier.evidencePackageFrom({ claim: body.claim, claimId: body.claimId, sources: body.sources, atoms: body.atoms, rounds: body.rounds, localNotes: body.localNotes })
+  } catch (err) {
+    return fail(res, 400, String(err?.message || '论断不可读').slice(0, 200), err?.code || 'BAD_CLAIM')
+  }
+  if (!pkg.claim) return fail(res, 400, '没有论断，不产生戳', 'VERIFIER_EMPTY_CLAIM')
+  let result
+  try {
+    /* 与云端同构：戳里不落来源正文，三轮核验用请求侧副本读到文本。 */
+    result = await verifier.verifyClaimPackage(session, pkg, {
+      runVerification: async (claim, options) => verification.adversarialVerify(claim, {
+        sources: Array.isArray(body.sources) ? body.sources : options.sources,
+        rounds: options.rounds,
+        localNotes: options.localNotes,
+      }),
+    })
+  } catch (err) {
+    if (err?.code === verifier.WRITE_DENIED_CODE) {
+      appendLocalEvents([{ type: 'verifier.write_denied', at: nowISO(), actor: 'agent', payload: { message: String(err?.message || err).slice(0, 200) } }]).catch(() => {})
+      return fail(res, 403, String(err?.message || '查证会话被注入写句柄').slice(0, 200), verifier.WRITE_DENIED_CODE)
+    }
+    return fail(res, 400, String(err?.message || '查证失败').slice(0, 200), err?.code || 'VERIFY_FAILED')
+  }
+  const audit = verifier.verifierAudit(session)
+  appendLocalEvents([{
+    type: result.stamp ? 'verification.stamped' : 'verification.failed',
+    at: nowISO(),
+    actor: 'agent',
+    payload: {
+      claimId: result.claimId,
+      verdict: result.verdict,
+      pass: result.pass === true,
+      failClosed: result.failClosed === true,
+      reason: String(result.reason || '').slice(0, 160),
+      isolated: audit.isolated === true,
+      generatorFieldsDropped: generatorFields.slice(0, 12),
+    },
+  }]).catch(() => {})
+  return json(res, 200, {
+    ...result,
+    audit: {
+      isolated: audit.isolated,
+      ledgerWrites: audit.ledgerWrites,
+      writeHandles: audit.writeHandles,
+      deniedCalls: audit.deniedCalls,
+      stamps: audit.stamps,
+      failClosed: audit.failClosed,
+      ignoredGeneratorFields: audit.ignoredGeneratorFields,
+      requestGeneratorFields: generatorFields,
+      checks: audit.checks,
+    },
+  })
+}
+
 async function handleEvidenceCheck(req, res) {
   if (req.method !== 'POST') return fail(res, 405, '方法不允许')
   const body = await readBody(req)
@@ -4712,6 +4795,7 @@ async function route(req, res) {
           '/api/assessment/create': { post: { summary: '创建题目' } },
           '/api/assessment/answer': { post: { summary: '提交作答' } },
           '/api/verify/adversarial': { post: { summary: '对抗核验' } },
+          '/api/verify/claim-package': { post: { summary: '隔离查证与盖戳' } },
           '/api/textbook/ingest': { post: { summary: '课本拆章' } },
           '/api/teams/{id}/apps': { get: { summary: '团队应用目录（技能 / MCP / 插件）' } },
           '/api/teams/{id}/browser': { post: { summary: '团队 Bot 浏览器（检索 / 读页 / 来源入库）' } },
@@ -4827,6 +4911,99 @@ async function route(req, res) {
         mastery: planMod.publicPlan(result.plan).mastery,
       })
     }
+    if (pathname === '/api/learning/observation') {
+      const obsMod = await import('../functions/observation.mjs')
+      const planMod = await import('../functions/plan.mjs')
+      if (req.method === 'GET') {
+        const storedDoc = obsMod.normalizeObservations(store.readJSON('observation.json', null))
+        return json(res, 200, {
+          observations: obsMod.recentObservations(storedDoc),
+          digest: obsMod.observationDigest(storedDoc),
+          updatedAt: storedDoc.updatedAt,
+          surfaces: obsMod.OBSERVATION_SURFACES,
+        })
+      }
+      if (req.method !== 'POST') return fail(res, 405, '方法不允许')
+      const body = await readBody(req)
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return fail(res, 400, '观测请求体需是 JSON 对象', 'BAD_OBSERVATION')
+      const surface = String(body.surface || '').trim().slice(0, 20)
+      if (!obsMod.OBSERVATION_SURFACES.includes(surface)) {
+        return fail(res, 400, `未知的呈现面：${surface || '（空）'}`, 'BAD_OBSERVATION_SURFACE')
+      }
+      const stamp = new Date().toISOString()
+      const requestId = String(body.requestId || '').trim().slice(0, 100)
+      const payload = {
+        surface,
+        kind: String(body.kind || '').trim().slice(0, 20),
+        conceptId: String(body.conceptId || '').slice(0, 100),
+        correct: typeof body.correct === 'boolean' ? body.correct : null,
+        note: String(body.note || '').slice(0, 240),
+        refs: body.refs,
+        requestId,
+        at: stamp,
+      }
+      let observationResult = null
+      await store.mutateJSON('observation.json', null, (current) => {
+        observationResult = obsMod.recordObservation(current, payload)
+        return observationResult.recorded ? observationResult.state : current
+      })
+      const observationItem = observationResult?.observation || null
+      const attemptPayload = obsMod.attemptPayloadFrom(observationItem, body)
+      let mastery = null
+      let masteryApplied = null
+      let masteryError = ''
+      if (attemptPayload) {
+        try {
+          await store.mutateJSON('plan.json', planMod.seedPlan(), (current) => {
+            masteryApplied = planMod.applyMasteryAttempt(current, attemptPayload)
+            return masteryApplied.recorded ? masteryApplied.plan : current
+          })
+          mastery = planMod.publicPlan(masteryApplied.plan).mastery
+        } catch (error) {
+          // 与云端一致：账本冲突不抹掉观测，观测已经落进事件流。
+          masteryError = String(error?.message || '掌握度写入失败').slice(0, 200)
+        }
+      }
+      await appendLocalEvents([{
+        type: 'learning.observation',
+        at: stamp,
+        actor: 'user',
+        // 与云端一致：参与度观测不挂 conceptId（规则在 observation.mjs 的 ledgerConceptId）。
+        conceptId: obsMod.ledgerConceptId(observationItem),
+        requestId: requestId || observationItem?.id || '',
+        payload: {
+          surface,
+          concept: observationItem?.conceptId || '',
+          kind: observationItem?.kind || 'engage',
+          recorded: observationResult?.recorded === true,
+          duplicate: observationResult?.duplicate === true,
+          countsForMastery: observationItem?.countsForMastery === true,
+          correct: observationItem?.correct ?? null,
+          reason: observationItem?.reason || observationResult?.reason || '',
+          refs: observationItem?.refs || [],
+          meta: masteryApplied?.metaApplied || null,
+          downgraded: masteryApplied?.downgrades || [],
+          stateRejected: masteryApplied?.stateRejected || [],
+          masteryError,
+        },
+      }])
+      return json(res, 200, {
+        ok: true,
+        surface,
+        recorded: observationResult?.recorded === true,
+        duplicate: observationResult?.duplicate === true,
+        countsForMastery: observationItem?.countsForMastery === true,
+        evidence: observationItem?.evidence || 'engagement',
+        reason: observationItem?.reason || observationResult?.reason || '',
+        observation: observationItem,
+        digest: obsMod.observationDigest(observationResult?.state),
+        mastery,
+        metaApplied: masteryApplied?.metaApplied || null,
+        downgrades: masteryApplied?.downgrades || [],
+        stateRejected: masteryApplied?.stateRejected || [],
+        masteryError,
+      })
+    }
     if (pathname === '/api/reading') {
       const readingMod = await import('../functions/reading.mjs')
       const palaceDoc = store.readJSON('palace.json', null) || { version: 1, at: '', entries: {} }
@@ -4914,6 +5091,25 @@ async function route(req, res) {
     if (pathname === '/api/teams/run') return await handleTeams(req, res, null, true)
     if (pathname === '/api/supervisor/plan') return await handleDelegation(req, res, 'plan')
     if (pathname === '/api/supervisor/dispatch') return await handleDelegation(req, res, 'dispatch')
+    /* 大总管线程（与云端同构）：本地存 supervisor.json，切设备/重启不丢派单与结论。 */
+    if (pathname === '/api/supervisor/thread') {
+      const doc = store.readJSON('supervisor.json', null) || { version: 1, messages: [], updatedAt: '' }
+      if (req.method === 'GET') return json(res, 200, { version: 1, messages: Array.isArray(doc.messages) ? doc.messages : [], updatedAt: doc.updatedAt || '' })
+      if (req.method !== 'PUT' && req.method !== 'POST') return fail(res, 405, '方法不允许')
+      const body = await readBody(req)
+      const messages = (Array.isArray(body.messages) ? body.messages : [])
+        .slice(-60)
+        .map((item, index) => ({
+          id: String(item?.id || `sup_${index}`).slice(0, 80),
+          role: ['user', 'assistant', 'system'].includes(String(item?.role)) ? String(item.role) : 'user',
+          text: String(item?.text || '').slice(0, 8000),
+          at: Number(item?.at) || Date.now(),
+          plan: item?.plan && typeof item.plan === 'object' ? { tasks: (item.plan.tasks || []).length, reason: String(item.plan.reason || '').slice(0, 300) } : null,
+        }))
+      const next = { version: 1, messages, updatedAt: new Date().toISOString() }
+      store.writeJSON('supervisor.json', next)
+      return json(res, 200, { ok: true, count: messages.length, updatedAt: next.updatedAt })
+    }
     if (pathname.startsWith('/api/teams/')) {
       const appsMatch = pathname.match(/^\/api\/teams\/([^/]+)\/apps$/)
       if (appsMatch) return await handleTeamApps(req, res, decodeURIComponent(appsMatch[1]))
@@ -5059,6 +5255,7 @@ async function route(req, res) {
     }
     if (pathname === '/api/media/link/resolve') return await handleMediaLink(req, res, url)
     if (pathname === '/api/verify/adversarial') return await handleAdversarialVerify(req, res)
+    if (pathname === '/api/verify/claim-package') return await handleVerifierClaimPackage(req, res)
     if (pathname === '/api/focus/session') return await handleLocalFocus(req, res)
     if (pathname === '/api/commitment/session') return await handleCommitment(req, res, url, 'session')
     if (pathname === '/api/commitment') return await handleCommitment(req, res, url, 'settings')
