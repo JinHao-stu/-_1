@@ -2011,9 +2011,40 @@ async function handleEvolution(req, res, action) {
       await appendLocalEvents([{ type: 'evolution.proposed', at: new Date().toISOString(), actor: 'system', payload: { candidateId, rejected: screen.reason, protectedTouched: screen.protectedTouched || [] } }])
       return fail(res, 400, screen.reason === 'protected_core' ? '该提案触碰受保护核心，已拒绝' : '该提案的改动面不可编辑', String(screen.reason).toUpperCase())
     }
-    const verdict = evo.evaluateCandidate({ candidate, heldout: body.heldout, ood: body.ood, baseline: body.baseline, cost: body.cost })
+    const evalMod = await import('../functions/evaluation.mjs')
+    let scores = { heldout: body.heldout, ood: body.ood, baseline: body.baseline, cost: body.cost }
+    let evaluation = null
+    const explicit = body.heldout?.score !== undefined && body.ood?.score !== undefined && body.baseline?.score !== undefined
+    if (!explicit) {
+      const cases = evalMod.buildCases(store.readJSON('events.json', null))
+      evaluation = evalMod.runOfflineEvaluation({ cases, policy: body.policy || {}, proposalEvidence: candidate.evidence || [], now: Date.now() })
+      scores = {
+        heldout: { score: evaluation.heldout.policy ?? 0 },
+        ood: { score: evaluation.ood.policy ?? 0 },
+        baseline: { score: evaluation.heldout.baseline ?? 0, heldoutScore: evaluation.heldout.baseline ?? 0 },
+        cost: body.cost || null,
+      }
+      if (evaluation.insufficient) {
+        await appendLocalEvents([{
+          type: 'evaluation.completed',
+          at: new Date().toISOString(),
+          actor: 'system',
+          payload: { candidateId: String(candidate.id || '').slice(0, 100), insufficient: true, coverage: evaluation.coverage, cases: evaluation.counts.cases },
+        }])
+        return json(res, 200, { verdict: 'insufficient_data', reasons: [evaluation.note], metrics: { coverage: evaluation.coverage, gainVsStructure: evaluation.gainVsStructure, cases: evaluation.counts.cases }, evaluation, canary: null })
+      }
+    }
+    const verdict = evo.evaluateCandidate({ candidate, ...scores })
+    if (evaluation) {
+      await appendLocalEvents([{
+        type: 'evaluation.completed',
+        at: new Date().toISOString(),
+        actor: 'system',
+        payload: { candidateId: String(candidate.id || '').slice(0, 100), verdict: verdict.verdict, gainVsStructure: evaluation.gainVsStructure, coverage: evaluation.coverage, cases: evaluation.counts.cases },
+      }])
+    }
     await appendLocalEvents([{ type: 'evolution.evaluated', at: new Date().toISOString(), actor: 'system', payload: { candidateId, verdict: verdict.verdict, reasons: verdict.reasons || [], metrics: verdict.metrics || null } }])
-    return json(res, 200, { ...verdict, canary: verdict.verdict === 'pass' ? evo.canaryPlan(candidate) : null })
+    return json(res, 200, { ...verdict, evaluation, canary: verdict.verdict === 'pass' ? evo.canaryPlan(candidate) : null })
   }
   if (!screen.ok) return fail(res, 400, `该提案不可批准：${screen.reason}`, String(screen.reason).toUpperCase())
   if (body.verdict !== 'pass') return fail(res, 400, '评测未通过不能发布', 'EVALUATION_NOT_PASSED')

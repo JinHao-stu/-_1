@@ -79,6 +79,7 @@ import { dispatchDelegation, planDelegation, teamTaskText, workerSystemPrompt } 
 import { authorizeDispatch, recordDispatch } from './gateway.mjs'
 import { RENDER_TOOL_PROTOCOL, readMe } from './block-registry.mjs'
 import { attributeFailures, appendLineage, canaryPlan, evaluateCandidate, evolutionDigest, normalizeEvolution, proposeEdits, screenCandidate } from './evolution.mjs'
+import { buildCases, runOfflineEvaluation } from './evaluation.mjs'
 import { observationFromActivity } from './performance.mjs'
 import { mergeReading, normalizeReading, readingDigest } from './reading.mjs'
 import { deleteDoc, mindmapDigest, normalizeMindmapLibrary, putDoc, removeLibraryEntry, upsertLibrary, upsertLibraryBatch } from './mindmaps.mjs'
@@ -3592,14 +3593,60 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           }]).catch(() => {})
           return fail(400, screen.reason === 'protected_core' ? '该提案触碰受保护核心，已拒绝' : '该提案的改动面不可编辑', String(screen.reason).toUpperCase())
         }
-        const verdict = evaluateCandidate({ candidate, heldout: body.heldout, ood: body.ood, baseline: body.baseline, cost: body.cost })
+        // 分数要么由调用方显式给出（并说明来源），要么由评测台从真实事件流算出来；
+        // 不接受「谁都能填一个数」当发布依据。
+        let scores = { heldout: body.heldout, ood: body.ood, baseline: body.baseline, cost: body.cost }
+        let evaluation = null
+        const explicit = body.heldout?.score !== undefined && body.ood?.score !== undefined && body.baseline?.score !== undefined
+        if (!explicit) {
+          const eventsDoc = await readDoc(db, ownerId, DOC_KEYS.events).catch(() => null)
+          const cases = buildCases(eventsDoc)
+          evaluation = runOfflineEvaluation({ cases, policy: body.policy || {}, proposalEvidence: candidate.evidence || [], now: Date.now() })
+          scores = {
+            heldout: { score: evaluation.heldout.policy ?? 0 },
+            ood: { score: evaluation.ood.policy ?? 0 },
+            baseline: { score: evaluation.heldout.baseline ?? 0, heldoutScore: evaluation.heldout.baseline ?? 0 },
+            cost: body.cost || null,
+          }
+          if (evaluation.insufficient) {
+            appendOwnerEvents(ownerId, [{
+              type: 'evaluation.completed',
+              at: nowISO(),
+              actor: 'system',
+              payload: { candidateId: String(candidate.id || '').slice(0, 100), insufficient: true, coverage: evaluation.coverage, gainVsStructure: evaluation.gainVsStructure, cases: evaluation.counts.cases },
+            }]).catch(() => {})
+            return json({
+              verdict: 'insufficient_data',
+              reasons: [evaluation.note],
+              metrics: { coverage: evaluation.coverage, gainVsStructure: evaluation.gainVsStructure, cases: evaluation.counts.cases },
+              evaluation,
+              canary: null,
+            })
+          }
+        }
+        const verdict = evaluateCandidate({ candidate, ...scores })
+        if (evaluation) {
+          appendOwnerEvents(ownerId, [{
+            type: 'evaluation.completed',
+            at: nowISO(),
+            actor: 'system',
+            payload: {
+              candidateId: String(candidate.id || '').slice(0, 100),
+              verdict: verdict.verdict,
+              gainVsStructure: evaluation.gainVsStructure,
+              oodRetention: evaluation.ood.retention,
+              coverage: evaluation.coverage,
+              cases: evaluation.counts.cases,
+            },
+          }]).catch(() => {})
+        }
         appendOwnerEvents(ownerId, [{
           type: 'evolution.evaluated',
           at: nowISO(),
           actor: 'system',
           payload: { candidateId, verdict: verdict.verdict, reasons: verdict.reasons || [], metrics: verdict.metrics || null },
         }]).catch(() => {})
-        return json({ ...verdict, canary: verdict.verdict === 'pass' ? canaryPlan(candidate) : null })
+        return json({ ...verdict, evaluation, canary: verdict.verdict === 'pass' ? canaryPlan(candidate) : null })
       }
 
       if (path === '/api/evolution/approve' && method === 'POST') {

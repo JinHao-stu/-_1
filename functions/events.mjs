@@ -105,6 +105,7 @@ export const EVENT_TYPES = Object.freeze([
   'mindmap.evicted',
   'learning.activity',
   'reading.synced',
+  'evaluation.completed',
 ])
 
 const ACTORS = new Set(['user', 'agent', 'system'])
