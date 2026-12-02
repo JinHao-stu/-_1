@@ -61,7 +61,8 @@ const REPLAY_TYPES = Object.freeze([
 function sourceRow(raw) {
   if (!isRecord(raw)) return null
   const url = str(raw.url, 600)
-  const tier = EVIDENCE_TIERS.includes(raw.tier) ? raw.tier : ''
+  // 戳里的来源用 level 记层级，事件里用 tier：两种都要读得出来，否则一律掉到 L2 就看不出弱证据了。
+  const tier = [raw.tier, raw.level, raw.evidenceLevel].find((value) => EVIDENCE_TIERS.includes(value)) || ''
   const truncatedAt = Number(raw.truncatedAt) || 0
   const row = {
     id: str(raw.id || raw.sourceId, 100) || (url ? `src_${factKey('url', url).slice(0, 24)}` : ''),
@@ -78,17 +79,20 @@ function sourceRow(raw) {
   return row
 }
 
-function collectSources({ events = [], docs = [], blockEvidence = [] }) {
+function collectSources({ events = [], docs = [], blockEvidence = [], stampRows = [] }) {
   const byId = new Map()
   const add = (raw, origin) => {
     const row = sourceRow({ ...raw, origin })
     if (!row || (!row.url && !row.title)) return
-    const key = row.id || row.url || row.title
+    // 同一条来源在戳里叫 s2、在事件里叫 e2：按 URL 去重，否则抽屉会把一份材料列成两条撑场面。
+    const key = row.url || row.id || row.title
     const previous = byId.get(key)
     // 同一来源在多份文档里重复出现时，保留最强的一次声明（层级 + 是否有正文）。
     if (previous && (previous.chars >= row.chars && previous.tier <= row.tier)) return
     byId.set(key, row)
   }
+  // 戳里落的来源只有 id/url/层级/字数（正文按设计不入账），但抽屉必须能列出它们。
+  for (const stamp of list(stampRows)) for (const raw of list(stamp.sources)) add(raw, 'stamp')
   for (const event of events) {
     if (!isRecord(event)) continue
     const payload = isRecord(event.payload) ? event.payload : {}
@@ -305,8 +309,9 @@ export function traceEvidence(input = {}) {
   const docs = list(src.docs)
 
   const claimKey = claim ? factKey('claim', claim) : ''
-  const sources = collectSources({ events, docs, blockEvidence: list(src.blockEvidence) })
+  // 先收戳：戳里也带着它当时引用的来源 id/url，来源清单要合并进来才算完整。
   const stamps = collectStamps({ messages, events, inline: list(src.stamps), claim, claimId, now })
+  const sources = collectSources({ events, docs, blockEvidence: list(src.blockEvidence), stampRows: stamps })
   const replay = decisionReplay({ events, claim, claimId, conceptId, conversationId, now })
 
   const latest = stamps[0] || null

@@ -74,6 +74,7 @@ import QuizCard from './cards/QuizCard.jsx'
 import GradedProbeCard from '../../components/GradedProbeCard.jsx'
 import { Btn, IconBtn, Spinner, Tag } from '../../components/ui/ui.jsx'
 import Modal from '../../components/ui/Modal.jsx'
+import EvidenceDrawer from '../../components/ui/EvidenceDrawer.jsx'
 import SwipeToast from '../../components/bits/micro/SwipeToast.jsx'
 import AnimatedList from '../../components/bits/comp/AnimatedList.jsx'
 import RefineFrame from '../../components/bits/micro/RefineFrame.jsx'
@@ -396,6 +397,14 @@ function attachVisualFallback(parsed, prompt) {
   return parsed
 }
 
+/** 查证戳合并：同 id 覆盖，最新在前，最多留 40 条（单块重生成要靠它比对旧原子）。 */
+function mergeStamps(previous, incoming, max = 40) {
+  const rows = Array.isArray(previous) ? previous : []
+  const list = (Array.isArray(incoming) ? incoming : [incoming]).filter((item) => item && typeof item === "object" && item.id)
+  const byId = new Map(rows.filter((item) => item && item.id).map((item) => [String(item.id), item]))
+  for (const item of list) byId.set(String(item.id), item)
+  return [...byId.values()].sort((a, b) => String(b.at || "").localeCompare(String(a.at || ""))).slice(0, max)
+}
 function parseAssistantOutput(input) {
   // 生成路径：模型点名站内内置小游戏目录时不代做（块被丢弃并记缺口），
   // 已落库的旧消息不走这里，仍按原样渲染，旧课程不会突然玩不了。
@@ -579,6 +588,8 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
   const [currentConcept, setCurrentConcept] = useState(null)
   // 掌握检查：把「伴学计划」里的自动学习会话接进对话，答完才算这一步过。
   const [lessonConcept, setLessonConcept] = useState(null)
+  // S19 · 证据抽屉：记住从哪条消息的哪一块打开，戳才写得回那条消息。
+  const [evidenceTarget, setEvidenceTarget] = useState(null)
   const [attachments, setAttachments] = useState([])
   // 生成中的追问先排队成气泡，等这一轮结束再决定发不发。
   const [queued, setQueued] = useState([])
@@ -2513,6 +2524,22 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
 
   sendRef.current = send
 
+  // 看证据 / 只重生成一块：都在当前这条对话里办完，不新开一轮问答。
+  const openEvidenceFor = useCallback((block, doc, msgId) => setEvidenceTarget({ block, doc, msgId }), [])
+  const closeEvidence = useCallback(() => setEvidenceTarget(null), [])
+  const attachStamp = useCallback((stamp) => {
+    const msgId = evidenceTarget?.msgId
+    if (!msgId || !stamp?.id) return
+    updateMessage(msgId, (m) => ({ ...m, meta: { ...(m.meta || {}), stamps: mergeStamps(m.meta?.stamps, stamp) } }))
+    persistSnapshot()
+  }, [evidenceTarget, updateMessage, persistSnapshot])
+  const regenerateBlock = useCallback((block) => {
+    const label = String(block?.title || block?.caption || block?.type || "这一块").slice(0, 40)
+    const why = block?.regenNote ? `上一版的问题是：${String(block.regenNote).slice(0, 160)}。` : ''
+    const keep = block?.evidence ? '沿用原来的来源引用，不要换引用；' : '这一块需要给出可核对的来源；'
+    setEvidenceTarget(null)
+    sendRef.current?.(`只重写「${label}」这一块：块 id="${String(block?.id || "").slice(0, 60)}"、type="${String(block?.type || "").slice(0, 24)}" 都保持不变，其它块原样保留、不要重复输出。${keep}${why}上一版若新增了数字或结论，这一版要么带上来源，要么明确标成待验证。`)
+  }, [])
   // 当前回答结束后，自动发出排队的第一条追问；失败时保留在队列里由用户处理。
   useEffect(() => {
     if (streaming || sendingRef.current || coursePendingRef.current || !queued.length || !canChat) return undefined
@@ -4026,6 +4053,8 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
                 <UiDocument
                   doc={courseDocForRender}
                   docKey={msg.id}
+                  onOpenEvidence={(block) => openEvidenceFor(block, courseDocForRender, msg.id)}
+                  onRegenerateBlock={regenerateBlock}
                   onSaveCards={async (items) => {
                     const list = (Array.isArray(items) ? items : []).map((item) => ({ front: item.q, back: item.a, tags: ['课程', learningConcept?.name].filter(Boolean) })).filter((item) => item.front && item.back)
                     if (!list.length) return
@@ -4090,6 +4119,8 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
                 key={`${msg.id}_ui_${uiIndex}`}
                 doc={doc}
                 docKey={`${msg.id}_${uiIndex}`}
+                onOpenEvidence={(block) => openEvidenceFor(block, doc, msg.id)}
+                onRegenerateBlock={regenerateBlock}
                 onSaveCards={async (items) => {
                   const list = (Array.isArray(items) ? items : []).map((item) => ({ front: item.q, back: item.a, tags: ['课程', learningConcept?.name].filter(Boolean) })).filter((item) => item.front && item.back)
                   if (!list.length) return
@@ -5090,6 +5121,14 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
         />
       ) : null}
 
+      <EvidenceDrawer
+        open={Boolean(evidenceTarget)}
+        block={evidenceTarget?.block}
+        doc={evidenceTarget?.doc}
+        conversationId={conversationId || ''}
+        onClose={closeEvidence}
+        onStamped={attachStamp}
+      />
       <SwipeToast toast={toast} />
     </div>
   )

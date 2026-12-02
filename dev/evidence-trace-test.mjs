@@ -58,7 +58,8 @@ test('a stamped claim reports verified with sources and a replayable chain', () 
   assert.equal(trace.verified, true)
   assert.equal(trace.stamps.length, 1)
   assert.equal(trace.stamps[0].signatureOk, true, '真戳必须能通过自己的签名校验')
-  assert.equal(trace.sources.length, 2)
+  assert.equal(trace.sources.length, 3, '同一个 URL 的戳来源与事件来源要并成一条')
+  assert.ok(trace.sources.some((row) => row.url === 'https://journals.example.org/paper-35'))
   assert.ok(trace.replay.length >= 4)
   assert.equal(trace.replay[0].type, 'claim.created', '回放按时间正序')
   assert.ok(trace.replay.some((row) => row.type === 'verification.stamped' && /三轮都过/.test(row.why)))
@@ -156,6 +157,14 @@ test('the stamp store dedupes the same stamp across message, event and request',
 })
 
 /* --------------------------- 限流 --------------------------- */
+
+test('sources recorded inside a stamp still show up in the drawer', () => {
+  const stamp = realStamp()
+  const trace = traceEvidence({ claim: CLAIM, claimId: stamp.claimId, now: NOW, messages: [{ role: 'assistant', meta: { stamps: [stamp] } }] })
+  assert.equal(trace.sources.length, 2, '戳里落的来源必须列出来')
+  assert.ok(trace.sources.every((row) => row.url.startsWith('https://')))
+  assert.ok(!trace.missingSteps.some((line) => /没有任何可点开的来源/.test(line)))
+})
 
 test('rate limiting downgrades with a reason instead of throwing', () => {
   let state = null

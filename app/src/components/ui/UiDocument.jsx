@@ -17,6 +17,7 @@ import ImageBlock from './blocks/ImageBlock.jsx'
 import MiniGame from './blocks/MiniGame.jsx'
 import SimModelBlock from './blocks/SimModelBlock.jsx'
 import CodeBlock from './blocks/CodeBlock.jsx'
+import { RefreshCw, ShieldCheck } from 'lucide-react'
 import { enforceRegistry } from '../../lib/block-registry.js'
 import './blocks/blocks.css'
 
@@ -598,7 +599,7 @@ function renderBlock(block, { onQuiz, onEvent }) {
   }
 }
 
-export default function UiDocument({ doc, onQuiz, onEvent, docKey, onSaveCards, onSaveNote }) {
+export default function UiDocument({ doc, onQuiz, onEvent, docKey, onSaveCards, onSaveNote, onRegenerateBlock, onOpenEvidence }) {
   const [segment, setSegment] = useState(0)
   // 排版与内容契约由注册表统一执行：模型看到的规则、校验的规则、渲染的规则是同一份。
   const blocks = enforceRegistry(doc && Array.isArray(doc.blocks) ? doc.blocks : []).blocks
@@ -637,13 +638,28 @@ export default function UiDocument({ doc, onQuiz, onEvent, docKey, onSaveCards, 
         </div>
       ) : null}
       {shown.map((block, index) => (
-        <BlockBoundary
-          key={`${start + index}-${block.type}-${block.title || ''}`}
-          type={block.type}
-          fallback={block.caption || block.title || block.md || fallback}
-        >
-          {renderBlock(block, { onQuiz, onEvent })}
-        </BlockBoundary>
+        <div className="ui-block-shell" key={`${start + index}-${block.type}-${block.title || ''}`}>
+          {onOpenEvidence || onRegenerateBlock ? (
+            <div className="ui-block-actions">
+              {onOpenEvidence ? (
+                <button type="button" onClick={() => onOpenEvidence(block, start + index)} aria-label="看这一块的证据链">
+                  <ShieldCheck size={12} aria-hidden="true" />看证据
+                </button>
+              ) : null}
+              {onRegenerateBlock ? (
+                <button type="button" onClick={() => onRegenerateBlock(block, start + index)} aria-label="只重生成这一块">
+                  <RefreshCw size={12} aria-hidden="true" />重生成这一块
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+          <BlockBoundary
+            type={block.type}
+            fallback={block.caption || block.title || block.md || fallback}
+          >
+            {renderBlock(block, { onQuiz, onEvent })}
+          </BlockBoundary>
+        </div>
       ))}
       {longDoc ? (
         <div className="ui-document-segments is-bottom">
