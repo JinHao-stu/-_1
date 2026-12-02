@@ -207,6 +207,9 @@ await check('fusion argument judge never claims scientific truth', '/api/fusion/
 await check('fusion unknown action is rejected', '/api/fusion/time-travel', { user, method: 'POST', body: {} }, 404, (d) => d.code === 'FUSION_UNKNOWN_ACTION')
 await check('director reports affect without touching mastery', '/api/director/decide', { user, method: 'POST', body: { text: '我又错了，烦死了', behavior: { consecutiveErrors: 4, idleMs: 120000, backspaces: 12, sessionMs: 2400000 } } }, 200, (d) => d.affect && d.affect.countsForMastery === false && ['frustrated', 'fatigued', 'overchallenged', 'bored', 'steady'].includes(d.affect.state))
 await check('admin inspect is indistinguishable without admin token', '/api/admin/inspect', { user, method: 'POST', body: {} }, 404, (d) => d.code === 'not_found')
+// 区块注册表：设计规范按需取，非法模块名不许悄悄返回一大段默认文案。
+await check('read-me returns only requested modules', '/api/ui/read-me', { user, method: 'POST', body: { modules: ['style'] } }, 200, (d) => d.ok === true && d.modules.join() === 'style' && /CSS 变量/.test(d.text) && !d.text.includes('## chart'))
+await check('read-me rejects unknown modules with a usable hint', '/api/ui/read-me', { user, method: 'POST', body: { modules: ['hologram'] } }, 200, (d) => d.ok === false && /layout/.test(d.hint))
 // 委派主干：坏规格在派单前就被确定性校验挡下；没有模型时如实降级，不编造 worker 产出。
 await check('delegation plan rejects empty goal', '/api/supervisor/plan', { user, method: 'POST', body: { goal: '  ' } }, 400, (d) => d.code === 'NO_GOAL')
 await check('delegation plan returns spec with acceptance or degrades honestly', '/api/supervisor/plan', { user, method: 'POST', body: { goal: '把中心极限定理做成一节可交互的课，并给出适用条件的反例', budget: 'deep' } }, 200, (d) => d.degraded === true || (Array.isArray(d.tasks) && Array.isArray(d.layers)))

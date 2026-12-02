@@ -17,6 +17,7 @@ import ImageBlock from './blocks/ImageBlock.jsx'
 import MiniGame from './blocks/MiniGame.jsx'
 import SimModelBlock from './blocks/SimModelBlock.jsx'
 import CodeBlock from './blocks/CodeBlock.jsx'
+import { enforceRegistry } from '../../lib/block-registry.js'
 import './blocks/blocks.css'
 
 const VARIANTS = {
@@ -599,7 +600,8 @@ function renderBlock(block, { onQuiz, onEvent }) {
 
 export default function UiDocument({ doc, onQuiz, onEvent, docKey, onSaveCards, onSaveNote }) {
   const [segment, setSegment] = useState(0)
-  const blocks = doc && Array.isArray(doc.blocks) ? doc.blocks : []
+  // 排版与内容契约由注册表统一执行：模型看到的规则、校验的规则、渲染的规则是同一份。
+  const blocks = enforceRegistry(doc && Array.isArray(doc.blocks) ? doc.blocks : []).blocks
   const lessonMeta = doc?.meta?.lesson || {}
   const segmentSize = Math.max(4, Math.min(12, Number(lessonMeta.segmentSize) || 8))
   const longDoc = lessonMeta.longForm === true || blocks.length > 10

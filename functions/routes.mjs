@@ -77,6 +77,7 @@ import { buildCapabilityIndex, catalogDigest, discoverRequest, retrieveCapabilit
 import { degradedPlan, planLayers, resolveTurnBudget, validateSpec } from './supervisor.mjs'
 import { dispatchDelegation, planDelegation, teamTaskText, workerSystemPrompt } from './delegation.mjs'
 import { authorizeDispatch, recordDispatch } from './gateway.mjs'
+import { RENDER_TOOL_PROTOCOL, readMe } from './block-registry.mjs'
 import { webSearch, webRead, wikiLookup, buildWebSearchSummary } from './web-tools.mjs'
 import { videoMeta, resolveBilibiliPlayUrl } from './video-meta.mjs'
 import { listen, readLearnerState, chooseStance, proposeMoves, rankMoves, decide } from './director.mjs'
@@ -991,6 +992,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
       persona: String(body.persona || '').slice(0, 800),
       toolHint: body.allowTools === false ? '' : [
         KNOWLEDGE_TOOL_HINT,
+        RENDER_TOOL_PROTOCOL,
         mcpToolHint(mcpCatalog),
         buildTeamActionHint(teamCatalog),
         await capabilityDigestFor(ownerId),
@@ -3465,6 +3467,12 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           payload: { conflictCount: result.conflicts.conflictCount, claims: (result.conflicts.claims || []).slice(0, 4) },
         }] : [])]).catch(() => {})
         return json(result)
+      }
+
+      /* 设计规范按需取：模型出块前用 read_me 拿对应模块，避免凭记忆猜样式。 */
+      if (path === '/api/ui/read-me' && method === 'POST') {
+        const body = await readJson(request)
+        return json(readMe(body.modules))
       }
 
       /* 技能 / 插件市场：候选来自内置精选 + 公开 GitHub 检索；安装写入本地技能 / 插件库。 */

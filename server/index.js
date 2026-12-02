@@ -4756,6 +4756,11 @@ async function route(req, res) {
     if (pathname === '/api/transcribe') return await handleTranscribe(req, res)
     if (pathname === '/api/research/status') return await handleResearchStatus(req, res)
     if (pathname === '/api/research/summarize') return await handleResearchSummarize(req, res)
+    if (pathname === '/api/ui/read-me') {
+      const { readMe } = await import('../functions/block-registry.mjs')
+      if (req.method !== 'POST') return fail(res, 405, '方法不允许')
+      return json(res, 200, readMe((await readBody(req)).modules))
+    }
     if (pathname === '/api/assembly/draft') return await handleAssembly(req, res, 'draft')
     if (pathname.startsWith('/api/fusion/')) return await handleFusion(req, res, pathname.slice('/api/fusion/'.length))
     if (pathname === '/api/system/pick-folder') return handlePickFolder(req, res)

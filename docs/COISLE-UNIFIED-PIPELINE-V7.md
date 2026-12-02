@@ -543,3 +543,5 @@ classDef dead fill:#f2f2f2,stroke:#999,stroke-dasharray:3 3
 - 未授权访问管理端点：云端返回 404（不可区分），本地返回 401。行为一致（都拒绝），状态码不一致，属于既有本地 admin 块的风格，需要单独立项统一。
 - `search_video` 仍未接：Bilibili 搜索需 wbi 签名，未经实测不接入。
 - `EVO` 受控进化闭环、`GUI` 的 `read_me`/`render_block` 双工具、`REG` zod 区块注册表、`S8` 导图/宫殿服务端化：尚未开始。
+
+| `GUI` 双工具 + 区块注册表 | ✅ v6.19.0 | 新增 `functions/block-registry.mjs`：每个块类型的**排版跨度、成本、图注/来源是否必需、对应设计规范模块**收成一份元数据；`registryProtocol()` 由注册表**生成模型提示词清单**（提示词与校验器同源，不可能再漂移）；`readMe(modules)` 渐进披露设计规范（layout/chart/diagram/sim/game/code/style）；`validateBlock`/`enforceRegistry` 给出精确拒绝原因（`caption_required`/`evidence_required`/`unknown_type`）并降级为文字，**代码块降级时不把源码吐给用户**；`RENDER_TOOL_PROTOCOL` 写清 `read_me` → `render_block` 的顺序与「一次最多两个满宽交互块」。前端 `app/src/lib/block-registry.js` re-export，`UiDocument.jsx` 渲染前统一过注册表；新路由 `/api/ui/read-me` 双运行时并进入关键路由门禁。测试 12 项，接口 301/301，全量回归 92 文件 / 761 断言 / 0 失败 |
