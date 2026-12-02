@@ -74,6 +74,8 @@ import {
 const CHANNEL_SPEAKER_LIMIT = Math.min(2, SPEAKER_LIMIT)
 import { runAgentTurn, buildAgentSystem, KNOWLEDGE_TOOL_HINT, buildTeamCatalog, buildTeamActionHint, parseGlobalTeamAction, settleAgentOutput, shouldSuggestTeam, TOOL_CAPABILITIES } from './agent-runtime.mjs'
 import { buildCapabilityIndex, catalogDigest, discoverRequest, retrieveCapabilities } from './capability-index.mjs'
+import { degradedPlan, planLayers, validateSpec } from './supervisor.mjs'
+import { dispatchDelegation, planDelegation, teamTaskText, workerSystemPrompt } from './delegation.mjs'
 import { webSearch, webRead, wikiLookup, buildWebSearchSummary } from './web-tools.mjs'
 import { videoMeta, resolveBilibiliPlayUrl } from './video-meta.mjs'
 import { listen, readLearnerState, chooseStance, proposeMoves, rankMoves, decide } from './director.mjs'
@@ -81,7 +83,7 @@ import { buildLearnerState, learnerStatePrompt } from './learner-state.mjs'
 import { discoverSkills } from './skill-discovery.mjs'
 import { marketCandidates, installMarketItem } from './markets.mjs'
 import { buildDreamPair, runDream } from './dream.mjs'
-import { handleLessonRequest } from './lesson.mjs'
+import { extractJson, handleLessonRequest } from './lesson.mjs'
 import { handleRegionApi, normalizeRegionConfig, REGION_DOC_KEYS } from './region-api.mjs'
 import { advanceJob, createJob, jobProgress, nextStep, normalizeJob, normalizeJobsDoc, upsertJob } from './game-jobs.mjs'
 import { buildStepPrompt, stepOutput } from './game-studio.mjs'
@@ -1178,6 +1180,35 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     const access = await guardSiteAccess(ownerId, profile)
     if (access instanceof Response) return access
     return executeTeamRun(ownerId, profile, body, cfg)
+  }
+
+  async function delegationKnownRefs(ownerId) {
+    const teamsDoc = normalizeTeamsDoc(await ensureDoc(db, ownerId, DOC_KEYS.teams).catch(() => ({})))
+    return { knownTeams: teamsDoc.teams.map((team) => team.id), knownTools: TOOL_CAPABILITIES.map((tool) => tool.id) }
+  }
+
+  /** 一条 spec 交给一个 worker：有 teamId 走专家团，否则走一次隔离的 agent 回合。 */
+  async function runDelegatedTask(task, { ownerId, profile, cfg }) {
+    if (task.teamId) {
+      const response = await executeTeamRun(ownerId, profile, { teamId: task.teamId, task: teamTaskText(task) }, cfg)
+      const data = typeof response?.json === 'function' ? await response.json().catch(() => null) : null
+      const raw = [data?.synthesis, ...(Array.isArray(data?.outputs) ? data.outputs.map((item) => item?.text || item?.result || '') : [])]
+        .filter(Boolean)
+        .join('\n')
+      return { via: 'team', raw, sources: (data?.sources || []).map((item) => item?.url || item?.id || '').filter(Boolean) }
+    }
+    const turn = await runAgentTurn(profile, {
+      system: workerSystemPrompt(task),
+      messages: [{ role: 'user', content: `目标：${task.goal}` }],
+      callProvider,
+      allowTools: false,
+      maxToolRounds: 1,
+      maxTokens: 900,
+      temperature: 0.3,
+      signal: withTimeout(45000),
+    })
+    const text = String(turn?.text || '')
+    return { via: 'agent', raw: text, json: extractJson(text) }
   }
 
   async function teamChatContext(ownerId) {
@@ -3207,6 +3238,100 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           return json({ ...result, discover: discoverRequest(result.misses) })
         }
         return fail(405, '方法不允许')
+      }
+
+      /* 委派主干 · Lead 出规格 → 校验与预演 → 拓扑分层（同层并行、跨层串行）。 */
+      if (path === '/api/supervisor/plan' && method === 'POST') {
+        const body = await readJson(request)
+        const goal = String(body.goal || body.question || '').trim().slice(0, 1200)
+        if (!goal) return fail(400, '先说要办的事', 'NO_GOAL')
+        const cfg = await loadConfigDoc(ownerId)
+        const profile = getProfile(cfg, body.profileId, env)
+        if (!profile || (needsKey(profile) && !profile.apiKey)) return json(degradedPlan('尚未配置可用模型，未生成委派计划'))
+        const access = await guardSiteAccess(ownerId, profile)
+        if (access instanceof Response) return access
+        const { knownTeams, knownTools } = await delegationKnownRefs(ownerId)
+        const runPlanner = async (system, goal) => {
+          const turn = await runAgentTurn(profile, {
+            system,
+            messages: [{ role: 'user', content: goal }],
+            callProvider,
+            allowTools: false,
+            maxToolRounds: 1,
+            maxTokens: 1200,
+            temperature: 0.2,
+            signal: withTimeout(45000),
+          })
+          return extractJson(String(turn?.text || ''))
+        }
+        const plan = await planDelegation({
+          goal: String(body.goal || body.question || '').trim().slice(0, 1200),
+          runPlanner,
+          knownTools,
+          knownTeams,
+          budgetTier: body.budget || 'standard',
+          siteMax: cfg?.maxBudgetTier || 'max',
+        })
+        appendOwnerEvents(ownerId, [{
+          type: 'delegation.planned',
+          at: nowISO(),
+          actor: 'agent',
+          payload: {
+            budget: plan.budget?.tier,
+            tasks: plan.tasks.length,
+            layers: plan.layers,
+            errors: plan.errors.slice(0, 4),
+            warnings: plan.warnings.slice(0, 6),
+            cycle: plan.cycle || null,
+          },
+        }]).catch(() => {})
+        return json(plan)
+      }
+
+      /* 委派执行 · 扇出上限 → 逐层 Promise.all → 逐项验收 → 分歧先消解。 */
+      if (path === '/api/supervisor/dispatch' && method === 'POST') {
+        const body = await readJson(request)
+        const cfg = await loadConfigDoc(ownerId)
+        const profile = getProfile(cfg, body.profileId, env)
+        const { knownTeams, knownTools } = await delegationKnownRefs(ownerId)
+        // 先做确定性校验：坏规格无论有没有模型都该被拒，不该等到派单那一步。
+        const spec = validateSpec({ tasks: body.tasks }, { knownTools, knownTeams })
+        if (!spec.ok) {
+          const first = spec.errors[0] || {}
+          return fail(400, first.message || '规格不完整', first.code || 'BAD_SPEC')
+        }
+        const topo = planLayers(spec.tasks)
+        if (!topo.ok) return fail(400, topo.reason || '依赖无法分层', 'DELEGATION_CYCLE')
+        if (!profile || (needsKey(profile) && !profile.apiKey)) return json(degradedPlan('尚未配置可用模型，未派单'))
+        const access = await guardSiteAccess(ownerId, profile)
+        if (access instanceof Response) return access
+        const outcome = await dispatchDelegation({
+          tasks: body.tasks,
+          budgetTier: body.budget || 'standard',
+          siteMax: cfg?.maxBudgetTier || 'max',
+          knownTools,
+          knownTeams,
+          runWorker: (task) => runDelegatedTask(task, { ownerId, profile, cfg }),
+        })
+        if (outcome.rejected) return fail(400, outcome.message || '规格不完整', outcome.code || 'BAD_SPEC')
+        const incomplete = outcome.results.filter((item) => !item.complete)
+        appendOwnerEvents(ownerId, [{
+          type: 'delegation.dispatched',
+          at: nowISO(),
+          actor: 'agent',
+          payload: { budget: outcome.budget?.tier, layers: outcome.roundsUsed, tasks: outcome.results.length, deferred: outcome.deferred },
+        }, ...(incomplete.length ? [{
+          type: 'delegation.incomplete',
+          at: nowISO(),
+          actor: 'system',
+          payload: { tasks: incomplete.slice(0, 8).map((item) => ({ taskId: item.taskId, issues: item.issues, missing: item.missingAcceptance.slice(0, 3) })) },
+        }] : []), ...(outcome.divergence.conflicts.length ? [{
+          type: 'delegation.divergence',
+          at: nowISO(),
+          actor: 'system',
+          payload: { conflicts: outcome.divergence.conflicts.slice(0, 4).map((item) => ({ acceptance: item.acceptance.slice(0, 120), answers: item.answers })) },
+        }] : [])]).catch(() => {})
+        return json(outcome)
       }
 
       /* 技能 / 插件市场：候选来自内置精选 + 公开 GitHub 检索；安装写入本地技能 / 插件库。 */

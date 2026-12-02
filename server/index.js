@@ -1684,6 +1684,92 @@ async function executeLocalTeamRun(profile, body, cfg = null) {
   return run
 }
 
+// 委派主干（与云端同构）：编排逻辑都在 functions/delegation.mjs，这里只注入本地 runner。
+async function handleDelegation(req, res, action) {
+  const sup = await import('../functions/supervisor.mjs')
+  const dlg = await import('../functions/delegation.mjs')
+  const lessonMod = await import('../functions/lesson.mjs')
+  const runtimeMod = await import('../functions/agent-runtime.mjs')
+  const teamsMod = await import('../functions/teams.mjs')
+  const body = await readBody(req)
+  const goal = String(body.goal || body.question || '').trim().slice(0, 1200)
+  if (action === 'plan' && !goal) return fail(res, 400, '先说要办的事', 'NO_GOAL')
+  const cfg = store.loadConfig()
+  const profile = store.getProfile(cfg, body.profileId) || store.getProfile(cfg, cfg.activeProfileId)
+  if (!profile) return json(res, 200, sup.degradedPlan('本地尚未配置可用模型，未生成委派计划'))
+  const doc = teamsMod.normalizeTeamsDoc(store.readJSON('teams.json', null) || teamsMod.seedTeamsDoc())
+  const known = {
+    knownTeams: doc.teams.map((team) => team.id),
+    knownTools: runtimeMod.TOOL_CAPABILITIES.map((tool) => tool.id),
+  }
+  if (action !== 'plan') {
+    // 与云端同序：坏规格与成环依赖先被确定性校验挡下，不等到派单那一步。
+    const checked = sup.validateSpec({ tasks: body.tasks }, known)
+    if (!checked.ok) {
+      const first = checked.errors[0] || {}
+      return fail(res, 400, first.message || '规格不完整', first.code || 'BAD_SPEC')
+    }
+    const topo = sup.planLayers(checked.tasks)
+    if (!topo.ok) return fail(res, 400, topo.reason || '依赖无法分层', 'DELEGATION_CYCLE')
+  }
+  const callLocal = ({ system, messages, maxTokens = 1200, temperature = 0.2 }) => providers.callProvider(profile, { system, messages, temperature, maxTokens }, withTimeout(45000))
+  if (action === 'plan') {
+    const plan = await dlg.planDelegation({
+      goal: String(body.goal || body.question || '').trim().slice(0, 1200),
+      runPlanner: async (system, goal) => lessonMod.extractJson(String(await callLocal({ system, messages: [{ role: 'user', content: goal }] }) || '')),
+      ...known,
+      budgetTier: body.budget || 'standard',
+      siteMax: 'max',
+    })
+    await appendLocalEvents([{
+      type: 'delegation.planned',
+      at: new Date().toISOString(),
+      actor: 'agent',
+      payload: { budget: plan.budget?.tier, tasks: plan.tasks.length, layers: plan.layers, errors: plan.errors.slice(0, 4), warnings: plan.warnings.slice(0, 6) },
+    }])
+    return json(res, 200, plan)
+  }
+  const outcome = await dlg.dispatchDelegation({
+    tasks: body.tasks,
+    budgetTier: body.budget || 'standard',
+    siteMax: 'max',
+    ...known,
+    runWorker: async (task) => {
+      if (task.teamId) {
+        const run = await executeLocalTeamRun(profile, { teamId: task.teamId, task: dlg.teamTaskText(task) }, cfg)
+        const raw = [run?.synthesis, ...(run?.agentOutputs || []).map((item) => item?.output || '')].filter(Boolean).join('\n')
+        return { via: 'team', raw, sources: [] }
+      }
+      const text = String(await callLocal({
+        system: dlg.workerSystemPrompt(task),
+        messages: [{ role: 'user', content: `目标：${task.goal}` }],
+        maxTokens: 900,
+        temperature: 0.3,
+      }) || '')
+      return { via: 'agent', raw: text, json: lessonMod.extractJson(text) }
+    },
+  })
+  if (outcome.rejected) return fail(res, 400, outcome.message || '规格不完整', outcome.code || 'BAD_SPEC')
+  const incomplete = outcome.results.filter((item) => !item.complete)
+  await appendLocalEvents([{
+    type: 'delegation.dispatched',
+    at: new Date().toISOString(),
+    actor: 'agent',
+    payload: { budget: outcome.budget?.tier, layers: outcome.roundsUsed, tasks: outcome.results.length, deferred: outcome.deferred },
+  }, ...(incomplete.length ? [{
+    type: 'delegation.incomplete',
+    at: new Date().toISOString(),
+    actor: 'system',
+    payload: { tasks: incomplete.slice(0, 8).map((item) => ({ taskId: item.taskId, issues: item.issues, missing: item.missingAcceptance.slice(0, 3) })) },
+  }] : []), ...(outcome.divergence.conflicts.length ? [{
+    type: 'delegation.divergence',
+    at: new Date().toISOString(),
+    actor: 'system',
+    payload: { conflicts: outcome.divergence.conflicts.slice(0, 4).map((item) => ({ acceptance: item.acceptance.slice(0, 120), answers: item.answers })) },
+  }] : [])])
+  return json(res, 200, outcome)
+}
+
 async function handleTeams(req, res, match, isRun) {
   const mod = await import('../functions/teams.mjs')
   let stored = store.readJSON('teams.json', null)
@@ -4378,6 +4464,8 @@ async function route(req, res) {
     }
     if (pathname === '/api/teams') return await handleTeams(req, res, null, false)
     if (pathname === '/api/teams/run') return await handleTeams(req, res, null, true)
+    if (pathname === '/api/supervisor/plan') return await handleDelegation(req, res, 'plan')
+    if (pathname === '/api/supervisor/dispatch') return await handleDelegation(req, res, 'dispatch')
     if (pathname.startsWith('/api/teams/')) {
       const appsMatch = pathname.match(/^\/api\/teams\/([^/]+)\/apps$/)
       if (appsMatch) return await handleTeamApps(req, res, decodeURIComponent(appsMatch[1]))

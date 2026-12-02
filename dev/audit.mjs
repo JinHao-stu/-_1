@@ -123,6 +123,7 @@ const CRITICAL_ROUTES = [
   '/api/health', '/api/chat', '/api/agent', '/api/ai/json', '/api/teach/lesson',
   '/api/teams/run', '/api/mastery/attempt', '/api/transcribe', '/api/reader', '/api/web/search',
   '/api/learner-state', '/api/director/decide', '/api/capabilities',
+  '/api/supervisor/plan', '/api/supervisor/dispatch',
 ]
 const cloudSource = read('functions/routes.mjs')
 const localSource = read('server/index.js')
@@ -244,6 +245,7 @@ if (!fs.existsSync(path.join(ROOT, 'app/node_modules'))) {
   run('node', ['dev/cloud-harness.mjs'], '接口与调度测试')
   // 纯函数门禁：只跑 harness 会漏掉账本纪律、能力索引与课程状态机的回归。
   run('node', ['dev/capability-disclosure-test.mjs'], '能力索引与披露账本测试')
+  run('node', ['dev/delegation-test.mjs'], '委派编排测试')
   run('node', ['dev/region-api-test.mjs'], '自治区接口契约测试')
   run('node', ['dev/lesson-session-test.mjs'], '课程会话状态机测试')
 }

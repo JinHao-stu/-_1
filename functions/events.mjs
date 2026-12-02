@@ -75,6 +75,11 @@ export const EVENT_TYPES = Object.freeze([
   'region.loaded',
   'region.degraded',
   'region.reloaded',
+  // 委派主干：拆题、派单、验收、分歧都要能被回放
+  'delegation.planned',
+  'delegation.dispatched',
+  'delegation.incomplete',
+  'delegation.divergence',
 ])
 
 const ACTORS = new Set(['user', 'agent', 'system'])
