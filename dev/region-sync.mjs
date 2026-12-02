@@ -40,6 +40,11 @@ const REPLACEMENTS = [
   // Vite 预加载依赖表用的是相对路径（"assets/xxx.css"），运行时按 base('/') 解析成 /assets/… 而 404，
   // 自治区界面会直接报「此页面出错了」。这里同样加前缀。
   [/(["'])assets\//g, '$1' + PREFIX + '/assets/'],
+  // 上一条把依赖表里的路径改成了绝对路径（"/region/assets/…"），但 Vite 的预加载助手
+  // 在 base 为空时还会再补一个斜杠："/" + "/region/assets/x.css" = "//region/assets/x.css"。
+  // 浏览器把 // 开头当成协议相对 URL，去请求主机名为 region 的地址，CSS 预加载必然失败，
+  // 自治区一打开就是「此页面出错了」。这里让助手只在路径不是绝对的时候才补斜杠。
+  [/function\((\w)\)\{return"\/"\+\1\}/g, 'function($1){return $1.charAt(0)==="/"?$1:"/"+$1}'],
   [/(["'`(])\/api\//g, '$1' + API_PREFIX + '/api/'],
   [/(["'`(])\/\.well-known\/openmausbot\//g, '$1' + API_PREFIX + '/.well-known/'],
   [/(["'`(])\/manifest\.webmanifest/g, '$1' + PREFIX + '/manifest.webmanifest'],
@@ -182,6 +187,38 @@ if (!dry) {
   for (const [from, name] of [[LICENSE_SOURCE, 'LICENSE.upstream.txt'], [NOTICE_SOURCE, 'NOTICE.upstream.txt']]) {
     if (fs.existsSync(from)) fs.copyFileSync(from, path.join(TARGET, name))
   }
+}
+
+/*
+ * 同步后的机械自检：入口指纹看不出"助手把绝对路径又拼了一次斜杠"这类问题，
+ * 而这类问题正好会让自治区一打开就报「此页面出错了」。所以直接扫产物：
+ * 只要还有能被拼成 //region/… 的写法，就当场失败，而不是等用户去点。
+ */
+if (!dry) {
+  const brokenHelpers = []
+  const doubleSlash = []
+  const scan = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const abs = path.join(dir, entry.name)
+      if (entry.isDirectory()) { scan(abs); continue }
+      if (!/\.(js|css|html)$/.test(entry.name)) continue
+      const body = fs.readFileSync(abs, 'utf8')
+      if (/function\(\w\)\{return"\/"\+\w\}/.test(body)) brokenHelpers.push(path.relative(TARGET, abs))
+      if (/["'`(]{1}\/\/region\/(assets|api)\//.test(body)) doubleSlash.push(path.relative(TARGET, abs))
+    }
+  }
+  scan(TARGET)
+  if (brokenHelpers.length) {
+    console.error(`自治区产物仍有会拼出 //region/… 的预加载助手：${brokenHelpers.slice(0, 5).join(', ')}`)
+    console.error('请检查 REPLACEMENTS 里那条 charAt(0) 规则是否还生效。')
+    process.exit(1)
+  }
+  if (doubleSlash.length) {
+    console.error(`自治区产物里出现了硬编码的 //region/… 路径：${doubleSlash.slice(0, 5).join(', ')}`)
+    process.exit(1)
+  }
+  manifest.selfCheck = { brokenPreloadHelpers: 0, doubleSlashPaths: 0, at: new Date().toISOString() }
+  fs.writeFileSync(path.join(TARGET, 'region-manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
 }
 
 console.log(`自治区同步${dry ? '（试运行）' : ''}：${report.copied} 个文件，${report.patched} 个已改写，${(report.bytes / 1048576).toFixed(1)} MB → app/dist/region`)

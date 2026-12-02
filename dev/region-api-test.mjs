@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { handleRegionApi, normalizeRegionConfig, publicRegionConfig, REGION_DOC_KEYS } from '../functions/region-api.mjs'
+import { handleRegionApi, normalizeRegionConfig, publicRegionConfig, regionEventHeartbeat, regionEventHello, REGION_DOC_KEYS } from '../functions/region-api.mjs'
 
 /** 用内存文档库与假模型跑一遍自治区接口：不碰网络，只验证行为契约。 */
 function createHarness(initial = {}) {
@@ -115,4 +115,21 @@ test('the region reads real site capabilities instead of a copy', async () => {
   assert.equal(empty.status, 400)
   const offline = await handleRegionApi({ ...api.deps, site: undefined, path: '/region/api/site/notes', method: 'GET' })
   assert.equal(offline.body.unavailable, true, '桥没接上时如实说明，不返回假数据')
+})
+
+// 实时帧的契约：本地 SSE 与云端轮询共用同一份 kind 定义，界面认的只有它。
+test('实时帧契约：hello 建立连接、heartbeat 只保活', () => {
+  const hello = regionEventHello(0)
+  assert.equal(hello.kind, 'resumed')
+  assert.equal(hello.resumed, true)
+  assert.equal(hello.cursor, 'cursor:0')
+  const beat = regionEventHeartbeat(7, '2026-12-02T10:00:00.000Z')
+  assert.equal(beat.kind, 'heartbeat')
+  assert.equal(beat.cursor, 'cursor:7')
+  assert.equal(beat.at, '2026-12-02T10:00:00.000Z')
+  for (const junk of [undefined, null, 'x', NaN]) {
+    const frame = regionEventHeartbeat(junk)
+    assert.equal(frame.cursor, 'cursor:0')
+    assert.ok(Number.isNaN(Date.parse(frame.at)) === false)
+  }
 })

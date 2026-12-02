@@ -334,13 +334,33 @@ function serveStatic(req, res, pathname) {
   if (relToDist.startsWith('..') || path.isAbsolute(relToDist)) return fail(res, 403, '禁止访问')
   let target = full
   if (!fs.existsSync(target) || fs.statSync(target).isDirectory()) {
-    if (path.extname(rel)) return fail(res, 404, '文件不存在')
-    target = path.join(DIST, 'index.html')
+    // 目录要先试它自己的 index.html。以前 /region/ 直接落到主站壳里，
+    // 自治区点开看到的永远是共屿开屏页——看起来就像"自治区一直有问题"。
+    const dirIndex = path.join(target, 'index.html')
+    if (fs.existsSync(dirIndex)) {
+      target = dirIndex
+    } else if (path.extname(rel)) {
+      return fail(res, 404, '文件不存在')
+    } else {
+      // 子应用的深链（/region/team 之类）刷新时必须回到子应用自己的壳，
+      // 否则它会被主站接管，路由与登录态全错。
+      target = rel.startsWith('/region/') ? path.join(DIST, 'region', 'index.html') : path.join(DIST, 'index.html')
+      if (!fs.existsSync(target)) target = path.join(DIST, 'index.html')
+    }
   }
   const ext = path.extname(target).toLowerCase()
+  // 自治区的子资源不能用 max-age=3600 直接钉死：dev/region-sync.mjs 会在**不改文件名**的前提下
+  // 改写产物内容（品牌、API 前缀、预加载助手），文件名里的哈希因此不再代表内容。
+  // 一旦缓存住，同步了修复用户也还是看到旧的那份——表现就是"自治区修了几次还是坏"。
+  const cache = ext === '.html'
+    ? 'no-store'
+    : rel.startsWith('/region/')
+      ? 'no-cache, must-revalidate'
+      : 'public, max-age=3600'
   res.writeHead(200, {
     'Content-Type': MIME[ext] || 'application/octet-stream',
-    'Cache-Control': ext === '.html' ? 'no-store' : 'public, max-age=3600',
+    'Cache-Control': cache,
+    'Last-Modified': fs.statSync(target).mtime.toUTCString(),
   })
   fs.createReadStream(target).pipe(res)
 }
@@ -3342,7 +3362,43 @@ async function handleGameJobs(req, res, url, pathname) {
 // ---------------------------------------------------------------------------
 // 自治区兼容接口（与云端 /region/* 同构）：独立配置与数据，不与全站共用
 // ---------------------------------------------------------------------------
+/**
+ * 自治区的实时通道：EventSource 只认 text/event-stream。
+ * 之前这里回的是 JSON（还写着 mode:'polling'），但上游界面根本没有轮询回退——
+ * 连接每次都被立刻判成失败，界面就停在「仍然无法连接…正在连接你的机器人」，
+ * 看起来像"自治区一直有问题"，其实是协议不匹配。
+ * 本地没有常驻进程可推事件，所以用心跳帧把连接维持住：kind 不在界面处理范围内会被忽略，
+ * 但足以让它退出重连循环；真要有事件（桥接产物、任务状态）时，同一帧格式直接复用。
+ */
+async function startRegionEventStream(req, res, searchParams) {
+  const region = await import('../functions/region-api.mjs')
+  let cursor = Number(String(searchParams.get('since') || '').replace('cursor:', '')) || 0
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',
+  })
+  res.write('retry: 3000\n\n')
+  const send = (frame) => {
+    try { res.write(`data: ${JSON.stringify(frame)}\n\n`) } catch { /* 客户端已断开 */ }
+  }
+  send(region.regionEventHello(cursor))
+  const tick = setInterval(() => {
+    cursor += 1
+    send(region.regionEventHeartbeat(cursor))
+  }, 5000)
+  if (typeof tick.unref === 'function') tick.unref()
+  const stop = () => clearInterval(tick)
+  req.on('close', stop)
+  req.on('error', stop)
+  res.on('error', stop)
+}
+
 async function handleRegionApi(req, res, pathname) {
+  if (pathname === '/region/api/events' && req.method === 'GET') {
+    return await startRegionEventStream(req, res, new URL(req.url, 'http://127.0.0.1').searchParams)
+  }
   const mod = await import('../functions/region-api.mjs')
   const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readBody(req) : {}
   const localUser = { id: LOCAL_RESEARCH_OWNER, name: '本地用户' }

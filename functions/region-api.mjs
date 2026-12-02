@@ -35,6 +35,19 @@ export const REGION_CAPABILITIES = Object.freeze({
   voice: false,
 })
 
+/*
+ * 实时通道的帧格式。本地用 SSE 推、云端只能整包返回，两边必须共用同一份定义，
+ * 否则界面在一边能连、在另一边永远"无法连接"。
+ * kind 是上游界面唯一认的字段：'resumed' 表示连接建立，'heartbeat' 只用来保活（它不处理未知 kind）。
+ */
+export function regionEventHello(cursor = 0) {
+  return { kind: 'resumed', resumed: true, cursor: `cursor:${Number(cursor) || 0}` }
+}
+
+export function regionEventHeartbeat(cursor = 0, at = new Date().toISOString()) {
+  return { kind: 'heartbeat', cursor: `cursor:${Number(cursor) || 0}`, at: text(at, 40) }
+}
+
 const text = (value, max = 300) => String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max)
 const id = (prefix) => `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
 
@@ -193,7 +206,7 @@ export async function handleRegionApi(deps) {
     const since = text(searchParams?.get('since') || body?.since || '0', 40)
     const cursor = Number(String(since).replace('cursor:', '')) || 0
     await new Promise((resolve) => setTimeout(resolve, Math.min(20000, Number(searchParams?.get('waitMs')) || 1200)))
-    return json({ frames: [], cursor: `cursor:${cursor}`, mode: 'polling', capabilities: { streaming: false, reason: '云端单次请求 60 秒上限，改用轮询' } })
+    return json({ frames: [regionEventHeartbeat(cursor)], cursor: `cursor:${cursor}`, mode: 'polling', capabilities: { streaming: false, reason: '云端单次请求 60 秒上限，改用轮询；本地服务用 SSE 真流' } })
   }
 
   if (path === '/region/api/bots') {
