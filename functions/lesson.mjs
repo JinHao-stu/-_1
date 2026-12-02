@@ -670,8 +670,13 @@ export function validateLesson(lesson) {
     closing: hasClosing,
   }
   const missing = LESSON_MODALITIES.filter((key) => !checklist[key])
+  // ok 只回答一件事：这是不是一节能用的课。有结论、有实质内容、有主动回忆或例子。
+  // 其余模态是 advisory，由模型或老师决定补不补——把 13 项当硬门槛，
+  // 每节课就会长成同一张模板，那正是你要拆掉的东西。
+  const ok = checklist.conclusion && blocks.length >= 3 && (checklist.quiz || checklist.example)
   return {
-    ok: missing.length === 0,
+    ok,
+    advisory: missing,
     missing,
     missingLabels: missing.map((key) => MODALITY_LABELS[key] || key),
     checklist,
@@ -763,55 +768,8 @@ function buildConclusion({ concept = '', outline = null, oneLine = '' } = {}) {
   return `如果你老是在「${anchor}」这一步反复过不去，很可能是把「对象（讨论什么）」和「条件（什么时候能用）」混在一起了；建议把「${name}」开成一个 15 分钟/天的长期项目，用弹球板/骰子/小狗题把概念磨成手感，两周后再回来看。`
 }
 
-function makeConclusionBlock(oneLine) {
-  return {
-    type: 'prose',
-    variant: 'summary',
-    title: '一句话结论',
-    md: `**一句话结论：** ${oneLine}`,
-  }
-}
 
-function makeExampleBlock(concept, outline) {
-  const given = blockText(outline?.example, 1200)
-  const md = given && given.length >= 30 ? `**生活化例子：** ${given}` : String.raw`**生活化例子（可复算）：** 把「${inline(concept, 20)}」当成一道“三问”题来练：
 
-1. 它研究的对象是什么？用一个具体数字或图形指出来。
-2. 它允许你做什么操作？写出条件，而不是背结论。
-3. 做完之后怎么检查？代回定义，或换一个数再算一遍。
-
-比如你已经会算 $2+4+6=12$，平均数是 $4$。如果某个结论声称“平均后一定等于 $4$”，你只要换一组 $1,2,9$，平均值就不再是 $4$，立刻就能检验这句话有没有前提。
-
-**为什么用这个例子：** 它把“背结论”变成了“可验证的动作”——能算、能反驳、能迁移。`
-  return { type: 'prose', variant: 'example', title: '生活化例子', md }
-}
-
-function makeGenericSvg(concept) {
-  const name = inline(concept, 10) || '概念'
-  return {
-    type: 'svg',
-    title: '先把概念拆成四块',
-    caption: '定义、条件、用法、边界缺一不可；思维导图会展开细节。',
-    viewBox: '0 0 520 240',
-    ariaLabel: `${name} 的概念结构示意`,
-    elements: [
-      { el: 'line', x1: 229, y1: 97, x2: 175, y2: 79, stroke: 'var(--line-strong)', strokeWidth: 1.5 },
-      { el: 'line', x1: 229, y1: 143, x2: 175, y2: 188, stroke: 'var(--line-strong)', strokeWidth: 1.5 },
-      { el: 'line', x1: 291, y1: 97, x2: 345, y2: 79, stroke: 'var(--line-strong)', strokeWidth: 1.5 },
-      { el: 'line', x1: 291, y1: 143, x2: 345, y2: 188, stroke: 'var(--line-strong)', strokeWidth: 1.5 },
-      { el: 'rect', x: 25, y: 25, width: 150, height: 54, rx: 12, fill: 'var(--bg-2)', stroke: 'var(--accent)', strokeWidth: 1.5 },
-      { el: 'rect', x: 25, y: 161, width: 150, height: 54, rx: 12, fill: 'var(--bg-2)', stroke: 'var(--accent)', strokeWidth: 1.5 },
-      { el: 'rect', x: 345, y: 25, width: 150, height: 54, rx: 12, fill: 'var(--bg-2)', stroke: 'var(--accent)', strokeWidth: 1.5 },
-      { el: 'rect', x: 345, y: 161, width: 150, height: 54, rx: 12, fill: 'var(--bg-2)', stroke: 'var(--accent)', strokeWidth: 1.5 },
-      { el: 'circle', cx: 260, cy: 120, r: 46, fill: 'var(--accent-soft)', stroke: 'var(--accent)', strokeWidth: 2 },
-      { el: 'text', x: 100, y: 58, text: '定义：它是什么', fontSize: 13, textAnchor: 'middle', fill: 'var(--ink-1)' },
-      { el: 'text', x: 100, y: 194, text: '条件：什么时候能用', fontSize: 13, textAnchor: 'middle', fill: 'var(--ink-1)' },
-      { el: 'text', x: 420, y: 58, text: '用法：解决什么问题', fontSize: 13, textAnchor: 'middle', fill: 'var(--ink-1)' },
-      { el: 'text', x: 420, y: 194, text: '边界：什么时候失效', fontSize: 13, textAnchor: 'middle', fill: 'var(--ink-1)' },
-      { el: 'text', x: 260, y: 126, text: name, fontSize: 15, textAnchor: 'middle', fill: 'var(--ink-0)' },
-    ],
-  }
-}
 
 function makeCltSimBlock() {
   return {
@@ -963,9 +921,6 @@ export function pickLessonExperiment(concept = '', question = '') {
   }
 }
 
-function makeExampleSimBlock(concept, question = '') {
-  return pickLessonExperiment(concept, question).sim
-}
 
 /** 自建（model）实验：声明式参数 → 曲线，前端可直接拖动重算。 */
 function makeGenericModelSimBlock(concept) {
@@ -997,99 +952,10 @@ function makeGenericModelSimBlock(concept) {
   }
 }
 
-function makeGenericPlotBlock(concept) {
-  return {
-    type: 'plot',
-    title: '把「练习」变成看得见的曲线（示意）',
-    caption: '这是一张学习曲线示意，不是该概念的定量结论；拖动 k 看曲线陡峭程度。',
-    x: { min: 0, max: 10, label: '有效练习次数 t' },
-    y: { min: 0, max: 1.15, label: '熟练度（示意）' },
-    params: [{ id: 'k', label: '熟练速度 k', min: 0.1, max: 1.5, step: 0.1, value: 0.5 }],
-    series: [{ label: `「${inline(concept, 12)}」的熟练度`, expr: '1-exp(-k*x)' }],
-  }
-}
 
-function makeCltPlotBlock() {
-  return {
-    type: 'plot',
-    title: '为什么样本量越大越准',
-    caption: 'σ=1 时，标准误 σ/√n 随 n 下降；n 翻四倍，标准误才减半。',
-    x: { min: 1, max: 100, label: '样本量 n' },
-    y: { min: 0, max: 1.1, label: '标准误' },
-    series: [{ label: 'σ/√n（σ=1）', expr: '1/sqrt(x)' }],
-  }
-}
 
-function makeFormulaBlock(concept, outline) {
-  const formulas = (Array.isArray(outline?.keyFormulas) ? outline.keyFormulas : [])
-    .map((item) => blockText(item, 600))
-    .filter(Boolean)
-    .slice(0, 6)
-    .map((formula) => (/^\s*\$\$[\s\S]*\$\$\s*$/.test(formula) || /^\s*\$[^$]+\$\s*$/.test(formula) ? formula : `$$${formula}$$`))
-  const formulaText = formulas.length ? formulas.join('\n\n') : String.raw`$$\text{对象}(x)\ \land\ \text{前提}(x)\ \Longrightarrow\ \text{结论}(x)$$`
-  return {
-    type: 'prose',
-    variant: 'formal',
-    title: '公式与符号：把话写成可检查的形式',
-    md: String.raw`## 定义、条件、结论
 
-对「${inline(concept, 20)}」，先别急着背。把它写成三段式：
 
-${formulaText}
-
-- $\text{对象}(x)$：这个概念在讨论什么；
-- $\text{前提}(x)$：必须满足的条件（独立性、范围、定义域、单位……）；
-- $\text{结论}(x)$：满足前提后，你能合法地断言什么。
-
-**为什么这样写：** 数学结论几乎都是“条件 → 结论”。漏掉条件，就会把“有时成立”误当成“永远成立”。
-
-**怎么推导：** 先找定义中的等号或不等式，再把已知量代进去；每一步只做一件事，并写清依据（定义、定理或等价变形）。如果公式里有 $\mu$、$\sigma$、$n$ 这样的符号，逐个说明它代表什么、单位是什么、能不能为 0。`,
-  }
-}
-
-function makeCounterexampleBlock(concept, outline) {
-  const misconceptions = (Array.isArray(outline?.misconceptions) ? outline.misconceptions : [])
-    .map((item) => inline(item, 220))
-    .filter(Boolean)
-    .slice(0, 6)
-  const md = misconceptions.length
-    ? `## 反例与边界：什么时候不成立\n\n${misconceptions.map((item) => `- ${item}`).join('\n')}\n\n**检查方式：** 每一条误解都找一个具体反例；能举出反例，才算真的理解边界。`
-    : `## 反例与边界：什么时候不成立\n\n1. **只记结论、不看条件。** 条件一换，结论可能立刻失效——这是最常见的“假会”。\n2. **把必要条件当充分条件。** “结论成立时能看到某个现象”不等于“看到现象就一定有结论”。\n3. **例子太特殊。** 只用一个整数、一个正数或一个对称图形验证，容易漏掉边界情况；至少换一个反例、一个极端值再试。\n4. **忽略定义域与单位。** 公式里的每个量都有适用范围；超出范围，计算再顺也可能没有意义。\n5. **把“老师讲得顺”当成“自己会了”。** 合上书，能不能独立写出第一步？不能就还没会。`
-  return { type: 'prose', variant: 'counterexample', title: '反例与边界', md }
-}
-
-function defaultQuizItems(concept) {
-  const name = inline(concept, 20)
-  return [
-    {
-      question: `学「${name}」时，下面哪种做法最接近真正理解？`,
-      options: [
-        { text: '背下结论，不检查条件', correct: false, feedback: '背结论只能应付原题；条件一换就容易错。' },
-        { text: '能说出定义、条件，并独立做对一道变式题', correct: true, feedback: '能复述、能判断条件、能迁移，才算真正理解。' },
-        { text: '只看一遍例题，觉得“懂了”', correct: false, feedback: '看懂别人的步骤不等于自己能独立走一遍。' },
-        { text: '记住公式的样子', correct: false, feedback: '记住长相没用，要知道每个符号和适用条件。' },
-      ],
-    },
-    {
-      question: `使用「${name}」前，最该先确认什么？`,
-      options: [
-        { text: '结论好不好背', correct: false, feedback: '好不好背与结论是否成立无关。' },
-        { text: '前提条件是否满足', correct: true, feedback: '数学结论都是“条件 → 结论”，先查条件。' },
-        { text: '例子多不多', correct: false, feedback: '例子多不代表你的场景满足条件。' },
-        { text: '公式长不长', correct: false, feedback: '公式长短与正确使用没有关系。' },
-      ],
-    },
-    {
-      question: '下面哪个信号说明你可能只是“记住了”，而不是“会用了”？',
-      options: [
-        { text: '换一个数字就不会做', correct: true, feedback: '一换数字就卡住，说明你记的是步骤外壳，不是结构。' },
-        { text: '能解释每一步为什么这么做', correct: false, feedback: '能解释依据，恰恰说明理解较深。' },
-        { text: '能举出一个反例', correct: false, feedback: '能举反例说明你理解边界。' },
-        { text: '能判断什么时候不适用', correct: false, feedback: '能判断边界，是理解的表现。' },
-      ],
-    },
-  ]
-}
 
 function outlineQuizItems(outline) {
   const raw = Array.isArray(outline?.quiz) ? outline.quiz : []
@@ -1108,82 +974,8 @@ function outlineQuizItems(outline) {
   return items
 }
 
-function makeQuizBlock(concept, outline) {
-  const items = outlineQuizItems(outline)
-  return {
-    type: 'quiz',
-    title: '小狗题：答完再看反馈（很简单，别怕）',
-    items: items.length >= 2 ? items : defaultQuizItems(concept),
-  }
-}
 
-function makeProbeBlock(type, concept, outline) {
-  const quiz = makeQuizBlock(concept, outline)
-  const items = Array.isArray(quiz.items) ? quiz.items : []
-  if (!items.length) return null
-  const item = type === 'diagnostic' ? items[0] : items[items.length - 1]
-  const raw = {
-    type,
-    title: type === 'diagnostic' ? '前测：先看看你卡在哪' : '后测：不看提示再做一次',
-    items: [{
-      question: type === 'diagnostic'
-        ? `先测一下：${item.question}`
-        : `不看提示再做一次：${item.question}`,
-      options: item.options,
-    }],
-  }
-  return normalizeUiDocument({ protocol: UI_PROTOCOL, blocks: [raw] }).doc?.blocks?.[0] || null
-}
 
-function genericMindmapTree(concept) {
-  const name = inline(concept, 24) || '这个概念'
-  return {
-    title: name,
-    children: [
-      {
-        title: '定义',
-        children: [
-          { title: '研究对象' },
-          { title: '关键术语' },
-          { title: '与相近概念的区别' },
-        ],
-      },
-      {
-        title: '成立条件',
-        children: [
-          { title: '适用范围' },
-          { title: '独立/连续等前提' },
-          { title: '单位与定义域' },
-        ],
-      },
-      {
-        title: '使用步骤',
-        children: [
-          { title: '识别题型' },
-          { title: '写出条件' },
-          { title: '代入或推导' },
-          { title: '检查边界' },
-        ],
-      },
-      {
-        title: '常见错误',
-        children: [
-          { title: '漏条件' },
-          { title: '把必要当充分' },
-          { title: '只背结论' },
-        ],
-      },
-      {
-        title: '怎么检验',
-        children: [
-          { title: '换一个数' },
-          { title: '找一个反例' },
-          { title: '讲给别人听' },
-        ],
-      },
-    ],
-  }
-}
 
 const BLOCK_LABELS = {
   prose: '讲解',
@@ -1196,46 +988,7 @@ const BLOCK_LABELS = {
   icon: '看要点',
 }
 
-function mindmapFromChapters(concept, outline) {
-  const chapters = (Array.isArray(outline?.chapters) ? outline.chapters : [])
-    .filter((chapter) => chapter && chapter.title)
-    .slice(0, 5)
-  if (chapters.length < 3) return null
-  const tree = {
-    title: inline(concept, 40) || inline(outline?.title, 40) || '课程',
-    children: chapters.map((chapter) => {
-      const children = []
-      if (chapter.goal) children.push({ title: `目标：${inline(chapter.goal, 24)}` })
-      for (const type of (Array.isArray(chapter.blocks) ? chapter.blocks : []).slice(0, 3)) {
-        children.push({ title: BLOCK_LABELS[type] || '学习' })
-      }
-      if (children.length < 2) children.push({ title: '检查是否真懂' })
-      return { title: inline(chapter.title, 30), children }
-    }),
-  }
-  const trimmed = trimDiagramTree(tree, 24)
-  const shape = diagramShape(trimmed)
-  return shape.nodes >= 12 && shape.branches >= 3 ? trimmed : null
-}
 
-function makeMindmapBlock(concept, outline) {
-  const raw = outline?.mindmap
-  const candidate = raw && typeof raw === 'object' ? raw : null
-  if (candidate) {
-    const tree = trimDiagramTree({ title: inline(candidate.title, 60), children: (candidate.children || []).slice(0, 5) }, 24)
-    const shape = diagramShape(tree)
-    if (tree && shape.nodes >= 12 && shape.nodes <= 24 && shape.branches >= 3) {
-      return { type: 'diagram', layout: 'horizontal', title: `思维导图：${inline(concept, 20)}`, tree }
-    }
-  }
-  const fromChapters = mindmapFromChapters(concept, outline)
-  return {
-    type: 'diagram',
-    layout: 'horizontal',
-    title: `思维导图：${inline(concept, 20)}`,
-    tree: fromChapters || genericMindmapTree(concept),
-  }
-}
 
 const GENERIC_PAIRS = [
   { a: '定义', b: '它研究的对象与边界' },
@@ -1245,82 +998,12 @@ const GENERIC_PAIRS = [
   { a: '检验', b: '换一道题还能不能做对' },
 ]
 
-function makeGameBlock(concept, outline) {
-  const pairs = (Array.isArray(outline?.gamePairs) ? outline.gamePairs : [])
-    .map((pair) => ({ a: inline(pair?.a, 120), b: inline(pair?.b, 120) }))
-    .filter((pair) => pair.a && pair.b)
-    .slice(0, 6)
-  return {
-    type: 'game',
-    game: 'matching',
-    title: '玩一局：把术语和解释配对',
-    prompt: `把「${inline(concept, 20)}」的术语和正确解释配成一对；先凭记忆，再回看课程。`,
-    items: pairs.length >= 3 ? pairs : GENERIC_PAIRS,
-  }
-}
 
 // ------------------------------------------------------------------
 // v10.2 新节奏：分步讲解/小狗题/错题再讲/视频建议/结尾四件套/统计游戏
 // ------------------------------------------------------------------
 
-/** 分步讲解：两块 steps，每块 ≤2 步、每步带 action（总步数 ≥3，满足校验）。 */
-function makeActionStepsBlocks(concept) {
-  const name = (concept && String(concept).slice(0, 20)) || '这个概念'
-  return [
-    {
-      type: 'steps',
-      title: '分步讲解①：先把东西摆到桌上',
-      items: [
-        {
-          title: '圈出题目给了什么',
-          md: `先把「${name}」相关的已知量、单位和要问的目标圈出来。**为什么：** 对象选错，后面再熟也白搭。`,
-          action: '拿起笔，把题面里的数字、单位、要问的问题各圈成一个圈。',
-        },
-        {
-          title: '逐条对照成立条件',
-          md: '把定义或定理的前提写成清单，逐条对照：范围、独立性、单位、能不能为 0。**为什么：** 结论只在条件满足时合法。',
-          action: '把“成立条件”抄成一张清单，每读一句就打一个勾。',
-        },
-      ],
-    },
-    {
-      type: 'steps',
-      title: '分步讲解②：动手算，一步只做一件事',
-      items: [
-        {
-          title: '代入或推导，写依据',
-          md: String.raw`把已知量代进式子，每一步旁边写清依据：用了哪个定义、哪条定理。**为什么：** 推导是每一步都能被检查，而不是跳到最后一行。`,
-          action: '写下第一个算式，然后在旁边用几个字写清这一步的依据。',
-        },
-        {
-          title: '代回检查，再换一个数',
-          md: '把答案代回原式；再换一个极端值或特殊值试一次。**为什么：** 边界最容易暴露“条件被偷偷用错”。',
-          action: '把答案代回原式，再换一个大一点的数和一个小一点的数各算一遍。',
-        },
-      ],
-    },
-  ]
-}
 
-/** 错题再讲：把最容易错的那一点，用另一种表征（比喻/图/小数字）再讲一遍。 */
-function makeRetellBlock(concept, outline) {
-  const name = inline(concept, 20) || '这个概念'
-  const firstMistake = inline((Array.isArray(outline?.misconceptions) && outline.misconceptions[0]), 200)
-  return {
-    type: 'prose',
-    variant: 'example',
-    title: '错题再讲：换一种说法再看一次',
-    md: `## 错题再讲（换一种表征再讲一遍）
-
-刚才最容易被答错的那一点，我们换一个说法再看一次。
-
-**换一个比喻：** 把「${name}」当成一台机器——你投进去一个“对象 + 条件”，它吐出一个“结论”。多数错误不是机器算错，而是你喂错了对象、或多喂/少喂了条件${firstMistake ? `（比如：${firstMistake}）` : ''}。
-
-**换一个小数字：** 拿一个能立刻算的真事直接走一遍，比如先算 $1+2+3$ 的平均是 $2$，再看看结论还成不成立。数字能自己代得动，符号才不会吓人。
-
-**换一张图：** 回看本节的 svg 或去玩一把弹球板。图看懂了，再回到文字，字就不是天书了。`,
-  }
-}
 
 /** 视频/百科建议（video_suggestion）。模型给过 outline.videoSuggestion 优先用，否则用稳定百科页。 */
 const VIDEO_HOST_RULES = {
@@ -1330,184 +1013,12 @@ const VIDEO_HOST_RULES = {
   wiki: ['wikipedia.org'],
 }
 
-function safeVideoUrl(provider, value) {
-  const raw = String(value || '').trim()
-  if (!/^https:\/\//i.test(raw)) return ''
-  try {
-    const url = new URL(raw)
-    const hosts = VIDEO_HOST_RULES[provider] || []
-    return hosts.some((host) => url.hostname === host || url.hostname.endsWith(`.${host}`)) ? raw.slice(0, 500) : ''
-  } catch {
-    return ''
-  }
-}
 
-function videoIdFromUrl(provider, value) {
-  try {
-    const url = new URL(String(value || ''))
-    if (provider === 'bilibili') {
-      // 播放器嵌入地址把 BV 号放在查询参数里（player.bilibili.com/player.html?bvid=…），
-      // 只看 pathname 会取不到 id，可播放块就退化成一条“建议链接”。
-      return url.pathname.match(/BV[0-9A-Za-z]{10}/)?.[0]
-        || url.searchParams.get('bvid')?.slice(0, 20)
-        || ''
-    }
-    if (provider === 'youtube') {
-      if (url.hostname === 'youtu.be') return url.pathname.split('/').filter(Boolean)[0]?.slice(0, 20) || ''
-      return url.searchParams.get('v')?.slice(0, 20)
-        || (url.pathname.startsWith('/embed/') ? url.pathname.split('/')[2]?.slice(0, 20) : '')
-        || ''
-    }
-  } catch { /* ignore */ }
-  return ''
-}
 
-/** 只给能点开、可核对来源的链接；不编造视频 id。 */
-function makeVideoSuggestion(concept, outline) {
-  const given = outline?.videoSuggestion && typeof outline.videoSuggestion === 'object' ? outline.videoSuggestion : null
-  if (given) {
-    const provider = ['bilibili', 'youtube', 'baike', 'wiki'].includes(given.provider) ? given.provider : ''
-    const title = inline(given.title, 120)
-    const url = safeVideoUrl(provider, given.url)
-    // 没有可核对链接时宁可退回搜索页，也不接受模型编造的 id。
-    if (provider && title && url) {
-      const id = videoIdFromUrl(provider, url)
-      const checkpoints = (Array.isArray(given.checkpoints) ? given.checkpoints : [])
-        .map((point) => ({ t: Math.max(0, Number(point?.t) || 0), ask: inline(point?.ask, 200) }))
-        .filter((point) => point.ask)
-        .slice(0, 4)
-      // 能识别的 B 站 / YouTube 视频直接给可播放块，不再只给一个“建议”链接。
-      if (id && (provider === 'bilibili' || provider === 'youtube')) {
-        return {
-          type: 'video',
-          provider,
-          title,
-          url,
-          id,
-          reason: inline(given.reason, 300),
-          checkpoints,
-        }
-      }
-      return {
-        type: 'video_suggestion',
-        provider,
-        title,
-        reason: inline(given.reason, 300) || '你也可以看这个：换一种表达，可能一下就通了。',
-        url,
-        id,
-      }
-    }
-  }
-  const name = inline(concept, 40) || '这个概念'
-  const query = encodeURIComponent(name)
-  const known = {
-    中心极限定理: {
-      provider: 'bilibili',
-      title: '在 B 站搜「中心极限定理」：找带弹球板/动画的讲解',
-      url: `https://search.bilibili.com/all?keyword=${query}`,
-      reason: '你也可以看这个：换一个会动的版本，把「样本均值 vs 原始数据」再顺一遍；看完回来拖一遍实验。',
-    },
-    贝叶斯定理: {
-      provider: 'wiki',
-      title: '维基百科：贝叶斯定理（先验/后验/似然）',
-      url: 'https://zh.wikipedia.org/wiki/贝叶斯定理',
-      reason: '你也可以看这个：用一个「检查是否患病」的例子，把先验与后验再讲一遍。',
-    },
-    线性回归: {
-      provider: 'wiki',
-      title: '维基百科：线性回归',
-      url: 'https://zh.wikipedia.org/wiki/线性回归',
-      reason: '你也可以看这个：把残差、最小二乘和 R² 用另一篇图文再对照一次。',
-    },
-    抛体运动: {
-      provider: 'baike',
-      title: '百度百科：抛体运动',
-      url: 'https://baike.baidu.com/item/抛体运动',
-      reason: '你也可以看这个：先看公式与示意图，再回实验里拖角度验证 45° 最远。',
-    },
-  }
-  const hit = known[name]
-  if (hit) return { type: 'video_suggestion', ...hit }
-  return {
-    type: 'video_suggestion',
-    provider: 'wiki',
-    title: `维基百科：${name}`,
-    url: `https://zh.wikipedia.org/wiki/${query}`,
-    reason: '你也可以看这个：换一篇图文，用另一种说法把概念顺一遍；读到哪一段觉得“通了”，就在哪里停一下。',
-  }
-}
 
-/** 结尾四件套之一：复习笔记（只记能带走的）。 */
-function makeReviewNoteBlock(concept, outline) {
-  const name = inline(concept, 20) || '这个概念'
-  const oneLine = trimOneLine(outline?.oneLine) || genericOneLine(concept)
-  const misconceptions = (Array.isArray(outline?.misconceptions) ? outline.misconceptions : [])
-    .map((item) => inline(item, 120)).filter(Boolean).slice(0, 2)
-  const items = [
-    { k: '一句话', v: oneLine },
-    { k: '先记这个', v: '先有一个能上手的具体对象，再谈定义；公式只是把话说短，不是主角。' },
-  ]
-  misconceptions.forEach((item, index) => items.push({ k: `别踩坑 ${index + 1}`, v: item }))
-  items.push({ k: '自查', v: '合上笔记，用 1 句话讲给同桌听；讲不出就回看对应小节。' })
-  return { type: 'review_note', title: `复习笔记：${name}`, items: items.slice(0, 8) }
-}
 
-/** 结尾四件套之二：错题集。 */
-function makeMistakeSetBlock(concept, outline) {
-  const fromQuiz = (Array.isArray(outline?.quiz) ? outline.quiz : []).slice(0, 4).flatMap((item) => {
-    const wrong = (Array.isArray(item?.options) && item.options.find((option) => option?.correct !== true))
-    const right = (Array.isArray(item?.options) && item.options.find((option) => option?.correct === true))
-    if (!wrong || !right || !item?.question) return []
-    return [{
-      wrong: inline(wrong.text, 120),
-      right: inline(right.text, 120),
-      why: inline(wrong.feedback, 200) || '漏了前提条件。',
-    }]
-  })
-  const fallback = [
-    { wrong: '把结论背下来就完了', right: '能说出条件、并上手做一道变式题', why: '背结论只应付原题，条件一换就露馅。' },
-    { wrong: '跳过直觉直接啃公式', right: '先抓一个具体对象，再上公式', why: '没有对象兜底，公式只是符号排列。' },
-  ]
-  const items = [...fromQuiz.slice(0, 2), ...fallback]
-  return { type: 'mistake_set', title: `错题集：${inline(concept, 20) || '这节'}最容易错的地方`, items: items.slice(0, 6) }
-}
 
-/** 结尾四件套之三：闪卡（正面问题/背面答案）。 */
-function makeFlashcardsBlock(concept, outline) {
-  const name = inline(concept, 20) || '这个概念'
-  const items = []
-  const oneLine = trimOneLine(outline?.oneLine) || genericOneLine(concept)
-  items.push({ q: oneLine, a: '这是“先记住一句话”；合上再自己复述一遍，能复述才算懂。' })
-  for (const formula of (Array.isArray(outline?.keyFormulas) ? outline.keyFormulas : []).slice(0, 2)) {
-    items.push({ q: '这一节的核心公式长什么样（先自己写一遍）？', a: blockText(formula, 200) })
-  }
-  for (const item of (Array.isArray(outline?.quiz) ? outline.quiz : []).slice(0, 3)) {
-    const right = Array.isArray(item?.options) && item.options.find((option) => option?.correct === true)
-    if (right) items.push({ q: inline(item.question, 120), a: inline(right.text, 120) })
-  }
-  while (items.length < 4) {
-    items.push({ q: `「${name}」在什么条件下才成立？能举一个反例吗？`, a: '先写前提清单，再举一个反例；能举反例才算懂边界。' })
-  }
-  return { type: 'flashcards', title: `闪卡：${name}`, items: items.slice(0, 8) }
-}
 
-/** 结尾四件套之四：一页小结（很短）。 */
-function makeOnePageBlock(concept, outline) {
-  const name = inline(concept, 20) || '这个概念'
-  const oneLine = trimOneLine(outline?.oneLine) || genericOneLine(concept)
-  const misconceptions = (Array.isArray(outline?.misconceptions) ? outline.misconceptions : [])
-    .map((item) => inline(item, 100)).filter(Boolean).slice(0, 1)
-  return {
-    type: 'one_page',
-    title: `一页小结：${name}`,
-    md: `**一句话：** ${oneLine}
-
-1. 先有一个能上手的对象（骰子、纸片、一个数字）；
-2. 再问它成立的条件；
-3. 公式只是“把话写短”的工具，不是主角；
-4. 卡住了就回去玩弹球板 / 看推荐视频，再来一次。${misconceptions.length ? `\n\n**当天别踩：** ${misconceptions[0]}` : ''}`,
-  }
-}
 
 function dateKey(date) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
@@ -1622,97 +1133,14 @@ export function buildHomeworkSchedule({ concept = '', plan = null, needsReview =
   }
 }
 
-/** 实验库入口卡：让新用户第一次就知道有哪些实验，并能一键试玩。 */
-function makeLabLibraryBlock(selected = '') {
-  return {
-    type: 'lab_library',
-    title: '实验库：先挑一个动手，再回去看讲解',
-    prompt: '这里不是选择题。选一个实验，先预测、再拖滑块、最后完成一个小挑战；每个都能直接试玩。',
-    labs: [
-      'clt', 'regression', 'bayes', 'projectile', 'economics-supply-demand', 'custom-learning-curve',
-      'market_shop', 'mayor', 'plinko_challenge',
-      'math_defender', 'open_2048', 'open_hanoi', 'open_nim', 'open_life',
-    ],
-    selected,
-  }
-}
 
-function makePlinkoGameBlock(concept) {
-  return {
-    type: 'game',
-    game: 'plinko',
-    title: '玩一局弹球板：把平的、偏的都磨成钟',
-    prompt: '小球从顶部随机下落，每碰一颗钉子就等概率偏左或偏右；拖大 n（钉子层数）或小球数，看底部槽位的堆形怎么变成一座钟。',
-    ballCount: 600,
-    n: 8,
-    distribution: 'uniform',
-  }
-}
 
-function makeDiceHeavyGameBlock(concept) {
-  return {
-    type: 'game',
-    game: 'dice_heavy',
-    title: `玩一局重骰子：${inline(concept, 12) || '样本均值'}`,
-    prompt: '一次掷 n 枚骰子取平均，重复很多轮；拖大 n，右侧直方图会越来越窄、越来越像钟形。',
-    dice: 3,
-    throws: 800,
-  }
-}
 
-/** 真实沙箱 HTML：开小店 / 当市长（供需、定价、预算、分数反馈）。 */
-function makeMarketGameBlock(concept) {
-  const mayor = /市长|公共|预算|税收|财政|公园|道路|学校/i.test(String(concept || ''))
-  return {
-    type: 'game',
-    game: 'market_shop',
-    mode: mayor ? 'mayor' : 'shop',
-    title: mayor ? '当一年市长：把预算花在刀刃上' : '开一家小店：定价、进货、看利润',
-    prompt: mayor
-      ? '目标：三年内把市民满意度做到 75 以上。拖动教育/道路/公园预算，注意预算不能超支；每一年都会给出分数与反馈。'
-      : '目标：14 天内把现金从 100 做到 260。拖价格与进货量，需求曲线会实时移动；每天结算利润，亏了要找出原因。',
-    targetProfit: mayor ? 75 : 260,
-    rounds: mayor ? 3 : 14,
-  }
-}
 
-/** 真实沙箱 HTML：弹球板挑战（有限小球、目标槽、得分与分布反馈）。 */
-function makePlinkoChallengeGameBlock(concept) {
-  return {
-    type: 'game',
-    game: 'plinko_challenge',
-    title: '弹球板挑战：用有限小球打进目标槽',
-    prompt: '亮起的槽是目标。每次投球前先预测落点，再投；进目标槽得分，偏得越远分越低。观察：单颗球很难猜，很多颗球的分布才稳定。',
-    ballCount: 15,
-    n: 9,
-    targetScore: 30,
-  }
-}
 
 const PROBABILITY_RE = /概率|贝叶斯|bayes|正态|大数|统计|中心极限|分布/i
 
-/** 这门课用哪个小游戏：经济类用 HTML 经营游戏，概率类用弹球板 + 挑战，其余用配对/骰子。 */
-function makeLessonGameBlock(concept, outline) {
-  if (ECONOMICS_RE.test(inline(concept, 60))) return makeMarketGameBlock(concept)
-  if (isCenterLimit(concept) || PROBABILITY_RE.test(inline(concept, 40))) return makePlinkoGameBlock(concept)
-  if (/平均|均值|骰子|掷|样本|抽样|数组|求和/i.test(inline(concept, 40))) return makeDiceHeavyGameBlock(concept)
-  if (/递归|汉诺塔|分治|栈|回溯/i.test(inline(concept, 60))) return makeOpenGameBlock('open_hanoi', '汉诺塔：递归的最小步数', '每次只能动一个盘，数一数盘数加一后步数怎么变', concept)
-  if (/博弈|纳什|策略|nim|取子|对抗/i.test(inline(concept, 60))) return makeOpenGameBlock('open_nim', 'Nim：异或与必胜态', '先随便走两步，再观察什么时候三堆异或和为 0', concept)
-  if (/复杂|涌现|元胞|生命游戏|自组织|系统/i.test(inline(concept, 60))) return makeOpenGameBlock('open_life', '生命游戏：局部规则长出全局', '只改一个细胞，看看几代后会发生什么', concept)
-  if (/算术|心算|四则|乘法|除法|分数|方程|函数|导数|积分|概率|统计/i.test(inline(concept, 60))) return makeOpenGameBlock('math_defender', '数学防线：击落正确答案', '先心算正确选项，再移动飞船击落它；连击会加分', concept)
-  if (/优化|搜索|状态空间|动态规划|2048/i.test(inline(concept, 60))) return makeOpenGameBlock('open_2048', '2048：状态空间与启发式', '先决定一条合并路线，再动手；每次只生一个新块', concept)
-  return makeGameBlock(concept, outline)
-}
 
-function makeOpenGameBlock(game, title, prompt, concept) {
-  return {
-    type: 'game',
-    game,
-    title,
-    prompt: `${prompt}。玩两分钟，再回来看「${inline(concept, 24)}」的讲解；想一想游戏里的规则和这个概念哪里同构。`,
-    concept: inline(concept, 40),
-  }
-}
 
 function simEngineFor(concept) {
   if (isCenterLimit(concept)) return 'clt'
@@ -1749,153 +1177,43 @@ export function frontloadExperiment(blocks) {
   return [...head, experiment, ...list]
 }
 
+/**
+ * 结构整理：只补元信息、控块数、把交互前置，**不生产任何教学内容**。
+ * ------------------------------------------------------------
+ * 这里以前干的事是「缺哪种块就塞一个内置块」，还会强制把 sim 换成 CLT、
+ * 给概率课补 plinko、给经济课补开店游戏——那正是每节课长得一模一样的原因。
+ * 现在只整理不编造：真正缺什么，交给 advisory 说出来，由模型或老师决定补不补。
+ */
 function ensureModalities(draft, { concept = '', outline = null, question = '', plan = null, now = new Date() } = {}) {
   let blocks = [...draft.ui.blocks]
   const meta = { ...draft.meta }
-  const repaired = []
   const initial = validateLesson({ text: draft.text, ui: { ...draft.ui, blocks }, meta })
-  const experiment = pickLessonExperiment(concept, question)
 
+  // 元信息可以机械补齐：一句话结论来自大纲或已有正文，不是新造的知识点。
   if (!initial.checklist.conclusion) {
-    const oneLine = trimOneLine(meta.oneLine || outline?.oneLine || genericOneLine(concept))
-    meta.oneLine = oneLine
-    blocks.unshift(makeConclusionBlock(oneLine))
-    repaired.push('conclusion')
-  }
-  if (!blocks.some((block) => block.type === 'diagnostic')) {
-    const probe = makeProbeBlock('diagnostic', concept, outline)
-    if (probe) {
-      blocks.splice(Math.min(1, blocks.length), 0, probe)
-      repaired.push('diagnostic')
+    const oneLine = trimOneLine(meta.oneLine || outline?.oneLine || '')
+    if (oneLine) {
+      meta.oneLine = oneLine
+      meta.repaired = [...(Array.isArray(meta.repaired) ? meta.repaired : []), 'oneLine']
     }
   }
-  // 实验库入口：新用户第一次就能看到有哪些实验可以试玩。
-  if (!blocks.some((block) => block.type === 'lab_library')) {
-    const insertAt = blocks[0]?.type === 'prose' && blocks[0].variant === 'summary' ? 1 : 0
-    blocks.splice(Math.min(insertAt, blocks.length), 0, makeLabLibraryBlock(experiment.labId))
-    repaired.push('lab_library')
-  }
-  if (!initial.checklist.example) {
-    const insertAt = blocks[0]?.type === 'prose' && blocks[0].variant === 'summary' ? 1 : 0
-    blocks.splice(insertAt, 0, makeExampleBlock(concept, outline))
-    repaired.push('example')
-  }
-  if (!initial.checklist.visual) {
-    blocks.push(makeGenericSvg(concept))
-    repaired.push('visual')
-  }
-  if (!initial.checklist.formula) {
-    blocks.push(makeFormulaBlock(concept, outline))
-    repaired.push('formula')
-  }
-  if (!initial.checklist.experiment) {
-    blocks.push(experiment.sim)
-    repaired.push('experiment')
-  }
-  if (!initial.checklist.steps) {
-    // 分步讲解：统一换成“每块 ≤2 步、每步带 action”的两块 steps（总步数 ≥3）。
-    blocks = [...blocks.filter((block) => block.type !== 'steps'), ...makeActionStepsBlocks(concept)]
-    repaired.push('steps')
-  }
-  if (!initial.checklist.counterexample) {
-    blocks.push(makeCounterexampleBlock(concept, outline))
-    repaired.push('counterexample')
-  }
-  if (!initial.checklist.quiz) {
-    blocks = [...blocks.filter((block) => block.type !== 'quiz'), makeQuizBlock(concept, outline)]
-    repaired.push('quiz')
-  }
-  if (!initial.checklist.mindmap) {
-    blocks.push(makeMindmapBlock(concept, outline))
-    repaired.push('mindmap')
-  }
-  if (!initial.checklist.game) {
-    blocks.push(makeLessonGameBlock(concept, outline))
-    repaired.push('game')
-  }
-  if (!initial.checklist.homework) {
-    const mastery = Array.isArray(plan?.mastery?.concepts)
-      ? plan.mastery.concepts.find((item) => item.id === concept || item.name === concept)
-      : null
-    const homework = buildHomeworkSchedule({ concept, plan, needsReview: Boolean(mastery && mastery.attempts > 0 && mastery.mastery < 0.6), now })
-    const closingIndex = blocks.findIndex((block) => ['review_note', 'mistake_set', 'flashcards', 'one_page'].includes(block.type))
-    if (closingIndex >= 0) blocks.splice(closingIndex, 0, homework.block)
-    else blocks.push(homework.block)
-    meta.homework = { ...homework.summary, planItems: homework.planItems }
-    repaired.push('homework')
-  }
-  if (!initial.checklist.video_suggestion) {
-    blocks.push(makeVideoSuggestion(concept, outline))
-    repaired.push('video_suggestion')
-  }
-  if (!blocks.some((block) => block.type === 'post_check')) {
-    const probe = makeProbeBlock('post_check', concept, outline)
-    if (probe) {
-      const closingIndex = blocks.findIndex((block) => ['review_note', 'mistake_set', 'flashcards', 'one_page'].includes(block.type))
-      blocks.splice(closingIndex >= 0 ? closingIndex : blocks.length, 0, probe)
-      repaired.push('post_check')
-    }
-  }
-  if (!initial.checklist.closing) {
-    for (const block of makeClosingBlocks(concept, outline)) {
-      if (!blocks.some((existing) => existing.type === block.type)) blocks.push(block)
-    }
-    repaired.push('closing')
-  }
-  // 中心极限定理必须用内置 clt 实验；模型给了别的 sim 就替换。
-  if (isCenterLimit(concept)) {
-    const simIndex = blocks.findIndex((block) => block.type === 'sim')
-    if (simIndex < 0) {
-      blocks.push(makeCltSimBlock())
-      repaired.push('clt_sim')
-    } else if (blocks[simIndex].engine !== 'clt') {
-      blocks[simIndex] = makeCltSimBlock()
-      repaired.push('clt_sim')
-    }
-  }
-  // CLT/概率类优先用 plinko 弹球板：即使模型已给了别的游戏，也补一个。
-  if ((isCenterLimit(concept) || PROBABILITY_RE.test(inline(concept, 40)))
-    && !blocks.some((block) => block.type === 'game' && block.game === 'plinko')) {
-    blocks.push(makePlinkoGameBlock(concept))
-    repaired.push('plinko_game')
-  }
-  // 统计课补一个真实 HTML 弹球挑战；经济课补/保留沙箱经营游戏。
-  if (isCenterLimit(concept) || PROBABILITY_RE.test(inline(concept, 40))) {
-    if (!blocks.some((block) => block.type === 'game' && block.game === 'plinko_challenge')) {
-      const insertAt = blocks.findIndex((block) => block.type === 'game' && block.game === 'plinko')
-      const challenge = makePlinkoChallengeGameBlock(concept)
-      if (insertAt >= 0) blocks.splice(insertAt + 1, 0, challenge)
-      else blocks.push(challenge)
-      repaired.push('plinko_challenge_game')
-    }
-  }
-  if (ECONOMICS_RE.test(inline(concept, 60))
-    && !blocks.some((block) => block.type === 'game' && (block.game === 'market_shop' || block.game === 'mayor'))) {
-    blocks.push(makeMarketGameBlock(concept))
-    repaired.push('market_game')
-  }
-  // 上限/分段：块数过多时保住所有必选模态，单块正文已按段落切开。
+  if (!meta.title && outline?.title) meta.title = inline(outline.title, 90)
+
   blocks = capLessonBlocks(blocks)
-  // 交互实验前置：先玩/先预测，再读讲解。
   blocks = frontloadExperiment(blocks)
+  // 实验只作为「建议」透出：模型已经给了 sim 就不动，没给也不替它造一个。
+  const experiment = pickLessonExperiment(concept, question)
   meta.experiment = {
     engine: experiment.engine,
     labId: experiment.labId,
     title: experiment.title,
     reason: experiment.reason,
+    suggested: !blocks.some((block) => block.type === 'sim' || block.type === 'plot'),
   }
   meta.segments = lessonSegments(blocks)
-  return { blocks, meta, repaired }
+  return { blocks, meta, repaired: [], advisory: initial.missing }
 }
 
-function makeClosingBlocks(concept, outline) {
-  return [
-    makeReviewNoteBlock(concept, outline),
-    makeMistakeSetBlock(concept, outline),
-    makeFlashcardsBlock(concept, outline),
-    makeOnePageBlock(concept, outline),
-  ]
-}
 
 /**
  * 校验并补齐缺失模态（确定性；不调用模型）。
@@ -2151,132 +1469,83 @@ const CLT_GAME = [
   { a: '柯西分布', b: '方差无穷、让 CLT 失效的反例' },
 ]
 
-function cltLessonBlocks() {
-  return [
-    { type: 'prose', variant: 'summary', title: '先记住一句话', md: CLT_SUMMARY_MD },
-    {
-      type: 'svg',
-      title: '一眼看懂：原始数据不变，样本均值变成钟形',
-      caption: '左：单次掷骰子的点数，1～6 各占 1/6；右：每 30 次取平均，重复很多次后，平均值堆成钟形。',
-      viewBox: '0 0 560 220',
-      ariaLabel: '左图是均匀的骰子点数分布，右图是样本均值的钟形分布',
-      elements: [
-        { el: 'text', x: 24, y: 20, text: '原始数据：单次掷骰子', fontSize: 12, fill: 'var(--ink-2)' },
-        { el: 'line', x1: 30, y1: 170, x2: 240, y2: 170, stroke: 'var(--line-strong)', strokeWidth: 1 },
-        ...[36, 68, 100, 132, 164, 196].map((x) => ({
-          el: 'rect', x, y: 80, width: 24, height: 90,
-          fill: 'var(--accent-soft)', stroke: 'var(--accent)', strokeWidth: 1,
-        })),
-        ...[36, 68, 100, 132, 164, 196].map((x, index) => ({
-          el: 'text', x: x + 12, y: 188, text: String(index + 1), fontSize: 11, textAnchor: 'middle', fill: 'var(--ink-2)',
-        })),
-        { el: 'line', x1: 255, y1: 125, x2: 315, y2: 125, stroke: 'var(--accent)', strokeWidth: 2 },
-        { el: 'path', d: 'M315 125 L305 118 M315 125 L305 132', stroke: 'var(--accent)', strokeWidth: 2, fill: 'none' },
-        { el: 'text', x: 285, y: 105, text: '每次取 n 个求平均', fontSize: 12, textAnchor: 'middle', fill: 'var(--ink-1)' },
-        { el: 'text', x: 350, y: 20, text: '样本均值：n=30，重复很多次', fontSize: 12, fill: 'var(--ink-2)' },
-        { el: 'line', x1: 320, y1: 170, x2: 540, y2: 170, stroke: 'var(--line-strong)', strokeWidth: 1 },
-        {
-          el: 'path',
-          d: 'M330 170 C360 170 370 150 380 115 C390 80 400 62 430 62 C460 62 470 80 480 115 C490 150 500 170 530 170 Z',
-          fill: 'var(--accent-soft)', stroke: 'var(--accent)', strokeWidth: 2,
-        },
-        { el: 'line', x1: 430, y1: 62, x2: 430, y2: 170, stroke: 'var(--ink-2)', strokeWidth: 1, strokeDasharray: '4 4' },
-        { el: 'text', x: 430, y: 190, text: 'μ = 3.5', fontSize: 12, textAnchor: 'middle', fill: 'var(--ink-1)' },
-        { el: 'text', x: 430, y: 44, text: '平均值的波动 ≈ σ/√n', fontSize: 12, textAnchor: 'middle', fill: 'var(--ink-2)' },
-      ],
-    },
-    { type: 'steps', title: '分步讲解①：先把骰子摆到桌上', items: CLT_STEPS_A },
-    { type: 'prose', variant: 'intuition', title: '先动手感受一圈', md: '**动手动作：** 找 6 枚硬币当一个骰子组，掷 10 次，每次都记录“平均点数”。你会发现：单次可能很飘（有时 2，有时 5），但把 10 次平均再看，数字开始往 3.5 挤。这就是“平均就把随机抹平了”的手感。' },
-    { type: 'quiz', title: '小狗题①：先暖暖手', items: CLT_PUPPY_QUIZ },
-    { type: 'steps', title: '分步讲解②：动手算一遍', items: CLT_STEPS_B },
-    { type: 'prose', variant: 'formal', title: '公式、符号与推导', md: CLT_FORMAL_MD },
-    makeCltPlotBlock(),
-    makeCltSimBlock(),
-    { type: 'prose', variant: 'counterexample', title: '反例与边界：什么时候不灵', md: CLT_COUNTER_MD },
-    makeRetellBlock('中心极限定理', null),
-    { type: 'quiz', title: '小狗题②：检查理解（还是很简单）', items: CLT_QUIZ },
-    { type: 'diagram', layout: 'radial', title: '思维导图：中心极限定理', tree: CLT_MINDMAP },
-    {
-      type: 'game',
-      game: 'matching',
-      title: '玩一局：把术语和解释配对',
-      prompt: '先凭记忆配对，再回看课程；配对错误的地方，就是需要复习的地方。',
-      items: CLT_GAME,
-    },
-    makePlinkoGameBlock('中心极限定理'),
-    makeVideoSuggestion('中心极限定理', null),
-    ...makeClosingBlocks('中心极限定理', null),
-  ]
-}
 
 // ------------------------------------------------------------------
 // 通用兜底课程
 // ------------------------------------------------------------------
 
-function genericLessonBlocks(concept) {
-  const name = inline(concept, 24) || '这个概念'
-  const domain = lessonDomain(name)
-  const intro = {
-    stats: '先分清“在平均什么、样本多大、方差是否有限”，再看结论能不能外推。',
-    geometry: '先把已知与所求画在同一张图上，再找相似、全等、勾股或坐标关系。',
-    physics: '先选对象与参考系，再写方向与单位，最后用现象或数据检查符号是否合理。',
-    economics: '先确定决策者、约束和目标，再比较边际收益与边际成本，最后看均衡怎么移动。',
-    general: '先抓对象、条件与结论，再用一个具体例子把它跑一遍。',
-  }[domain]
-  const experiment = makeExampleSimBlock(concept)
-  return [
-    {
-      type: 'prose',
-      variant: 'summary',
-      title: '先记住一句话',
-      md: String.raw`**一句话结论：** ${genericOneLine(concept)}
-
-**先用大白话说一遍：** 「${name}」不是一串要背的句子，而是一套“什么对象、在什么条件下、能推出什么”的规则。你真正要练的是：看到一道题，能判断它属于哪类，条件够不够，然后一步一步算下去。
-
-**这一域的抓手：** ${intro}
-
-**学习顺序：** 先看直觉图 → 跟着分步讲解动手做 → 做几道小狗题 → 错了就来“错题再讲” → 再动手调一次参数 → 用反例检查自己是不是只记住了表面。`,
-    },
-    makeGenericSvg(concept),
-    ...makeActionStepsBlocks(concept),
-    makeQuizBlock(concept, null),
-    makeRetellBlock(concept, null),
-    makeFormulaBlock(concept, null),
-    experiment,
-    makeCounterexampleBlock(concept, null),
-    makeQuizBlock(concept, null),
-    makeMindmapBlock(concept, null),
-    makeLessonGameBlock(concept, null),
-    makeVideoSuggestion(concept, null),
-    ...makeClosingBlocks(concept, null),
-  ]
-}
 
 /**
  * 无模型也能直接上线的完整课程。对「中心极限定理」为高质量内置课程。
  */
+/**
+ * 降级说明（不编造内容）。
+ * ------------------------------------------------------------
+ * 这里以前会在没有模型时直接拼一整节「内置课程」：一句话结论、生活例子、
+ * 分步例题、plinko、结尾四件套全都预先写好。用户看到的是一节完整的课，
+ * 实际什么都没发生——那是假账。现在只如实说明原因，并把学习者库里
+ * 已有的真实材料交给他，同时给出可执行的重试出口。
+ */
 export function buildLessonFallback(concept, options = {}) {
   const topicCandidate = normalizeConcept(concept) || inline(concept, 60) || '这个概念'
   const topic = usableConcept(topicCandidate) ? topicCandidate : '这个概念'
-  const clt = isCenterLimit(topic)
-  const raw = clt ? cltLessonBlocks() : genericLessonBlocks(topic)
-  const title = clt ? CLT_TITLE : `${inline(topic, 30)}：一节课讲透`
-  const oneLine = clt ? CLT_ONE_LINE : genericOneLine(topic)
+  const reason = inline(options.reason || (options.callModel ? 'model_failed' : 'no_model'), 40)
+  const reasonText = reason === 'no_model'
+    ? '还没有可用的模型配置，这一节没法现生成。'
+    : reason === 'model_disabled'
+      ? '这次请求没有启用模型，这一节没法现生成。'
+      : '模型这一节没跑成功（超时、额度或返回格式问题），这一节没法现生成。'
+  const materials = (Array.isArray(options.materials) ? options.materials : [])
+    .filter((item) => item && (item.title || item.path))
+    .slice(0, 6)
+    .map((item) => ({
+      title: inline(item.title || item.path, 120),
+      path: inline(item.path, 200),
+      excerpt: inline(item.excerpt || item.content, 260),
+    }))
+  const blocks = [
+    {
+      type: 'prose',
+      variant: 'summary',
+      title: '这一节没有生成',
+      md: [
+        `**${topic}** —— ${reasonText}`,
+        '',
+        '我不会用预先写好的模板冒充现生成的课：那样你看到的是一份看起来完整、实际上没有针对你的内容的东西。',
+        '',
+        '可以做的事：',
+        '1. 在设置里确认模型可用（或换一个配置），然后说「重新讲 <概念>」；',
+        '2. 先做一次小测，我用你的作答决定下一节怎么讲；',
+        '3. 如果你库里已经有相关材料，我先基于它们讲，而不是凭空编。',
+      ].join('\n'),
+    },
+    ...(materials.length ? [{
+      type: 'prose',
+      variant: 'formal',
+      title: '你库里已有的相关材料',
+      md: materials.map((item) => `- **${item.title}**${item.path ? `（${item.path}）` : ''}${item.excerpt ? `\n  ${item.excerpt}` : ''}`).join('\n'),
+    }, {
+      type: 'review_note',
+      items: materials.slice(0, 4).map((item) => ({ k: inline(item.title, 60), v: '来自你自己的库，可直接展开细看' })),
+    }] : []),
+  ]
   const lesson = normalizeLesson({
     text: '',
-    ui: { protocol: UI_PROTOCOL, meta: { fallbackText: oneLine }, blocks: raw },
-    meta: { concept: topic, title, oneLine },
+    ui: { protocol: UI_PROTOCOL, meta: { fallbackText: reasonText }, blocks },
+    meta: { concept: topic, title: `${topic}：这一节还没生成`, oneLine: '缺模型或未跑成，如实说明，不塞模板课' },
   }, {
     concept: topic,
-    title,
-    oneLine,
-    source: 'fallback',
+    title: `${topic}：这一节还没生成`,
+    oneLine: '缺模型或未跑成，如实说明，不塞模板课',
+    source: 'degraded',
     question: options.question || '',
     plan: options.plan || null,
     now: options.now instanceof Date ? options.now : new Date(options.now || Date.now()),
   })
-  lesson.meta.source = 'fallback'
-  lesson.meta.reason = lesson.meta.reason || 'no_model'
+  lesson.meta.source = 'degraded'
+  lesson.meta.reason = reason
+  lesson.meta.retryable = true
+  lesson.meta.materials = materials.length
   return lesson
 }
 
@@ -2421,13 +1690,22 @@ async function rewriteLesson({ concept, question, draftText, callModel, timeoutM
   }
 }
 
+/** 从传入的上下文里取出学习者真实存在的材料，用于降级时引用而不是编造。 */
+function materialsFromContext(context) {
+  const list = Array.isArray(context) ? context : (Array.isArray(context?.notes) ? context.notes : [])
+  return list.slice(0, 6).map((item) => ({
+    title: inline(item?.title || item?.name || item?.path, 120),
+    path: inline(item?.path, 200),
+    excerpt: inline(item?.excerpt || item?.content, 260),
+  })).filter((item) => item.title || item.excerpt)
+}
+
 function qualityOf(lesson) {
   const report = validateLesson(lesson)
   const chars = countChars(lesson.text)
-  const ok = chars >= 800
-    && report.checklist.formula
-    && report.checklist.steps
-    && report.checklist.experiment
+  // 质量门只看「能不能成一节课」：有结论、有足够正文、有主动回忆或例子。
+  // 不再要求必须同时出现公式+分步+实验，否则模型会被迫写成同一种结构。
+  const ok = report.ok && chars >= 800
   return { ok, chars, report }
 }
 
@@ -2463,8 +1741,9 @@ export async function buildLesson({
   const canModel = useModel !== false && typeof callModel === 'function'
 
   if (!canModel) {
-    const fallback = buildLessonFallback(topic, { question: asked, plan, now })
-    fallback.meta.reason = typeof callModel === 'function' ? 'model_disabled' : 'no_model'
+    const earlyReason = typeof callModel === 'function' ? 'model_disabled' : 'no_model'
+    const fallback = buildLessonFallback(topic, { question: asked, plan, now, reason: earlyReason, materials: materialsFromContext(context) })
+    fallback.meta.reason = earlyReason
     fallback.meta.model = profileSnapshot(profile)
     return fallback
   }
@@ -2526,7 +1805,7 @@ export async function buildLesson({
       recovered.meta.reason = 'sections_failed_outline_recovered'
       recovered.meta.model = profileSnapshot(profile)
       if (!qualityOf(recovered).ok) {
-        const fallback = buildLessonFallback(topic, { question: asked, plan, now })
+        const fallback = buildLessonFallback(topic, { question: asked, plan, now, reason: 'outline_recovery_quality_gate', materials: materialsFromContext(context) })
         fallback.meta.stages = stages
         fallback.meta.reason = 'outline_recovery_quality_gate'
         fallback.meta.model = profileSnapshot(profile)
@@ -2613,7 +1892,7 @@ export async function buildLesson({
     final.meta.quality = qualityOf(final)
 
     if (!final.meta.quality.ok) {
-      const fallback = buildLessonFallback(topic, { question: asked, plan, now })
+      const fallback = buildLessonFallback(topic, { question: asked, plan, now, reason: 'quality_gate', materials: materialsFromContext(context) })
       fallback.meta.stages = stages
       fallback.meta.reason = 'quality_gate'
       fallback.meta.model = profileSnapshot(profile)

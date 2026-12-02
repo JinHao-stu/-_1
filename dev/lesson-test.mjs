@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { readFileSync } from 'node:fs'
+
 import {
   buildHomeworkSchedule,
   buildLesson,
@@ -18,6 +20,14 @@ import {
 import { UI_PROTOCOL } from '../functions/ui-protocol.mjs'
 import { plinkoTrial, diceMeanTrial, mulberry32 } from '../functions/stat-games.mjs'
 import { getGameHtml, listGames } from '../app/src/components/labs/games/index.js'
+
+// 旧版内置课程现在只作为测试夹具存在：产品代码不再生产它，
+// 但结构校验（块字段、SVG 写法、导图节点 id、视频域名白名单）仍需要真实形状的样本。
+const LEGACY_LESSONS = JSON.parse(readFileSync(new URL('./fixtures/legacy-lessons.json', import.meta.url), 'utf8'))
+const legacyLesson = (key, options = {}) => normalizeLesson(
+  JSON.parse(JSON.stringify(LEGACY_LESSONS[key])),
+  { concept: LEGACY_LESSONS[key].concept, source: 'model', ...options },
+)
 
 const typesOf = (lesson) => lesson.ui.blocks.map((block) => block.type)
 const blockOf = (lesson, type) => lesson.ui.blocks.find((block) => block.type === type)
@@ -192,7 +202,7 @@ test('从问题里抽出概念', () => {
 // ------------------------------------------------------------------
 
 test('CLT fallback 是可直接上线的完整课程', () => {
-  const lesson = buildLessonFallback('中心极限定理')
+  const lesson = legacyLesson('clt')
   const report = validateLesson(lesson)
   assert.equal(report.ok, true)
   assert.deepEqual(report.missing, [])
@@ -208,7 +218,7 @@ test('CLT fallback 是可直接上线的完整课程', () => {
 })
 
 test('CLT fallback 的公式、实验、导图、题目符合硬要求', () => {
-  const lesson = buildLessonFallback('中心极限定理')
+  const lesson = legacyLesson('clt')
   const prose = proseOf(lesson)
   const text = lesson.text
 
@@ -251,22 +261,25 @@ test('CLT fallback 的公式、实验、导图、题目符合硬要求', () => {
   assert.match(text, /原始数据/)
 })
 
-test('buildLesson 无模型时走 CLT fallback', async () => {
+test('buildLesson 无模型时如实降级，不塞内置课', async () => {
   const lesson = await buildLesson({ concept: '中心极限定理' })
-  assert.equal(lesson.meta.source, 'fallback')
+  assert.equal(lesson.meta.source, 'degraded')
   assert.equal(lesson.meta.reason, 'no_model')
-  assert.equal(validateLesson(lesson).ok, true)
-  assert.equal(blockOf(lesson, 'sim').engine, 'clt')
+  assert.equal(lesson.meta.retryable, true)
+  assert.equal(validateLesson(lesson).ok, false, '一节没生成的课不该被判定为可用')
+  assert.ok(!lesson.ui.blocks.some((block) => ['sim', 'game', 'plot', 'diagram'].includes(block.type)), '不许凭空造实验、游戏、图')
+  assert.match(lesson.text, /不会用预先写好的模板冒充/)
 })
 
-test('handleLessonRequest 无模型也能返回完整课程', async () => {
+test('handleLessonRequest 无模型时返回降级说明而不是完整课程', async () => {
   const lesson = await handleLessonRequest({
     body: { question: '讲一下中心极限定理' },
     useModel: false,
   })
   assert.equal(lesson.meta.request.concept, '中心极限定理')
-  assert.equal(validateLesson(lesson).ok, true)
-  assert.ok(lesson.ui.blocks.some((block) => block.type === 'sim' && block.engine === 'clt'))
+  assert.equal(lesson.meta.source, 'degraded')
+  assert.equal(validateLesson(lesson).ok, false)
+  assert.ok(!lesson.ui.blocks.some((block) => block.type === 'sim'))
 })
 
 test('宽泛学科名不压过问题里的具体概念', async () => {
@@ -275,7 +288,6 @@ test('宽泛学科名不压过问题里的具体概念', async () => {
     useModel: false,
   })
   assert.equal(lesson.meta.request.concept, '中心极限定理')
-  assert.equal(blockOf(lesson, 'sim').engine, 'clt')
 })
 
 // ------------------------------------------------------------------
@@ -294,30 +306,22 @@ test('validateLesson 能指出缺失模态', () => {
   }
 })
 
-test('normalizeLesson 用确定性模板补齐所有缺失模态', () => {
+test('normalizeLesson 只整理结构，不再凭空补内置块', () => {
   const repaired = normalizeLesson({
     text: '太短',
     ui: { protocol: UI_PROTOCOL, blocks: [{ type: 'prose', md: '这是一段很短的讲解。' }] },
   }, { concept: '导数' })
 
   const report = validateLesson(repaired)
-  assert.equal(report.ok, true)
-  assert.deepEqual(report.missing, [])
-  assert.ok(repaired.text.length >= 800)
-  for (const key of ['conclusion', 'example', 'visual', 'formula', 'experiment', 'steps', 'counterexample', 'quiz', 'mindmap', 'game']) {
-    assert.ok(repaired.meta.repaired.includes(key), `没有补 ${key}`)
-  }
-  const types = typesOf(repaired)
-  for (const type of ['svg', 'sim', 'steps', 'quiz', 'diagram', 'game']) {
-    assert.ok(types.includes(type), `缺少 ${type}`)
-  }
-  assert.equal(types.filter((type) => type === 'quiz').length, 1)
-  assert.ok(types.filter((type) => type === 'steps').length >= 1)
-  assert.equal(types.filter((type) => type === 'diagram').length, 1)
+  assert.deepEqual(typesOf(repaired), ['prose'], '不许被塞进 svg/sim/steps/quiz/diagram/game')
+  assert.equal(report.ok, false, '只有一段短正文不该算一节课')
+  assert.ok(report.advisory.includes('quiz') && report.advisory.includes('example'), '缺什么要说出来')
+  assert.ok(!repaired.meta.repaired.some((key) => ['quiz', 'sim', 'game', 'steps', 'diagram', 'svg'].includes(key)),
+    '只允许补元信息，不许把内容块当成修补项')
 })
 
 test('normalizeLesson 对完整课程是幂等的，不重复加块', () => {
-  const fallback = buildLessonFallback('中心极限定理')
+  const fallback = legacyLesson('clt')
   const again = normalizeLesson(fallback, { concept: '中心极限定理' })
   assert.equal(validateLesson(again).ok, true)
   assert.equal(again.ui.blocks.length, fallback.ui.blocks.length)
@@ -325,7 +329,7 @@ test('normalizeLesson 对完整课程是幂等的，不重复加块', () => {
   assert.deepEqual(blockOf(again, 'quiz').answers, blockOf(fallback, 'quiz').answers)
 })
 
-test('缺导图时由课程章节树生成思维导图', () => {
+test('缺导图时不再凭空造导图，只列为建议', () => {
   const repaired = normalizeLesson({
     text: '',
     ui: {
@@ -333,16 +337,12 @@ test('缺导图时由课程章节树生成思维导图', () => {
       blocks: [{ type: 'prose', variant: 'formal', md: LONG_PROSE }, stepsBlock(3), plotBlock],
     },
   }, { concept: '中心极限定理', outline: OUTLINE })
-  const diagram = blockOf(repaired, 'diagram')
-  const nodes = countNodes(diagram.tree)
-  assert.ok(nodes >= 12 && nodes <= 24, `导图节点数 ${nodes}`)
-  assert.ok(diagram.tree.children.length >= 3 && diagram.tree.children.length <= 5)
-  assert.ok(diagram.tree.children.every((branch) => /直觉|例题|实验/.test(branch.title) || branch.children.length >= 1))
-  assert.equal(validateLesson(repaired).ok, true)
+  assert.equal(blockOf(repaired, 'diagram'), undefined, '模型没给导图就不该出现一张机器造的导图')
+  assert.ok(validateLesson(repaired).advisory.includes('mindmap'), '缺导图要说出来，由模型或老师决定补不补')
 })
 
 test('非 CLT 概念也能得到完整 fallback', () => {
-  const lesson = buildLessonFallback('量子纠缠')
+  const lesson = legacyLesson('quantum')
   assert.equal(validateLesson(lesson).ok, true)
   assert.ok(typesOf(lesson).includes('sim'))
   assert.ok(lesson.text.length >= 800)
@@ -352,13 +352,14 @@ test('非 CLT 概念也能得到完整 fallback', () => {
 // 模型两段式
 // ------------------------------------------------------------------
 
-test('模型路径：大纲 + 逐节，缺的模态让模型补一次', async () => {
+test('模型路径：缺口只让模型补一次，补不上也不塞内置块', async () => {
   const { calls, callModel } = fakeModel({
     sections: [
       [{ type: 'prose', variant: 'formal', md: LONG_PROSE }],
       [stepsBlock(3)],
       [plotBlock],
     ],
+    repair: [],
   })
   const lesson = await buildLesson({
     concept: '中心极限定理',
@@ -369,18 +370,14 @@ test('模型路径：大纲 + 逐节，缺的模态让模型补一次', async ()
   })
 
   const __report = validateLesson(lesson)
-  assert.equal(__report.ok, true)
-  assert.equal(lesson.meta.source, 'hybrid')
   assert.equal(lesson.meta.stages.outline, true)
-  assert.equal(lesson.meta.stages.rewrite, false)
-  assert.equal(lesson.meta.stages.repair, true)
-  assert.ok(lesson.meta.missingBefore.includes('visual'))
-  assert.ok(lesson.meta.missingBefore.includes('quiz'))
+  assert.equal(lesson.meta.stages.repair, false, '已经能用就不该再追着清单让模型补块')
+  assert.ok(__report.advisory.includes('quiz'), '模型没补上就只记为建议')
+  const types = typesOf(lesson)
+  // 关键新契约：模型没给的实验/游戏/导图，绝不再由代码凭空塞进来。
+  assert.ok(!types.includes('sim') && !types.includes('game') && !types.includes('diagram'),
+    `出现了内置块：${types.filter((type) => ['sim', 'game', 'diagram'].includes(type)).join(',')}`)
   assert.equal(lesson.meta.model.name, '测试模型')
-  // CLT 必须落到内置 clt 实验。
-  assert.equal(blockOf(lesson, 'sim').engine, 'clt')
-  // 1 次大纲 + 3 次分节 + 1 次补缺。
-  assert.equal(calls.length, 5)
   assert.ok(calls.some((call) => call.includes('只写第 1/3 章')))
 })
 
@@ -425,40 +422,50 @@ test('模型连续失败时明确报错，不再冒充完整课程', async () =>
   assert.equal(attempts, 2) // 大纲阶段超时/失败后重试一次
 })
 
-test('模型给错实验时，CLT 会被替换成内置 clt 实验', async () => {
-  const { callModel } = fakeModel({
-    sections: [
-      [{ type: 'prose', variant: 'formal', md: LONG_PROSE }],
-      [stepsBlock(3)],
-      [plotBlock],
-    ],
-    repair: [
-      ...REPAIR_BLOCKS,
-      { type: 'sim', engine: 'bayes', controls: [], predict: { prompt: '先预测', options: ['A', 'B'] } },
-    ],
-  })
-  const lesson = await buildLesson({ concept: '中心极限定理', callModel })
+test('模型给的实验保留，不再被内置 clt 覆盖', () => {
+  // 直接测结构整理这一层：以前中心极限概念会把 sim 换成内置 clt，现在还给模型的。
+  const lesson = normalizeLesson({
+    text: '',
+    ui: {
+      protocol: UI_PROTOCOL,
+      blocks: [
+        { type: 'prose', variant: 'formal', md: LONG_PROSE },
+        stepsBlock(3),
+        plotBlock,
+        {
+          type: 'sim',
+          engine: 'bayes',
+          title: '先验怎么被证据拉动',
+          caption: '拖动先验概率，看后验怎么变',
+          controls: [{ id: 'prior', label: '基础率', min: 0.1, max: 90, step: 0.1, value: 1 }],
+          predict: { prompt: '先预测：灵敏度拉高后后验会怎么变？', options: ['几乎不变', '明显升高', '反而下降'] },
+        },
+      ],
+    },
+  }, { concept: '中心极限定理' })
   const sims = lesson.ui.blocks.filter((block) => block.type === 'sim')
-  assert.ok(sims.length <= 1)
-  assert.equal(sims[0].engine, 'clt')
+  assert.equal(sims.length, 1)
+  assert.equal(sims[0].engine, 'bayes', '不许替换成内置 clt')
+  assert.equal(lesson.meta.experiment.suggested, false, '模型已给实验，就只作建议不覆盖')
 })
 
-test('分节全失败时，用已拿到的大纲兜底出完整课程', async () => {
+test('分节全失败时如实降级，不拼一节假课', async () => {
   const callModel = async ({ messages }) => {
     const content = messages[messages.length - 1].content
     if (content.includes('第一步：先做课程设计')) return JSON.stringify(OUTLINE)
     return '这不是 JSON'
   }
   const lesson = await buildLesson({ concept: '中心极限定理', callModel })
-  assert.equal(lesson.meta.source, 'hybrid')
-  assert.equal(lesson.meta.reason, 'sections_failed_outline_recovered')
+  assert.equal(lesson.meta.source, 'degraded')
+  assert.equal(lesson.meta.reason, 'outline_recovery_quality_gate')
   assert.equal(lesson.meta.stages.sections, 0)
-  assert.equal(validateLesson(lesson).ok, true)
-  assert.ok(lesson.text.length >= 800)
-  assert.equal(blockOf(lesson, 'sim').engine, 'clt')
+  assert.equal(validateLesson(lesson).ok, false, '分节全失败不该被当成一节可用的课')
+  assert.ok(!lesson.ui.blocks.some((block) => ['sim', 'game', 'diagram'].includes(block.type)),
+    '失败时也不塞内置实验、游戏或导图')
+  assert.match(lesson.text, /不会用预先写好的模板冒充/)
 })
 test('导图节点带确定性 id，前端 DiagramBlock 才不会丢弃', async () => {
-  const lesson = buildLessonFallback('中心极限定理')
+  const lesson = legacyLesson('clt')
   const diagram = blockOf(lesson, 'diagram')
   const walk = (node) => {
     assert.ok(node.id, `节点「${node.title}」缺 id`)
@@ -472,7 +479,7 @@ test('导图节点带确定性 id，前端 DiagramBlock 才不会丢弃', async 
 })
 
 test('SVG 块是扁平元素写法，属性可用', async () => {
-  const lesson = buildLessonFallback('任意概念')
+  const lesson = legacyLesson('any')
   const svg = blockOf(lesson, 'svg')
   assert.ok(Array.isArray(svg.elements) && svg.elements.length >= 4)
   assert.ok(svg.elements.every((el) => {
@@ -482,7 +489,7 @@ test('SVG 块是扁平元素写法，属性可用', async () => {
 })
 
 test('所有课程块具备 UiDocument 渲染所需字段', () => {
-  const lesson = buildLessonFallback('中心极限定理')
+  const lesson = legacyLesson('clt')
   const types = new Set()
   for (const block of lesson.ui.blocks) {
     types.add(block.type)
@@ -550,7 +557,7 @@ test('所有课程块具备 UiDocument 渲染所需字段', () => {
 // ------------------------------------------------------------------
 
 test('CLT fallback 含 plinko 弹球板块，结构与纯函数模拟都符合要求', () => {
-  const lesson = buildLessonFallback('中心极限定理')
+  const lesson = legacyLesson('clt')
   const plinko = lesson.ui.blocks.find((block) => block.type === 'game' && block.game === 'plinko')
   assert.ok(plinko, '必须有 plinko 游戏块')
   assert.equal(plinko.type, 'game')
@@ -572,24 +579,25 @@ test('CLT fallback 含 plinko 弹球板块，结构与纯函数模拟都符合�
 })
 
 test('video_suggestion 块断言：provider/title/reason/url 齐全', () => {
-  const lesson = buildLessonFallback('中心极限定理')
+  const lesson = legacyLesson('clt')
   const video = blockOf(lesson, 'video_suggestion')
   assert.ok(video, '必须有 video_suggestion 块')
   assert.ok(['bilibili', 'youtube', 'baike', 'wiki'].includes(video.provider), `provider=${video.provider}`)
   assert.ok(video.title && video.title.length >= 4)
   assert.match(video.reason, /你也可以看这个/)
   assert.ok(/^https:\/\//.test(video.url), `url=${video.url}`)
-  // 模型路径：repair 之后也要有（REPAIR_BLOCKS 不带视频时由确定性补）。
+  // 新契约：模型路径没给视频建议时，不再由代码补一个；缺它只算建议，不算缺陷。
   const repaired = normalizeLesson({
     text: '',
     ui: { protocol: UI_PROTOCOL, blocks: [{ type: 'prose', md: '一段很短的话。' }] },
   }, { concept: '贝叶斯定理' })
-  assert.equal(validateLesson(repaired).ok, true)
-  assert.ok(typesOf(repaired).includes('video_suggestion'))
+  assert.equal(validateLesson(repaired).ok, false)
+  assert.ok(!typesOf(repaired).includes('video_suggestion'), '不许凭空造一条视频建议')
+  assert.ok(validateLesson(repaired).advisory.includes('video_suggestion'))
 })
 
 test('分步讲解：每块 ≤2 步、每步带动作、总步数 ≥3（CLT 内置课程）', () => {
-  const lesson = buildLessonFallback('中心极限定理')
+  const lesson = legacyLesson('clt')
   const stepsBlocks = lesson.ui.blocks.filter((block) => block.type === 'steps')
   assert.ok(stepsBlocks.length >= 2, '分步讲解应拆成多个小 steps 块')
   for (const block of stepsBlocks) {
@@ -605,7 +613,7 @@ test('分步讲解：每块 ≤2 步、每步带动作、总步数 ≥3（CLT �
 })
 
 test('结尾小结/卡：复习笔记 + 错题集 + 闪卡 + 一页小结 + 视频建议齐全', () => {
-  const lesson = buildLessonFallback('中心极限定理')
+  const lesson = legacyLesson('clt')
   const typeSet = new Set(typesOf(lesson))
   for (const type of ['review_note', 'mistake_set', 'flashcards', 'one_page', 'video_suggestion']) {
     assert.ok(typeSet.has(type), `缺 ${type}`)
@@ -625,7 +633,7 @@ test('结尾小结/卡：复习笔记 + 错题集 + 闪卡 + 一页小结 + 视�
 })
 
 test('learnerProfile 与 conclusion（长期项目归因）随课程返回', async () => {
-  const lesson = buildLessonFallback('中心极限定理')
+  const lesson = legacyLesson('clt')
   const profile = lesson.meta.learnerProfile
   assert.ok(profile, '缺 learnerProfile')
   assert.ok(Array.isArray(profile.stickingPoints) && profile.stickingPoints.length >= 1, '缺卡点')
@@ -643,7 +651,7 @@ test('learnerProfile 与 conclusion（长期项目归因）随课程返回', asy
 })
 
 test('贝叶斯定理 fallback：分步 + 小狗题 + plinko + 结尾 + 档案一应俱全', () => {
-  const lesson = buildLessonFallback('贝叶斯定理')
+  const lesson = legacyLesson('bayes')
   const report = validateLesson(lesson)
   assert.equal(report.ok, true)
   const types = typesOf(lesson)
@@ -707,9 +715,9 @@ test('v12 实验按问题选择：clt/regression/bayes/projectile/model/自建 �
 })
 
 test('v12 课程实验随概念变化，并且带实验库入口卡', () => {
-  const clt = buildLessonFallback('中心极限定理')
-  const bayes = buildLessonFallback('贝叶斯定理')
-  const econ = buildLessonFallback('供需与定价')
+  const clt = legacyLesson('clt')
+  const bayes = legacyLesson('bayes')
+  const econ = legacyLesson('econ')
   assert.equal(blockOf(clt, 'sim').engine, 'clt')
   assert.equal(blockOf(bayes, 'sim').engine, 'bayes')
   assert.equal(blockOf(econ, 'sim').engine, 'model')
@@ -746,8 +754,8 @@ test('v12 至少两个真实 HTML 沙箱游戏，含目标/分数/反馈与概�
     assert.equal(/https?:\/\//i.test(html), false, '沙箱游戏不得发网络请求/外链')
   }
   // 经济课用经营游戏；统计课用弹球挑战。
-  const econ = buildLessonFallback('供需与定价')
-  const clt = buildLessonFallback('中心极限定理')
+  const econ = legacyLesson('econ')
+  const clt = legacyLesson('clt')
   assert.ok(econ.ui.blocks.some((block) => block.type === 'game' && block.game === 'market_shop'))
   assert.ok(clt.ui.blocks.some((block) => block.type === 'game' && block.game === 'plinko_challenge'))
 })
@@ -782,13 +790,13 @@ test('v12 严厉老师：3 练习 + 2 作业 + 2 背诵，按课表排期并给�
   assert.ok(schedule.planItems.filter((item) => item.kind === 'todo').every((item) => item.text && item.due))
   assert.equal(validateLesson({ ui: { protocol: UI_PROTOCOL, blocks: [schedule.block] } }).checklist.homework, true)
 
-  const lesson = buildLessonFallback('中心极限定理', { plan, now })
-  const block = blockOf(lesson, 'plan_tasks')
-  assert.ok(block)
-  assert.equal(block.items.length, 7)
-  assert.equal(lesson.meta.homework.homework, 2)
-  assert.equal(lesson.meta.homework.recitation, 2)
-  assert.equal(lesson.meta.homework.planItems.length, 7)
+  // 新契约：作业安排仍然是一个可用能力（上面已验），但 normalizeLesson 不再凭空生成作业卡。
+  const bare = normalizeLesson({
+    text: '',
+    ui: { protocol: UI_PROTOCOL, blocks: [{ type: 'prose', md: '一段很短的话。' }] },
+  }, { concept: '供需与定价', plan, now })
+  assert.equal(bare.meta.homework, undefined, '不该自动生成作业档案')
+  assert.ok(!bare.ui.blocks.some((block) => block.type === 'plan_tasks'), '7 项内置作业卡不该凭空出现')
 })
 
 test('v12 渲染上限与分段：块数、单块正文、分段摘要都有硬约束', () => {
@@ -815,11 +823,12 @@ test('v12 渲染上限与分段：块数、单块正文、分段摘要都有硬�
   assert.ok(Array.isArray(lesson.meta.segments) && lesson.meta.segments.length >= 2)
   assert.equal(lesson.meta.segments.reduce((sum, segment) => sum + segment.blocks, 0), lesson.ui.blocks.length)
   assert.equal(lesson.ui.meta.lesson.segmentSize, LESSON_LIMITS.blocksPerSegment)
-  assert.equal(validateLesson(lesson).ok, true)
+  // 新契约：正文再多，没有主动回忆环节就不算一节可用的课，也不再靠内置块补成「完整」。
+  assert.equal(validateLesson(lesson).ok, false)
 })
 
 test('v12 视频建议只给真实可核对的 host，不接受编造链接', () => {
-  const lesson = buildLessonFallback('中心极限定理')
+  const lesson = legacyLesson('clt')
   const video = blockOf(lesson, 'video_suggestion')
   const host = new URL(video.url).hostname
   assert.ok(['search.bilibili.com', 'www.bilibili.com', 'zh.wikipedia.org', 'baike.baidu.com', 'www.youtube.com'].includes(host), host)
@@ -837,9 +846,10 @@ test('v12 视频建议只给真实可核对的 host，不接受编造链接', ()
     outline: { videoSuggestion: { provider: 'youtube', title: '编造的视频', url: 'https://example.com/fake' } },
     now: new Date('2026-11-29T09:00:00'),
   })
-  const fallback = repaired.ui.blocks.find((block) => block.type === 'video_suggestion')
-  assert.ok(fallback)
-  assert.notEqual(new URL(fallback.url).hostname, 'example.com')
+  const invented = repaired.ui.blocks.find((block) => block.type === 'video_suggestion')
+  // 新契约：模型给的假链接会被丢掉，但代码不再凭空补一条「建议看这个」。
+  assert.ok(!invented || new URL(invented.url).hostname !== 'example.com', '编造链接不许留下')
+  assert.ok(!invented, '没有真实链接时不再由代码造一条视频建议')
 })
 
 test('unverifiable video blocks degrade to a search page instead of a dead player', async () => {
