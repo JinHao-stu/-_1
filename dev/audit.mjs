@@ -246,6 +246,7 @@ if (!fs.existsSync(path.join(ROOT, 'app/node_modules'))) {
   // 纯函数门禁：只跑 harness 会漏掉账本纪律、能力索引与课程状态机的回归。
   run('node', ['dev/capability-disclosure-test.mjs'], '能力索引与披露账本测试')
   run('node', ['dev/delegation-test.mjs'], '委派编排测试')
+  run('node', ['dev/generative-ui-test.mjs'], '生成式界面协议测试')
   run('node', ['dev/region-api-test.mjs'], '自治区接口契约测试')
   run('node', ['dev/lesson-session-test.mjs'], '课程会话状态机测试')
 }

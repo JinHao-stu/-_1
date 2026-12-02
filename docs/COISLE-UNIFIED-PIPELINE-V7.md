@@ -515,7 +515,7 @@ classDef dead fill:#f2f2f2,stroke:#999,stroke-dasharray:3 3
 | ⏳ 未动 | `SP/PF/TOPO/CT` 委派、spec 预演、拓扑分层、回传契约 | 需先放开 `maxToolRounds` 并新增 `supervisor.mjs`（下一片） |
 | ✅ v6.15.0 | `SP/PF/TOPO/CT/DIVERGE` 委派主干 + `BM` 预算档 | 新增 `functions/supervisor.mjs`（规格校验、预演告警、拓扑分层与环拒、扇出上限、回传逐项验收、分歧检测、预算档表）与 `functions/delegation.mjs`（云端/本地共用编排，只注入各自 runner）；新路由 `/api/supervisor/plan`、`/api/supervisor/dispatch`（双运行时同序同结果，已进关键路由门禁）；事件 `delegation.planned/dispatched/incomplete/divergence`。harness 实测发现并修掉一个真问题：规划模型失败原本冒 500，现在如实降级且不编造计划 |
 | ⏳ 未动 | `GEN` 纯生成（删兜底课、模态 checklist、内置实验/游戏白名单） | 契约变更：`dev/lesson-test.mjs` 6 条断言要改，等你点头 |
-| ⏳ 未动 | `GUI` `render_block` / 沙箱 / `REG` 区块注册表 | 依赖 `ui-protocol` 新增 `code` 块类型 |
+| ✅ v6.16.0 | `GUI` 现场生成块 + 沙箱 + 视觉纪律；`BM` 预算档接进聊天主链 | `ui-protocol` 新增 `code` 块（`kind: html|svg|mermaid`）：必须有图注、24k 上限、外部脚本只允许四个公共 CDN、拒绝宿主存储/父窗口/顶层跳转/剪贴板/serviceWorker；前端 `blocks/CodeBlock.jsx` 用 `srcdoc + sandbox="allow-scripts allow-popups allow-forms"`（**不给 allow-same-origin**，因此 CDN 未加 SRI 的影响面被限制在不透明源里），带尺寸回报、错误回喂、「让 AI 重写这段代码」与 `COISLE.send` 回注对话；`UI_MODEL_PROTOCOL` 写入视觉纪律（CSS 变量、字重 400/500、流式禁渐变阴影、每图必有图注与来源）；lesson 的章节块类型允许 `code`；聊天 agent 回合的 `maxToolRounds` 改为按预算档（standard 与旧的 3 轮等价），并把能力目录摘要（60s 缓存）注入系统提示 |
 | ⏳ 未动 | `FUSE` 学研融合、`INSPECT` 巡检、`EVO` 受控进化、`AFF/COMF` 情绪层 | 对应 S15 / S7 / S7 / S6 |
 
-当前验证（v6.15.0）：`node dev/audit.mjs` 除「仓库同步」（本地有未推送提交，推送需你批准）外全绿；接口与调度 291/291、能力索引与披露 11、委派编排 15、自治区契约 6、课程状态机 31。本地模式实测：`/api/supervisor/plan` 空目标 400 `NO_GOAL`、`/api/supervisor/dispatch` 缺验收项 400 `NO_ACCEPTANCE`、成环 400 `DELEGATION_CYCLE`，云端前缀 `/functions/v1/app/...` 同样命中。
+当前验证（v6.16.0）：`node dev/audit.mjs` 除「仓库同步」（本地有未推送提交，推送需你批准）外全绿；接口与调度 291/291、能力索引与披露 11、委派编排 15、生成式界面协议 8、自治区契约 6、课程 38+31、UI 协议 26。本地模式实测：`/api/supervisor/plan` 空目标 400 `NO_GOAL`、`/api/supervisor/dispatch` 缺验收项 400 `NO_ACCEPTANCE`、成环 400 `DELEGATION_CYCLE`，云端前缀 `/functions/v1/app/...` 同样命中。

@@ -65,7 +65,7 @@ const MODALITY_LABELS = {
   closing: '结尾四件套（复习笔记+错题集+闪卡+一页小结）',
 }
 
-const SECTION_BLOCK_TYPES = new Set(['prose', 'svg', 'plot', 'sim', 'steps', 'figure', 'compare', 'icon'])
+const SECTION_BLOCK_TYPES = new Set(['prose', 'svg', 'plot', 'sim', 'steps', 'figure', 'compare', 'icon', 'code'])
 const ENGINE_NAMES = new Set(['clt', 'regression', 'bayes', 'projectile'])
 
 // ------------------------------------------------------------------

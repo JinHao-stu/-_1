@@ -16,6 +16,7 @@ import PlotBlock from './blocks/PlotBlock.jsx'
 import ImageBlock from './blocks/ImageBlock.jsx'
 import MiniGame from './blocks/MiniGame.jsx'
 import SimModelBlock from './blocks/SimModelBlock.jsx'
+import CodeBlock from './blocks/CodeBlock.jsx'
 import './blocks/blocks.css'
 
 const VARIANTS = {
@@ -573,6 +574,7 @@ function renderBlock(block, { onQuiz, onEvent }) {
     case 'diagram': return <DiagramBlock block={block} />
     case 'plot': return <PlotBlock block={block} />
     case 'plot3d': return <PlotBlock block={block} />
+    case 'code': return <CodeBlock block={block} onEvent={onEvent} />
     case 'image': return <ZoomFrame label={block.title || block.alt || '图片'}><ImageBlock block={block} /></ZoomFrame>
     case 'sim':
       if (block.engine === 'model') return <SimModelBlock block={block} />

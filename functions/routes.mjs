@@ -74,7 +74,7 @@ import {
 const CHANNEL_SPEAKER_LIMIT = Math.min(2, SPEAKER_LIMIT)
 import { runAgentTurn, buildAgentSystem, KNOWLEDGE_TOOL_HINT, buildTeamCatalog, buildTeamActionHint, parseGlobalTeamAction, settleAgentOutput, shouldSuggestTeam, TOOL_CAPABILITIES } from './agent-runtime.mjs'
 import { buildCapabilityIndex, catalogDigest, discoverRequest, retrieveCapabilities } from './capability-index.mjs'
-import { degradedPlan, planLayers, validateSpec } from './supervisor.mjs'
+import { degradedPlan, planLayers, resolveTurnBudget, validateSpec } from './supervisor.mjs'
 import { dispatchDelegation, planDelegation, teamTaskText, workerSystemPrompt } from './delegation.mjs'
 import { webSearch, webRead, wikiLookup, buildWebSearchSummary } from './web-tools.mjs'
 import { videoMeta, resolveBilibiliPlayUrl } from './video-meta.mjs'
@@ -992,9 +992,12 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         KNOWLEDGE_TOOL_HINT,
         mcpToolHint(mcpCatalog),
         buildTeamActionHint(teamCatalog),
+        await capabilityDigestFor(ownerId),
       ].filter(Boolean).join('\n\n'),
     })
     const context = String(body.context || '').slice(0, 4000)
+    // 预算档决定这一轮能调几轮工具：默认 standard 与旧的固定 3 轮等价，用户可自己压低或拉高。
+    const agentBudget = resolveTurnBudget(body.budget || 'standard', { siteMax: cfg?.maxBudgetTier || 'max' })
     const started = Date.now()
     try {
       const turn = await runAgentTurn(profile, {
@@ -1007,7 +1010,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         reasoningEffort: body.reasoningEffort || '',
         signal: withTimeout(120000),
         allowTools: body.allowTools !== false,
-        maxToolRounds: 3,
+        maxToolRounds: agentBudget.toolRounds,
         searchLiterature: literatureSearchTool(ownerId),
         searchWeb: webSearchTool,
         readWeb: webReadTool,
@@ -1180,6 +1183,38 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     const access = await guardSiteAccess(ownerId, profile)
     if (access instanceof Response) return access
     return executeTeamRun(ownerId, profile, body, cfg)
+  }
+
+  // 能力目录摘要按 owner 缓存 60 秒：常驻的是「每条一行」的元数据，正文仍然按需取。
+  const capabilityDigestCache = new Map()
+  async function capabilityDigestFor(ownerId, { force = false } = {}) {
+    const cached = capabilityDigestCache.get(ownerId)
+    if (!force && cached && Date.now() - cached.at < 60000) return cached.digest
+    try {
+      const [skillsDoc, expDoc, mcpDoc] = await Promise.all([
+        ensureDoc(db, ownerId, DOC_KEYS.skills).catch(() => ({})),
+        ensureDoc(db, ownerId, DOC_KEYS.experiences).catch(() => ({})),
+        ensureDoc(db, ownerId, DOC_KEYS.mcp).catch(() => ({})),
+      ])
+      const index = buildCapabilityIndex({
+        tools: TOOL_CAPABILITIES,
+        skills: publicSkills(skillsDoc),
+        experiences: listExperiences(expDoc),
+        connectors: listServers(mcpDoc).map((server) => ({
+          id: server.id || server.name,
+          name: server.name,
+          description: server.description || `MCP 服务 ${server.name}`,
+          trustLevel: server.trustLevel || 'untrusted',
+          readOnly: server.readOnly === true,
+          destructive: server.destructive === true,
+        })),
+      })
+      const digest = catalogDigest(index, { limit: 24 })
+      capabilityDigestCache.set(ownerId, { at: Date.now(), digest })
+      return digest
+    } catch {
+      return ''
+    }
   }
 
   async function delegationKnownRefs(ownerId) {

@@ -23,7 +23,29 @@ export const UI_BLOCK_TYPES = Object.freeze([
   'lab_library', 'plan_tasks', 'diagnostic', 'post_check',
   // 交互图表向后兼容新增：三维曲面/散点。旧客户端会按 unknown_type 丢弃该块。
   'plot3d',
+  // 现场生成：模型写代码，前端沙箱渲染。替代「再多加一个白名单组件」的老路。
+  'code',
 ])
+
+/**
+ * 代码块约束： kinds 只放三种能安全渲染的形态；正文有上限；
+ * 外部脚本只允许公共 CDN，禁止拿到同源能力、父窗口、cookie、剪贴板与 service worker。
+ * 真正的隔离在前端沙箱（不给 allow-same-origin），这里的规则是把明显越界的内容先挡掉。
+ */
+export const CODE_LIMITS = Object.freeze({
+  chars: 24000,
+  kinds: ['html', 'svg', 'mermaid'],
+  cdn: ['cdn.jsdelivr.net', 'unpkg.com', 'esm.sh', 'cdnjs.cloudflare.com'],
+})
+const CODE_FORBIDDEN = [
+  [/allow-same-origin/i, '沙箱同源'],
+  [/window\s*\.\s*parent\b|\bparent\s*\.\s*document|\bparent\s*\.\s*postMessage/i, '父窗口访问'],
+  [/\btop\s*\.\s*location\b/i, '顶层跳转'],
+  [/document\s*\.\s*cookie/i, 'cookie'],
+  [/navigator\s*\.\s*(clipboard|geolocation|mediaDevices|userMedia)/i, '设备能力'],
+  [/serviceWorker/i, '后台脚本'],
+  [/localStorage|sessionStorage/i, '宿主存储'],
+]
 
 export const UI_MODEL_PROTOCOL = [
   '## 生成式界面 coisle.ui/v1（优先使用）',
@@ -40,6 +62,8 @@ export const UI_MODEL_PROTOCOL = [
   '- diagram：思维导图/概念图。tree 为 {"title":"中心","children":[{"title":"分支"}]}，layout 取 tree（纵向）/horizontal（横向）/radial（放射）/left；节点可点击折叠。适合概念结构、分类、因果、解题路径。',
   '- plot：函数/数据曲线。series 每条给 expr（变量 x 与参数 id），可带 params 滑块让用户调参；支持多条曲线。也可给 points:[[x,y],…] 生成可拖动控制点的曲线（前端会启动交互坐标系：缩放/平移/拖点/添加函数）。只画真实可计算的函数或题面数据。',
   '- plot3d：三维曲面或三维散点。expr 为 z=f(x,y)（变量 x、y），mode 取 surface（曲面）/scatter（散点），x/y 给定义域 {min,max}，可带 params；points:[[x,y,z],…] 可直接画三维散点。用于多变量函数、地形、回归残差、参数空间。',
+  '- code：当场生成的交互（受控之外的形态）。kind 取 html（自包含 HTML/CSS/JS 应用、可操作的大型游戏与实验）/svg（复杂手绘矢量图，允许 <defs> 渐变等标准 SVG）/mermaid（流程图、时序、状态机、甘特）。必须给 caption 说明它展示什么；可给 title、height、loadingMessages。规则：单文件自包含、不请求同源数据、外部脚本只允许 cdn.jsdelivr.net / unpkg.com / esm.sh / cdnjs.cloudflare.com、不得读写宿主存储或父窗口、必须能在无网络时降级显示。需要让用户操作并回传结果时，在代码里调用父页面注入的 COISLE.send(text)。',
+  '- 视觉纪律（code 与 svg 都适用）：颜色用 CSS 变量（--accent/--ink-1/--ink-2/--bg-1/--bg-2/--line），不要写死只适配亮色的十六进制；字重只用 400/500；标题 sentence case；不要渐变、外阴影、模糊（流式渲染会闪）；每个图必须有图注与数据来源行；交互元素要有可见焦点态。',
   '- image：只接受 https 图片或内联 SVG data URL；加载失败会显示 alt 与说明。',
   '- sim：交互实验。engine 取 clt/regression/bayes/projectile（内置），或 model（声明式“参数 → 模型 → 曲线”：给 params、model.var、model.range、model.series 的 x/y 表达式）。覆盖物理、统计、经济等可用公式表达的模型，例如抛体 x=v0*cos(a)*t、y=v0*sin(a)*t-0.5*g*t^2；指数增长 y=a*exp(r*t)；线性供需 y=a-b*x。',
   '- game：可玩小游戏。game 取 memory（配对翻牌）/connect（概念连线）/rush（限时选择闯关）/matching（配对）/ordering（排序）/sorting（分类排序）、统计游戏 plinko（弹球板：小球随机下落落槽，直观展示样本均值→钟形，可改 n/小球数/重放）与 dice_heavy（重骰子：掷 n 枚骰子取平均，n 可拖，右侧直方图）；以及真实沙箱 HTML 游戏 market_shop（开小店/当市长：定价、进货、供需、预算与分数）与 plinko_challenge（弹球板挑战：有限小球、目标槽、得分与反馈）；另有现成益智沙箱游戏 open_2048（数字合成）、open_hanoi（汉诺塔）、open_nim（尼姆博弈）、open_life（生命游戏）、math_defender（数学守卫），选中即玩、不需要额外素材。给出 items（配对项）或 questions（闯关题），纯前端计分。',
@@ -54,7 +78,7 @@ export const UI_MODEL_PROTOCOL = [
   '- 用户明确要求“画图 / 矢量图 / 思维导图 / 结构图 / 图表 / 函数图像 / 小游戏 / 实验 / 交互”时，必须输出对应块（svg / diagram / plot / game / sim）；只在正文里描述而没有块，视为未完成。',
   '- 用户要求“思维导图”时用 diagram 块，不要在正文里用缩进列表冒充导图。',
   '- 禁止编造数据：图中的数值、曲线、统计量必须来自题面、已知公式或明示假设；示意图标 caption 为“示意”，不要伪造精确数据。',
-  '- 一次回复最多 6 块；正文能讲清的小点不要堆块；不要输出 HTML 或脚本。',
+  '- 一次回复最多 6 块；正文能讲清的小点不要堆块；除 code 块外不要在正文里输出 HTML 或脚本，code 块里的代码也必须自包含、不碰宿主。',
   '- svg/diagram/plot/image 必须给 title 或 caption；交互块要写清楚让用户先预测/先操作。',
   '- 表达式只允许数字、变量、+ - * / ^ %、括号和函数 sin cos tan asin acos atan exp log ln sqrt abs min max pow floor ceil round sign clamp；不要写 JS，不要用 Math.xxx。',
   '### 示例 1：矢量图 + 图标',
@@ -1207,6 +1231,40 @@ function normalizeVideoSuggestion(block) {
   }, block)
 }
 
+/**
+ * 现场生成的代码块。与受控 SVG 子集不同，这里允许模型写真正的 HTML/SVG/Mermaid，
+ * 安全靠「沙箱不给同源 + 外部脚本白名单 + 明显越界模式拒绝」三层，而不是靠组件白名单。
+ * 没写 caption/title 的代码块会被降级：用户看到的必须是一句能懂的话，不是一块黑框。
+ */
+function normalizeCode(block) {
+  const kind = CODE_LIMITS.kinds.includes(text(block.kind, 20).toLowerCase()) ? text(block.kind, 20).toLowerCase() : ''
+  const raw = typeof block.code === 'string' ? block.code : ''
+  if (!kind || raw.trim().length < 24) return null
+  if (raw.length > CODE_LIMITS.chars) return null
+  for (const [pattern, label] of CODE_FORBIDDEN) if (pattern.test(raw)) return null
+  const external = [...raw.matchAll(/<script[^>]+src\s*=\s*["']([^"']+)["']/gi)].map((match) => match[1])
+  for (const src of external) {
+    let host = ''
+    try { host = new URL(src).hostname } catch { return null }
+    if (!CODE_LIMITS.cdn.some((allowed) => host === allowed || host.endsWith(`.${allowed}`))) return null
+  }
+  const caption = text(block.caption || block.title || block.description, 200)
+  if (!caption) return null
+  const loading = (Array.isArray(block.loadingMessages) ? block.loadingMessages : [])
+    .map((item) => text(item, 60))
+    .filter(Boolean)
+    .slice(0, 4)
+  return withMeta({
+    type: 'code',
+    kind,
+    code: raw.slice(0, CODE_LIMITS.chars),
+    caption,
+    title: text(block.title, 120),
+    height: num(block.height, 120, 1600, kind === 'mermaid' ? 360 : 480),
+    loadingMessages: loading.length ? loading : ['正在生成这个交互…'],
+  }, block)
+}
+
 function normalizeReviewNote(block) {
   const items = (Array.isArray(block.items) ? block.items : []).slice(0, 12).map((item) => (
     item && typeof item === 'object'
@@ -1358,6 +1416,7 @@ export function normalizeUiDocument(input) {
       case 'diagram': normalized = normalizeDiagram(block); break
       case 'plot': normalized = normalizePlot(block); break
       case 'plot3d': normalized = normalizePlot3D(block); break
+      case 'code': normalized = normalizeCode(block); break
       case 'image': normalized = normalizeImage(block); break
       case 'sim': normalized = normalizeSim(block); break
       case 'game': normalized = normalizeGame(block); break

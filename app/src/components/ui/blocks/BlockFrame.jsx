@@ -19,6 +19,7 @@ const LABELS = {
   compare: '对比',
   video: '视频伴看',
   unknown: '展示块',
+  code: '现场生成',
 }
 
 /**

@@ -4081,6 +4081,8 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
                     if (kind === 'plan-tasks' && payload?.action === 'import') {
                       addSessionArtifact({ kind: 'plan', id: `plan:${msg.id}`, title: `${payload.count || 0} 项已加入计划`, view: 'plan' })
                     }
+                    // 沙箱里的交互要么能让 AI 重写代码，要么能把用户的问题带回来；不能只报错。
+                    if ((kind === 'code-regenerate' || kind === 'code-prompt') && payload?.prompt) send(payload.prompt)
                     logEvent({ type: 'artifact.emitted', payload: { kind: `course:${kind}`, ...(payload?.engine ? { engine: payload.engine } : {}) } })
                   }}
                 />
@@ -4134,6 +4136,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
                   if (kind === 'plan-tasks' && payload?.action === 'import') {
                     addSessionArtifact({ kind: 'plan', id: `plan:${msg.id}`, title: `${payload.count || 0} 项已加入计划`, view: 'plan' })
                   }
+                  if ((kind === 'code-regenerate' || kind === 'code-prompt') && payload?.prompt) send(payload.prompt)
                   logEvent({ type: 'artifact.emitted', payload: { kind: `ui:${kind}`, ...(payload?.engine ? { engine: payload.engine } : {}) } })
                 }}
               />
