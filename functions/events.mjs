@@ -80,6 +80,20 @@ export const EVENT_TYPES = Object.freeze([
   'delegation.dispatched',
   'delegation.incomplete',
   'delegation.divergence',
+  'gateway.throttled',
+  'assembly.drafted',
+  'assembly.downgraded',
+  'assembly.blocked',
+  'assembly.conflict_recorded',
+  'inspection.completed',
+  'inspection.proposal.acted',
+  'affect.inferred',
+  'affect.soothed',
+  'affect.declined',
+  'fusion.sidequest_created',
+  'fusion.argument_judged',
+  'fusion.teachback_generated',
+  'fusion.question_generated',
 ])
 
 const ACTORS = new Set(['user', 'agent', 'system'])

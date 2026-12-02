@@ -11,7 +11,7 @@
 
 export const STANCES = Object.freeze(['encourage', 'probe', 'pushback', 'uncertain', 'support', 'acknowledge'])
 
-export const MOVES = Object.freeze(['explain', 'ask', 'research', 'simulate', 'quiz', 'note', 'capture_seed', 'retrieve', 'plan', 'rest'])
+export const MOVES = Object.freeze(['explain', 'ask', 'research', 'simulate', 'quiz', 'note', 'capture_seed', 'retrieve', 'plan', 'rest', 'soothe', 'offer_break', 'offer_music'])
 
 export const MOVE_COST = Object.freeze({
   explain: 1,
@@ -24,6 +24,10 @@ export const MOVE_COST = Object.freeze({
   retrieve: 1,
   plan: 2,
   rest: 0,
+  // 安抚与休息不烧预算；音乐是用户选项，成本记 1（要走一次检索）。
+  soothe: 0,
+  offer_break: 0,
+  offer_music: 1,
 })
 
 const CONFUSION = /不懂|不会|卡住|卡在|搞混|迷糊|听不懂|看不明白|还是不明白|没懂|晕/
@@ -133,6 +137,14 @@ export function proposeMoves(signals, stance, twin = {}, { budget = 10 } = {}) {
   }
   const mastery = Number(twin?.mastery) || 0
   const due = Number(twin?.dueCards) || 0
+
+  // 情绪状态必须与认知动作成对出现：只安慰不教学，等于把学生留在卡住的地方。
+  const affect = twin?.affect && typeof twin.affect === 'object' ? twin.affect : null
+  if (affect && affect.state && affect.state !== 'steady') {
+    if (affect.comfort) add(affect.comfort, `状态 ${affect.state}：先接住情绪（置信 ${affect.confidence ?? '?'}）`, 1.3)
+    const cognitive = affect.cognitive?.move
+    if (cognitive) add(cognitive, `安抚后立刻回到认知动作：${affect.cognitive.reason || '给一个能赢的小台阶'}`, 1.4)
+  }
 
   if (signals.correction) add('note', '把纠正后的说法记下来，避免下次再错', 1.2)
   if (signals.frustration) add('ask', '先确认最卡的一步，不继续堆内容', 1.2)

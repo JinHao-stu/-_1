@@ -49,12 +49,13 @@ test('adaptive concept and quiz outcomes survive the full chat persistence path'
   assert.match(chat, /conceptId: m\.conceptId/)
   assert.match(chat, /conceptId: card\.conceptId \|\| msg\.conceptId/)
   assert.match(chat, /onOutcome=\{\(correct, requestId\) => recordQuizOutcome/)
-  assert.match(chat, /return recordMastery\(conceptId, correct, requestId\)/)
+  // 四账本要求 meta 一路透传到服务端；丢掉 meta 就是回到三列空账本。
+  assert.match(chat, /return recordMastery\(conceptId, correct, requestId, \{/)
   assert.match(quiz, /onOutcome/)
   assert.match(quiz, /useEffect\(\(\) => \{\s*mountedRef\.current = true/)
   assert.match(quiz, /clearTimeout\(passTimerRef\.current\)/)
-  assert.match(api, /recordMasteryApi = \(conceptId, correct, requestId\)/)
-  assert.match(context, /api\.recordMasteryApi\(id, correct === true, attemptRequestId\)/)
+  assert.match(api, /recordMasteryApi = \(conceptId, correct, requestId, meta = \{\}\)/)
+  assert.match(context, /api\.recordMasteryApi\(id, correct === true, attemptRequestId, meta\)/)
   assert.doesNotMatch(context, /saveMastery\(recordMasteryAttempt\(current, conceptId/)
 })
 

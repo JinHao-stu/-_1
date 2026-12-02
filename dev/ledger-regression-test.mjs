@@ -53,7 +53,9 @@ test('聊天链路保留队列、停止内容、重生成替换、多专家与�
 test('课程画像不再硬编码“怕数字”，且视频建议会解析真实 id', () => {
   const lesson = read('../functions/lesson.mjs')
   assert.doesNotMatch(lesson, /怕数字、想要直观、容易走神/)
-  assert.match(lesson, /videoIdFromUrl/)
+  // 新契约：代码不再造视频建议（连 videoIdFromUrl 一起删掉），真实链接仍必须过核验。
+  assert.doesNotMatch(lesson, /videoIdFromUrl|makeVideoSuggestion/)
+  assert.match(lesson, /verifyLessonMedia/)
   const prompt = read('../functions/lesson-prompt.mjs')
   assert.doesNotMatch(prompt, /怕数字、想要直观的普通学生/)
 })
@@ -118,13 +120,43 @@ test('计划导入按内容幂等并推进 revision', () => {
 })
 
 
-test('课程包含前测与后测，且不泄漏正确答案', async () => {
-  const { buildLessonFallback } = await import('../functions/lesson.mjs')
-  const lesson = buildLessonFallback('贝叶斯定理')
+test('前测与后测不泄漏正确答案，降级课里也不带任何题块', async () => {
+  const { buildLessonFallback, normalizeLesson } = await import('../functions/lesson.mjs')
+  const { UI_PROTOCOL } = await import('../functions/ui-protocol.mjs')
+  const lesson = normalizeLesson({
+    text: '',
+    ui: {
+      protocol: UI_PROTOCOL,
+      blocks: [
+        {
+          type: 'diagnostic',
+          title: '前测',
+          items: [{
+            question: '先验概率指的是什么？',
+            options: [{ text: '看到证据之前的信念', correct: true, feedback: '对' }, { text: '最后算出的概率', feedback: '那是后验' }],
+          }],
+        },
+        {
+          type: 'post_check',
+          title: '后测',
+          items: [{
+            question: '证据变多时后验会怎样？',
+            options: [{ text: '越来越被证据主导', correct: true, feedback: '对' }, { text: '始终等于先验', feedback: '不对' }],
+          }],
+        },
+      ],
+    },
+    meta: { concept: '贝叶斯定理', oneLine: '证据会改写信念', title: '贝叶斯定理' },
+  }, { concept: '贝叶斯定理', source: 'model' })
   const diagnostic = lesson.ui.blocks.find((block) => block.type === 'diagnostic')
   const postCheck = lesson.ui.blocks.find((block) => block.type === 'post_check')
-  assert.ok(diagnostic, '缺前测块')
-  assert.ok(postCheck, '缺后测块')
-  assert.ok(Array.isArray(diagnostic.answers) && diagnostic.answers.length === 1)
-  assert.equal(JSON.stringify(diagnostic).includes('"correct"'), false)
+  assert.ok(diagnostic && postCheck, '模型给的前测与后测必须保留')
+  assert.equal(JSON.stringify(diagnostic).includes('"correct"'), false, '前测不得泄漏正确项')
+  assert.equal(JSON.stringify(postCheck).includes('"correct"'), false, '后测不得泄漏正确项')
+
+  // 降级课不再带任何可泄漏答案的题块：宁缺不假。
+  const fallback = buildLessonFallback('贝叶斯定理')
+  assert.equal(fallback.meta.source, 'degraded')
+  assert.ok(!fallback.ui.blocks.some((block) => ['quiz', 'diagnostic', 'post_check'].includes(block.type)),
+    '降级课里不该出现题块')
 })

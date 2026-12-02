@@ -519,3 +519,27 @@ classDef dead fill:#f2f2f2,stroke:#999,stroke-dasharray:3 3
 | ⏳ 未动 | `FUSE` 学研融合、`INSPECT` 巡检、`EVO` 受控进化、`AFF/COMF` 情绪层 | 对应 S15 / S7 / S7 / S6 |
 
 当前验证（v6.17.0）：`node dev/audit.mjs` 除「仓库同步」（本地有未推送提交，推送需你批准）外全绿；接口与调度 291/291、能力索引与披露 11、委派编排 15、生成式界面协议 8、自治区契约 6、课程 38+31、UI 协议 26。本地模式实测：`/api/supervisor/plan` 空目标 400 `NO_GOAL`、`/api/supervisor/dispatch` 缺验收项 400 `NO_ACCEPTANCE`、成环 400 `DELEGATION_CYCLE`，云端前缀 `/functions/v1/app/...` 同样命中。
+
+---
+
+## 9. 并行推进结果（v6.18.0，四路 agent + 我本人）
+
+| 图上节点 | 状态 | 落在哪 |
+|---|---|---|
+| `GW` 网关全局闸门 | ✅ | `functions/gateway.mjs`（站点并发、站点/用户每分钟扇出、TTL 兜底回收、**超限降档而不是拒绝**）；接入 `/api/supervisor/dispatch` 双运行时；事件 `gateway.throttled`；11 项纯函数测试 |
+| `ASSEM` 组装层 | ✅ | `functions/assembly.mjs`：证据分级 L0–L3 + `truncatedAt`（**被截断的证据不得作唯一支撑**）、按节只允许引已登记 evidenceId、`extractFactAtoms` + `verifyCitationConservation`（新原子无戳即降级为推论）、`mergeConflicts` 并列不平均按 evidenceId 去重、缺证 `canDeliver=false`；路由 `/api/assembly/draft`（双运行时）；16 项测试 |
+| `INSPECT` 站长巡检 | ✅ | `functions/inspect.mjs`：健康/一致性/成本扇出/链路完整性四类 13 项确定性检查（含**兜底内容残留扫描**、facets 空列率、无戳主张、孤立产物、localStorage 孤岛），proposals 一律 `humanApprovalRequired`；路由 `/api/admin/inspect` 复用既有 admin 门禁；21 项测试 |
+| `AFF/COMF` 情绪与节奏 | ✅ | `functions/affect.mjs`：行为信号推断（回删/停顿/连错/时长/时段/专注），文本线索只算弱证据；`shouldSoothe` 每课打扰上限 2 + 冷却 + 拒绝后静默；`nextComfortMove` **认知动作不可能为空**；`musicOffer.autoPlay` 恒 false 且文案明示证据不稳；`affectLedgerEntry.countsForMastery` 恒 false。director 新增 `soothe/offer_break/offer_music` 三个动作与成本，`/api/director/decide` 双运行时返回 affect 回执；18 项测试 |
+| `FUSE` 学研融合 | ✅ | `functions/fusion.mjs`：`researchSidequest`（spec 无验收项就造不出任务）、`judgeArgument`（最高档只到 `argument_complete`，医药/法律/越界措辞/来源不足一律转人工）、`teachBackFromResearch`（conflicted 永远标「有争议」，`settled` 恒 false）、`gapToQuestion`（预算感知打分，无时钟可复现）、`evidenceTierForLearners`；5 条 `/api/fusion/*` 路由双运行时；19 项测试 |
+| 治理缺口（本轮发现并修） | ✅ | **审计原先只跑 11 个测试文件，仓库里其实有 91 个**——现在 `dev/audit.mjs` 全量扫描 `dev/*-test.mjs`：91 个文件 / 749 断言 / 0 失败，总耗时约 85 秒 |
+
+### 本轮暴露并修掉的真实回归（不是我改坏了，是旧测试锁着旧契约）
+- `mastery-test`：客户端镜像以前**没有**跨天才算掌握的规则（云端有），所以同日刷 3 次就能解锁——这是本地/云端不同构的真 bug。现在客户端与云端同口径，测试改为跨两天，并新增「同日刷次数不解锁」的断言。
+- `mastery-test`：facets 现在随每次写入即时重算（以前滞后一次），断言同步更新。
+- `frontend-regressions`：源码级守卫锁的是三参数 `recordMastery(...)`，改为断言 meta 必须透传。
+- `ledger-regression`：两条断言依赖「代码造视频建议 / 兜底课自带前后测」，改为断言**不再造**、且模型给的前后端块不泄漏正确项。
+
+### 已知残留（诚实列出）
+- 未授权访问管理端点：云端返回 404（不可区分），本地返回 401。行为一致（都拒绝），状态码不一致，属于既有本地 admin 块的风格，需要单独立项统一。
+- `search_video` 仍未接：Bilibili 搜索需 wbi 签名，未经实测不接入。
+- `EVO` 受控进化闭环、`GUI` 的 `read_me`/`render_block` 双工具、`REG` zod 区块注册表、`S8` 导图/宫殿服务端化：尚未开始。

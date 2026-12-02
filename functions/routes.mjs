@@ -76,6 +76,7 @@ import { runAgentTurn, buildAgentSystem, KNOWLEDGE_TOOL_HINT, buildTeamCatalog, 
 import { buildCapabilityIndex, catalogDigest, discoverRequest, retrieveCapabilities } from './capability-index.mjs'
 import { degradedPlan, planLayers, resolveTurnBudget, validateSpec } from './supervisor.mjs'
 import { dispatchDelegation, planDelegation, teamTaskText, workerSystemPrompt } from './delegation.mjs'
+import { authorizeDispatch, recordDispatch } from './gateway.mjs'
 import { webSearch, webRead, wikiLookup, buildWebSearchSummary } from './web-tools.mjs'
 import { videoMeta, resolveBilibiliPlayUrl } from './video-meta.mjs'
 import { listen, readLearnerState, chooseStance, proposeMoves, rankMoves, decide } from './director.mjs'
@@ -2129,7 +2130,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     try {
       if (path === '/api/admin/identity' || path === '/api/admin/auth' || path === '/api/admin/auth/login' || path === '/api/admin/auth/password'
         || path === '/api/admin/owners' || path.startsWith('/api/admin/owners/')
-        || path === '/api/admin/logs' || path === '/api/admin/cache/clear'
+        || path === '/api/admin/logs' || path === '/api/admin/inspect' || path === '/api/admin/cache/clear'
         || path === '/api/admin/site' || path === '/api/admin/site/test' || path === '/api/admin/site/policy'
         || path === '/api/admin/totp/setup' || path === '/api/admin/totp/enable' || path === '/api/admin/totp/disable') {
         const adminDoc = await loadAdminDoc()
@@ -2307,6 +2308,46 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
             limit: Number(url.searchParams.get('limit')) || 100,
           })
           return json({ events, chain: doc.chain })
+        }
+
+        // 站长 AI 巡检：只读诊断 + 提案，任何修复都必须人工批准，绝不自动改配置或密钥。
+        if (path === '/api/admin/inspect' && method === 'POST') {
+          const admin = await requireAdminSite(request, ownerId, user)
+          void admin
+          const { runInspection } = await import('./inspect.mjs')
+          const [eventsDoc, logsDoc, planDoc, runsList, mcpDoc, configDoc] = await Promise.all([
+            readDoc(db, ownerId, DOC_KEYS.events).catch(() => null),
+            readDoc(db, SITE_LOGS_DOC.ownerId, SITE_LOGS_DOC.key).catch(() => null),
+            readDoc(db, ownerId, DOC_KEYS.plan).catch(() => null),
+            readList(ownerId, DOC_KEYS.runs).catch(() => []),
+            readDoc(db, ownerId, DOC_KEYS.mcp).catch(() => null),
+            loadConfigDoc(ownerId).catch(() => null),
+          ])
+          const report = runInspection({
+            events: eventsDoc,
+            siteLogs: logsDoc,
+            plan: planDoc,
+            runs: runsList,
+            artifacts: null,
+            claims: null,
+            capabilities: mcpDoc,
+            config: normalizeConfig(configDoc),
+            now: new Date(),
+          })
+          await appendAdminLog({
+            level: 'info',
+            kind: 'admin_inspect',
+            actorId: ownerId,
+            path,
+            message: `巡检完成 score=${report.score} findings=${report.findings.length} proposals=${report.proposals.length}`,
+          })
+          appendOwnerEvents(ownerId, [{
+            type: 'inspection.completed',
+            at: nowISO(),
+            actor: 'system',
+            payload: { score: report.score, findings: report.findings.slice(0, 12).map((item) => ({ category: item.category, severity: item.severity, code: item.code })) },
+          }]).catch(() => {})
+          return json(report)
         }
 
         if (path === '/api/admin/cache/clear' && method === 'POST') {
@@ -3340,9 +3381,17 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         if (!profile || (needsKey(profile) && !profile.apiKey)) return json(degradedPlan('尚未配置可用模型，未派单'))
         const access = await guardSiteAccess(ownerId, profile)
         if (access instanceof Response) return access
+        // 网关闸门：扇出是全站共享资源。超限时降档继续服务，而不是把网关打爆或让用户干等。
+        const gatewayDoc = await ensureDoc(db, ownerId, DOC_KEYS.gateway).catch(() => null)
+        const gate = authorizeDispatch(gatewayDoc, {
+          ownerId,
+          tier: body.budget || 'standard',
+          tasks: spec.tasks.length,
+          now: Date.now(),
+        })
         const outcome = await dispatchDelegation({
           tasks: body.tasks,
-          budgetTier: body.budget || 'standard',
+          budgetTier: gate.tier,
           siteMax: cfg?.maxBudgetTier || 'max',
           knownTools,
           knownTeams,
@@ -3350,12 +3399,26 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         })
         if (outcome.rejected) return fail(400, outcome.message || '规格不完整', outcome.code || 'BAD_SPEC')
         const incomplete = outcome.results.filter((item) => !item.complete)
+        const dispatchedFanout = outcome.results.length
+        const nextGateway = recordDispatch(gatewayDoc, {
+          ownerId,
+          runId: `disp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+          tier: outcome.budget?.tier || gate.tier,
+          fanout: dispatchedFanout,
+          now: Date.now(),
+        })
+        await writeDoc(db, ownerId, DOC_KEYS.gateway, nextGateway).catch(() => null)
         appendOwnerEvents(ownerId, [{
           type: 'delegation.dispatched',
           at: nowISO(),
           actor: 'agent',
-          payload: { budget: outcome.budget?.tier, layers: outcome.roundsUsed, tasks: outcome.results.length, deferred: outcome.deferred },
-        }, ...(incomplete.length ? [{
+          payload: { budget: outcome.budget?.tier, layers: outcome.roundsUsed, tasks: outcome.results.length, deferred: outcome.deferred, gateway: gate.throttled ? 'downgraded' : 'clear' },
+        }, ...(gate.throttled ? [{
+          type: 'gateway.throttled',
+          at: nowISO(),
+          actor: 'system',
+          payload: { requested: gate.requestedTier, granted: gate.tier, reasons: gate.reasons.slice(0, 3), load: gate.load, retryAfterMs: gate.retryAfterMs },
+        }] : []), ...(incomplete.length ? [{
           type: 'delegation.incomplete',
           at: nowISO(),
           actor: 'system',
@@ -3366,7 +3429,42 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           actor: 'system',
           payload: { conflicts: outcome.divergence.conflicts.slice(0, 4).map((item) => ({ acceptance: item.acceptance.slice(0, 120), answers: item.answers })) },
         }] : [])]).catch(() => {})
-        return json(outcome)
+        return json({ ...outcome, gateway: { throttled: gate.throttled, requestedTier: gate.requestedTier, tier: gate.tier, reasons: gate.reasons, retryAfterMs: gate.retryAfterMs, load: gate.load } })
+      }
+
+      /* 组装层 · 分节写作只允许引已登记证据；新原子无戳即降级为推论，缺证不交付。 */
+      if (path === '/api/assembly/draft' && method === 'POST') {
+        const body = await readJson(request)
+        const { assemble } = await import('./assembly.mjs')
+        const result = assemble({
+          sections: body.sections,
+          evidence: body.evidence,
+          stamps: body.stamps,
+          budget: body.budget,
+        })
+        appendOwnerEvents(ownerId, [{
+          type: result.canDeliver ? 'assembly.drafted' : 'assembly.blocked',
+          at: nowISO(),
+          actor: 'agent',
+          payload: {
+            blocks: result.blocks.length,
+            unsupported: (result.unsupported || []).length,
+            downgraded: result.stats?.downgraded || 0,
+            conflicts: result.conflicts?.conflictCount || 0,
+            truncated: (result.truncated || []).length,
+          },
+        }, ...(result.stats?.downgraded ? [{
+          type: 'assembly.downgraded',
+          at: nowISO(),
+          actor: 'system',
+          payload: { downgraded: result.stats.downgraded, atoms: (result.unsupported || []).slice(0, 8) },
+        }] : []), ...(result.conflicts?.conflictCount ? [{
+          type: 'assembly.conflict_recorded',
+          at: nowISO(),
+          actor: 'system',
+          payload: { conflictCount: result.conflicts.conflictCount, claims: (result.conflicts.claims || []).slice(0, 4) },
+        }] : [])]).catch(() => {})
+        return json(result)
       }
 
       /* 技能 / 插件市场：候选来自内置精选 + 公开 GitHub 检索；安装写入本地技能 / 插件库。 */
@@ -4272,9 +4370,50 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           ? body.learner
           : readLearnerState({ messages, concept: body.concept || null })
         const twin = body.twin && typeof body.twin === 'object' ? body.twin : {}
-        const stance = chooseStance(signals, { ...twin, motivation: twin.motivation || learner.motivation })
-        const ranked = rankMoves(proposeMoves(signals, stance.stance, twin, { budget: 10 }), { stance: stance.stance, twin, budget: 10, signals })
-        return json({ signals, learner, stance, moves: ranked.slice(0, 4), decision: decide(ranked), prompt: learnerStatePrompt(learner) })
+        // 情绪判断只吃行为信号；安抚动作必须与认知动作成对出现，且永不参与掌握度计算。
+        const { inferAffect, nextComfortMove, shouldSoothe } = await import('./affect.mjs')
+        const behavior = body.behavior && typeof body.behavior === 'object' ? body.behavior : {}
+        const session = body.session && typeof body.session === 'object' ? body.session : {}
+        const affect = inferAffect({
+          consecutiveErrors: behavior.consecutiveErrors ?? learner.recentErrors ?? 0,
+          correctStreak: behavior.correctStreak,
+          answerGapMs: behavior.answerGapMs,
+          idleMs: behavior.idleMs,
+          backspaces: behavior.backspaces,
+          sessionMs: behavior.sessionMs,
+          hourOfDay: behavior.hourOfDay,
+          focus: behavior.focus,
+          // 文本线索只算弱证据：一句话不能判定情绪，只能提高一点置信度。
+          textHint: signals.frustration ? '烦' : '',
+        })
+        const soothing = shouldSoothe(affect, { ...session, masteryHint: learner.mastery })
+        const comfort = soothing.soothe ? nextComfortMove(affect, { ...session, masteryHint: learner.mastery }) : null
+        const affectTwin = {
+          ...twin,
+          affect: comfort ? { state: affect.state, confidence: affect.confidence, comfort: comfort.comfort, cognitive: comfort.cognitive } : null,
+        }
+        const stance = chooseStance(signals, { ...affectTwin, motivation: affectTwin.motivation || learner.motivation })
+        const ranked = rankMoves(proposeMoves(signals, stance.stance, affectTwin, { budget: 10 }), { stance: stance.stance, twin: affectTwin, budget: 10, signals })
+        return json({
+          signals,
+          learner,
+          stance,
+          affect: {
+            state: affect.state,
+            confidence: affect.confidence,
+            evidence: affect.evidence || [],
+            soothe: soothing.soothe,
+            reason: soothing.reason,
+            remaining: soothing.remaining,
+            comfort: comfort?.comfort || '',
+            options: comfort?.options || [],
+            cognitive: comfort?.cognitive || null,
+            countsForMastery: false,
+          },
+          moves: ranked.slice(0, 4),
+          decision: decide(ranked),
+          prompt: learnerStatePrompt(learner),
+        })
       }
 
       if (path === '/api/plan/import' && method === 'POST') {
@@ -4690,6 +4829,50 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
 
       if (path === '/api/research/summarize' && method === 'POST') {
         return await handleResearchSummarize(request, ownerId)
+      }
+
+      /* 学研融合 · 讲题里派科研任务、学生交论证、科研产物降档成课程、弱概念生成研究问题。 */
+      if (path.startsWith('/api/fusion/') && method === 'POST') {
+        const fusion = await import('./fusion.mjs')
+        const body = await readJson(request)
+        if (path === '/api/fusion/sidequest') {
+          const result = fusion.researchSidequest(body)
+          if (result.ok === false) return fail(400, String(result.reason || '融合任务规格不完整').slice(0, 200), 'FUSION_BAD_INPUT')
+          appendOwnerEvents(ownerId, [{
+            type: 'fusion.sidequest_created',
+            at: nowISO(),
+            actor: 'agent',
+            payload: { concept: String(body.concept || '').slice(0, 120), acceptance: (result.task?.acceptance || []).length, level: String(body.learnerLevel || '').slice(0, 20) },
+          }]).catch(() => {})
+          return json(result)
+        }
+        if (path === '/api/fusion/judge-argument') {
+          const result = fusion.judgeArgument(body)
+          appendOwnerEvents(ownerId, [{
+            type: 'fusion.argument_judged',
+            at: nowISO(),
+            actor: 'agent',
+            payload: { verdict: result.verdict, needsHumanReview: result.needsHumanReview === true, missing: (result.missingAcceptance || []).slice(0, 4) },
+          }]).catch(() => {})
+          return json(result)
+        }
+        if (path === '/api/fusion/teachback') {
+          return json(fusion.teachBackFromResearch(body))
+        }
+        if (path === '/api/fusion/questions') {
+          const result = fusion.gapToQuestion(body)
+          appendOwnerEvents(ownerId, [{
+            type: 'fusion.question_generated',
+            at: nowISO(),
+            actor: 'system',
+            payload: { questions: (result.questions || []).length, skipped: (result.skipped || []).length },
+          }]).catch(() => {})
+          return json(result)
+        }
+        if (path === '/api/fusion/evidence-tier') {
+          return json(fusion.evidenceTierForLearners(body))
+        }
+        return fail(404, '不支持的融合动作', 'FUSION_UNKNOWN_ACTION')
       }
 
       if (path === '/api/evidence/claims' && method === 'POST') {

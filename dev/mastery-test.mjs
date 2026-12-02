@@ -104,7 +104,9 @@ test('a recorded attempt persists through JSON with normalized concept evidence'
     examGoal: 0.8,
     examDueDate: '',
     lastAttemptAt: NOW.toISOString(),
-    history: [{ at: NOW.toISOString(), correct: true }],
+    // 四账本要求每条历史都带证据面与受助/迁移/延迟标记；facets 随写入即时重算。
+    history: [{ at: NOW.toISOString(), correct: true, surface: '', hintUsed: false, transfer: false, delayed: false }],
+    facets: { immediate: 1, hintDependency: 0, transfer: null, retention: null },
     updatedAt: NOW.toISOString(),
   })
   assert.equal(initial.concepts[0].attempts, 0, 'recording must not mutate prior persisted state')
@@ -210,8 +212,14 @@ test('new persisted correct attempts can raise a prerequisite to the mastery flo
   }, NOW)
   assert.equal(buildMasteryPath(state, NOW).concepts.find((concept) => concept.id === 'integrals').unlocked, false)
 
+  // 同一天刷满 3 次不算掌握：跨天证据才算（与 functions/mastery.mjs 同口径，防止一天内刷穿解锁）。
+  const sameDay = [0, 1, 2].reduce((state) => recordMasteryAttempt(state, 'derivatives', { correct: true }, NOW), state)
+  assert.equal(buildMasteryPath(sameDay, NOW).concepts.find((concept) => concept.id === 'integrals').unlocked, false,
+    '同日刷次数不该解锁下一概念')
+
+  // 跨两天作答，才把前置推到掌握线并解锁。
   for (let i = 0; i < 3; i += 1) {
-    state = recordMasteryAttempt(state, 'derivatives', { correct: true }, NOW)
+    state = recordMasteryAttempt(state, 'derivatives', { correct: true }, new Date(NOW.getTime() + i * 12 * 3600000))
   }
   const path = buildMasteryPath(state, NOW)
   const prerequisite = path.concepts.find((concept) => concept.id === 'derivatives')

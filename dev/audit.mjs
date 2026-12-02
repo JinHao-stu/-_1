@@ -244,12 +244,24 @@ if (!fs.existsSync(path.join(ROOT, 'app/node_modules'))) {
   }
   run('node', ['dev/cloud-harness.mjs'], '接口与调度测试')
   // 纯函数门禁：只跑 harness 会漏掉账本纪律、能力索引与课程状态机的回归。
-  run('node', ['dev/capability-disclosure-test.mjs'], '能力索引与披露账本测试')
-  run('node', ['dev/delegation-test.mjs'], '委派编排测试')
-  run('node', ['dev/generative-ui-test.mjs'], '生成式界面协议测试')
-  run('node', ['dev/region-api-test.mjs'], '自治区接口契约测试')
-  run('node', ['dev/lesson-session-test.mjs'], '课程会话状态机测试')
-}
+  // 全量测试回归：以前审计只跑十几个文件，其余 78 个测试文件里的回归没人看守。
+  const suites = fs.readdirSync(path.join(ROOT, 'dev')).filter((name) => name.endsWith('-test.mjs')).sort()
+  let suitePass = 0
+  let suiteFail = 0
+  const suiteBroken = []
+  for (const name of suites) {
+    let out = ''
+    try {
+      out = execFileSync('node', [`dev/${name}`], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+    } catch (error) {
+      suiteBroken.push(name)
+      out = String(error.stdout || '') + String(error.stderr || '')
+    }
+    suitePass += Number((out.match(/ℹ pass (\d+)/) || [])[1] || 0)
+    suiteFail += Number((out.match(/ℹ fail (\d+)/) || [])[1] || 0)
+  }
+  add('全量测试回归', suiteFail === 0 && suiteBroken.length === 0,
+    `${suites.length} 个测试文件 · ${suitePass} passed · ${suiteFail} failed${suiteBroken.length ? ` · 异常退出：${suiteBroken.join(', ')}` : ''}`)}
 
 // ---------- 7. 输出与基线 ----------
 if (asJson) {

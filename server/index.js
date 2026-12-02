@@ -897,9 +897,98 @@ async function handleDirectorDecide(req, res) {
     ? body.learner
     : director.readLearnerState({ messages, concept: body.concept || null })
   const twin = body.twin && typeof body.twin === 'object' ? body.twin : {}
-  const stance = director.chooseStance(signals, { ...twin, motivation: twin.motivation || learner.motivation })
-  const ranked = director.rankMoves(director.proposeMoves(signals, stance.stance, twin, { budget: 10 }), { stance: stance.stance, twin, budget: 10, signals })
-  return json(res, 200, { signals, learner, stance, moves: ranked.slice(0, 4), decision: director.decide(ranked), prompt: learnerMod.learnerStatePrompt(learner) })
+  // 情绪判断只吃行为信号；安抚必须与认知动作成对，且永不参与掌握度计算（与云端同构）。
+  const affectMod = await import('../functions/affect.mjs')
+  const behavior = body.behavior && typeof body.behavior === 'object' ? body.behavior : {}
+  const session = body.session && typeof body.session === 'object' ? body.session : {}
+  const affect = affectMod.inferAffect({
+    consecutiveErrors: behavior.consecutiveErrors ?? learner.recentErrors ?? 0,
+    correctStreak: behavior.correctStreak,
+    answerGapMs: behavior.answerGapMs,
+    idleMs: behavior.idleMs,
+    backspaces: behavior.backspaces,
+    sessionMs: behavior.sessionMs,
+    hourOfDay: behavior.hourOfDay,
+    focus: behavior.focus,
+    textHint: signals.frustration ? '烦' : '',
+  })
+  const soothing = affectMod.shouldSoothe(affect, { ...session, masteryHint: learner.mastery })
+  const comfort = soothing.soothe ? affectMod.nextComfortMove(affect, { ...session, masteryHint: learner.mastery }) : null
+  const affectTwin = {
+    ...twin,
+    affect: comfort ? { state: affect.state, confidence: affect.confidence, comfort: comfort.comfort, cognitive: comfort.cognitive } : null,
+  }
+  const stance = director.chooseStance(signals, { ...affectTwin, motivation: affectTwin.motivation || learner.motivation })
+  const ranked = director.rankMoves(director.proposeMoves(signals, stance.stance, affectTwin, { budget: 10 }), { stance: stance.stance, twin: affectTwin, budget: 10, signals })
+  return json(res, 200, {
+    signals,
+    learner,
+    stance,
+    affect: {
+      state: affect.state,
+      confidence: affect.confidence,
+      evidence: affect.evidence || [],
+      soothe: soothing.soothe,
+      reason: soothing.reason,
+      remaining: soothing.remaining,
+      comfort: comfort?.comfort || '',
+      options: comfort?.options || [],
+      cognitive: comfort?.cognitive || null,
+      countsForMastery: false,
+    },
+    moves: ranked.slice(0, 4),
+    decision: director.decide(ranked),
+    prompt: learnerMod.learnerStatePrompt(learner),
+  })
+}
+
+// 组装层：分节写作只允许引已登记证据，新原子无戳即降级为推论（与云端同构）。
+async function handleAssembly(req, res, action) {
+  if (req.method !== 'POST') return fail(res, 405, '方法不允许')
+  const body = await readBody(req)
+  const { assemble } = await import('../functions/assembly.mjs')
+  const result = assemble({ sections: body.sections, evidence: body.evidence, stamps: body.stamps, budget: body.budget })
+  await appendLocalEvents([{
+    type: result.canDeliver ? 'assembly.drafted' : 'assembly.blocked',
+    at: new Date().toISOString(),
+    actor: 'agent',
+    payload: { blocks: result.blocks.length, unsupported: (result.unsupported || []).length, downgraded: result.stats?.downgraded || 0, conflicts: result.conflicts?.conflictCount || 0 },
+  }, ...(result.stats?.downgraded ? [{
+    type: 'assembly.downgraded',
+    at: new Date().toISOString(),
+    actor: 'system',
+    payload: { downgraded: result.stats.downgraded, atoms: (result.unsupported || []).slice(0, 8) },
+  }] : [])])
+  return json(res, 200, result)
+}
+
+// 学研融合：sidequest / 论证判定 / 科研降档成课 / 缺口生成问题 / 证据分级展示。
+async function handleFusion(req, res, action) {
+  if (req.method !== 'POST') return fail(res, 405, '方法不允许')
+  const fusion = await import('../functions/fusion.mjs')
+  const body = await readBody(req)
+  const table = {
+    sidequest: () => fusion.researchSidequest(body),
+    'judge-argument': () => fusion.judgeArgument(body),
+    teachback: () => fusion.teachBackFromResearch(body),
+    questions: () => fusion.gapToQuestion(body),
+    'evidence-tier': () => fusion.evidenceTierForLearners(body),
+  }
+  const run = table[action]
+  if (!run) return fail(res, 404, '不支持的融合动作', 'FUSION_UNKNOWN_ACTION')
+  const result = run()
+  if (action === 'sidequest' && result.ok === false) return fail(res, 400, String(result.reason || '融合任务规格不完整').slice(0, 200), 'FUSION_BAD_INPUT')
+  if (action === 'sidequest' || action === 'judge-argument' || action === 'questions') {
+    await appendLocalEvents([{
+      type: action === 'sidequest' ? 'fusion.sidequest_created' : action === 'judge-argument' ? 'fusion.argument_judged' : 'fusion.question_generated',
+      at: new Date().toISOString(),
+      actor: 'agent',
+      payload: action === 'judge-argument'
+        ? { verdict: result.verdict, needsHumanReview: result.needsHumanReview === true, missing: (result.missingAcceptance || []).slice(0, 4) }
+        : { concept: String(body.concept || '').slice(0, 120), acceptance: (result.task?.acceptance || []).length, questions: (result.questions || []).length },
+    }])
+  }
+  return json(res, 200, result)
 }
 
 async function handlePlan(req, res, action) {
@@ -1729,9 +1818,18 @@ async function handleDelegation(req, res, action) {
     }])
     return json(res, 200, plan)
   }
+  // 网关闸门与云端同构：扇出超限降档继续服务，状态存在本地 gateway.json。
+  const gw = await import('../functions/gateway.mjs')
+  const gatewayDoc = store.readJSON('gateway.json', null)
+  const gate = gw.authorizeDispatch(gatewayDoc, {
+    ownerId: LOCAL_RESEARCH_OWNER,
+    tier: body.budget || 'standard',
+    tasks: Array.isArray(body.tasks) ? body.tasks.length : 0,
+    now: Date.now(),
+  })
   const outcome = await dlg.dispatchDelegation({
     tasks: body.tasks,
-    budgetTier: body.budget || 'standard',
+    budgetTier: gate.tier,
     siteMax: 'max',
     ...known,
     runWorker: async (task) => {
@@ -1751,12 +1849,24 @@ async function handleDelegation(req, res, action) {
   })
   if (outcome.rejected) return fail(res, 400, outcome.message || '规格不完整', outcome.code || 'BAD_SPEC')
   const incomplete = outcome.results.filter((item) => !item.complete)
+  store.writeJSON('gateway.json', gw.recordDispatch(gatewayDoc, {
+    ownerId: LOCAL_RESEARCH_OWNER,
+    runId: `disp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+    tier: outcome.budget?.tier || gate.tier,
+    fanout: outcome.results.length,
+    now: Date.now(),
+  }))
   await appendLocalEvents([{
     type: 'delegation.dispatched',
     at: new Date().toISOString(),
     actor: 'agent',
-    payload: { budget: outcome.budget?.tier, layers: outcome.roundsUsed, tasks: outcome.results.length, deferred: outcome.deferred },
-  }, ...(incomplete.length ? [{
+    payload: { budget: outcome.budget?.tier, layers: outcome.roundsUsed, tasks: outcome.results.length, deferred: outcome.deferred, gateway: gate.throttled ? 'downgraded' : 'clear' },
+  }, ...(gate.throttled ? [{
+    type: 'gateway.throttled',
+    at: new Date().toISOString(),
+    actor: 'system',
+    payload: { requested: gate.requestedTier, granted: gate.tier, reasons: gate.reasons.slice(0, 3), load: gate.load, retryAfterMs: gate.retryAfterMs },
+  }] : []), ...(incomplete.length ? [{
     type: 'delegation.incomplete',
     at: new Date().toISOString(),
     actor: 'system',
@@ -1767,7 +1877,7 @@ async function handleDelegation(req, res, action) {
     actor: 'system',
     payload: { conflicts: outcome.divergence.conflicts.slice(0, 4).map((item) => ({ acceptance: item.acceptance.slice(0, 120), answers: item.answers })) },
   }] : [])])
-  return json(res, 200, outcome)
+  return json(res, 200, { ...outcome, gateway: { throttled: gate.throttled, requestedTier: gate.requestedTier, tier: gate.tier, reasons: gate.reasons, retryAfterMs: gate.retryAfterMs, load: gate.load } })
 }
 
 async function handleTeams(req, res, match, isRun) {
@@ -4249,6 +4359,36 @@ async function handleLocalAdmin(req, res, url) {
       chain: doc.chain,
     })
   }
+  if (url.pathname === '/api/admin/inspect' && req.method === 'POST') {
+    if (!authorized) return fail(res, 404, '接口不存在', 'not_found')
+    const { runInspection } = await import('../functions/inspect.mjs')
+    const planMod = await import('../functions/plan.mjs')
+    const report = runInspection({
+      events: store.readJSON('events.json', null),
+      siteLogs: store.readJSON('site-logs.json', null),
+      plan: store.readJSON('plan.json', planMod.seedPlan()),
+      runs: store.readJSON('runs.json', []),
+      artifacts: null,
+      claims: null,
+      capabilities: store.readJSON('mcp.json', null),
+      config: store.loadConfig(),
+      now: new Date(),
+    })
+    append({
+      level: 'info',
+      kind: 'admin_inspect',
+      actorId: LOCAL_ADMIN_OWNER,
+      path: url.pathname,
+      message: `巡检完成 score=${report.score} findings=${report.findings.length} proposals=${report.proposals.length}`,
+    })
+    await appendLocalEvents([{
+      type: 'inspection.completed',
+      at: new Date().toISOString(),
+      actor: 'system',
+      payload: { score: report.score, findings: report.findings.slice(0, 12).map((item) => ({ category: item.category, severity: item.severity, code: item.code })) },
+    }])
+    return json(res, 200, report)
+  }
   if (url.pathname === '/api/admin/cache/clear' && req.method === 'POST') {
     append({ level: 'info', kind: 'cache_clear', actorId: LOCAL_ADMIN_OWNER, path: url.pathname, message: '本地运行缓存已失效' })
     return json(res, 200, { ok: true, cleared: ['local_runtime_cache'] })
@@ -4399,7 +4539,7 @@ async function route(req, res) {
     if (pathname === '/api/config/models') return await handleConfigModels(req, res)
     if (pathname === '/api/admin/identity' || pathname === '/api/admin/auth' || pathname === '/api/admin/auth/login' || pathname === '/api/admin/auth/password'
       || pathname === '/api/admin/owners' || pathname.startsWith('/api/admin/owners/')
-      || pathname === '/api/admin/logs' || pathname === '/api/admin/cache/clear'
+      || pathname === '/api/admin/logs' || pathname === '/api/admin/inspect' || pathname === '/api/admin/cache/clear'
       || pathname === '/api/admin/users' || pathname.startsWith('/api/admin/users/') || pathname === '/api/admin/usage/series'
       || pathname === '/api/admin/restrictions' || pathname === '/api/admin/diagnose'
       || pathname === '/api/admin/totp/setup' || pathname === '/api/admin/totp/enable' || pathname === '/api/admin/totp/disable') {
@@ -4616,6 +4756,8 @@ async function route(req, res) {
     if (pathname === '/api/transcribe') return await handleTranscribe(req, res)
     if (pathname === '/api/research/status') return await handleResearchStatus(req, res)
     if (pathname === '/api/research/summarize') return await handleResearchSummarize(req, res)
+    if (pathname === '/api/assembly/draft') return await handleAssembly(req, res, 'draft')
+    if (pathname.startsWith('/api/fusion/')) return await handleFusion(req, res, pathname.slice('/api/fusion/'.length))
     if (pathname === '/api/system/pick-folder') return handlePickFolder(req, res)
     if (pathname === '/api/system/reveal') return await handleReveal(req, res)
     return fail(res, 404, '接口不存在')
