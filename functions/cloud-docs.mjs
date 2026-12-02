@@ -40,10 +40,11 @@ export const DOC_KEYS = {
   palace: 'palace',
   gameJobs: 'game_jobs',
   gateway: 'gateway',
+  evolution: 'evolution',
 }
 
 
-export const VERSION = '6.19.0'
+export const VERSION = '6.20.0'
 
 const DEFAULT_CONFIG = {
   version: 4,

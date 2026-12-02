@@ -94,6 +94,12 @@ export const EVENT_TYPES = Object.freeze([
   'fusion.argument_judged',
   'fusion.teachback_generated',
   'fusion.question_generated',
+  // 受控进化：提案、评测、发布、回滚、日落复核都要能回放
+  'evolution.proposed',
+  'evolution.evaluated',
+  'evolution.released',
+  'evolution.rolled_back',
+  'evolution.sunset_reviewed',
 ])
 
 const ACTORS = new Set(['user', 'agent', 'system'])

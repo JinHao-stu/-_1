@@ -1880,6 +1880,73 @@ async function handleDelegation(req, res, action) {
   return json(res, 200, { ...outcome, gateway: { throttled: gate.throttled, requestedTier: gate.requestedTier, tier: gate.tier, reasons: gate.reasons, retryAfterMs: gate.retryAfterMs, load: gate.load } })
 }
 
+// 受控进化（与云端同构）：归因→提案→评测→人批→金丝雀，受保护核心不可触碰。
+async function handleEvolution(req, res, action) {
+  const evo = await import('../functions/evolution.mjs')
+  const planMod = await import('../functions/plan.mjs')
+  const sigMod = await import('../functions/signals.mjs')
+  const runs = store.readJSON('runs.json', [])
+  const plan = planMod.normalizePlan(store.readJSON('plan.json', planMod.seedPlan()))
+  const current = store.readJSON('evolution.json', null)
+  if (action === 'list' && req.method === 'GET') {
+    const failures = (Array.isArray(runs) ? runs : [])
+      .filter((run) => run?.status === 'failed')
+      .map((run) => ({
+        runId: String(run.id || '').slice(0, 100),
+        reason: String(run.error || run.category || run.kind || '').slice(0, 60),
+        signature: String(run.category || run.error || '').slice(0, 80),
+        candidateSurfaces: Array.isArray(run.candidateSurfaces) ? run.candidateSurfaces : [],
+      }))
+    const { clusters, humanQueue } = evo.attributeFailures(failures)
+    const proposals = sigMod.buildImprovementProposals({ runs, mastery: plan.mastery }, new Date())
+    const { candidates } = evo.proposeEdits({ clusters, proposals, round: evo.normalizeEvolution(current).round })
+    return json(res, 200, {
+      digest: evo.evolutionDigest(current),
+      clusters: clusters.slice(0, 8),
+      humanQueue: humanQueue.slice(0, 8),
+      candidates,
+      protectedCore: ['verifier', 'eval_set', 'permissions', 'secrets', 'billing'],
+    })
+  }
+  const body = await readBody(req)
+  const candidate = body.candidate && typeof body.candidate === 'object' ? body.candidate : {}
+  const surfaces = Array.isArray(body.requestedSurfaces) ? body.requestedSurfaces : []
+  const screen = evo.screenCandidate(candidate, { requestedSurfaces: surfaces })
+  const candidateId = String(candidate.id || '').slice(0, 100)
+  if (action === 'evaluate') {
+    if (!screen.ok) {
+      await appendLocalEvents([{ type: 'evolution.proposed', at: new Date().toISOString(), actor: 'system', payload: { candidateId, rejected: screen.reason, protectedTouched: screen.protectedTouched || [] } }])
+      return fail(res, 400, screen.reason === 'protected_core' ? '该提案触碰受保护核心，已拒绝' : '该提案的改动面不可编辑', String(screen.reason).toUpperCase())
+    }
+    const verdict = evo.evaluateCandidate({ candidate, heldout: body.heldout, ood: body.ood, baseline: body.baseline, cost: body.cost })
+    await appendLocalEvents([{ type: 'evolution.evaluated', at: new Date().toISOString(), actor: 'system', payload: { candidateId, verdict: verdict.verdict, reasons: verdict.reasons || [], metrics: verdict.metrics || null } }])
+    return json(res, 200, { ...verdict, canary: verdict.verdict === 'pass' ? evo.canaryPlan(candidate) : null })
+  }
+  if (!screen.ok) return fail(res, 400, `该提案不可批准：${screen.reason}`, String(screen.reason).toUpperCase())
+  if (body.verdict !== 'pass') return fail(res, 400, '评测未通过不能发布', 'EVALUATION_NOT_PASSED')
+  if (body.approved !== true) return fail(res, 400, '需要明确的人工批准', 'APPROVAL_REQUIRED')
+  const next = evo.appendLineage(current, {
+    id: candidateId,
+    verdict: 'released',
+    surfaces: (candidate.edits || []).map((edit) => edit.surface),
+    hash: String(candidate.hash || '').slice(0, 40),
+    humanApprovedBy: LOCAL_RESEARCH_OWNER,
+    round: evo.normalizeEvolution(current).round,
+  })
+  store.writeJSON('evolution.json', next)
+  await appendLocalEvents([{
+    type: 'evolution.released',
+    at: new Date().toISOString(),
+    actor: 'user',
+    payload: {
+      candidateId,
+      surfaces: (candidate.edits || []).map((edit) => String(edit.surface || '').slice(0, 30)),
+      canary: evo.canaryPlan(candidate).stages.map((stage) => stage.name),
+    },
+  }])
+  return json(res, 200, { ok: true, digest: evo.evolutionDigest(next), canary: evo.canaryPlan(candidate) })
+}
+
 async function handleTeams(req, res, match, isRun) {
   const mod = await import('../functions/teams.mjs')
   let stored = store.readJSON('teams.json', null)
@@ -4762,6 +4829,9 @@ async function route(req, res) {
       return json(res, 200, readMe((await readBody(req)).modules))
     }
     if (pathname === '/api/assembly/draft') return await handleAssembly(req, res, 'draft')
+    if (pathname === '/api/evolution') return await handleEvolution(req, res, 'list')
+    if (pathname === '/api/evolution/evaluate') return await handleEvolution(req, res, 'evaluate')
+    if (pathname === '/api/evolution/approve') return await handleEvolution(req, res, 'approve')
     if (pathname.startsWith('/api/fusion/')) return await handleFusion(req, res, pathname.slice('/api/fusion/'.length))
     if (pathname === '/api/system/pick-folder') return handlePickFolder(req, res)
     if (pathname === '/api/system/reveal') return await handleReveal(req, res)

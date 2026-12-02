@@ -125,6 +125,7 @@ const CRITICAL_ROUTES = [
   '/api/learner-state', '/api/director/decide', '/api/capabilities',
   '/api/supervisor/plan', '/api/supervisor/dispatch',
   '/api/assembly/draft', '/api/ui/read-me',
+  '/api/evolution',
 ]
 const cloudSource = read('functions/routes.mjs')
 const localSource = read('server/index.js')

@@ -13,7 +13,7 @@ import {
 import {
   ensureCards, publicCards, addCards, updateCard, deleteCard, reviewCard,
 } from './cards.mjs'
-import { computeSignals } from './signals.mjs'
+import { buildImprovementProposals, computeSignals } from './signals.mjs'
 import {
   ensureExperiences, listExperiences, createExperience, updateExperience,
   removeExperience, feedbackExperience, importExperiences, exportExperiences,
@@ -78,6 +78,7 @@ import { degradedPlan, planLayers, resolveTurnBudget, validateSpec } from './sup
 import { dispatchDelegation, planDelegation, teamTaskText, workerSystemPrompt } from './delegation.mjs'
 import { authorizeDispatch, recordDispatch } from './gateway.mjs'
 import { RENDER_TOOL_PROTOCOL, readMe } from './block-registry.mjs'
+import { attributeFailures, appendLineage, canaryPlan, evaluateCandidate, evolutionDigest, normalizeEvolution, proposeEdits, screenCandidate } from './evolution.mjs'
 import { webSearch, webRead, wikiLookup, buildWebSearchSummary } from './web-tools.mjs'
 import { videoMeta, resolveBilibiliPlayUrl } from './video-meta.mjs'
 import { listen, readLearnerState, chooseStance, proposeMoves, rankMoves, decide } from './director.mjs'
@@ -3473,6 +3474,88 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
       if (path === '/api/ui/read-me' && method === 'POST') {
         const body = await readJson(request)
         return json(readMe(body.modules))
+      }
+
+      /* 受控进化 · 归因 → 提案 → 门槛评测 → 人批 → 金丝雀；受保护核心不可触碰。 */
+      if (path === '/api/evolution' && method === 'GET') {
+        const [evolutionDoc, runsList, planDoc] = await Promise.all([
+          readDoc(db, ownerId, DOC_KEYS.evolution).catch(() => null),
+          readList(ownerId, DOC_KEYS.runs).catch(() => []),
+          ensureDoc(db, ownerId, DOC_KEYS.plan).catch(() => null),
+        ])
+        const failures = (Array.isArray(runsList) ? runsList : [])
+          .filter((run) => run?.status === 'failed')
+          .map((run) => ({
+            runId: String(run.id || '').slice(0, 100),
+            reason: String(run.error || run.category || run.kind || '').slice(0, 60),
+            signature: String(run.category || run.error || '').slice(0, 80),
+            candidateSurfaces: Array.isArray(run.candidateSurfaces) ? run.candidateSurfaces : [],
+          }))
+        const { clusters, humanQueue } = attributeFailures(failures)
+        const proposals = buildImprovementProposals({ runs: runsList, mastery: normalizePlan(planDoc).mastery }, new Date())
+        const { candidates } = proposeEdits({ clusters, proposals, round: normalizeEvolution(evolutionDoc).round })
+        return json({
+          digest: evolutionDigest(evolutionDoc),
+          clusters: clusters.slice(0, 8),
+          humanQueue: humanQueue.slice(0, 8),
+          candidates,
+          protectedCore: ['verifier', 'eval_set', 'permissions', 'secrets', 'billing'],
+        })
+      }
+
+      if (path === '/api/evolution/evaluate' && method === 'POST') {
+        const body = await readJson(request)
+        const candidate = body.candidate && typeof body.candidate === 'object' ? body.candidate : {}
+        const surfaces = Array.isArray(body.requestedSurfaces) ? body.requestedSurfaces : []
+        const screen = screenCandidate(candidate, { requestedSurfaces: surfaces })
+        const candidateId = String(candidate.id || '').slice(0, 100)
+        if (!screen.ok) {
+          appendOwnerEvents(ownerId, [{
+            type: 'evolution.proposed',
+            at: nowISO(),
+            actor: 'system',
+            payload: { candidateId, rejected: screen.reason, protectedTouched: screen.protectedTouched || [] },
+          }]).catch(() => {})
+          return fail(400, screen.reason === 'protected_core' ? '该提案触碰受保护核心，已拒绝' : '该提案的改动面不可编辑', String(screen.reason).toUpperCase())
+        }
+        const verdict = evaluateCandidate({ candidate, heldout: body.heldout, ood: body.ood, baseline: body.baseline, cost: body.cost })
+        appendOwnerEvents(ownerId, [{
+          type: 'evolution.evaluated',
+          at: nowISO(),
+          actor: 'system',
+          payload: { candidateId, verdict: verdict.verdict, reasons: verdict.reasons || [], metrics: verdict.metrics || null },
+        }]).catch(() => {})
+        return json({ ...verdict, canary: verdict.verdict === 'pass' ? canaryPlan(candidate) : null })
+      }
+
+      if (path === '/api/evolution/approve' && method === 'POST') {
+        const body = await readJson(request)
+        const candidate = body.candidate && typeof body.candidate === 'object' ? body.candidate : {}
+        const screen = screenCandidate(candidate, { requestedSurfaces: Array.isArray(body.requestedSurfaces) ? body.requestedSurfaces : [] })
+        if (!screen.ok) return fail(400, `该提案不可批准：${screen.reason}`, String(screen.reason).toUpperCase())
+        if (body.verdict !== 'pass') return fail(400, '评测未通过不能发布', 'EVALUATION_NOT_PASSED')
+        if (body.approved !== true) return fail(400, '需要明确的人工批准', 'APPROVAL_REQUIRED')
+        const current = await readDoc(db, ownerId, DOC_KEYS.evolution).catch(() => null)
+        const next = appendLineage(current, {
+          id: String(candidate.id || '').slice(0, 100),
+          verdict: 'released',
+          surfaces: (candidate.edits || []).map((edit) => edit.surface),
+          hash: String(candidate.hash || '').slice(0, 40),
+          humanApprovedBy: String(ownerId || '').slice(0, 60),
+          round: normalizeEvolution(current).round,
+        })
+        await writeDoc(db, ownerId, DOC_KEYS.evolution, next)
+        appendOwnerEvents(ownerId, [{
+          type: 'evolution.released',
+          at: nowISO(),
+          actor: 'user',
+          payload: {
+            candidateId: String(candidate.id || '').slice(0, 100),
+            surfaces: (candidate.edits || []).map((edit) => String(edit.surface || '').slice(0, 30)),
+            canary: canaryPlan(candidate).stages.map((stage) => stage.name),
+          },
+        }]).catch(() => {})
+        return json({ ok: true, digest: evolutionDigest(next), canary: canaryPlan(candidate) })
       }
 
       /* 技能 / 插件市场：候选来自内置精选 + 公开 GitHub 检索；安装写入本地技能 / 插件库。 */

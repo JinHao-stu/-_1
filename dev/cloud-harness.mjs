@@ -210,6 +210,12 @@ await check('admin inspect is indistinguishable without admin token', '/api/admi
 // 区块注册表：设计规范按需取，非法模块名不许悄悄返回一大段默认文案。
 await check('read-me returns only requested modules', '/api/ui/read-me', { user, method: 'POST', body: { modules: ['style'] } }, 200, (d) => d.ok === true && d.modules.join() === 'style' && /CSS 变量/.test(d.text) && !d.text.includes('## chart'))
 await check('read-me rejects unknown modules with a usable hint', '/api/ui/read-me', { user, method: 'POST', body: { modules: ['hologram'] } }, 200, (d) => d.ok === false && /layout/.test(d.hint))
+// 受控进化：裁判改不动，评测不过不能发布，发布必须人批。
+await check('evolution digest lists protected core', '/api/evolution', { user }, 200, (d) => d.digest && d.protectedCore.includes('verifier') && Array.isArray(d.candidates))
+await check('evolution rejects candidates touching protected core', '/api/evolution/evaluate', { user, method: 'POST', body: { candidate: { id: 'c1', edits: [{ surface: 'retrieval_params', change: '调 k' }] }, requestedSurfaces: ['verifier'] } }, 400, (d) => d.code === 'PROTECTED_CORE')
+await check('evolution evaluate gates on heldout ood and cost', '/api/evolution/evaluate', { user, method: 'POST', body: { candidate: { id: 'c2', edits: [{ surface: 'retrieval_params', change: '调 k' }] }, heldout: { score: 0.85 }, ood: { score: 0.82 }, baseline: { score: 0.7, heldoutScore: 0.72 }, cost: { ratio: 1.2 } } }, 200, (d) => d.verdict === 'pass' && d.canary.stages[0].name === 'shadow')
+await check('evolution approve requires explicit human approval', '/api/evolution/approve', { user, method: 'POST', body: { candidate: { id: 'c3', edits: [{ surface: 'skill_markdown', change: '改一段技能正文' }] }, verdict: 'pass' } }, 400, (d) => d.code === 'APPROVAL_REQUIRED')
+await check('evolution approve requires passing evaluation', '/api/evolution/approve', { user, method: 'POST', body: { candidate: { id: 'c4', edits: [{ surface: 'skill_markdown', change: '改一段技能正文' }] }, verdict: 'hold', approved: true } }, 400, (d) => d.code === 'EVALUATION_NOT_PASSED')
 // 委派主干：坏规格在派单前就被确定性校验挡下；没有模型时如实降级，不编造 worker 产出。
 await check('delegation plan rejects empty goal', '/api/supervisor/plan', { user, method: 'POST', body: { goal: '  ' } }, 400, (d) => d.code === 'NO_GOAL')
 await check('delegation plan returns spec with acceptance or degrades honestly', '/api/supervisor/plan', { user, method: 'POST', body: { goal: '把中心极限定理做成一节可交互的课，并给出适用条件的反例', budget: 'deep' } }, 200, (d) => d.degraded === true || (Array.isArray(d.tasks) && Array.isArray(d.layers)))
