@@ -2086,6 +2086,18 @@ for (let index = 0; index < 24; index += 1) {
 }
 await check('evidence trace reports throttling as a visible downgrade', '/api/evidence/trace', { user, method: 'POST', body: { claim: '间隔重复能把长期保持率提高约三成' } }, 200, (d) => d.degraded === true && d.rate.allowed === false && d.trace === null && /每分钟/.test(d.note) && d.rate.retryAfterMs > 0)
 
+/* S19 收尾：组装交付前自动盖戳，抽屉才不是只靠手点。 */
+await check('assembly draft auto-stamps claims backed by source text', '/api/assembly/draft', {
+  user, method: 'POST',
+  body: {
+    sections: [{ title: '回收率', claims: [{ text: '问卷回收率 82%，样本 240 例', evidence: ['e1'] }], draft: '本学期发放问卷 300 份，回收 246 份。' }],
+    evidence: [{ id: 'e1', claim: '问卷回收率 82%，样本 240 例', title: '校内问卷', url: 'https://forms.example.org/q', tier: 'L2', fullText: '本学期发放问卷 300 份，实际回收 246 份，回收率 82%，其中有效样本 240 例。' }],
+  },
+}, 200, (d) => d.canDeliver === true && d.autoVerify?.stamped >= 1 && Array.isArray(d.stamps) && d.stamps.length >= 1)
+await check('assembly draft skips claims with no source text', '/api/assembly/draft', {
+  user, method: 'POST',
+  body: { sections: [{ title: '裸断言', claims: [{ text: '这个方法显著提升成绩 30%' }], draft: '一句话结论。' }], evidence: [] },
+}, 200, (d) => d.autoVerify && d.autoVerify.stamped === 0 && d.autoVerify.skipped >= 1 && d.autoVerify.skippedReasons.includes('no_source_text'))
 let failed = 0
 for (const r of results) {
   if (!r.ok) failed += 1

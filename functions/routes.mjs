@@ -3538,6 +3538,26 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           stamps: body.stamps,
           budget: body.budget,
         })
+        /*
+         * 交付前自动盖戳：带正文来源的论断当场过一轮三轮对抗核验（纯确定性，不调模型）。
+         * 查不过也照样落一条戳——抽屉必须分得清"查过没过"和"根本没查"，
+         * 否则证据链只剩"用户手动点复核"这一条偶然路径。
+         */
+        const traceMod = await import('./evidence-trace.mjs')
+        const autoVerify = body.autoVerify === false ? null : await traceMod.runAutoVerify(
+          { sections: body.sections, evidence: body.evidence, stamps: body.stamps, modelTier: body.modelTier },
+          { runVerification: adversarialVerify },
+        )
+        if (autoVerify) {
+          result.stamps = [...(Array.isArray(body.stamps) ? body.stamps : []), ...autoVerify.stamps]
+          result.autoVerify = {
+            stamped: autoVerify.stamps.length,
+            passed: autoVerify.stamps.filter((row) => row.pass === true).length,
+            skipped: autoVerify.skipped.length,
+            failures: autoVerify.failures.length,
+            skippedReasons: [...new Set(autoVerify.skipped.map((row) => row.reason))].slice(0, 6),
+          }
+        }
         appendOwnerEvents(ownerId, [{
           type: result.canDeliver ? 'assembly.drafted' : 'assembly.blocked',
           at: nowISO(),
@@ -3559,6 +3579,16 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           at: nowISO(),
           actor: 'system',
           payload: { conflictCount: result.conflicts.conflictCount, claims: (result.conflicts.claims || []).slice(0, 4) },
+        }] : []), ...(autoVerify?.stamps || []).map((stamp) => ({
+          type: 'verification.stamped',
+          at: nowISO(),
+          actor: 'agent',
+          payload: { claimId: stamp.claimId, verdict: stamp.verdict, pass: stamp.pass === true, sources: stamp.sources?.length || 0, atoms: stamp.atoms?.length || 0, via: 'assembly.auto' },
+        })), ...(autoVerify && autoVerify.stamps.length === 0 && autoVerify.skipped.length ? [{
+          type: 'verification.failed',
+          at: nowISO(),
+          actor: 'system',
+          payload: { reason: 'no_source_text', skipped: autoVerify.skipped.length, claims: autoVerify.skipped.map((row) => row.claim).slice(0, 4) },
         }] : [])]).catch(() => {})
         return json(result)
       }

@@ -949,6 +949,23 @@ async function handleAssembly(req, res, action) {
   const body = await readBody(req)
   const { assemble } = await import('../functions/assembly.mjs')
   const result = assemble({ sections: body.sections, evidence: body.evidence, stamps: body.stamps, budget: body.budget })
+  /* 与云端同构：交付前自动盖戳，查不过也落戳，抽屉才分得清"没过"和"没查"。 */
+  const traceMod = await import('../functions/evidence-trace.mjs')
+  const verificationMod = await import('../functions/verification.mjs')
+  const autoVerify = body.autoVerify === false ? null : await traceMod.runAutoVerify(
+    { sections: body.sections, evidence: body.evidence, stamps: body.stamps, modelTier: body.modelTier },
+    { runVerification: verificationMod.adversarialVerify },
+  )
+  if (autoVerify) {
+    result.stamps = [...(Array.isArray(body.stamps) ? body.stamps : []), ...autoVerify.stamps]
+    result.autoVerify = {
+      stamped: autoVerify.stamps.length,
+      passed: autoVerify.stamps.filter((row) => row.pass === true).length,
+      skipped: autoVerify.skipped.length,
+      failures: autoVerify.failures.length,
+      skippedReasons: [...new Set(autoVerify.skipped.map((row) => row.reason))].slice(0, 6),
+    }
+  }
   await appendLocalEvents([{
     type: result.canDeliver ? 'assembly.drafted' : 'assembly.blocked',
     at: new Date().toISOString(),
@@ -959,6 +976,16 @@ async function handleAssembly(req, res, action) {
     at: new Date().toISOString(),
     actor: 'system',
     payload: { downgraded: result.stats.downgraded, atoms: (result.unsupported || []).slice(0, 8) },
+  }] : []), ...(autoVerify?.stamps || []).map((stamp) => ({
+    type: 'verification.stamped',
+    at: new Date().toISOString(),
+    actor: 'agent',
+    payload: { claimId: stamp.claimId, verdict: stamp.verdict, pass: stamp.pass === true, sources: stamp.sources?.length || 0, atoms: stamp.atoms?.length || 0, via: 'assembly.auto' },
+  })), ...(autoVerify && autoVerify.stamps.length === 0 && autoVerify.skipped.length ? [{
+    type: 'verification.failed',
+    at: new Date().toISOString(),
+    actor: 'system',
+    payload: { reason: 'no_source_text', skipped: autoVerify.skipped.length, claims: autoVerify.skipped.map((row) => row.claim).slice(0, 4) },
   }] : [])])
   return json(res, 200, result)
 }

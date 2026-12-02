@@ -408,3 +408,119 @@ export function traceDigest(trace = {}) {
     verified: t.verified === true,
   }
 }
+
+/* --------------------------- 交付前自动盖戳（S19 收尾） --------------------------- */
+
+/**
+ * 从组装入参里挑出「该查但还没查」的论断：
+ *  - 已有 pass 且签名自洽的戳 → 跳过（幂等，不重复盖）；
+ *  - 没有任何带正文的来源 → 不派活，标进 skipped：没有正文就没法核验，谎报只会污染账本。
+ * 返回 { pending: [{ claim, claimId, sources }], skipped: [{ claim, reason }] }，纯函数不执行核验。
+ */
+export function autoVerifyPlan(input = {}) {
+  const src = isRecord(input) ? input : {}
+  const now = Number(src.now) || Date.now()
+  const cap = Math.max(1, Math.min(8, Number(src.cap) || 6))
+  const evidenceRows = list(src.evidence).map((raw, index) => {
+    if (!isRecord(raw)) return null
+    const text0 = str(raw.fullText || raw.window || raw.span || raw.summary || raw.snippet || raw.text, 4000)
+    if (!text0) return null
+    return {
+      id: str(raw.id || raw.evidenceId, 100) || `ev${index + 1}`,
+      title: str(raw.title || raw.name || raw.source || `证据 ${index + 1}`, 200),
+      url: str(raw.url, 600),
+      level: [raw.tier, raw.level, raw.evidenceLevel].find((value) => ['L0', 'L1', 'L2', 'L3'].includes(value)) || 'L2',
+      snippet: text0,
+      chars: text0.length,
+      claims: [str(raw.claim || raw.statement, 500)].filter(Boolean),
+    }
+  }).filter(Boolean)
+
+  const rows = list(src.sections).flatMap((section) => (isRecord(section) ? list(section.claims) : []))
+    .map((raw) => (typeof raw === 'string' ? { text: raw, evidence: [] } : raw))
+    .filter((item) => item && str(item.text || item.claim || item.statement, 800))
+    .slice(0, TRACE_LIMITS.stamps)
+
+  const stampedOk = new Set(list(src.stamps).filter((item) => isRecord(item) && item.pass === true).map((item) => str(item.claimId, 100)))
+  const byClaimKey = new Map()
+  for (const row of evidenceRows) {
+    for (const claim of row.claims) {
+      const key = factKey('claim', claim)
+      if (!byClaimKey.has(key)) byClaimKey.set(key, [])
+      byClaimKey.get(key).push(row)
+    }
+  }
+
+  const pending = []
+  const skipped = []
+  const seen = new Set()
+  for (const item of rows) {
+    const claim = str(item.text || item.claim || item.statement, TRACE_LIMITS.claim)
+    const claimId = str(item.claimId, 100)
+    if (!claim || seen.has(claim)) continue
+    seen.add(claim)
+    if (claimId && stampedOk.has(claimId)) continue
+    if (stampedOk.has(`clm_${shortHashOf(claim)}`)) continue
+    const cited = new Set(list(item.evidence || item.evidenceIds).map((id) => str(id, 100)))
+    const linked = cited.size
+      ? evidenceRows.filter((row) => cited.has(row.id))
+      : (byClaimKey.get(factKey('claim', claim)) || [])
+    if (!linked.length) {
+      skipped.push({ claim: claim.slice(0, 120), reason: 'no_source_text' })
+      continue
+    }
+    if (pending.length >= cap) {
+      skipped.push({ claim: claim.slice(0, 120), reason: 'over_cap' })
+      continue
+    }
+    pending.push({
+      claim,
+      claimId,
+      sources: linked.slice(0, TRACE_LIMITS.sources).map((row) => ({
+        id: row.id, title: row.title, url: row.url, level: row.level, tier: row.level, snippet: row.snippet, chars: row.chars,
+      })),
+    })
+  }
+  return { pending, skipped, at: new Date(now).toISOString() }
+}
+
+function shortHashOf(value) {
+  let h = 0x811c9dc5
+  const text = String(value || '')
+  for (let index = 0; index < text.length; index += 1) {
+    h ^= text.charCodeAt(index)
+    h = Math.imul(h, 0x01000193) >>> 0
+  }
+  return h.toString(16).padStart(8, '0').slice(0, 12)
+}
+
+/**
+ * 把 autoVerifyPlan 挑出来的论断真的过一遍三轮对抗核验并盖戳。
+ * runVerification 由调用方注入（两条运行时都传 verification.adversarialVerify），
+ * 本函数不 import 核验器，避免"查证的实现"和"何时查证"耦在一起。
+ * 任何一条失败都只进 failures，不影响其余论断，也不抛——组装不能因为查证失败而整体失败。
+ */
+export async function runAutoVerify(input = {}, { runVerification } = {}) {
+  const plan = autoVerifyPlan(input)
+  const stamps = []
+  const failures = []
+  if (typeof runVerification !== 'function') {
+    return { ...plan, stamps, failures: plan.pending.map((item) => ({ claim: item.claim.slice(0, 120), reason: 'no_verifier' })) }
+  }
+  const { createVerifierContext, evidencePackageFrom, verifyClaimPackage } = await import('./verifier.mjs')
+  for (const item of plan.pending) {
+    try {
+      const session = createVerifierContext({ modelTier: input.modelTier || 'standard', now: plan.at })
+      const pkg = evidencePackageFrom({ claim: item.claim, claimId: item.claimId || undefined, sources: item.sources, rounds: 3 })
+      const out = await verifyClaimPackage(session, pkg, {
+        // 戳里不落正文，但核验必须读到文本：用规划侧的来源副本喂工具。
+        runVerification: async (claim, options) => runVerification(claim, { sources: item.sources, rounds: options.rounds }),
+      })
+      if (out.stamp) stamps.push({ ...out.stamp, evidence: out.stamp.sources.map((row) => row.id).filter(Boolean) })
+      else failures.push({ claim: item.claim.slice(0, 120), reason: str(out.reason || out.verdict, 80) })
+    } catch (error) {
+      failures.push({ claim: item.claim.slice(0, 120), reason: str(error?.code || error?.message || 'VERIFY_FAILED', 80) })
+    }
+  }
+  return { ...plan, stamps, failures }
+}

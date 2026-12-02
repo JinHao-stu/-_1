@@ -2,7 +2,7 @@
 // 关键纪律：没戳就说没戳；截断/低层级证据不能独撑；回放只列真实落账的动作。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { TRACE_LIMITS, explainTrace, rateLimit, traceDigest, traceEvidence } from '../functions/evidence-trace.mjs'
+import { TRACE_LIMITS, autoVerifyPlan, explainTrace, rateLimit, runAutoVerify, traceDigest, traceEvidence } from '../functions/evidence-trace.mjs'
 import { createVerifierContext, evidencePackageFrom, stampEvidence } from '../functions/verifier.mjs'
 
 const CLAIM = '间隔重复能把长期保持率提高约三成'
@@ -164,6 +164,67 @@ test('sources recorded inside a stamp still show up in the drawer', () => {
   assert.equal(trace.sources.length, 2, '戳里落的来源必须列出来')
   assert.ok(trace.sources.every((row) => row.url.startsWith('https://')))
   assert.ok(!trace.missingSteps.some((line) => /没有任何可点开的来源/.test(line)))
+})
+
+/* ---------------- 交付前自动盖戳 ---------------- */
+
+const EV = [{ id: 'e1', url: 'https://x.example.org/a', title: '校内问卷', tier: 'L2', fullText: '本学期发放问卷 300 份，实际回收 246 份，回收率 82%，有效样本 240 例。' }]
+const SECTIONS = [{ title: '回收率', claims: [{ text: '问卷回收率 82%，样本 240 例', evidence: ['e1'] }] }]
+
+test('autoVerifyPlan pairs claims with the evidence they cite', () => {
+  const plan = autoVerifyPlan({ sections: SECTIONS, evidence: EV })
+  assert.equal(plan.pending.length, 1)
+  assert.equal(plan.pending[0].sources[0].id, 'e1')
+  assert.deepEqual(plan.skipped, [])
+})
+
+test('claims without source text are skipped, never faked', () => {
+  const plan = autoVerifyPlan({
+    sections: [{ claims: [{ text: '一句没有来源的断言', evidence: ['missing'] }, { text: '另一句裸断言' }] }],
+    evidence: [],
+  })
+  assert.equal(plan.pending.length, 0)
+  assert.deepEqual(plan.skipped.map((row) => row.reason), ['no_source_text', 'no_source_text'])
+})
+
+test('already-passed stamps are not re-stamped', () => {
+  const stamp = realStamp()
+  const plan = autoVerifyPlan({
+    sections: [{ claims: [{ text: CLAIM, claimId: stamp.claimId }] }],
+    evidence: [{ id: 'e9', claim: CLAIM, fullText: '间隔重复组的长期保持率约 82%。', tier: 'L1' }],
+    stamps: [{ ...stamp, pass: true }],
+  })
+  assert.equal(plan.pending.length, 0, '已有通过的戳就不重复盖')
+})
+
+test('the pending list is capped and the rest is reported', () => {
+  const sections = [{ claims: Array.from({ length: 20 }, (_, index) => ({ text: `结论第 ${index + 1} 条带 8${index}% 的数字`, evidence: ['e1'] })) }]
+  const plan = autoVerifyPlan({ sections, evidence: EV, cap: 6 })
+  assert.equal(plan.pending.length, 6)
+  assert.ok(plan.skipped.some((row) => row.reason === 'over_cap'))
+})
+
+test('runAutoVerify produces signature-valid stamps and never throws', async () => {
+  const verification = await import('../functions/verification.mjs')
+  const out = await runAutoVerify({ sections: [{ claims: [{ text: '回收率 82%，样本 240 例', evidence: ['e1'] }] }], evidence: EV }, { runVerification: verification.adversarialVerify })
+  assert.equal(out.stamps.length, 1)
+  const { verifyStampSignature } = await import('../functions/verifier.mjs')
+  assert.equal(verifyStampSignature(out.stamps[0]).ok, true, '自动盖的戳必须自证签名')
+  assert.equal(typeof out.stamps[0].verdict, 'string')
+  const noVerifier = await runAutoVerify({ sections: SECTIONS, evidence: EV }, {})
+  assert.equal(noVerifier.stamps.length, 0)
+  assert.ok(noVerifier.failures.every((row) => row.reason === 'no_verifier'))
+  const broken = await runAutoVerify({ sections: SECTIONS, evidence: EV }, { runVerification: () => { throw new Error('boom') } })
+  assert.equal(broken.stamps.length, 0)
+  assert.equal(broken.failures.length, 1, '单条核验抛错只进 failures，不炸整批')
+})
+
+test('autoVerifyPlan survives garbage', () => {
+  for (const junk of [null, undefined, 'x', [], { sections: 'nope', evidence: 5, stamps: {} }]) {
+    const plan = autoVerifyPlan(junk)
+    assert.deepEqual(plan.pending, [])
+    assert.ok(Array.isArray(plan.skipped))
+  }
 })
 
 test('rate limiting downgrades with a reason instead of throwing', () => {
