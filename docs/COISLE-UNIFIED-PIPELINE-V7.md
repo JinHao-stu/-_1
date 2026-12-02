@@ -620,3 +620,52 @@ classDef dead fill:#f2f2f2,stroke:#999,stroke-dasharray:3 3
 动作先验也按研究结论修正：受助后仍答错且掌握度 <0.45 → 先补概念（explain），掌握度高 → 不再重复讲解；受助答错但掌握度中等 → 继续用练习验证。
 
 验证：evaluation 单测 12/12；接口与调度 **333/333**；全量回归 100 文件；版本 6.25.0。
+
+## 16. v6.26.0 · S10/S12/S13/S17/S19：把"有模块"变成"在链路上"
+
+这一轮的主线不是加能力，是把已经写完但没人调的能力接上，并修掉接线时暴露的假信号。
+
+**S13 查证隔离接上入口。** `functions/verifier.mjs` 早就有 Proxy + WeakMap 的结构隔离，
+但没有任何路由调用它——等于"verifier 写账本必抛错"这条判据只在单测里成立。
+现在 `/api/verify/claim-package`（双运行时）会：只把白名单字段送进 `createVerifierContext`；
+生成者字段（draft/reasoning/…）只登记**字段名**、内容一个字节都不进上下文
+（`audit.requestGeneratorFields`）；三轮核验用请求侧来源副本读到正文，落库的戳仍不含正文；
+越界写句柄抛 `VERIFIER_WRITE_DENIED` 并显形成 `verifier.write_denied` 事件，不再静默 500。
+
+**S12 块级重生成有了生产者。** 会话保存口现在跑 `conversationRegen()`
+（取块与判定都收进 `functions/atom-diff.mjs`，云端/本地共用一份）：只改配色布局措辞 → 沿用旧戳；
+新增事实原子、换来源、换进必须挂来源的载体 → 一律重查；只删不加 → 记 `atoms_removed` +
+`reviewRequired`（防止删掉不利证据后冒充干净）。事件 `ui.regen.stamps_reused|needs_reverify|blocked`。
+
+**S17 三个面的第二条边。** `functions/observation.mjs` + `/api/learning/observation` +
+`app/src/lib/observation.js`：画布连线采纳/驳回、种子采纳/丢弃、工作流单步结果统一写回观测文档，
+再复用 `/api/mastery/attempt` 同一套 `applyMasteryAttempt`——降级、状态自验、误解与披露账本仍只有一个入口。
+`/api/learning/trace` 给学习侧一个只读投影（按面/按概念）。
+
+**S10 内置内容真的下线了。** 上一版把内置游戏目录降级成"只渲染历史文档"的规则写进了
+`ui-protocol`，但**没有任何调用方传 `generatedFirst`**——开关是死的。这轮接上：
+分节归一化、重写、补块、短讲、聊天 `parseUiDocument` 五条生成路径全部走生成语义；
+`lesson-prompt` 不再教模型"经济学用 market_shop、概率用 plinko"（那才是每节课长一样的源头）；
+前端 `attachVisualFallback` 不再本地编造 matching 小游戏，改成「让 AI 现写一局」的追问动作
+（`agent-actions.start_game/start_lab`）。已落库的旧课程照旧能玩——兼容红线没破。
+
+**S19 证据抽屉有了读侧。** `functions/evidence-trace.mjs`（纯函数）把
+论断 → 来源（含 tier/truncatedAt）→ 戳（含签名自洽性）→ 决策回放收成一条链，
+限流是不存状态的固定窗口；`/api/evidence/trace` 双运行时，超限返回可见降级而不是抛错。
+前端 `EvidenceDrawer.jsx` 分四段展示，缺什么单列一段；块级动作行「看证据 / 重生成这一块」
+只在传了回调时渲染，重生成复用既有 `send()`，要求模型保持块 id 与 type 不变。
+
+**接线期间修掉的真错（都由实跑暴露，不是推测）：**
+- 先归一再验签 → 合法戳被判成"签名链断裂"；改成对原始行验签。
+- 戳里的来源读不出层级也不进抽屉（显示"挂了 0 个来源"）；现在 tier 接受 tier/level，按 URL 去重。
+- 本地缺 `/api/supervisor/thread` 分支（云端已加，红线级漏项）；补齐后本地才和大总管记录一致。
+- `ensureModalities` 第二轮归一化会把第一轮丢弃记录抹平 → 缺口跨阶段继承，降级课程也带着缺口走。
+
+**门禁。** `dev/audit.mjs` 新增四条「已接线」检查（只看模块存在不算过）；
+CRITICAL_ROUTES 从 19 条涨到 26 条；harness 涨到 376 条（含连打 26 次必须看见限流降级）。
+当前：全量回归 105 文件 / 980 断言 / 0 失败，构建 ✓，唯一 FAIL 仍是"仓库同步"= 未推送。
+
+**仍未闭合的两项（诚实记账）：**
+1. 戳目前只有"用户点复核"这一个生产者；组装链路（`/api/assembly/draft`）还没在交付前自动给
+   关键论断盖戳，所以"没点复核就没有戳"是常态——抽屉对此如实显示 `sources_only`，但自动化才是终点。
+2. `search_video` 结果需要周期性对 B 站风控做在线复验；配额已耗尽，无法在本轮实测。
