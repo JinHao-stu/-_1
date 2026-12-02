@@ -107,6 +107,14 @@ export default function RegionView({ onNavigate, cloud = true, user = null, them
     if (ready) return undefined
     const timer = setTimeout(() => {
       const reason = classifyFailure(frameRef.current)
+      // 界面自己跑得好、只是没跟宿主握手：这不是崩溃。
+      // 以前这种情况会被判成"自治区没起来"并反复重载，用户看到的永远是红色故障面板，
+      // 而实际上产物是正常的——这正是"专家团的自治区一直有问题"的最后一层。
+      if (reason.startsWith('界面已渲染但桥未握手')) {
+        setStatus({ phase: 'unlinked', reason })
+        reportEvent({ type: 'region.degraded', actor: 'system', payload: { reason, mode: 'rendered-without-bridge', reloads: reloadsRef.current } })
+        return
+      }
       if (reloadsRef.current < MAX_AUTO_RELOAD) {
         reloadsRef.current += 1
         setStatus({ phase: 'retrying', reason: `${reason} · 自动重载 ${reloadsRef.current}/${MAX_AUTO_RELOAD}` })
@@ -183,8 +191,8 @@ export default function RegionView({ onNavigate, cloud = true, user = null, them
       <header className="region-bar">
         <div className="ui-row" style={{ gap: 8 }}>
           <span className="ui-mono" style={{ fontSize: 10.5, opacity: 0.7 }}>自治区 · 独立沙箱</span>
-          <span className={`ui-tag ${ready ? 'ui-tag-accent' : 'ui-tag-outline'}`}>
-            {ready ? '桥已连接' : status.phase === 'retrying' ? '自动重载中' : status.phase === 'warning' ? '产物有告警' : '等待加载'}
+          <span className={`ui-tag ${ready ? 'ui-tag-accent' : status.phase === 'unlinked' ? 'ui-tag-outline' : 'ui-tag-outline'}`}>
+            {ready ? '桥已连接' : status.phase === 'retrying' ? '自动重载中' : status.phase === 'warning' ? '产物有告警' : status.phase === 'unlinked' ? '界面已加载 · 桥未响应' : '等待加载'}
           </span>
           {manifest?.indexHash ? <span className="ui-mono" style={{ fontSize: 10, opacity: 0.55 }}>{manifest.indexHash}</span> : null}
         </div>
@@ -194,6 +202,12 @@ export default function RegionView({ onNavigate, cloud = true, user = null, them
           <a className="ui-btn ui-btn-subtle ui-btn-sm" href={src} target="_blank" rel="noreferrer"><ExternalLink size={12} /> 新窗口</a>
         </div>
       </header>
+      {status.phase === 'unlinked' ? (
+        <div className="region-note">
+          <ShieldCheck size={12} /> <b>界面正常，宿主桥没应答。</b>自治区可以自己用；
+          与全站的双向通道需要重新同步产物（node dev/region-sync.mjs）后才会生效。
+        </div>
+      ) : null}
       {degraded ? (
         <div className="region-note" style={{ borderColor: 'rgba(192,57,43,0.4)' }}>
           <AlertTriangle size={12} /> <b>自治区没起来。</b>{status.reason}

@@ -64,6 +64,33 @@ const REPLACEMENTS = [
   [/\bposthog\b/gi, 'disabledAnalytics'],
 ]
 
+// 宿主桥注入：上游界面根本不知道共屿的存在，所以它不会主动发 coisle:ready，
+// 宿主的看门狗就把"界面其实已经跑起来了"判成崩溃，表现为「自治区一直有问题」。
+// 这里在同步阶段补一段最小协议实现（不改上游源码，升级上游只需重跑本脚本）：
+// 就绪握手 + 主题下行；产物上行等上游真有对应能力时再扩，不假装已支持。
+const BRIDGE_SHIM = [
+  '<script type="module">',
+  '(() => {',
+  '  const BRIDGE = \'coisle.region.v1\'',
+  '  const post = (type, extra) => { try { parent.postMessage(Object.assign({ bridge: BRIDGE, type }, extra || {}), \'*\') } catch (e) {} }',
+  '  const applyTheme = (theme) => {',
+  '    const root = document.documentElement',
+  '    if (!root) return',
+  '    // 只声明自己的配色倾向，不去改上游主题系统的 class：两边抢同一个开关会闪屏',
+  '    root.dataset.coisleTheme = theme === \'dark\' ? \'dark\' : \'light\'',
+  '    root.style.colorScheme = theme === \'dark\' ? \'dark\' : \'light\'',
+  '  }',
+  '  addEventListener(\'message\', (event) => {',
+  '    const data = event.data',
+  '    if (!data || data.bridge !== BRIDGE) return',
+  '    if (data.type === \'coisle:context\') { applyTheme(data.theme); window.__coisleContext = data }',
+  '  })',
+  '  const announce = () => post(\'coisle:ready\', { path: location.pathname, title: document.title })',
+  '  if (document.readyState === \'complete\') announce()',
+  '  else addEventListener(\'load\', announce, { once: true })',
+  '})()',
+  '</' + 'script>',
+].join('\n')
 const DROP_FILES = new Set(['rail.html'])
 const EXTENSIONS = new Set(['.js', '.css', '.html', '.webmanifest', '.json'])
 
@@ -115,6 +142,13 @@ for (const file of files) {
   }
   // 桌面壳与云登录入口在浏览器沙箱里没有意义：整段摘掉，避免留下半截按钮
   if (/<title>/.test(next)) next = next.replace(/<title>[^<]*<\/title>/, `<title>共屿自治区</title>`)
+  // 注入宿主桥：只往入口 HTML 里加一次，重复同步不会越加越多。
+  if (/region\/index\.html$|index\.html$/.test(rel) && /<title>/.test(next) && !next.includes('coisle.region.v1')) {
+    if (/<\/body>/i.test(next)) next = next.replace(/<\/body>/i, BRIDGE_SHIM + '</body>')
+    else next += BRIDGE_SHIM
+    report.rewrites['宿主桥注入'] = (report.rewrites['宿主桥注入'] || 0) + 1
+  }
+
   if (next !== text) report.patched += 1
   if (!dry) { fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, next) }
   report.copied += 1
