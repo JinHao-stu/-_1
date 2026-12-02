@@ -36,12 +36,10 @@ const imageSize = (dataURL) => new Promise((resolve) => {
   image.src = dataURL
 })
 
+// 场景读写走文档库的场景层：本地缓存即时可用，云端才是事实源。
 const readSavedScene = () => {
-  try {
-    const raw = JSON.parse(localStorage.getItem(ownerScopedKey(STORE_KEY)) || 'null')
-    if (!raw || !Array.isArray(raw.elements)) return null
-    return raw
-  } catch { return null }
+  const scene = loadScene('excalidraw')
+  return scene && Array.isArray(scene.elements) ? scene : null
 }
 
 const idMapFromElements = (elements) => {
@@ -99,10 +97,12 @@ const ExcalidrawCanvas = forwardRef(function ExcalidrawCanvas({
   useEffect(() => {
     let alive = true
     loadExcalidraw()
-      .then((mod) => {
+      .then(async (mod) => {
         if (!alive) return
         setLib(mod)
         const built = buildScene(mod, layout, { theme, title: tree?.root?.title || '思维导图' })
+        // 先与云端对齐一次：换设备或清缓存后不至于对着空白画布。
+        await pullScene('excalidraw').catch(() => {})
         const saved = readSavedScene()
         if (saved?.elements?.length) {
           const savedIds = new Set(saved.elements.map((element) => element.id))
@@ -144,7 +144,7 @@ const ExcalidrawCanvas = forwardRef(function ExcalidrawCanvas({
     timerRef.current = setTimeout(() => {
       try {
         const json = lib.serializeAsJSON(elements, appState, files, 'local')
-        localStorage.setItem(ownerScopedKey(STORE_KEY), json)
+        saveScene('excalidraw', { ...json, updatedAt: new Date().toISOString() })
       } catch {
         // 图片很多时 localStorage 可能超限；不阻断画布交互。
       }
@@ -155,7 +155,7 @@ const ExcalidrawCanvas = forwardRef(function ExcalidrawCanvas({
     if (!lib) return
     try {
       const json = lib.serializeAsJSON(elementsRef.current, appStateRef.current, filesRef.current, 'local')
-      localStorage.setItem(ownerScopedKey(STORE_KEY), json)
+      saveScene('excalidraw', { ...json, updatedAt: new Date().toISOString() })
     } catch { /* storage full or unavailable */ }
   }, [lib])
 

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { loadScene, pullScene, saveScene } from './doc-library.js'
 import {
   ArrowUpRight, Circle, Copy, Diamond, Download, FileText, Hand, Image as ImageIcon, LayoutGrid, Maximize2,
   MousePointer2, Redo2, Square, StickyNote, Trash2, Type, Undo2, Upload, ZoomIn, ZoomOut,
@@ -63,8 +64,8 @@ function normalizeShape(raw) {
 }
 
 function readDoc() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(ownerScopedKey(FREE_KEY)) || 'null')
+  const raw = loadScene('free')
+  {
     if (!raw || !Array.isArray(raw.shapes)) return { shapes: [], links: [] }
     const shapes = raw.shapes.map(normalizeShape).filter(Boolean)
     const ids = new Set(shapes.map((shape) => shape.id))
@@ -141,6 +142,17 @@ export default function FreeCanvas({ showToast }) {
   const initial = useMemo(readDoc, [])
   const [shapes, setShapes] = useState(initial.shapes)
   const [links, setLinks] = useState(initial.links)
+  // 打开时与云端对齐一次：云端更新就套用，本地刚写过则保留本地，拉不到用缓存。
+  useEffect(() => {
+    let cancelled = false
+    pullScene('free').then((result) => {
+      if (cancelled || result?.source !== 'cloud' || !result.scene) return
+      const scene = result.scene
+      if (Array.isArray(scene.shapes)) setShapes(scene.shapes.slice(0, 300).map(normalizeShape).filter(Boolean))
+      if (Array.isArray(scene.links)) setLinks(scene.links.slice(0, 400))
+    }).catch(() => { /* 离线就用本地缓存，状态由同步层标注 */ })
+    return () => { cancelled = true }
+  }, [])
   const [tool, setTool] = useState('select')
   const [selected, setSelectedState] = useState(() => new Set())
   const [linkSelected, setLinkSelectedState] = useState(() => new Set())
@@ -193,11 +205,12 @@ export default function FreeCanvas({ showToast }) {
     cleanupRef.current?.()
     // 切换工作模式时组件会卸载：把 500ms 防抖窗口里未落盘的修改立即写入。
     try {
-      localStorage.setItem(ownerScopedKey(FREE_KEY), JSON.stringify({
+      saveScene('free', {
         shapes: shapesRef.current.slice(0, 300),
         links: linksRef.current.slice(0, 400),
         savedAt: Date.now(),
-      }))
+        updatedAt: new Date().toISOString(),
+      })
     } catch { /* storage may be private */ }
   }, [])
 
@@ -206,11 +219,12 @@ export default function FreeCanvas({ showToast }) {
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
     saveTimerRef.current = setTimeout(() => {
       try {
-        localStorage.setItem(ownerScopedKey(FREE_KEY), JSON.stringify({
+        saveScene('free', {
           shapes: shapes.slice(0, 300),
           links: links.slice(0, 400),
           savedAt: Date.now(),
-        }))
+          updatedAt: new Date().toISOString(),
+        })
       } catch { /* storage may be private */ }
     }, 500)
     return () => { if (saveTimerRef.current) clearTimeout(saveTimerRef.current) }

@@ -99,10 +99,20 @@ export async function flushMindmapQueue(owner = getOwnerScope()) {
       pendingDocs.delete(id)
       sent += 1
     } catch (error) {
-      syncState = { ...syncState, status: 'offline', lastError: String(error?.message || error).slice(0, 140) }
+      const message = String(error?.message || error).slice(0, 140)
+      // 图片很多的白板场景可能超过单份上限：无限重试只会一直撞墙，
+      // 这里明确跳过并说明原因，本地缓存仍然完整，不假装已同步。
+      if (/太大|TOO_LARGE/.test(message)) {
+        pendingDocs.delete(id)
+        syncState = { ...syncState, status: 'skipped', lastError: message }
+        persistQueues(owner)
+        notifySync()
+        continue
+      }
+      syncState = { ...syncState, status: 'offline', lastError: message }
       persistQueues(owner)
       notifySync()
-      return { ok: false, sent, error: syncState.lastError }
+      return { ok: false, sent, error: message }
     }
   }
   if (pendingLibrary.size) {
@@ -112,10 +122,12 @@ export async function flushMindmapQueue(owner = getOwnerScope()) {
       pendingLibrary.clear()
       sent += 1
     } catch (error) {
-      syncState = { ...syncState, status: 'offline', lastError: String(error?.message || error).slice(0, 140) }
+      // 目录写入失败：保留队列等下次补传。超大只可能发生在正文，目录条目很小。
+      const message = String(error?.message || error).slice(0, 140)
+      syncState = { ...syncState, status: 'offline', lastError: message }
       persistQueues(owner)
       notifySync()
-      return { ok: false, sent, error: syncState.lastError }
+      return { ok: false, sent, error: message }
     }
   }
   syncState = { ...syncState, status: 'synced', lastError: '', lastSyncedAt: new Date().toISOString() }
@@ -314,6 +326,65 @@ export function saveDocBody(id, body, owner = getOwnerScope()) {
 
 export function removeDocBody(id, owner = getOwnerScope()) {
   try { localStorage.removeItem(`${DOC_BASE}.${owner}.${String(id).replace(/[^\w-]/g, '')}`) } catch { /* ignore */ }
+}
+
+
+/**
+ * 画布场景并入同一份文档目录：Excalidraw 与自由画布各自只有一份场景，
+ * 用稳定 id 登记成 mindmap 库里的条目，这样它们和思维导图共用一套
+ * 「本地即时缓存 + 云端事实源 + 离线补传」，不再各写各的 localStorage。
+ */
+export const SCENE_DOC_IDS = Object.freeze({ excalidraw: 'scene_excalidraw', free: 'scene_free' })
+// 直接沿用旧的两个键：不迁移就不可能把用户已有的画布弄丢。
+const SCENE_KEYS = { excalidraw: 'coisle.mindmap.excalidraw.v2', free: 'coisle.mindmap.free.v1' }
+
+export const sceneCacheKey = (kind, owner = getOwnerScope()) => ownerScopedKey(SCENE_KEYS[kind === 'free' ? 'free' : 'excalidraw'])
+
+export function loadScene(kind, owner = getOwnerScope()) {
+  try {
+    const raw = JSON.parse(localStorage.getItem(sceneCacheKey(kind, owner)) || 'null')
+    return isRecord(raw) ? raw : null
+  } catch { return null }
+}
+
+export function saveScene(kind, scene, owner = getOwnerScope()) {
+  const id = SCENE_DOC_IDS[kind] === SCENE_DOC_IDS.free ? SCENE_DOC_IDS.free : SCENE_DOC_IDS.excalidraw
+  const clean = isRecord(scene) ? scene : null
+  if (!clean) return false
+  try {
+    localStorage.setItem(sceneCacheKey(kind, owner), JSON.stringify(clean))
+  } catch {
+    return false
+  }
+  queueDoc(id, clean, owner)
+  queueLibraryEntry({
+    id,
+    name: kind === 'free' ? '自由画布' : '白板速写',
+    updatedAt: new Date().toISOString(),
+  }, owner)
+  return true
+}
+
+/** 打开画布时拉一次云端：云端更新就覆盖本地缓存，本地独有则排队补传。 */
+export async function pullScene(kind, owner = getOwnerScope()) {
+  const id = kind === 'free' ? SCENE_DOC_IDS.free : SCENE_DOC_IDS.excalidraw
+  const local = loadScene(kind, owner)
+  let remote
+  try {
+    remote = await api(`/api/mindmap/${encodeURIComponent(id)}`)
+  } catch {
+    if (local) queueDoc(id, local, owner)
+    return { ok: false, source: 'local' }
+  }
+  const remoteBody = remote?.doc
+  const remoteAt = Date.parse(text(remoteBody?.updatedAt, 40)) || 0
+  const localAt = Date.parse(text(local?.updatedAt, 40)) || 0
+  if (remoteBody && remoteAt > localAt) {
+    try { localStorage.setItem(sceneCacheKey(kind, owner), JSON.stringify(remoteBody)) } catch { /* 缓存写不进也不影响本次渲染 */ }
+    return { ok: true, source: 'cloud', scene: remoteBody }
+  }
+  if (local && localAt > remoteAt) queueDoc(id, local, owner)
+  return { ok: true, source: local ? 'local' : remoteBody ? 'cloud' : 'empty', scene: local || remoteBody || null }
 }
 
 export function docDisplayName(doc, fallback = '未命名导图') {

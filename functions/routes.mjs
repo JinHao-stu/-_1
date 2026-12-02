@@ -79,6 +79,7 @@ import { dispatchDelegation, planDelegation, teamTaskText, workerSystemPrompt } 
 import { authorizeDispatch, recordDispatch } from './gateway.mjs'
 import { RENDER_TOOL_PROTOCOL, readMe } from './block-registry.mjs'
 import { attributeFailures, appendLineage, canaryPlan, evaluateCandidate, evolutionDigest, normalizeEvolution, proposeEdits, screenCandidate } from './evolution.mjs'
+import { observationFromActivity } from './performance.mjs'
 import { deleteDoc, mindmapDigest, normalizeMindmapLibrary, putDoc, removeLibraryEntry, upsertLibrary, upsertLibraryBatch } from './mindmaps.mjs'
 import { normalizeArtifact } from './artifact-registry.mjs'
 import { webSearch, webRead, wikiLookup, buildWebSearchSummary } from './web-tools.mjs'
@@ -2609,6 +2610,38 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         return json({ ok: true, at: payload.at, entries: Object.keys(entries).length })
       }
 
+      /* 知栖布局：只存用户摆出来的位置与视角，换设备不再对着空房间。 */
+      if (path === '/api/palace/layout') {
+        const doc = await ensureDoc(db, ownerId, DOC_KEYS.palace)
+        if (method === 'GET') return json({ version: 1, layout: doc?.layout || null, updatedAt: doc?.layout?.updatedAt || '' })
+        if (method !== 'PUT' && method !== 'POST') return fail(405, '方法不允许')
+        const body = await readJson(request)
+        const cells = Array.isArray(body?.layout?.cells) ? body.layout.cells.slice(0, 4000) : []
+        const groups = body?.layout?.groups && typeof body.layout.groups === 'object' ? body.layout.groups : {}
+        const camera = body?.layout?.camera && typeof body.layout.camera === 'object' ? {
+          x: Number(body.layout.camera.x) || 0,
+          y: Number(body.layout.camera.y) || 0,
+          scale: Math.max(0.1, Math.min(3, Number(body.layout.camera.scale) || 1)),
+        } : null
+        const layout = {
+          version: 1,
+          cells,
+          groups,
+          camera,
+          iso: body?.layout?.iso === true,
+          updatedAt: new Date().toISOString(),
+        }
+        if (JSON.stringify(layout).length > 1024 * 1024) return fail(413, '知栖布局超过 1MB，请先整理房间', 'PALACE_LAYOUT_TOO_LARGE')
+        await writeDoc(db, ownerId, DOC_KEYS.palace, { ...(doc && typeof doc === 'object' ? doc : { version: 1, at: '', entries: {} }), layout })
+        appendOwnerEvents(ownerId, [{
+          type: 'mindmap.saved',
+          at: nowISO(),
+          actor: 'user',
+          payload: { kind: 'palace-layout', cells: cells.length },
+        }]).catch(() => {})
+        return json({ ok: true, updatedAt: layout.updatedAt, cells: cells.length })
+      }
+
       if (path === '/api/vault') {
         if (method !== 'GET') return fail(405, '方法不允许')
         const doc = await ensureDoc(db, ownerId, DOC_KEYS.vault)
@@ -4889,6 +4922,58 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
       }
 
       /* 导图与画布服务端化：目录与正文分开存，超限明确拒绝并告诉前端淘汰了谁。 */
+      /* 活动表现：游戏 / 实验 / 教学回放写回账本；只看视频只记参与度。 */
+      if (path === '/api/learning/activity' && method === 'POST') {
+        const body = await readJson(request)
+        const observation = observationFromActivity(body, new Date())
+        if (!observation.ok) {
+          appendOwnerEvents(ownerId, [{
+            type: 'learning.activity',
+            at: nowISO(),
+            actor: 'user',
+            conceptId: String(observation.conceptId || body.conceptId || '').slice(0, 100),
+            payload: { kind: observation.kind || String(body.kind || '').slice(0, 20), counted: false, reason: observation.reason || '' },
+          }]).catch(() => {})
+          return json({ ok: true, counted: false, reason: observation.reason, countsForMastery: false })
+        }
+        await ensureDoc(db, ownerId, DOC_KEYS.plan)
+        let mastery = null
+        let applied = null
+        for (let attempt = 0; attempt < 6; attempt += 1) {
+          const meta = await readDocMeta(db, ownerId, DOC_KEYS.plan)
+          const result = applyMasteryAttempt(meta?.content, {
+            conceptId: observation.conceptId,
+            correct: observation.correct,
+            requestId: String(body.requestId || `act_${Date.now().toString(36)}`).slice(0, 100),
+            meta: { ...observation.meta, episodeId: String(body.episodeId || '').slice(0, 100) },
+          })
+          if (!result.duplicate && result.recorded) {
+            const written = await writeDocIfUnchanged(db, ownerId, DOC_KEYS.plan, result.plan, meta?.updated_at || null)
+            if (!written) continue
+          }
+          mastery = publicPlan(result.plan).mastery
+          applied = result
+          break
+        }
+        appendOwnerEvents(ownerId, [{
+          type: 'learning.activity',
+          at: nowISO(),
+          actor: 'user',
+          conceptId: observation.conceptId,
+          payload: { kind: observation.kind, counted: true, itemKind: observation.meta?.itemKind, correct: observation.correct, score: observation.score },
+        }]).catch(() => {})
+        return json({
+          ok: true,
+          counted: true,
+          countsForMastery: true,
+          meta: observation.meta,
+          downgrades: applied?.downgrades || [],
+          violations: applied?.violations || [],
+          remedy: applied?.remedy || null,
+          mastery,
+        })
+      }
+
       if (path === '/api/mindmaps' && method === 'GET') {
         const [library, docs] = await Promise.all([
           readDoc(db, ownerId, DOC_KEYS.mindmapLibrary).catch(() => null),

@@ -5,6 +5,7 @@
  * 视觉与交互移植自 dsh-palace（MIT, Copyright (c) 2026 dsh-palace contributors）。
  */
 import { useEffect, useRef, useState } from 'react'
+import { api } from '../../lib/api.js'
 import { getOwnerScope, onOwnerScopeChange } from '../../lib/owner-scope.js'
 
 const BASE = 'coisle.palace.v1'
@@ -47,6 +48,41 @@ function load(owner) {
   try { return hydrate(JSON.parse(localStorage.getItem(layoutKey(owner)) || 'null')) } catch { return emptyLayout() }
 }
 
+let pushTimer = 0
+let pushFailed = false
+export const palaceSyncState = () => ({ pushed: !pushFailed })
+
+/** 布局变更后去抖上云；失败只记状态，不打断摆房间。 */
+function queuePush(layout, owner) {
+  const payload = {
+    layout: {
+      cells: Object.values(layout.cells).filter((c) => Number.isInteger(c.col) && Number.isInteger(c.row)),
+      groups: layout.groups,
+      camera: layout.camera,
+      iso: layout.iso,
+    },
+  }
+  clearTimeout(pushTimer)
+  pushTimer = setTimeout(() => {
+    api('/api/palace/layout', { method: 'PUT', body: payload }).catch(() => { pushFailed = true })
+  }, 1200)
+}
+
+/** 打开知栖时与云端对齐：远端更新且本地没摆过东西就套用，避免覆盖用户刚摆好的房间。 */
+export async function pullPalaceLayout(owner = getOwnerScope()) {
+  try {
+    const remote = await api('/api/palace/layout')
+    const cells = Array.isArray(remote?.layout?.cells) ? remote.layout.cells : []
+    if (!cells.length) return null
+    const local = load(owner)
+    const localCount = Object.keys(local.cells || {}).length
+    if (localCount && localCount >= cells.length) return null
+    return hydrate(remote.layout)
+  } catch {
+    return null
+  }
+}
+
 function persist(layout, owner) {
   try {
     const cells = Object.values(layout.cells)
@@ -54,6 +90,7 @@ function persist(layout, owner) {
       .map(({ id, itemId, kind, col, row, parentId }) => ({ id, itemId, kind, col, row, parentId }))
     localStorage.setItem(layoutKey(owner), JSON.stringify({ version: VERSION, cells, groups: layout.groups, camera: layout.camera, iso: layout.iso }))
   } catch { /* quota / privacy mode */ }
+  queuePush(layout, owner)
 }
 
 const keyOfTile = (col, row) => `${col},${row}`
@@ -183,6 +220,19 @@ export function usePalaceLayout(model) {
     timer.current = setTimeout(() => persist(layout, owner), 260)
     return () => clearTimeout(timer.current)
   }, [layout, owner])
+
+  // 第一次进入时拉一次云端布局：换设备或清缓存后不至于对着空房间。
+  const pulledRef = useRef(false)
+  useEffect(() => {
+    if (pulledRef.current) return
+    pulledRef.current = true
+    let cancelled = false
+    pullPalaceLayout(owner).then((remote) => {
+      if (cancelled || !remote) return
+      setLayout((current) => (Object.keys(current.cells || {}).length ? current : remote))
+    }).catch(() => {})
+    return () => { cancelled = true }
+  }, [owner])
 
   return [layout, setLayout]
 }

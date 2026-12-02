@@ -572,3 +572,14 @@ classDef dead fill:#f2f2f2,stroke:#999,stroke-dasharray:3 3
 - `MindMapView` 订阅同步状态，工具条加「已同步 / 待传 N / 离线待传」徽标（`aria-live`），迁移成功给一次 toast。
 - 实测（本地起服务）：保存 → 目录出现条目 → 批量目录写入 → 读回正文 → 删除，五步全通；`excalidraw` 与 `free` 场景仍走各自 canvas 存储，是下一步要并入同一目录的对象。
 - 审计：接口 317/317、全量回归 97 文件 / 838 断言 / 0 失败、构建 ✓、版本 6.22.0。
+
+## 12. v6.23.0 · 三块孤岛全部并入云端（画布 / 活动表现 / 知栖布局）
+
+| 项 | 状态 | 说明 |
+|---|---|---|
+| Excalidraw 与自由画布并入同一目录与同步层 | ✅ | `doc-library.js` 新增场景层：`SCENE_KEYS` **直接沿用旧的两个 localStorage 键**（不迁移就不可能丢用户已有画布），`loadScene/saveScene/pullScene` 复用导图那套「本地即时缓存 + 云端事实源 + 离线补传」；两个画布组件的读写全部改走场景层，打开时先 `pullScene` 再渲染。`flushMindmapQueue` 增加**超大场景明确跳过**（图片多的白板可能超过单份上限，无限重试只会一直撞墙），跳过时状态标 `skipped` 并说明原因，本地缓存仍完整，不假装已同步 |
+| `LB4` 活动表现写回账本 | ✅ | 新增 `functions/performance.mjs` + `/api/learning/activity`（双运行时）。按证据强度分层，**不放宽**：未绑定概念的活动只记参与度；**只看视频永远不算掌握证据**（没有回忆行为），只记 `engagement.watched`；游戏/实验默认算即时表现，只有生成方明确标 `transfer` 且达通过线才算迁移证据，标了但没过线降级为 immediate 且记为答错；`delayed` 同理。记账仍走 `applyMasteryAttempt` 的校验与降级规则，因此 `violations/remedy/downgrades` 一并返回 |
+| 宫殿（知栖）布局上云 | ✅ | `/api/palace/layout` GET/PUT（双运行时），cells 上限 4000、超过 1MB 明确拒绝；`store.js` 的 `persist` 去抖上云、`pullPalaceLayout` 在首次进入时对齐一次——**远端更新且本地没摆过东西才套用**，绝不覆盖用户刚摆好的房间 |
+| 阅读器进度 | ⏳ 未做 | EPUB 进度仍在本地，需要与 palace entries 一并处理，下一片 |
+
+验证：接口与调度 **323/323**；全量回归 **98 个测试文件 / 850 断言 / 0 失败**；前端构建 ✓；版本三处 6.23.0。审计唯一 FAIL 仍是「仓库同步」= 未推送。

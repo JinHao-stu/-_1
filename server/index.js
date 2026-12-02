@@ -4755,6 +4755,75 @@ async function route(req, res) {
     if (pathname === '/api/learner-state') return await handleLearnerState(req, res)
     if (pathname === '/api/director/decide') return await handleDirectorDecide(req, res)
     if (pathname === '/api/mastery/attempt') return await handlePlan(req, res, 'attempt')
+    if (pathname === '/api/learning/activity' && req.method === 'POST') {
+      const perf = await import('../functions/performance.mjs')
+      const planMod = await import('../functions/plan.mjs')
+      const body = await readBody(req)
+      const observation = perf.observationFromActivity(body, new Date())
+      if (!observation.ok) {
+        await appendLocalEvents([{
+          type: 'learning.activity',
+          at: new Date().toISOString(),
+          actor: 'user',
+          conceptId: String(observation.conceptId || body.conceptId || '').slice(0, 100),
+          payload: { kind: observation.kind || String(body.kind || '').slice(0, 20), counted: false, reason: observation.reason || '' },
+        }])
+        return json(res, 200, { ok: true, counted: false, reason: observation.reason, countsForMastery: false })
+      }
+      const doc = store.readJSON('plan.json', planMod.seedPlan())
+      const result = planMod.applyMasteryAttempt(doc, {
+        conceptId: observation.conceptId,
+        correct: observation.correct,
+        requestId: String(body.requestId || `act_${Date.now().toString(36)}`).slice(0, 100),
+        meta: { ...observation.meta, episodeId: String(body.episodeId || '').slice(0, 100) },
+      })
+      if (result.recorded) store.writeJSON('plan.json', result.plan)
+      await appendLocalEvents([{
+        type: 'learning.activity',
+        at: new Date().toISOString(),
+        actor: 'user',
+        conceptId: observation.conceptId,
+        payload: { kind: observation.kind, counted: true, itemKind: observation.meta?.itemKind, correct: observation.correct, score: observation.score },
+      }])
+      return json(res, 200, {
+        ok: true,
+        counted: true,
+        countsForMastery: true,
+        meta: observation.meta,
+        downgrades: result.downgrades || [],
+        violations: result.violations || [],
+        remedy: result.remedy || null,
+        mastery: planMod.publicPlan(result.plan).mastery,
+      })
+    }
+    if (pathname === '/api/palace/layout') {
+      const planDoc = store.readJSON('palace.json', null) || { version: 1, at: '', entries: {} }
+      if (req.method === 'GET') return json(res, 200, { version: 1, layout: planDoc.layout || null, updatedAt: planDoc.layout?.updatedAt || '' })
+      if (req.method !== 'PUT' && req.method !== 'POST') return fail(res, 405, '方法不允许')
+      const body = await readBody(req)
+      const cells = Array.isArray(body?.layout?.cells) ? body.layout.cells.slice(0, 4000) : []
+      const layout = {
+        version: 1,
+        cells,
+        groups: body?.layout?.groups && typeof body.layout.groups === 'object' ? body.layout.groups : {},
+        camera: body?.layout?.camera && typeof body.layout.camera === 'object' ? {
+          x: Number(body.layout.camera.x) || 0,
+          y: Number(body.layout.camera.y) || 0,
+          scale: Math.max(0.1, Math.min(3, Number(body.layout.camera.scale) || 1)),
+        } : null,
+        iso: body?.layout?.iso === true,
+        updatedAt: new Date().toISOString(),
+      }
+      if (JSON.stringify(layout).length > 1024 * 1024) return fail(res, 413, '知栖布局超过 1MB，请先整理房间', 'PALACE_LAYOUT_TOO_LARGE')
+      store.writeJSON('palace.json', { ...planDoc, layout })
+      await appendLocalEvents([{
+        type: 'mindmap.saved',
+        at: new Date().toISOString(),
+        actor: 'user',
+        payload: { kind: 'palace-layout', cells: cells.length },
+      }])
+      return json(res, 200, { ok: true, updatedAt: layout.updatedAt, cells: cells.length })
+    }
     if (pathname === '/api/mindmaps' || pathname === '/api/mindmaps/library') return await handleMindmaps(req, res, url, '')
     if (pathname.startsWith('/api/mindmap/')) return await handleMindmaps(req, res, url, decodeURIComponent(pathname.slice('/api/mindmap/'.length)).slice(0, 60))
     if (pathname === '/api/region/artifact') {

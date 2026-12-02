@@ -103,6 +103,7 @@ export const EVENT_TYPES = Object.freeze([
   // 导图与画布服务端化：每次保存与淘汰都可回放
   'mindmap.saved',
   'mindmap.evicted',
+  'learning.activity',
 ])
 
 const ACTORS = new Set(['user', 'agent', 'system'])
