@@ -122,7 +122,7 @@ add('接口兼容', unmatched.length === 0, unmatched.length
 const CRITICAL_ROUTES = [
   '/api/health', '/api/chat', '/api/agent', '/api/ai/json', '/api/teach/lesson',
   '/api/teams/run', '/api/mastery/attempt', '/api/transcribe', '/api/reader', '/api/web/search',
-  '/api/learner-state', '/api/director/decide',
+  '/api/learner-state', '/api/director/decide', '/api/capabilities',
 ]
 const cloudSource = read('functions/routes.mjs')
 const localSource = read('server/index.js')
@@ -212,10 +212,18 @@ add('UI 契约与审计基线', Boolean(uiContract) && Boolean(auditBaseline),
   uiContract && auditBaseline ? 'docs/UI-CONTRACT.md 与 docs/AUDIT-BASELINE.md 已存在' : '缺少 UI 契约或审计基线文档')
 
 // ---------- 6. 构建与测试 ----------
+const summarize = (output) => {
+  const lines = output.split('\n').filter(Boolean)
+  // node:test 的最后一行是耗时，审计里更该看到的是通过/失败数。
+  const passed = (lines.findLast((line) => /ℹ pass (\d+)/.test(line)) || '').match(/ℹ pass (\d+)/)?.[1]
+  const failed = (lines.findLast((line) => /ℹ fail (\d+)/.test(line)) || '').match(/ℹ fail (\d+)/)?.[1]
+  if (passed !== undefined && failed !== undefined) return `${passed} passed · ${failed} failed`
+  return lines.slice(-1)[0]?.slice(0, 120) || 'ok'
+}
 const run = (cmd, args, name, cwd = ROOT) => {
   try {
     const out = execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
-    add(name, true, out.split('\n').filter(Boolean).slice(-1)[0]?.slice(0, 120) || 'ok')
+    add(name, true, summarize(out))
     return true
   } catch (error) {
     add(name, false, (error.stdout?.toString() || '').concat(error.stderr?.toString() || '').split('\n').filter(Boolean).slice(-4).join(' | ').slice(0, 400))
@@ -234,6 +242,10 @@ if (!fs.existsSync(path.join(ROOT, 'app/node_modules'))) {
     add('自治区入口存在', fs.existsSync(regionIndex), fs.existsSync(regionIndex) ? 'app/dist/region/index.html 就绪' : '注入后仍找不到 region/index.html，检查 dev/region-sync.mjs 输出')
   }
   run('node', ['dev/cloud-harness.mjs'], '接口与调度测试')
+  // 纯函数门禁：只跑 harness 会漏掉账本纪律、能力索引与课程状态机的回归。
+  run('node', ['dev/capability-disclosure-test.mjs'], '能力索引与披露账本测试')
+  run('node', ['dev/region-api-test.mjs'], '自治区接口契约测试')
+  run('node', ['dev/lesson-session-test.mjs'], '课程会话状态机测试')
 }
 
 // ---------- 7. 输出与基线 ----------

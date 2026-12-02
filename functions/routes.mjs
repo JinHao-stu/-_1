@@ -72,7 +72,8 @@ import {
 } from './teamchat.mjs'
 
 const CHANNEL_SPEAKER_LIMIT = Math.min(2, SPEAKER_LIMIT)
-import { runAgentTurn, buildAgentSystem, KNOWLEDGE_TOOL_HINT, buildTeamCatalog, buildTeamActionHint, parseGlobalTeamAction, settleAgentOutput, shouldSuggestTeam } from './agent-runtime.mjs'
+import { runAgentTurn, buildAgentSystem, KNOWLEDGE_TOOL_HINT, buildTeamCatalog, buildTeamActionHint, parseGlobalTeamAction, settleAgentOutput, shouldSuggestTeam, TOOL_CAPABILITIES } from './agent-runtime.mjs'
+import { buildCapabilityIndex, catalogDigest, discoverRequest, retrieveCapabilities } from './capability-index.mjs'
 import { webSearch, webRead, wikiLookup, buildWebSearchSummary } from './web-tools.mjs'
 import { videoMeta, resolveBilibiliPlayUrl } from './video-meta.mjs'
 import { listen, readLearnerState, chooseStance, proposeMoves, rankMoves, decide } from './director.mjs'
@@ -3166,6 +3167,48 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         return fail(405, '方法不允许')
       }
 
+      /* 能力索引：工具 / 技能 / 经验卡 / 记忆 / 连接器收进同一次混合召回（v7 CAP 层）。 */
+      if (path === '/api/capabilities') {
+        const [skillsDoc, expDoc, memoryList, mcpDoc] = await Promise.all([
+          ensureDoc(db, ownerId, DOC_KEYS.skills),
+          ensureDoc(db, ownerId, DOC_KEYS.experiences),
+          readList(ownerId, DOC_KEYS.memory).catch(() => []),
+          ensureDoc(db, ownerId, DOC_KEYS.mcp),
+        ])
+        const index = buildCapabilityIndex({
+          tools: TOOL_CAPABILITIES,
+          skills: publicSkills(skillsDoc),
+          experiences: listExperiences(expDoc),
+          memories: memoryList,
+          connectors: listServers(mcpDoc).map((server) => ({
+            id: server.id || server.name,
+            name: server.name,
+            description: server.description || `MCP 服务 ${server.name}`,
+            whenToUse: `需要 ${server.name} 提供的外部工具与数据时`,
+            trustLevel: server.trustLevel || 'untrusted',
+            readOnly: server.readOnly === true,
+            destructive: server.destructive === true,
+            tags: Array.isArray(server.tags) ? server.tags : [],
+          })),
+        })
+        if (method === 'GET') return json({ digest: catalogDigest(index), total: index.entries.length, at: index.updatedAt })
+        if (method === 'POST') {
+          const body = await readJson(request)
+          const query = String(body.query || '').slice(0, 300)
+          if (!query.trim()) return fail(400, '要召回能力得先说明任务', 'NO_QUERY')
+          const limit = Math.max(1, Math.min(12, Number(body.limit) || 6))
+          const result = retrieveCapabilities(index, query, { limit })
+          appendOwnerEvents(ownerId, [{
+            type: 'context.built',
+            at: nowISO(),
+            actor: 'system',
+            payload: { stage: 'capability', query, hits: result.hits.map((hit) => `${hit.kind}:${hit.id}`), misses: result.misses },
+          }]).catch(() => {})
+          return json({ ...result, discover: discoverRequest(result.misses) })
+        }
+        return fail(405, '方法不允许')
+      }
+
       /* 技能 / 插件市场：候选来自内置精选 + 公开 GitHub 检索；安装写入本地技能 / 插件库。 */
       if (path === '/api/market/skills' && method === 'GET') {
         const query = String(new URL(request.url).searchParams.get('q') || '').slice(0, 120)
@@ -3997,7 +4040,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
               surface: result.metaApplied?.surface || 'quiz',
             },
           }, {
-            // 四账本的每一次观测都单独落账，含被降级的字段：
+            // 四账本的每一次观测都单独落账，含被降级的字段与状态自验结果：
             // 站长巡检与 RSI 归因都靠这条区分「真证据」和「客户端随口一说」。
             type: 'learning.observation',
             at: nowISO(),
@@ -4008,8 +4051,16 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
               recorded: result.recorded === true,
               meta: result.metaApplied || null,
               downgraded: result.downgrades || [],
+              stateRejected: result.stateRejected || [],
+              disclosure: result.disclosure || null,
             },
-          }]).catch(() => {})
+          }, ...(result.disclosure?.withhold ? [{
+            type: 'disclosure.blocked',
+            at: nowISO(),
+            actor: 'system',
+            conceptId: String(body.conceptId || ''),
+            payload: { ratio: result.disclosure.ratio, revealed: result.disclosure.revealed, turns: result.disclosure.turns },
+          }] : [])]).catch(() => {})
           return json({
             mastery: publicPlan(result.plan).mastery,
             revision: result.plan.revision,
@@ -4017,6 +4068,8 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
             duplicate: result.duplicate,
             metaApplied: result.metaApplied || null,
             downgrades: result.downgrades || [],
+            stateRejected: result.stateRejected || [],
+            disclosure: result.disclosure || null,
           })
         }
         throw Object.assign(new Error('掌握度更新太频繁，请稍后重试'), { statusCode: 409, code: 'MASTERY_ATTEMPT_CONFLICT' })

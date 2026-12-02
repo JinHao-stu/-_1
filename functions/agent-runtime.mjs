@@ -2,6 +2,7 @@
 // 系统提示词组装 + 知识检索工具循环。上层只决定身份与温度，不重复实现工具协议。
 
 import { validateMcpToolCall } from './mcp-broker.mjs'
+import { searchLocalRows } from './capability-index.mjs'
 import { parseSuggestionLines, shouldSuggestTeam } from './agent-actions.mjs'
 
 export { parseSuggestionLines, shouldSuggestTeam } from './agent-actions.mjs'
@@ -9,6 +10,15 @@ export { parseSuggestionLines, shouldSuggestTeam } from './agent-actions.mjs'
 const MAX_TOOL_QUERY = 300
 const TOOL_NAMES = new Set([
   'search_knowledge', 'search_literature', 'web_search', 'web_read', 'wiki', 'github_search',
+])
+/** 内置工具的能力声明：只读还是要写、会不会外发，供能力索引与自动执行判据使用。 */
+export const TOOL_CAPABILITIES = Object.freeze([
+  { kind: 'tool', id: 'search_knowledge', name: '本地知识检索', description: '在用户自己的笔记、卡片与来源库里按关键词召回原文', whenToUse: '需要引用学习者已有材料时', readOnly: true, trustLevel: 'local', tags: ['vault', 'notes', 'cards', '本地', '检索'] },
+  { kind: 'tool', id: 'search_literature', name: '学术文献检索', description: 'Crossref / OpenAlex / Semantic Scholar / arXiv 多源检索并落服务端快照', whenToUse: '需要可回溯的论文与研究证据时', readOnly: true, trustLevel: 'verified', tags: ['文献', '论文', 'doi', 'research'] },
+  { kind: 'tool', id: 'web_search', name: '网页检索', description: '公开网页搜索，返回标题、链接与摘要', whenToUse: '需要最新公开信息时', readOnly: true, trustLevel: 'untrusted', tags: ['web', '新闻', '最新', '检索'] },
+  { kind: 'tool', id: 'web_read', name: '网页读取', description: '抓取指定 URL 正文（白名单外域名拒绝）', whenToUse: '已有具体链接需要读全文时', readOnly: true, trustLevel: 'untrusted', tags: ['web', '抓取', '正文', 'url'] },
+  { kind: 'tool', id: 'wiki', name: '百科条目', description: '维基百科条目摘要与链接', whenToUse: '需要背景性概念解释时', readOnly: true, trustLevel: 'verified', tags: ['wiki', '百科', '概念'] },
+  { kind: 'tool', id: 'github_search', name: '代码仓库检索', description: '公开仓库与代码检索，用于工程级证据定位', whenToUse: '需要 commit、文件行号或实现参考时', readOnly: true, trustLevel: 'untrusted', tags: ['github', '代码', 'repo', '工程'] },
 ])
 const TOOL_RE = /TOOL_CALL:\s*(?:mcp\s*\|\s*([^\s|]{1,300})\s*\|\s*(.{0,20000})|([a-zA-Z_]+)\s*\|\s*([^\n]{1,300}))/
 const TEAM_TASK_MAX = 3000
@@ -157,7 +167,8 @@ export function executeTool(call, docs = {}) {
   for (const note of docs.notes || []) {
     rows.push({ kind: '笔记', title: note.title || note.path || '', text: `${note.title || note.path || ''}｜${note.excerpt || ''}` })
   }
-  const hits = rows.filter((r) => norm(r.text).includes(query)).slice(0, 5)
+  // 与能力索引同一套混合打分：以前是 includes(query)，差一个字就什么都查不到。
+  const hits = searchLocalRows(rows, call.query, { limit: 5 })
   if (!hits.length) return { hits: 0, summary: `没有检索到与「${call.query}」相关的本地资料。` }
   return {
     hits: hits.length,

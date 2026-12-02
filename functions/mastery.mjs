@@ -43,6 +43,21 @@ function masteryOf(record, now) {
   return round(clamp(posterior * (0.75 + 0.25 * retention)))
 }
 
+const rate = (list) => (list.length ? round(list.filter((entry) => entry.correct).length / list.length) : null)
+
+/** 四账本分面：即时正确、提示依赖、迁移、延迟保持。历史一变就要重算。 */
+function facetsOf(history) {
+  const quiz = history.filter((entry) => entry.surface !== 'card')
+  const transfer = history.filter((entry) => entry.transfer)
+  const delayed = history.filter((entry) => entry.delayed)
+  return {
+    immediate: rate(quiz.filter((entry) => !entry.hintUsed && !entry.transfer)),
+    hintDependency: history.length ? round(history.filter((entry) => entry.hintUsed).length / history.length) : null,
+    transfer: rate(transfer),
+    retention: rate(delayed),
+  }
+}
+
 export function normalizeMastery(input, now = new Date()) {
   const source = object(input)
   const rawConcepts = Array.isArray(source.concepts)
@@ -84,16 +99,7 @@ export function normalizeMastery(input, now = new Date()) {
       updatedAt: iso(value.updatedAt),
     }
     record.mastery = masteryOf(record, now)
-    const rate = (list) => list.length ? round(list.filter((entry) => entry.correct).length / list.length) : null
-    const quiz = history.filter((entry) => entry.surface !== 'card')
-    const transfer = history.filter((entry) => entry.transfer)
-    const delayed = history.filter((entry) => entry.delayed)
-    record.facets = {
-      immediate: rate(quiz.filter((entry) => !entry.hintUsed && !entry.transfer)),
-      hintDependency: history.length ? round(history.filter((entry) => entry.hintUsed).length / history.length) : null,
-      transfer: rate(transfer),
-      retention: rate(delayed),
-    }
+    record.facets = facetsOf(history)
     concepts.push(record)
   }
 
@@ -135,6 +141,7 @@ export function recordMasteryAttempt(input, conceptId, attempt = {}, now = new D
     updatedAt: at,
   }
   record.mastery = masteryOf(record, now)
+  record.facets = facetsOf(history)
   state.concepts[index] = record
   state.updatedAt = at
   return state

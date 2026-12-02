@@ -1,4 +1,5 @@
 import { findCardReviewConcept, normalizeMastery, recordMasteryAttempt, updateMasteryConcept } from './mastery.mjs'
+import { normalizeDisclosure, recordDisclosure, shouldWithhold } from './disclosure.mjs'
 
 const WEEKDAY_LABELS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
 
@@ -107,6 +108,7 @@ export function normalizePlan(input) {
     todos,
     checkins,
     mastery: normalizeMastery(src.mastery),
+    disclosure: normalizeDisclosure(src.disclosure),
     cardReviewIds: ids(src.cardReviewIds),
     attemptIds: ids(src.attemptIds),
     updatedAt: new Date().toISOString(),
@@ -146,6 +148,31 @@ export function normalizeAttemptMeta(payload, concept, now = new Date()) {
   return { meta: { surface, itemKind, hintUsed, transfer, delayed }, downgrades }
 }
 
+/**
+ * G-状态写：答对不等于状态更新正确。这里做一次纯结构自验，
+ * 任何一条不变量不满足就整笔拒绝写入，而不是把可疑数据沉进账本。
+ */
+function verifyStateUpdate(before, after, observation) {
+  const issues = []
+  const previous = (before?.concepts || []).find((item) => item.id === observation.conceptId)
+  const current = (after?.concepts || []).find((item) => item.id === observation.conceptId)
+  if (!current) return { ok: false, issues: ['concept_missing'] }
+  if (previous && current.attempts !== previous.attempts + 1) issues.push('attempts_not_monotonic')
+  if (previous && Math.abs(current.correctCount - previous.correctCount) > 1) issues.push('correct_count_jump')
+  if (current.correctCount > current.attempts) issues.push('correct_exceeds_attempts')
+  if (previous && current.history.length !== previous.history.length + 1) issues.push('history_length_jump')
+  const last = current.history[current.history.length - 1]
+  if (!last || last.correct !== observation.correct) issues.push('observation_not_recorded')
+  if (last && observation.hintUsed === true && last.hintUsed !== true) issues.push('hint_flag_lost')
+  if (last && observation.transfer === true && last.transfer !== true) issues.push('transfer_flag_lost')
+  if (last && observation.delayed === true && last.delayed !== true) issues.push('delayed_flag_lost')
+  if (!(Number.isFinite(current.mastery) && current.mastery >= 0 && current.mastery <= 1)) issues.push('mastery_out_of_range')
+  const hinted = current.history.filter((item) => item.hintUsed).length
+  const expected = current.history.length ? Math.round((hinted / current.history.length) * 10000) / 10000 : null
+  if (expected !== null && current.facets && Math.abs(current.facets.hintDependency - expected) > 0.001) issues.push('facet_mismatch')
+  return { ok: issues.length === 0, issues }
+}
+
 export function applyMasteryAttempt(input, payload = {}, now = new Date()) {
   const plan = normalizePlan(input, now)
   const supplied = str(payload?.requestId, 100).replace(/[^a-zA-Z0-9_-]/g, '')
@@ -156,16 +183,45 @@ export function applyMasteryAttempt(input, payload = {}, now = new Date()) {
   const concept = plan.mastery.concepts.find((item) => item.id === payload?.conceptId || item.name === payload?.conceptId)
   if (!concept) return { plan, recorded: false, duplicate: false }
   const { meta, downgrades } = normalizeAttemptMeta(payload, concept, now)
+  const nextMastery = recordMasteryAttempt(plan.mastery, concept.id, { correct: payload.correct === true, at: now, ...meta }, now)
+  const stateCheck = verifyStateUpdate(plan.mastery, nextMastery, {
+    conceptId: concept.id,
+    correct: payload.correct === true,
+    hintUsed: meta.hintUsed,
+    transfer: meta.transfer,
+    delayed: meta.delayed,
+  })
+  if (!stateCheck.ok) {
+    return { plan, recorded: false, duplicate: false, stateRejected: stateCheck.issues, metaApplied: meta, downgrades }
+  }
+  // 受助作答与「说出去的解法要素」一起进披露账本：跨轮累计才拦得住分次泄答。
+  const revealed = str(payload.revealed || payload.meta?.revealed || '', 4000)
+  const disclosure = meta.hintUsed || revealed
+    ? recordDisclosure(plan.disclosure, {
+      episodeId: str(payload.episodeId || payload.meta?.episodeId || '', 100),
+      conceptId: concept.id,
+      text: revealed || (meta.hintUsed ? '提示：' + str(payload.hintText || payload.meta?.hintText || '', 600) : ''),
+      source: meta.surface,
+      at: now,
+    })
+    : plan.disclosure
+  const withhold = shouldWithhold(disclosure, {
+    episodeId: str(payload.episodeId || payload.meta?.episodeId || '', 100) || concept.id,
+    conceptId: concept.id,
+  })
   return {
     plan: {
       ...advancePlan(plan, now),
-      mastery: recordMasteryAttempt(plan.mastery, concept.id, { correct: payload.correct === true, at: now, ...meta }, now),
+      mastery: nextMastery,
+      disclosure,
       attemptIds: [...plan.attemptIds, requestId].slice(-500),
     },
     recorded: true,
     duplicate: false,
     metaApplied: meta,
     downgrades,
+    stateCheck,
+    disclosure: { ratio: withhold.ratio, revealed: withhold.revealed, expected: withhold.expected, turns: withhold.turns, withhold: withhold.blocked, reason: withhold.reason },
   }
 }
 

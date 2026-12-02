@@ -499,3 +499,22 @@ classDef dead fill:#f2f2f2,stroke:#999,stroke-dasharray:3 3
 ```
 
 > 呈现层这次每个面都有两条边：`BR → P*`（投影进来）与 `P* -.-> A*`（观测写回）。截图里那条横带之所以像孤岛，就是因为原来只有前者。
+
+---
+
+## 8. 实现进度（对着图打勾，不写虚的）
+
+| 状态 | 图上的节点 | 落在哪 |
+|---|---|---|
+| ✅ 已实现并测过 | `G1` 披露账本 + 跨轮累计 + `LB2` | 新增 `functions/disclosure.mjs`；`plan.disclosure` 向后兼容；`applyMasteryAttempt` 记录并在超阈值置 `withhold`；`/api/teach/lesson` 真剥答案（`withholdSolutions`）；事件 `disclosure.blocked` |
+| ✅ | `G3` 状态自验 | `plan.mjs:verifyStateUpdate`，不变量不满足就整笔拒写并回 `stateRejected`（结构化反馈，不是 500） |
+| ✅ | `CAP` 能力索引 / `HY` 混合召回 / `DIR` 常驻小目录 / `DISC` 缺口发现 / `MCP` 变更治理 / `SKL` 规范校验 / `NEG` 负样本 | 新增 `functions/capability-index.mjs`；新路由 `/api/capabilities`（云端 + 本地，已进关键路由门禁）；`agent-runtime.executeTool` 的关键词 `includes` 换成同一套 BM25 打分 |
+| ✅ | `LB1` 四账本非空（v6.13.0） | 客户端 meta 透传 + 服务端降级规则 + `learning.observation` 事件 |
+| ✅ | 自治区崩溃根因（v6.13.0） | `server/index.js` 云端前缀与 region 接口分流；`/region/api/health`；`region-manifest.json` 指纹与自检；`RegionView` 看门狗与降级面板 |
+| ✅ | 审计门禁扩展 | `dev/audit.mjs` 新增三套纯函数测试、`/api/capabilities` 纳入双运行时关键路由、测试摘要改为通过/失败数 |
+| ⏳ 未动 | `SP/PF/TOPO/CT` 委派、spec 预演、拓扑分层、回传契约 | 需先放开 `maxToolRounds` 并新增 `supervisor.mjs`（下一片） |
+| ⏳ 未动 | `GEN` 纯生成（删兜底课、模态 checklist、内置实验/游戏白名单） | 契约变更：`dev/lesson-test.mjs` 6 条断言要改，等你点头 |
+| ⏳ 未动 | `GUI` `render_block` / 沙箱 / `REG` 区块注册表 | 依赖 `ui-protocol` 新增 `code` 块类型 |
+| ⏳ 未动 | `FUSE` 学研融合、`INSPECT` 巡检、`EVO` 受控进化、`AFF/COMF` 情绪层 | 对应 S15 / S7 / S7 / S6 |
+
+当前验证：`node dev/audit.mjs` 除「仓库同步」（本地有未推送提交，推送需你批准）外全绿；287/287 接口测试、11 能力与披露、6 自治区契约、31 课程状态机。

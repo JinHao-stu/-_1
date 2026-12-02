@@ -909,24 +909,28 @@ async function handlePlan(req, res, action) {
     if (req.method !== 'POST') return fail(res, 405, '方法不允许')
     const body = await readBody(req)
     const result = mod.applyMasteryAttempt(doc, body)
-    if (result.recorded) {
-      store.writeJSON('plan.json', result.plan)
-      await appendLocalEvents([{
-        type: 'answer.graded',
-        at: new Date().toISOString(),
-        actor: 'user',
-        conceptId: String(body.conceptId || ''),
-        requestId: body.requestId || '',
-        payload: { correct: body.correct === true, surface: result.metaApplied?.surface || 'quiz' },
-      }, {
-        type: 'learning.observation',
-        at: new Date().toISOString(),
-        actor: 'user',
-        conceptId: String(body.conceptId || ''),
-        requestId: body.requestId || '',
-        payload: { recorded: true, meta: result.metaApplied || null, downgraded: result.downgrades || [] },
-      }])
-    }
+    if (result.recorded) store.writeJSON('plan.json', result.plan)
+    await appendLocalEvents([{
+      type: 'answer.graded',
+      at: new Date().toISOString(),
+      actor: 'user',
+      conceptId: String(body.conceptId || ''),
+      requestId: body.requestId || '',
+      payload: { correct: body.correct === true, surface: result.metaApplied?.surface || 'quiz' },
+    }, {
+      type: 'learning.observation',
+      at: new Date().toISOString(),
+      actor: 'user',
+      conceptId: String(body.conceptId || ''),
+      requestId: body.requestId || '',
+      payload: { recorded: result.recorded === true, meta: result.metaApplied || null, downgraded: result.downgrades || [], stateRejected: result.stateRejected || [], disclosure: result.disclosure || null },
+    }, ...(result.disclosure?.withhold ? [{
+      type: 'disclosure.blocked',
+      at: new Date().toISOString(),
+      actor: 'system',
+      conceptId: String(body.conceptId || ''),
+      payload: { ratio: result.disclosure.ratio, revealed: result.disclosure.revealed, turns: result.disclosure.turns },
+    }] : [])])
     return json(res, 200, {
       mastery: mod.publicPlan(result.plan).mastery,
       revision: result.plan.revision,
@@ -934,6 +938,8 @@ async function handlePlan(req, res, action) {
       duplicate: result.duplicate,
       metaApplied: result.metaApplied || null,
       downgrades: result.downgrades || [],
+      stateRejected: result.stateRejected || [],
+      disclosure: result.disclosure || null,
     })
   }
   if (action === 'mastery') {
@@ -4439,6 +4445,45 @@ async function route(req, res) {
     if (pathname === '/api/teach/lesson') return await handleTeachLesson(req, res)
     if (pathname === '/api/game/jobs' || pathname.startsWith('/api/game/jobs/')) return await handleGameJobs(req, res, url, pathname)
     if (pathname.startsWith('/region/')) return await handleRegionApi(req, res, pathname)
+    if (pathname === '/api/capabilities') {
+      const capMod = await import('../functions/capability-index.mjs')
+      const runtimeMod = await import('../functions/agent-runtime.mjs')
+      const skillsMod = await import('../functions/skills.mjs')
+      const expMod = await import('../functions/experiences.mjs')
+      const mcpMod = await import('../functions/mcp.mjs')
+      const index = capMod.buildCapabilityIndex({
+        tools: runtimeMod.TOOL_CAPABILITIES,
+        skills: skillsMod.publicSkills(store.readJSON('skills.json', [])),
+        experiences: expMod.listExperiences(store.readJSON('experiences.json', {})),
+        memories: store.readJSON('memory.json', []),
+        connectors: mcpMod.listServers(store.readJSON('mcp.json', { servers: [] })).map((server) => ({
+          id: server.id || server.name,
+          name: server.name,
+          description: server.description || `MCP 服务 ${server.name}`,
+          whenToUse: `需要 ${server.name} 提供的外部工具与数据时`,
+          trustLevel: server.trustLevel || 'untrusted',
+          readOnly: server.readOnly === true,
+          destructive: server.destructive === true,
+          tags: Array.isArray(server.tags) ? server.tags : [],
+        })),
+      })
+      if (req.method === 'GET') return json(res, 200, { digest: capMod.catalogDigest(index), total: index.entries.length, at: index.updatedAt })
+      if (req.method === 'POST') {
+        const body = await readBody(req)
+        const query = String(body.query || '').slice(0, 300)
+        if (!query.trim()) return fail(res, 400, '要召回能力得先说明任务', 'NO_QUERY')
+        const limit = Math.max(1, Math.min(12, Number(body.limit) || 6))
+        const result = capMod.retrieveCapabilities(index, query, { limit })
+        await appendLocalEvents([{
+          type: 'context.built',
+          at: new Date().toISOString(),
+          actor: 'system',
+          payload: { stage: 'capability', query, hits: result.hits.map((hit) => `${hit.kind}:${hit.id}`), misses: result.misses },
+        }])
+        return json(res, 200, { ...result, discover: capMod.discoverRequest(result.misses) })
+      }
+      return fail(res, 405, '方法不允许')
+    }
     if (pathname === '/api/skills') {
       if (req.method === 'GET' || req.method === 'POST') return await handleSkills(req, res, null)
       return fail(res, 405, '方法不允许')

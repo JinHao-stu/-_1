@@ -17,6 +17,7 @@
  */
 
 import { normalizeUiDocument, UI_PROTOCOL } from './ui-protocol.mjs'
+import { shouldWithhold } from './disclosure.mjs'
 import {
   buildBriefPrompt,
   buildOutlinePrompt,
@@ -2777,6 +2778,37 @@ export function lessonDepth({ concept = '', question = '', plan = null, depth = 
   return (narrow || oneLiner) && asked.length <= 32 ? 'brief' : 'full'
 }
 
+/**
+ * G-披露的执行面：跨轮已经把解法说出去的，这一节不再发完整答案。
+ * 只剥答案与解析，讲解与题目本身保留——学生仍然要能学，只是不能靠要答案过关。
+ */
+export function withholdSolutions(lesson, state) {
+  const stripped = new Set()
+  for (const block of lessonBlocks(lesson)) {
+    if (Array.isArray(block.answers) && block.answers.length) { delete block.answers; stripped.add(block.type) }
+    if (block.answer !== undefined) { delete block.answer; stripped.add(block.type) }
+    if (block.explanation !== undefined) { delete block.explanation; stripped.add(block.type) }
+    for (const item of Array.isArray(block.items) ? block.items : []) {
+      if (!item || typeof item !== 'object') continue
+      if (item.answer !== undefined || item.explanation !== undefined) {
+        delete item.answer
+        delete item.explanation
+        stripped.add(block.type)
+      }
+    }
+  }
+  lesson.meta.disclosure = {
+    withheld: true,
+    reason: state.reason,
+    ratio: state.ratio,
+    revealed: state.revealed,
+    expected: state.expected,
+    turns: state.turns,
+    stripped: [...stripped],
+  }
+  return lesson
+}
+
 export async function handleLessonRequest({ body = {}, callModel = null, profile = null, useModel = true, verifyMedia = null, learnerBrief = '', learnerState = null } = {}) {
   const source = body && typeof body === 'object' ? body : {}
   const question = inline(source.question || source.message || source.prompt || source.text, 800)
@@ -2823,5 +2855,9 @@ export async function handleLessonRequest({ body = {}, callModel = null, profile
   // 视频必须经过真实核验才允许出现在课程里（由调用方注入 videoMeta）。
   const media = await verifyLessonMedia(result.ui, { concept: result.meta.concept || concept, verify: verifyMedia })
   if (media.verified || media.downgraded) result.meta.media = media
+  // G-披露：这一课的解法要素已经在之前的轮次里说够了，就只剥答案，不假装无事发生。
+  const episode = result.meta.concept || concept || 'default'
+  const gate = shouldWithhold(plan?.disclosure, { episodeId: episode, conceptId: episode })
+  if (gate.blocked) withholdSolutions(result, gate)
   return result
 }
