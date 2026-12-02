@@ -91,6 +91,12 @@ export function suggestionPrompt(action) {
       return '请把刚才的内容整理成一张思维导图：用 coisle.ui/v1 的 diagram 块输出，节点不超过 12 个，保留因果或层级关系。'
     case 'start_lesson':
       return '请基于刚才的内容上一节 10 分钟微课：先给一个具体例子，再给定义与直觉，最后出一道检查理解的小题（先不给答案）。'
+    // v7 S10：站内不再代做内置小游戏/内置实验。缺交互时给用户一个"现写"的入口，
+    // 由模型按本节课的知识点输出自包含的 code 块，而不是塞一个目录里的现成玩具。
+    case 'start_game':
+      return '请用 coisle.ui/v1 的 code 块（kind=html）为刚才的内容现写一局能玩的小游戏：目标、操作、判定、得分、重开都写在这一个自包含文件里，配色用 CSS 变量，并在块上写一句 caption 说明它在练什么。不要用站内预置的内置小游戏目录。'
+    case 'start_lab':
+      return '请用 code 块（kind=html）或 sim 的 model 引擎为刚才的内容现写一个可动手的实验：给出可调参数、先让学生预测、再观察结果，内容按本题现写，不要套用固定模板。'
     default:
       return ''
   }

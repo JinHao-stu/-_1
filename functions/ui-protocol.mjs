@@ -65,18 +65,18 @@ export const UI_MODEL_PROTOCOL = [
   '- code：当场生成的交互（受控之外的形态）。kind 取 html（自包含 HTML/CSS/JS 应用、可操作的大型游戏与实验）/svg（复杂手绘矢量图，允许 <defs> 渐变等标准 SVG）/mermaid（流程图、时序、状态机、甘特）。必须给 caption 说明它展示什么；可给 title、height、loadingMessages。规则：单文件自包含、不请求同源数据、外部脚本只允许 cdn.jsdelivr.net / unpkg.com / esm.sh / cdnjs.cloudflare.com、不得读写宿主存储或父窗口、必须能在无网络时降级显示。需要让用户操作并回传结果时，在代码里调用父页面注入的 COISLE.send(text)。',
   '- 视觉纪律（code 与 svg 都适用）：颜色用 CSS 变量（--accent/--ink-1/--ink-2/--bg-1/--bg-2/--line），不要写死只适配亮色的十六进制；字重只用 400/500；标题 sentence case；不要渐变、外阴影、模糊（流式渲染会闪）；每个图必须有图注与数据来源行；交互元素要有可见焦点态。',
   '- image：只接受 https 图片或内联 SVG data URL；加载失败会显示 alt 与说明。',
-  '- sim：交互实验。engine 取 clt/regression/bayes/projectile（内置），或 model（声明式“参数 → 模型 → 曲线”：给 params、model.var、model.range、model.series 的 x/y 表达式）。覆盖物理、统计、经济等可用公式表达的模型，例如抛体 x=v0*cos(a)*t、y=v0*sin(a)*t-0.5*g*t^2；指数增长 y=a*exp(r*t)；线性供需 y=a-b*x。',
-  '- game：可玩小游戏。game 取 memory（配对翻牌）/connect（概念连线）/rush（限时选择闯关）/matching（配对）/ordering（排序）/sorting（分类排序）、统计游戏 plinko（弹球板：小球随机下落落槽，直观展示样本均值→钟形，可改 n/小球数/重放）与 dice_heavy（重骰子：掷 n 枚骰子取平均，n 可拖，右侧直方图）；以及真实沙箱 HTML 游戏 market_shop（开小店/当市长：定价、进货、供需、预算与分数）与 plinko_challenge（弹球板挑战：有限小球、目标槽、得分与反馈）；另有现成益智沙箱游戏 open_2048（数字合成）、open_hanoi（汉诺塔）、open_nim（尼姆博弈）、open_life（生命游戏）、math_defender（数学守卫），选中即玩、不需要额外素材。给出 items（配对项）或 questions（闯关题），纯前端计分。',
+  '- sim：交互实验容器。engine 取 model（声明式“参数 → 模型 → 曲线”：给 params、model.var、model.range、model.series 的 x/y 表达式），或 clt/regression/bayes/projectile（历史容器，只保证算法在跑，controls/predict/task 必须由你按本题现写，不许照抄固定参数）。覆盖物理、统计、经济等可用公式表达的模型，例如抛体 x=v0*cos(a)*t、y=v0*sin(a)*t-0.5*g*t^2；指数增长 y=a*exp(r*t)；线性供需 y=a-b*x。要演示的东西不在这些模型里，就写 code 块（kind=html）现做一个。',
+  '- game：⚠️ 历史兼容块，只用于渲染 v7 之前生成的旧课程，新回答不要再输出它。要让学生玩，就用 code 块（kind=html）现写一局可操作的游戏：目标、操作、判定、得分、重开都写在代码里；需要大作品就走分步生成（/api/game/jobs）。服务端遇到目录里的内置游戏 id 会直接丢弃并记为缺口，不会替你换成一个能玩的内置游戏。',
   '- quiz：主动考核（正确项会被服务端剥离），每个选项必须写 feedback。',
   '- steps：分步例题；compare：对比表；video：有真实 B 站/YouTube 链接或 BV 号/视频 id 时优先给可播放 video 块（provider + id + url），站内会直接起播放器；没有真实链接时改用 video_suggestion，绝不编造视频 id。',
   '- 需要视频时先调 search_video 拿真实 bvid：命中就给 video 块；未命中就如实说「没查到」，可以改给搜索页链接，绝不编造视频 id。',
   '- video_suggestion：视频/百科建议。provider 取 bilibili/youtube（播放器）/baike/wiki（百科页链接），给 title、reason（“你也可以看这个：…”）与 https url；bilibili/youtube 另给 id（BV 号等）用于播放器。每节课建议 1–2 个。',
   '- review_note 复习笔记（items:[{k,v}]）；mistake_set 错题集（items:[{wrong,right,why}]）；flashcards 闪卡（items:[{q,a}]）；one_page 一页小结（md，很短）。结尾四件套：复习笔记 + 错题集 + 闪卡 + 一页小结。',
-  '- lab_library：实验库入口卡（标题 + 可选 labs id 列表），让新用户看到 clt/regression/bayes/projectile/经济学模型/自建模型与 HTML 小游戏，一键试玩；不需要正文解释。',
+  '- lab_library：实验库入口卡，只是一个**容器**（标题 + 一句怎么玩的话）。新回答不要填 labs 列表——里面放的是你这一节现生成的实验，不是内置清单；服务端会把生成路径里的 labs 列表清空。旧课程里写死的 clt/regression/bayes/projectile/market_shop/plinko_challenge 仍然照旧打开。',
   '- plan_tasks：严格老师的强制练习 / 课后作业 / 背诵任务与日程（items:[{title,kind,due,start,minutes,course,note}]）。只展示与加入现有计划，不新增后端路由。',
   '### 硬规则',
   '- 能画就画：概念关系、结构、几何、函数、数据、流程，优先用 svg/diagram/plot/sim，不要只写文字。',
-  '- 用户明确要求“画图 / 矢量图 / 思维导图 / 结构图 / 图表 / 函数图像 / 小游戏 / 实验 / 交互”时，必须输出对应块（svg / diagram / plot / game / sim）；只在正文里描述而没有块，视为未完成。',
+  '- 用户明确要求“画图 / 矢量图 / 思维导图 / 结构图 / 图表 / 小游戏 / 实验 / 交互”时，必须输出对应块（svg / diagram / plot / sim / code）；游戏与实验一律用 code 块（kind=html）现写，只在正文里描述而没有块，视为未完成。',
   '- 用户要求“思维导图”时用 diagram 块，不要在正文里用缩进列表冒充导图。',
   '- 禁止编造数据：图中的数值、曲线、统计量必须来自题面、已知公式或明示假设；示意图标 caption 为“示意”，不要伪造精确数据。',
   '- 一次回复最多 6 块；正文能讲清的小点不要堆块；除 code 块外不要在正文里输出 HTML 或脚本，code 块里的代码也必须自包含、不碰宿主。',
@@ -133,13 +133,36 @@ export const UI_LIMITS = Object.freeze({
 })
 
 const FIGURE_SHAPES = new Set(['rect', 'circle', 'line', 'path', 'polyline', 'text'])
-const GAME_TYPES = [
+
+// ------------------------------------------------------------------
+// 内置小游戏目录（S10：历史兼容，只读不写）
+// ------------------------------------------------------------------
+// 这份清单以前是「模型选游戏、前端出内容」的白名单：模型只要写 game:"plinko"，
+// 画面、规则、反馈全是本地预先写好的——那就是用户要拆掉的"垃圾内置"。
+// 现在它只剩一个用途：把改动之前生成的旧文档渲染出来（兼容红线，不能开天窗）。
+// 生成路径一律走 normalizeUiDocument(blocks, { generatedFirst: true })，
+// 那里遇到目录里的 id 会丢弃并记 generatedGaps，由模型现写 code 块（html/svg/mermaid）
+// 或 /api/game/jobs 的分步生成流水线承担，绝不静默换成内置游戏。
+export const LEGACY_GAME_TYPES = Object.freeze([
   'ordering', 'matching', 'sorting', 'memory', 'connect', 'rush',
   'plinko', 'dice_heavy', 'market_shop', 'mayor', 'plinko_challenge',
-]
+])
 
-// 内置开源沙箱游戏：前端 games/open-source.js 有实现，模型只选游戏，不需要素材。
-export const OPEN_GAME_TYPES = ['open_2048', 'open_hanoi', 'open_nim', 'open_life', 'math_defender']
+// 内置开源沙箱游戏：前端 games/open-source.js 有实现。同样只在读旧数据时渲染。
+export const OPEN_GAME_TYPES = Object.freeze(['open_2048', 'open_hanoi', 'open_nim', 'open_life', 'math_defender'])
+
+/** 内置游戏 id 全集：渲染器用它判断"这是历史目录"，生成器用它拒绝目录。 */
+export const BUILTIN_GAME_IDS = Object.freeze([...LEGACY_GAME_TYPES, ...OPEN_GAME_TYPES])
+
+export function isBuiltinGameId(value) {
+  return BUILTIN_GAME_IDS.includes(String(value ?? '').trim())
+}
+
+/** 生成路径丢弃内置交互时的稳定原因码（写进 dropped/generatedGaps，供事件与 UI 复用）。 */
+export const DROP_BUILTIN_GAME = 'builtin_game_not_generated'
+export const GENERATED_INTERACTION_REASON = 'builtin_interaction_requires_generation'
+
+const GAME_TYPES = LEGACY_GAME_TYPES
 
 const text = (value, max = UI_LIMITS.text) => String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max)
 // Markdown 字段保留换行，只清掉除 \n 外的控制字符。
@@ -1008,6 +1031,8 @@ function normalizeRushQuestion(raw) {
 }
 
 function normalizeGame(block) {
+  // 目录内 id → 旧文档的渲染路径。新内容不该走到这里：generatedFirst 时
+  // normalizeUiDocument 会先把这种块丢弃并记进 generatedGaps。
   if (!GAME_TYPES.includes(block.game) && !OPEN_GAME_TYPES.includes(block.game)) return null
   // 内置开源沙箱游戏：只需要选题目，素材由前端游戏库自带。
   if (OPEN_GAME_TYPES.includes(block.game)) {
@@ -1310,15 +1335,27 @@ function normalizeOnePage(block) {
 // v12：实验库入口 / 严格老师作业与日程
 // ------------------------------------------------------------------
 
-function normalizeLabLibrary(block) {
+function normalizeLabLibrary(block, options = {}) {
   const ids = (Array.isArray(block.labs) ? block.labs : Array.isArray(block.items) ? block.items : [])
     .slice(0, UI_LIMITS.labLibrary)
     .map((item) => (typeof item === 'string' ? item : item?.id))
     .map((id) => text(id, 60))
     .filter(Boolean)
+  // 生成路径：实验库只作为**容器**出现——它不罗列内置实验，也不替用户决定玩哪个，
+  // 里面的内容由模型现写（sim 的参数/曲线，或 code 的整页应用）或学习者自己的材料填。
+  // 旧文档仍然带 labs 列表，照旧渲染（兼容红线）。
+  if (options.generatedFirst) {
+    return withMeta({
+      type: 'lab_library',
+      labs: [],
+      mode: 'generate',
+      prompt: text(block.prompt, 300) || '这一节的实验要现生成：先预测，再动手调参数，最后把结果写回账本。',
+    }, block)
+  }
   return withMeta({
     type: 'lab_library',
     labs: ids,
+    mode: 'catalog',
     prompt: text(block.prompt, 300) || '选一个实验，先预测、再动手、最后观察变化；每个实验都能直接试玩。',
   }, block)
 }
@@ -1398,11 +1435,21 @@ function buildFallbackText(blocks, meta) {
 }
 
 /**
- * 归一化一份 UI 文档。返回 { doc, dropped }；doc 为 null 表示整份不可用。
+ * 归一化一份 UI 文档。返回 { doc, dropped, generatedGaps }；doc 为 null 表示整份不可用。
+ *
+ * options.generatedFirst = true 时按**生成路径**处理：
+ *  - 命中内置游戏目录的 game 块一律丢弃，原因记 DROP_BUILTIN_GAME；
+ *  - lab_library 收成空容器（内容由模型填）；
+ *  - 文档里没有任何现生成的交互（code 块 / 模型自写的 sim）时，
+ *    generatedGaps 里带上 GENERATED_INTERACTION_REASON，调用方据此产出"可重试的降级结果"。
+ * 默认（不传）= 读取已落库的旧文档：内置游戏照旧渲染，一个像素都不改。
  */
-export function normalizeUiDocument(input) {
+export function normalizeUiDocument(input, options = {}) {
+  const generatedFirst = options?.generatedFirst === true
   const raw = Array.isArray(input) ? input[0] : input
-  if (!raw || typeof raw !== 'object' || raw.protocol !== UI_PROTOCOL) return { doc: null, dropped: [] }
+  if (!raw || typeof raw !== 'object' || raw.protocol !== UI_PROTOCOL) {
+    return { doc: null, dropped: [], generatedGaps: [] }
+  }
   const dropped = []
   const blocks = []
   const list = Array.isArray(raw.blocks) ? raw.blocks.slice(0, UI_LIMITS.maxBlocks * 2) : []
@@ -1420,7 +1467,15 @@ export function normalizeUiDocument(input) {
       case 'code': normalized = normalizeCode(block); break
       case 'image': normalized = normalizeImage(block); break
       case 'sim': normalized = normalizeSim(block); break
-      case 'game': normalized = normalizeGame(block); break
+      case 'game': {
+        if (generatedFirst && isBuiltinGameId(block?.game)) {
+          dropped.push({ index, type: 'game', reason: DROP_BUILTIN_GAME, game: text(block?.game, 40) })
+          break
+        }
+        normalized = normalizeGame(block)
+        if (normalized && isBuiltinGameId(normalized.game)) normalized.legacy = true
+        break
+      }
       case 'quiz': normalized = normalizeQuiz(block); break
       case 'diagnostic': normalized = normalizeQuiz(block, 'diagnostic'); break
       case 'post_check': normalized = normalizeQuiz(block, 'post_check'); break
@@ -1432,7 +1487,7 @@ export function normalizeUiDocument(input) {
       case 'mistake_set': normalized = normalizeMistakeSet(block); break
       case 'flashcards': normalized = normalizeFlashcards(block); break
       case 'one_page': normalized = normalizeOnePage(block); break
-      case 'lab_library': normalized = normalizeLabLibrary(block); break
+      case 'lab_library': normalized = normalizeLabLibrary(block, options); break
       case 'plan_tasks': normalized = normalizePlanTasks(block); break
       default: {
         const kind = text(block?.type || 'unknown', 40)
@@ -1458,7 +1513,16 @@ export function normalizeUiDocument(input) {
     if (normalized) blocks.push(normalized)
     else if (!dropped.some((item) => item.index === index)) dropped.push({ index, type: block?.type || 'unknown', reason: 'invalid' })
   }
-  if (!blocks.length) return { doc: null, dropped }
+  // 生成路径的"还缺什么"：交互必须由模型现写（code 块，或自带参数/任务的 sim）。
+  // 只出现内置目录游戏 = 用模板冒充生成，这里如实标成缺口而不是假装交付了。
+  const generatedGaps = []
+  if (generatedFirst) {
+    const hasGeneratedInteraction = blocks.some((block) => block.type === 'code'
+      || (block.type === 'sim' && Array.isArray(block.controls) && block.controls.length > 0))
+    const neededInteraction = dropped.some((item) => item.reason === DROP_BUILTIN_GAME)
+    if (neededInteraction && !hasGeneratedInteraction) generatedGaps.push(GENERATED_INTERACTION_REASON)
+  }
+  if (!blocks.length) return { doc: null, dropped, generatedGaps }
   return {
     doc: {
       protocol: UI_PROTOCOL,
@@ -1470,25 +1534,33 @@ export function normalizeUiDocument(input) {
       },
     },
     dropped,
+    generatedGaps,
   }
+}
+
+/** 渲染器用这个判断「这一格是历史内置目录，新内容请现生成」。 */
+export function isLegacyInteractionBlock(block) {
+  return Boolean(block) && block.type === 'game' && isBuiltinGameId(block.game)
 }
 
 const FENCE = /```(?:coisle-ui|coisle\.ui)\s*([\s\S]*?)```/gi
 
 /** 从模型文本中剥离 UI 围栏；坏块丢弃，正文保留。 */
-export function parseUiDocument(value) {
+export function parseUiDocument(value, options = {}) {
   const source = String(value ?? '')
   const docs = []
   const dropped = []
+  const generatedGaps = []
   let match
   let count = 0
   while ((match = FENCE.exec(source)) && count < 2) {
     count += 1
     try {
       const parsed = JSON.parse(match[1].trim())
-      const result = normalizeUiDocument(parsed)
+      const result = normalizeUiDocument(parsed, options)
       if (result.doc) docs.push(result.doc)
       dropped.push(...result.dropped)
+      generatedGaps.push(...(result.generatedGaps || []))
     } catch {
       dropped.push({ index: count, type: 'unparseable', reason: 'bad_json' })
     }
@@ -1498,11 +1570,12 @@ export function parseUiDocument(value) {
     text: source.replace(FENCE, '').replace(/\n{3,}/g, '\n\n').trim(),
     docs,
     dropped,
+    generatedGaps: [...new Set(generatedGaps)],
   }
 }
 
 /** 服务端二次校验：只检查结构与安全，不依赖前端 registry。 */
-export function validateBlocksForServer(blocks) {
-  const { doc, dropped } = normalizeUiDocument({ protocol: UI_PROTOCOL, blocks })
-  return { ok: Boolean(doc), doc, dropped }
+export function validateBlocksForServer(blocks, options = {}) {
+  const { doc, dropped, generatedGaps } = normalizeUiDocument({ protocol: UI_PROTOCOL, blocks }, options)
+  return { ok: Boolean(doc), doc, dropped, generatedGaps }
 }

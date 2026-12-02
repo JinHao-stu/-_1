@@ -16,7 +16,7 @@
  * normalizeUiDocument（后者会把第 7 块起丢弃）。
  */
 
-import { normalizeUiDocument, UI_PROTOCOL } from './ui-protocol.mjs'
+import { normalizeUiDocument, UI_PROTOCOL, isBuiltinGameId, DROP_BUILTIN_GAME, GENERATED_INTERACTION_REASON } from './ui-protocol.mjs'
 import { shouldWithhold } from './disclosure.mjs'
 import {
   buildBriefPrompt,
@@ -215,24 +215,28 @@ function rehydrateQuiz(block) {
   }
 }
 
-function normalizeRawBlocks(rawBlocks) {
+function normalizeRawBlocks(rawBlocks, options = {}) {
   const blocks = []
   const dropped = []
+  const generatedGaps = []
   for (const [index, raw] of (Array.isArray(rawBlocks) ? rawBlocks : []).slice(0, 32).entries()) {
     if (!raw || typeof raw !== 'object') {
       dropped.push({ index, type: 'unknown', reason: 'not_object' })
       continue
     }
     const block = rehydrateQuiz(raw)
-    const result = normalizeUiDocument({ protocol: UI_PROTOCOL, blocks: [block] })
+    const result = normalizeUiDocument({ protocol: UI_PROTOCOL, blocks: [block] }, options)
     const normalized = result.doc?.blocks?.[0]
     if (normalized) {
       blocks.push(normalized)
     } else {
       dropped.push({ index, type: block.type || 'unknown', reason: result.dropped?.[0]?.reason || 'invalid' })
     }
+    for (const gap of result.generatedGaps || []) {
+      if (!generatedGaps.includes(gap)) generatedGaps.push(gap)
+    }
   }
-  return { blocks, dropped }
+  return { blocks, dropped, generatedGaps }
 }
 
 // 前端 DiagramBlock 走 buildMindTree，缺 id 的节点会被整棵丢掉；这里统一补确定性 id。
@@ -485,8 +489,12 @@ function composeText(blocks, { title = '', oneLine = '' } = {}) {
       }
       continue
     }
+    if (block.type === 'code') {
+      parts.push(`## ${block.title || '现生成的交互'}\n\n${block.caption || '这一段是模型按本节课现写的可操作内容：先预测，再动手。'}`)
+      continue
+    }
     if (block.type === 'lab_library') {
-      parts.push(`## ${block.title || '实验库：自己挑一个动手'}\n\n${block.prompt || 'clt / regression / bayes / projectile / 经济模型 / 自建模型 / HTML 小游戏，点开即可试玩。'}`)
+      parts.push(`## ${block.title || '实验槽位：这一节的实验现生成'}\n\n${block.prompt || '实验内容按本节课现生成：先预测、再动手、最后把结果写回账本。'}`)
       continue
     }
     if (block.type === 'plan_tasks') {
@@ -554,8 +562,8 @@ function deriveOneLine(blocks) {
   return trimOneLine(first || '')
 }
 
-function prepareDraft(rawBlocks, { concept = '', outline = null, oneLine = '', title = '', source = 'draft' } = {}) {
-  const { blocks, dropped } = normalizeRawBlocks(rawBlocks)
+function prepareDraft(rawBlocks, { concept = '', outline = null, oneLine = '', title = '', source = 'draft', generatedFirst = false } = {}) {
+  const { blocks, dropped, generatedGaps } = normalizeRawBlocks(rawBlocks, { generatedFirst })
   const fitted = fitBlocks(blocks)
   const chosenTitle = inline(title || outline?.title, 90) || `${concept || '这节概念课'}：一节课讲透`
   const chosenOneLine = trimOneLine(oneLine || outline?.oneLine || deriveOneLine(fitted) || genericOneLine(concept))
@@ -572,6 +580,7 @@ function prepareDraft(rawBlocks, { concept = '', outline = null, oneLine = '', t
       chars: countChars(text),
       blocks: fitted.map((block) => block.type),
       dropped,
+      generatedGaps,
       normalized: true,
     },
   }
@@ -634,7 +643,10 @@ export function validateLesson(lesson) {
   const hasExample = blocks.some((block) => block.type === 'prose'
     && /生活化例子|举个例子|例如|比如|设想|先算一个真事|拿.{0,12}来说|以.{1,20}为例/.test(block.md || ''))
   const hasVisual = blocks.some((block) => ['svg', 'diagram'].includes(block.type))
-  const hasExperiment = blocks.some((block) => ['sim', 'plot'].includes(block.type))
+  // 模型现写的 html 代码块（整页应用）是实验与游戏的新一代载体（S10）：
+  // 内置游戏目录被降级成缺口之后，只有这种块才算"这一节真的有可操作的东西"。
+  const generatedApp = (block) => block?.type === 'code' && block?.kind === 'html'
+  const hasExperiment = blocks.some((block) => ['sim', 'plot'].includes(block.type) || generatedApp(block))
   const stepsBlocks = blocks.filter((block) => block.type === 'steps')
   const stepsItems = stepsBlocks.flatMap((block) => block.items || [])
   const hasSteps = stepsItems.length >= 3
@@ -646,7 +658,7 @@ export function validateLesson(lesson) {
     const shape = diagramShape(block.tree)
     return shape.nodes >= 12 && shape.nodes <= 24 && shape.branches >= 3 && shape.branches <= 5
   })
-  const hasGame = blocks.some((block) => block.type === 'game') || /动手任务/.test(allText)
+  const hasGame = blocks.some((block) => block.type === 'game') || blocks.some(generatedApp) || /动手任务/.test(allText)
   const planTasks = blocks.find((block) => block.type === 'plan_tasks' && (block.items || []).length >= 2)
   const hasHomework = Boolean(planTasks)
     && (planTasks.items || []).some((item) => item.kind === 'homework' || /作业/.test(item.title || ''))
@@ -771,184 +783,83 @@ function buildConclusion({ concept = '', outline = null, oneLine = '' } = {}) {
 
 
 
-function makeCltSimBlock() {
-  return {
-    type: 'sim',
-    engine: 'clt',
-    title: '亲手把偏态磨成钟形',
-    caption: '实验从右偏的指数分布里反复抽样；先在心里选一个答案，再拖动样本量 n。',
-    controls: [
-      { id: 'n', label: '样本量 n', min: 1, max: 200, step: 1, value: 5 },
-      { id: 'batch', label: '每轮抽样组数', min: 100, max: 1200, step: 100, value: 800 },
-    ],
-    predict: {
-      prompt: '把 n 从 5 调到 50，样本均值的直方图会怎么变？',
-      options: ['更宽、更偏', '更窄、更接近钟形', '完全不变'],
-    },
-    task: '先把 n 调到 1，再逐步调到 50，观察直方图宽度和偏度读数；最后回答：宽度大约缩小到原来的几分之一？',
-  }
-}
-
+// ------------------------------------------------------------------
+// 实验容器（S10：只给容器与选它的理由，内容一律现生成）
+// ------------------------------------------------------------------
+// 学科判定的正则：simEngineFor（大纲里的实验槽提示）与容器选择器共用。
 const ECONOMICS_RE = /经济|供需|供给|需求|价格|定价|市场|利润|成本|收入|预算|税收|市长|开店|小店|垄断|弹性/i
 const PHYSICS_RE = /抛体|平抛|斜抛|projectile|运动学|加速度|牛顿|重力|轨道|受力|速度变化|力的分解/i
 
-/**
- * v12：按问题/概念选择实验，而不是每节课都塞同一个固定实验。
- * 返回 { engine, labId, title, reason, sim? }；sim 为可直接落库的 sim 块。
- */
-export function pickLessonExperiment(concept = '', question = '') {
-  const text = `${concept} ${question}`
-  if (isCenterLimit(text)) {
-    return {
-      engine: 'clt',
-      labId: 'clt',
-      title: '中心极限定理：让偏态长成钟形',
-      reason: '这个问题问的是“样本均值的分布怎么变”，最合适的是反复抽样实验。',
-      sim: makeCltSimBlock(),
-    }
-  }
-  if (/线性回归|回归分析|regression|\bols\b|拟合|残差/i.test(text)) {
-    return {
-      engine: 'regression',
-      labId: 'regression',
-      title: '最小二乘回归：拖动噪声与曲率',
-      reason: '问题涉及拟合线、残差或离群点，用回归实验拖动参数最直观。',
-      sim: {
-        type: 'sim',
-        engine: 'regression',
-        title: '动手实验：线为什么会被一个点拉偏',
-        caption: '拖动噪声、曲率和离群点，观察拟合线、R² 与残差怎样响应。',
-        controls: [
-          { id: 'slope', label: '真实斜率', min: -2, max: 2, step: 0.1, value: 0.8 },
-          { id: 'noise', label: '噪声 σ', min: 0, max: 2, step: 0.05, value: 0.6 },
-          { id: 'curve', label: '曲率', min: 0, max: 1, step: 0.05, value: 0 },
-        ],
-        predict: {
-          prompt: '把一个点拖远（离群点）后，斜率会怎么变？',
-          options: ['被明显拉偏', '完全不变', 'R² 一定升高'],
-        },
-        task: '先预测，再制造一个离群点；观察斜率和 R²，最后说明“高 R² 为什么不等于模型正确”。',
-      },
-    }
-  }
-  if (/贝叶斯|bayes|后验|先验|阳性|假阳性|基础率/i.test(text)) {
-    return {
-      engine: 'bayes',
-      labId: 'bayes',
-      title: '贝叶斯更新：阳性结果有多可信',
-      reason: '问题里有先验、检测或假阳性，用贝叶斯实验能直接看到后验怎么被基础率拉动。',
-      sim: {
-        type: 'sim',
-        engine: 'bayes',
-        title: '动手实验：把基础率拖到 1%',
-        caption: '固定灵敏度与假阳性率，拖基础率，看“阳性”到底有多可信。',
-        controls: [
-          { id: 'prior', label: '基础率', min: 0.1, max: 90, step: 0.1, value: 1 },
-          { id: 'sensitivity', label: '灵敏度', min: 50, max: 100, step: 1, value: 99 },
-          { id: 'falsePositive', label: '假阳性率', min: 0.5, max: 50, step: 0.5, value: 5 },
-        ],
-        predict: {
-          prompt: '基础率 1%、检测 99% 准确、假阳性 5%，阳性者真患病概率最接近？',
-          options: ['约 95%', '约 17%', '约 1%'],
-        },
-        task: '先选一个答案，再把假阳性率从 5% 调到 1%；记录后验变化，并解释基础率谬误。',
-      },
-    }
-  }
-  if (PHYSICS_RE.test(text) || /抛体|平抛|斜抛|projectile/i.test(text)) {
-    return {
-      engine: 'projectile',
-      labId: 'projectile',
-      title: '抛体运动：角度、射程与最高点',
-      reason: '问题涉及轨迹、角度或射程，用抛体实验拖动角度和重力最直观。',
-      sim: {
-        type: 'sim',
-        engine: 'projectile',
-        title: '动手实验：45° 为什么最远',
-        caption: '固定初速度，拖动发射角和重力，观察轨迹、射程与最高点。',
-        controls: [
-          { id: 'speed', label: '初速度 v₀', min: 10, max: 60, step: 1, value: 25 },
-          { id: 'angle', label: '发射角 θ', min: 5, max: 85, step: 1, value: 45 },
-          { id: 'gravity', label: '重力 g', min: 1.6, max: 20, step: 0.1, value: 9.81 },
-        ],
-        predict: {
-          prompt: '固定初速度，把角度从 30° 改到 60°，射程会？',
-          options: ['60° 更远', '两者相同', '30° 更远'],
-        },
-        task: '先预测，再分别拖到 30°、45°、60°；记录射程，并解释为什么 45° 最大。',
-      },
-    }
-  }
-  if (ECONOMICS_RE.test(text)) {
-    return {
-      engine: 'model',
-      labId: 'economics-supply-demand',
-      title: '供需与定价：价格一动，需求怎么让',
-      reason: '问题涉及价格、成本或预算，用可拖动的供需模型比固定实验更贴题。',
-      sim: {
-        type: 'sim',
-        engine: 'model',
-        title: '动手实验：找到让利润最大的价格',
-        caption: '需求随价格下降，供给随价格上升；拖动收入与成本，观察交点与利润。',
-        controls: [
-          { id: 'income', label: '居民收入', min: 0.5, max: 2, step: 0.1, value: 1 },
-          { id: 'cost', label: '进货成本', min: 1, max: 8, step: 0.5, value: 3 },
-        ],
-        model: {
-          var: 'p',
-          range: { min: 1, max: 20, samples: 120 },
-          xLabel: '价格 p',
-          yLabel: '数量 q',
-          series: [
-            { label: '需求 D', y: 'max(0, 18*income - p)' },
-            { label: '供给 S', y: '2*p - cost' },
-          ],
-        },
-        predict: {
-          prompt: '把居民收入调高，需求曲线会往哪边移动？',
-          options: ['整体上移', '整体下移', '完全不动'],
-        },
-        task: '先预测，再拖高收入；找到供需交点，说明“均衡价格”是怎么被两边同时决定的。',
-      },
-    }
-  }
-  return {
+// 这个表以前会连 controls / predict / task / 读数一起写死，于是每一节的实验
+// 都长成同一份模板——那正是"垃圾内置"。现在只回答两件事：
+//   1）这一节适合哪种实验容器（engine / labId 是给渲染器的桥，不是内容）；
+//   2）为什么是它（selection rationale，供 rubric 顾问与事件日志用）。
+// 参数区间、预测问题、动手任务、任何数字，必须由模型现写（sim 的 controls/task
+// 或 code 块的整页应用），或来自学习者自己的材料。本机一个都不造。
+const EXPERIMENT_CONTAINERS = [
+  {
+    match: isCenterLimit,
+    engine: 'clt',
+    labId: 'clt',
+    title: '反复抽样实验容器',
+    reason: '这个问题问的是"样本均值的分布怎么变"，需要能反复抽样的容器；总体形状、样本量区间和预测问题由模型按本题现写。',
+  },
+  {
+    match: (value) => /线性回归|回归分析|regression|\bols\b|拟合|残差/i.test(value),
+    engine: 'regression',
+    labId: 'regression',
+    title: '拟合与残差实验容器',
+    reason: '问题涉及拟合线、残差或离群点，需要一个能拖点重算的容器；数据点、噪声量级与要观察的量由模型现写，不在本机造数。',
+  },
+  {
+    match: (value) => /贝叶斯|bayes|后验|先验|阳性|基础率/i.test(value),
+    engine: 'bayes',
+    labId: 'bayes',
+    title: '贝叶斯更新实验容器',
+    reason: '问题里有先验、检测或假阳性，需要一个能拖动三者看后验的容器；具体基础率与选项由模型按题面现写。',
+  },
+  {
+    match: (value) => PHYSICS_RE.test(value),
+    engine: 'projectile',
+    labId: 'projectile',
+    title: '轨迹实验容器',
+    reason: '问题涉及轨迹、角度或射程，需要一个能改初速度与角度重算的容器；数值与要验证的猜想由模型现写。',
+  },
+  {
+    match: (value) => ECONOMICS_RE.test(value),
     engine: 'model',
-    labId: 'custom-learning-curve',
-    title: `自建实验：${inline(concept, 18) || '这个概念'}的练习曲线`,
-    reason: '没有现成实验能完全对上这个问题，就用声明式模型自建一个可调参的示意实验。',
-    sim: makeGenericModelSimBlock(concept),
-  }
+    labId: 'economics-supply-demand',
+    title: '供需模型容器（声明式）',
+    reason: '问题涉及价格、成本或预算，声明式模型容器能装住它；曲线表达式由模型现写，不在本机预设一条需求曲线。',
+  },
+]
+
+const DEFAULT_EXPERIMENT_CONTAINER = {
+  engine: 'model',
+  labId: 'generate-on-demand',
+  title: '现生成实验槽位',
+  reason: '没有现成模型能对上这个问题，就该由模型按本题写一个可交互的容器（sim 的 model 引擎或 code 块的整页应用），而不是套一个不相干的内置实验。',
 }
 
-
-/** 自建（model）实验：声明式参数 → 曲线，前端可直接拖动重算。 */
-function makeGenericModelSimBlock(concept) {
+/**
+ * 选实验**容器**（不选内容）。返回 { engine, labId, title, reason, container, generated, needs, slot, sim }。
+ * - container/generated/needs/slot：新契约，说明这一格还是空的，等模型或学习者材料填；
+ * - sim：恒为 null——保留这个键只为让老调用方读到"没有现成内容"而不是 undefined 崩溃；
+ * - engine/labId/reason：仍然给出，前端按容器开抽屉、事件日志按 labId 记账。
+ */
+export function pickLessonExperiment(concept = '', question = '') {
+  const haystack = `${concept} ${question}`
+  const hit = EXPERIMENT_CONTAINERS.find((item) => item.match(haystack)) || DEFAULT_EXPERIMENT_CONTAINER
   return {
-    type: 'sim',
-    engine: 'model',
-    title: '自建实验：把「练习」变成看得见的曲线',
-    caption: '这是示意模型，不是该概念的定量结论；拖动 k 看曲线陡峭程度。',
-    controls: [
-      { id: 'k', label: '掌握速度 k', min: 0.1, max: 1.5, step: 0.1, value: 0.5 },
-      { id: 'target', label: '目标熟练度', min: 0.5, max: 1, step: 0.05, value: 0.8 },
-    ],
-    model: {
-      var: 't',
-      range: { min: 0, max: 10, samples: 120 },
-      xLabel: '有效练习次数 t',
-      yLabel: '熟练度（示意）',
-      yRange: { min: 0, max: 1.15 },
-      series: [
-        { label: `「${inline(concept, 12)}」的熟练度`, y: '1-exp(-k*t)' },
-        { label: '目标线', y: 'target' },
-      ],
-    },
-    predict: {
-      prompt: '把掌握速度 k 调大，达到目标熟练度所需练习次数会？',
-      options: ['变少', '变多', '不变'],
-    },
-    task: '先预测，再拖动 k；记录曲线穿过目标线的位置，并说出这对你的复习节奏意味着什么。',
+    engine: hit.engine,
+    labId: hit.labId,
+    title: hit.title,
+    reason: hit.reason,
+    container: true,
+    generated: false,
+    needs: 'model',
+    slot: { type: 'sim', accept: ['sim', 'code'], legacyEngine: hit.engine, legacyLabId: hit.labId },
+    sim: null,
   }
 }
 
@@ -1178,15 +1089,50 @@ export function frontloadExperiment(blocks) {
 }
 
 /**
+ * 生成路径的交互降级（S10）。
+ * ------------------------------------------------------------
+ * 模型如果点名内置游戏目录（plinko / market_shop / memory / open_2048 …），
+ * 本机**不代做**：块丢掉、原因记下、标成缺口，让后面的 repair 步骤去要一个
+ * 现写的 code 块。读旧文档时不走这里（generatedFirst=false），旧课程照旧能玩。
+ * 返回 { blocks, dropped, needsGenerated, generatedInteraction }。
+ */
+export function demoteCannedInteractions(blocks, { generatedFirst = false } = {}) {
+  const list = Array.isArray(blocks) ? blocks : []
+  if (!generatedFirst) {
+    return { blocks: list, dropped: [], needsGenerated: false, generatedInteraction: list.some((block) => block?.type === 'game' || block?.type === 'sim' || block?.type === 'code') }
+  }
+  const dropped = []
+  const kept = []
+  for (const [index, block] of list.entries()) {
+    if (block?.type === 'game' && isBuiltinGameId(block.game)) {
+      dropped.push({ index, type: 'game', reason: DROP_BUILTIN_GAME, game: inline(block.game, 40) })
+      continue
+    }
+    kept.push(block)
+  }
+  const generatedInteraction = kept.some((block) => block?.type === 'code'
+    || (block?.type === 'sim' && Array.isArray(block.controls) && block.controls.length > 0))
+  return {
+    blocks: kept,
+    dropped,
+    needsGenerated: dropped.length > 0 && !generatedInteraction,
+    generatedInteraction,
+  }
+}
+
+/**
  * 结构整理：只补元信息、控块数、把交互前置，**不生产任何教学内容**。
  * ------------------------------------------------------------
  * 这里以前干的事是「缺哪种块就塞一个内置块」，还会强制把 sim 换成 CLT、
  * 给概率课补 plinko、给经济课补开店游戏——那正是每节课长得一模一样的原因。
  * 现在只整理不编造：真正缺什么，交给 advisory 说出来，由模型或老师决定补不补。
+ * generatedFirst（生成路径）时额外做一件事：把模型点名的内置游戏降级成缺口。
  */
-function ensureModalities(draft, { concept = '', outline = null, question = '', plan = null, now = new Date() } = {}) {
+function ensureModalities(draft, { concept = '', outline = null, question = '', plan = null, now = new Date(), generatedFirst = false } = {}) {
   let blocks = [...draft.ui.blocks]
   const meta = { ...draft.meta }
+  const demoted = demoteCannedInteractions(blocks, { generatedFirst })
+  blocks = demoted.blocks
   const initial = validateLesson({ text: draft.text, ui: { ...draft.ui, blocks }, meta })
 
   // 元信息可以机械补齐：一句话结论来自大纲或已有正文，不是新造的知识点。
@@ -1201,14 +1147,35 @@ function ensureModalities(draft, { concept = '', outline = null, question = '', 
 
   blocks = capLessonBlocks(blocks)
   blocks = frontloadExperiment(blocks)
-  // 实验只作为「建议」透出：模型已经给了 sim 就不动，没给也不替它造一个。
+  // 实验只作为「容器建议」透出：模型已经给了 sim/code 就不动，没给也不替它造一个。
   const experiment = pickLessonExperiment(concept, question)
   meta.experiment = {
     engine: experiment.engine,
     labId: experiment.labId,
     title: experiment.title,
     reason: experiment.reason,
-    suggested: !blocks.some((block) => block.type === 'sim' || block.type === 'plot'),
+    container: experiment.container,
+    generated: blocks.some((block) => block?.type === 'sim' || block?.type === 'code'),
+    needs: experiment.needs,
+    slot: experiment.slot,
+    suggested: !blocks.some((block) => block.type === 'sim' || block.type === 'plot' || block.type === 'code'),
+  }
+  if (generatedFirst || demoted.dropped.length || (Array.isArray(meta.interaction?.dropped) && meta.interaction.dropped.length)) {
+    // 分节归一化已经丢过一次内置目录时，这一轮不能再把记录抹掉：
+    // 降级课程要还能说清「为什么这一节没有可玩的东西」，否则巡检与用户看到的都是沉默的空壳。
+    const inherited = Array.isArray(meta.interaction?.dropped) ? meta.interaction.dropped : []
+    const dropped = [...inherited, ...demoted.dropped]
+    const needsGenerated = demoted.needsGenerated || (dropped.length > 0 && !demoted.generatedInteraction)
+    meta.interaction = {
+      generatedFirst,
+      dropped,
+      needsGenerated,
+      generatedInteraction: demoted.generatedInteraction,
+      reason: needsGenerated ? GENERATED_INTERACTION_REASON : '',
+      retryable: needsGenerated,
+    }
+    const gaps = [...new Set([...(Array.isArray(meta.generatedGaps) ? meta.generatedGaps : []), ...(needsGenerated ? [GENERATED_INTERACTION_REASON] : [])])]
+    if (gaps.length) meta.generatedGaps = gaps
   }
   meta.segments = lessonSegments(blocks)
   return { blocks, meta, repaired: [], advisory: initial.missing }
@@ -1218,9 +1185,14 @@ function ensureModalities(draft, { concept = '', outline = null, question = '', 
 /**
  * 校验并补齐缺失模态（确定性；不调用模型）。
  * 输入可以是 { text, ui }、coisle.ui 文档或块数组。
+ *
+ * options.generatedFirst = true：这是**生成路径**（模型刚产出的草稿），
+ * 内置游戏目录的块会被降级成缺口（见 demoteCannedInteractions）。
+ * 默认 false：读已落库的旧文档，块一个不动，照旧渲染（兼容红线）。
  */
 export function normalizeLesson(input, options = {}) {
   const opts = options || {}
+  const generatedFirst = opts.generatedFirst === true
   const concept = opts.concept || input?.meta?.concept || input?.meta?.lesson?.concept || ''
   const outline = opts.outline || null
   let draft
@@ -1233,6 +1205,7 @@ export function normalizeLesson(input, options = {}) {
       oneLine: opts.oneLine || input?.meta?.oneLine || input?.meta?.lesson?.oneLine || '',
       title: opts.title || input?.meta?.title || input?.meta?.lesson?.title || '',
       source: opts.source || input?.meta?.source || 'draft',
+      generatedFirst,
     })
   }
   const ensured = ensureModalities(draft, {
@@ -1241,6 +1214,7 @@ export function normalizeLesson(input, options = {}) {
     question: opts.question || '',
     plan: opts.plan || null,
     now: opts.now instanceof Date ? opts.now : new Date(opts.now || Date.now()),
+    generatedFirst,
   })
   const text = composeText(ensured.blocks, { title: ensured.meta.title, oneLine: ensured.meta.oneLine })
   const ui = makeDoc(ensured.blocks, {
@@ -1251,6 +1225,7 @@ export function normalizeLesson(input, options = {}) {
   const meta = {
     ...ensured.meta,
     concept,
+    generatedFirst,
     chars: countChars(text),
     blocks: ensured.blocks.map((block) => block.type),
     repaired: [
@@ -1271,6 +1246,7 @@ export function normalizeLesson(input, options = {}) {
   ui.meta.lesson.segments = ensured.meta.segments
   ui.meta.lesson.segmentSize = LESSON_LIMITS.blocksPerSegment
   ui.meta.lesson.experiment = ensured.meta.experiment
+  ui.meta.lesson.interaction = ensured.meta.interaction || null
   ui.meta.lesson.homework = ensured.meta.homework || null
   ui.meta.lesson.learnerProfile = learnerProfile
   ui.meta.lesson.conclusion = conclusion
@@ -1541,6 +1517,7 @@ export function buildLessonFallback(concept, options = {}) {
     question: options.question || '',
     plan: options.plan || null,
     now: options.now instanceof Date ? options.now : new Date(options.now || Date.now()),
+    generatedFirst: true,
   })
   lesson.meta.source = 'degraded'
   lesson.meta.reason = reason
@@ -1799,6 +1776,7 @@ export async function buildLesson({
         title: outline.title,
         oneLine: outline.oneLine,
         source: 'model',
+        generatedFirst: true,
       })
       recovered.meta.stages = stages
       recovered.meta.source = 'hybrid'
@@ -1818,6 +1796,7 @@ export async function buildLesson({
       concept: topic,
       outline,
       source: 'model',
+      generatedFirst: true,
     })
 
     // 质量门：正文太短或缺公式/例题/实验 → 重写一次。
@@ -1837,6 +1816,7 @@ export async function buildLesson({
             title: rewritten.title || outline.title,
             oneLine: rewritten.oneLine || outline.oneLine,
             source: 'model',
+            generatedFirst: true,
           })
           stages.rewrite = true
         }
@@ -1848,24 +1828,28 @@ export async function buildLesson({
     // 模型补缺一次（只补缺的块）。
     let before = validateLesson(draft)
     const missingBefore = [...before.missing]
-    if (!before.ok && left() > 8000) {
+    // 内置游戏被降级成缺口时，也走这一步：不是本机补一个能玩的内置游戏，
+    // 而是把"这一格还空着"的确切原因回给模型，让它现写 code 块。
+    const interactionGap = Boolean(draft.meta.interaction?.needsGenerated) || (draft.meta.generatedGaps || []).includes(GENERATED_INTERACTION_REASON)
+    if ((!before.ok || interactionGap) && left() > 8000) {
       try {
         const extra = await repairLesson({
           concept: topic,
-          missing: before.missing,
+          missing: interactionGap && !before.missing.includes('game') ? [...before.missing, 'game'] : before.missing,
           outline,
           draft: draft.text,
           callModel,
           timeoutMs: Math.max(5000, Math.min(25000, left() - 3000)),
         })
         if (extra.length) {
-          const normalizedExtra = normalizeRawBlocks(extra).blocks
+          const normalizedExtra = normalizeRawBlocks(extra, { generatedFirst: true }).blocks
           draft = prepareDraft([...draft.ui.blocks, ...normalizedExtra], {
             concept: topic,
             outline,
             title: draft.meta.title,
             oneLine: draft.meta.oneLine,
             source: 'model',
+            generatedFirst: true,
           })
           stages.repair = true
         }
@@ -1875,7 +1859,7 @@ export async function buildLesson({
     }
     before = validateLesson(draft)
 
-    // 仍缺的模态用确定性模板补齐。
+    // 结构整理：块数、顺序、元信息（不产内容）。
     const final = normalizeLesson(draft, {
       concept: topic,
       outline,
@@ -1885,6 +1869,7 @@ export async function buildLesson({
       title: draft.meta.title,
       oneLine: draft.meta.oneLine,
       source: 'model',
+      generatedFirst: true,
     })
     final.meta.stages = stages
     final.meta.missingBefore = missingBefore
@@ -1896,11 +1881,41 @@ export async function buildLesson({
       fallback.meta.stages = stages
       fallback.meta.reason = 'quality_gate'
       fallback.meta.model = profileSnapshot(profile)
+      // 质量门不过而退回降级课程时，模型点过内置游戏这件事不能跟着被抹掉：
+      // 缺口与可重试标记必须留在 meta 里，前端才拿得到重写的理由。
+      const carried = [...new Set([
+        ...(Array.isArray(final.meta.generatedGaps) ? final.meta.generatedGaps : []),
+        ...(final.meta.interaction?.needsGenerated ? [GENERATED_INTERACTION_REASON] : []),
+      ])]
+      if (carried.length) {
+        fallback.meta.generatedGaps = [...new Set([...(final.meta.generatedGaps || []), ...carried])]
+        fallback.meta.degraded = [...new Set([...(final.meta.degraded || []), ...carried])]
+        fallback.meta.retryable = true
+        fallback.meta.interaction = final.meta.interaction
+      }
       return fallback
     }
 
     final.meta.source = stages.rewrite || stages.repair || final.meta.repaired.length ? 'hybrid' : 'model'
     final.meta.reason = ''
+    // S10：模型只点名了内置游戏目录、没有现写出交互时，本机不代做也不谎报交付：
+    // 交已生成的部分 + 说清缺哪一格 + 保持可重试（retryable/缺口都在 meta 里）。
+    const finalInteractionGap = Boolean(final.meta.interaction?.needsGenerated)
+      || (final.meta.generatedGaps || []).includes(GENERATED_INTERACTION_REASON)
+    if (finalInteractionGap) {
+      final.meta.degraded = [...new Set([
+        ...(Array.isArray(final.meta.degraded) ? final.meta.degraded : []),
+        GENERATED_INTERACTION_REASON,
+      ])]
+      final.meta.reason = GENERATED_INTERACTION_REASON
+      final.meta.retryable = true
+      final.meta.interaction = {
+        ...(final.meta.interaction || {}),
+        needsGenerated: true,
+        retryable: true,
+        reason: GENERATED_INTERACTION_REASON,
+      }
+    }
     // qualityOf 里有 report，避免把大对象塞进 meta。
     delete final.meta.quality.report
     return final
@@ -2035,12 +2050,23 @@ export async function buildBriefLesson({
     })
   }
   if (!blocks.length) throw Object.assign(new Error('短讲内容为空'), { code: 'BRIEF_EMPTY' })
-  const normalized = normalizeUiDocument({ protocol: UI_PROTOCOL, blocks })
+  // 短讲也是生成路径：模型如果点名内置游戏，同样丢弃并报缺口，不代做。
+  const normalized = normalizeUiDocument({ protocol: UI_PROTOCOL, blocks }, { generatedFirst: true })
   const text = [oneLine, intuition, example, pitfall, nextAction ? `下一步：${nextAction}` : ''].filter(Boolean).join('\n\n')
+  const briefGaps = normalized.generatedGaps || []
   return {
     text: soft(text, 2000) || `关于「${name}」的短讲`,
     ui: normalized.doc || { protocol: UI_PROTOCOL, meta: { fallbackText: name }, blocks: [] },
-    meta: { concept: name, depth: 'brief', source: 'model', reason: '', model: profileSnapshot(profile), generatedAt: now.toISOString() },
+    meta: {
+      concept: name,
+      depth: 'brief',
+      source: 'model',
+      reason: briefGaps.includes(GENERATED_INTERACTION_REASON) ? GENERATED_INTERACTION_REASON : '',
+      ...(briefGaps.includes(GENERATED_INTERACTION_REASON) ? { degraded: briefGaps, retryable: true } : {}),
+      generatedGaps: briefGaps,
+      model: profileSnapshot(profile),
+      generatedAt: now.toISOString(),
+    },
   }
 }
 

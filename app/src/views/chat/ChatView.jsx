@@ -356,27 +356,9 @@ function structureTree(md) {
   return { title: root.title || root.children[0].title || '结构图', children: root.children.slice(0, 12) }
 }
 
-/** 从「**术语**：解释」里抽取可配对的条目。 */
-function conceptPairs(md) {
-  const pairs = []
-  const seen = new Set()
-  for (const line of String(md || '').split('\n')) {
-    const m = line.match(/^\s*(?:[-*+]|\d+\.)?\s*\*\*([^*]{2,28})\*\*\s*[：:—-]\s*(.{2,90})/)
-    if (!m) continue
-    const a = plainLine(m[1]).slice(0, 24)
-    const b = plainLine(m[2]).slice(0, 60)
-    if (!a || !b || seen.has(a)) continue
-    seen.add(a)
-    pairs.push({ a, b })
-    if (pairs.length >= 6) break
-  }
-  return pairs
-}
-
 /**
- * 生成式 UI 兜底：用户明确要导图/游戏，但模型只写了文字时，
- * 用回答本身的结构补一个可交互的块，保证「在对话里能看到、能点」。
- * 只做确定性转换，不编造内容。
+ * 生成式 UI 兜底：用户明确要导图时，用回答本身的结构补一个可交互的块（确定性转换，不编造内容）。
+ * 用户要游戏时不再本地造一个内置小游戏（v7 S10）——只给一个「让 AI 现写一局」的入口。
  */
 function attachVisualFallback(parsed, prompt) {
   const text = String(prompt || '')
@@ -402,23 +384,22 @@ function attachVisualFallback(parsed, prompt) {
       })
     }
   }
-  if (wantsGame && !hasType('game')) {
-    const pairs = conceptPairs(parsed.text)
-    if (pairs.length >= 3) {
-      pushBlock({
-        type: 'game',
-        game: 'matching',
-        prompt: '把概念和它的解释配成一对',
-        items: pairs,
-      })
-    }
+  if (wantsGame && !hasType('game') && !hasType('code') && !hasType('sim')) {
+    // v7 S10：这里以前会本地塞一个 matching 内置小游戏——那是把"模板讲课"从服务端搬到了前端。
+    // 现在只留一个诚实的入口：一键让模型按本节课现写一个自包含的 code 块游戏。
+    parsed.suggestions = [
+      ...(Array.isArray(parsed.suggestions) ? parsed.suggestions : []),
+      { action: 'start_game', reason: '你要的是能玩的东西，但这一回答里没有真的可玩件；现写一个才练得动。', label: '让 AI 现写一局小游戏' },
+    ]
   }
   parsed.ui = docs
   return parsed
 }
 
 function parseAssistantOutput(input) {
-  const ui = parseUiDocument(input)
+  // 生成路径：模型点名站内内置小游戏目录时不代做（块被丢弃并记缺口），
+  // 已落库的旧消息不走这里，仍按原样渲染，旧课程不会突然玩不了。
+  const ui = parseUiDocument(input, { generatedFirst: true })
   const labbed = parseLabSpec(ui.text)
   const planned = parsePlanBlock(labbed.text)
   const tooled = parseToolBlocks(planned.text)

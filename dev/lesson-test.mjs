@@ -681,7 +681,7 @@ test('dice_heavy 模拟：n 越大，样本均值标准差越小，且均值≈3
 // v12：实验选择 / HTML 游戏 / 严格作业 / 分段上限 / 实验库
 // ------------------------------------------------------------------
 
-test('v12 实验按问题选择：clt/regression/bayes/projectile/model/自建 各就各位', () => {
+test('v12 实验按问题选择容器：clt/regression/bayes/projectile/model/现生成 各就各位', () => {
   const clt = pickLessonExperiment('中心极限定理', '样本均值为什么近似正态')
   const reg = pickLessonExperiment('线性回归', '残差图怎么看')
   const bayes = pickLessonExperiment('贝叶斯定理', '阳性的后验怎么算')
@@ -700,18 +700,22 @@ test('v12 实验按问题选择：clt/regression/bayes/projectile/model/自建 �
   assert.equal(econ.engine, 'model')
   assert.equal(econ.labId, 'economics-supply-demand')
   assert.equal(custom.engine, 'model')
-  assert.equal(custom.labId, 'custom-learning-curve')
+  // S10 契约变更（原因写在这里，不是随手改断言）：这一格选的是**容器**，不是本机预先写好的实验内容。
+  // 旧断言要求 picked.sim 里带现成的 controls/predict/task——那正是"每节课的实验长得一模一样"的来源，
+  // 也是用户要拆掉的内置内容。现在 sim 恒为 null、needs='model'，内容由模型按本题现写
+  // （sim 的 model 引擎或 code 整页应用）；对不上任何模型的问题落到现生成槽位。
+  assert.equal(custom.labId, 'generate-on-demand')
   assert.equal(new Set([clt.engine, reg.engine, bayes.engine, proj.engine, econ.engine, custom.engine]).size >= 5, true)
   for (const picked of [clt, reg, bayes, proj, econ, custom]) {
     assert.ok(picked.reason && picked.reason.length >= 8, `${picked.labId} 缺选择理由`)
-    assert.equal(picked.sim.type, 'sim')
-    assert.ok(picked.sim.predict?.prompt)
-    assert.ok(picked.sim.task)
+    assert.equal(picked.container, true, '只给容器，不给内容')
+    assert.equal(picked.needs, 'model', '缺口要标明等模型填')
+    assert.equal(picked.sim, null, '本机不代做实验内容')
+    assert.equal(picked.slot.type, 'sim')
+    assert.deepEqual(picked.slot.accept, ['sim', 'code'])
+    assert.equal(picked.slot.legacyEngine, picked.engine, '老调用方仍能读到旧容器名')
+    assert.equal(picked.slot.legacyLabId, picked.labId)
   }
-  // 经济模型是可拖动的声明式模型，不是固定图片。
-  assert.equal(econ.sim.engine, 'model')
-  assert.ok(econ.sim.model.series.some((series) => series.y.includes('p')))
-  assert.ok(econ.sim.controls.length >= 1)
 })
 
 test('v12 课程实验随概念变化，并且带实验库入口卡', () => {

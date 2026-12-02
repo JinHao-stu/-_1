@@ -9,7 +9,7 @@
 // 不引第三方 schema 库：依赖越少，云端与本地越容易保持同构。
 // ============================================================
 
-import { UI_BLOCK_TYPES, normalizeUiDocument } from './ui-protocol.mjs'
+import { UI_BLOCK_TYPES, normalizeUiDocument, DROP_BUILTIN_GAME, GENERATED_INTERACTION_REASON } from './ui-protocol.mjs'
 
 const text = (value, max = 300) => String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max)
 const int = (value, fallback, min, max) => {
@@ -87,6 +87,7 @@ export const DESIGN_MODULES = Object.freeze({
     '## game',
     '- 游戏必须绑定一个可检验的学习点，否则不配占用版面。',
     '- 分数与反馈要能让学生知道自己哪步错了。',
+    '- v7 起新游戏一律用 code 块（kind=html）现写，或走 /api/game/jobs 分步生成；内置目录（plinko/market_shop/memory/open_*）只渲染历史文档，生成路径会把它丢弃并报缺口。',
   ].join('\n'),
   code: [
     '## code',
@@ -150,8 +151,9 @@ export function layoutBlocks(blocks) {
 /**
  * 单块校验：先走 ui-protocol 的严格清洗，再叠加注册表的内容契约。
  * 返回 degraded（降级为文字）而不是抛错——协议失败不该让整条回答消失。
+ * options.generatedFirst = true 用于生成路径（render_block）：内置目录游戏不代做。
  */
-export function validateBlock(raw) {
+export function validateBlock(raw, options = {}) {
   const type = text(raw?.type, 40)
   const spec = blockSpec(type)
   if (!spec || !UI_BLOCK_TYPES.includes(type)) {
@@ -165,9 +167,12 @@ export function validateBlock(raw) {
   if (spec.evidenceRequired && !evidence) {
     return { ok: false, reason: 'evidence_required', degraded: markdownFallback(raw, 'evidence_required') }
   }
-  const result = normalizeUiDocument({ protocol: 'coisle.ui/v1', meta: { fallbackText: caption }, blocks: [raw] })
+  const result = normalizeUiDocument({ protocol: 'coisle.ui/v1', meta: { fallbackText: caption }, blocks: [raw] }, options)
   const block = result.doc?.blocks?.[0]
-  if (!block) return { ok: false, reason: 'invalid_block', degraded: markdownFallback(raw, 'invalid_block') }
+  if (!block) {
+    const reason = result.dropped?.[0]?.reason || 'invalid_block'
+    return { ok: false, reason, degraded: markdownFallback(raw, reason), gaps: result.generatedGaps || [] }
+  }
   return { ok: true, block: { ...block, span: int(block.span, spec.span, 3, GRID_COLUMNS), cost: spec.cost }, modules: spec.modules }
 }
 
@@ -176,6 +181,7 @@ const FALLBACK_LEAD = {
   caption_required: '这个块缺了一句说明（图注），先按文字保留；补上 caption 就能正常显示。',
   evidence_required: '这个块缺少可核对的来源，先按文字保留。',
   invalid_block: '这个块格式不完整，已尽量保留其中的文字内容。',
+  [DROP_BUILTIN_GAME]: '这一格点名的是内置小游戏目录里的现成游戏，纯生成链路不代做：请现写一个 code 块（kind=html）把这个游戏做出来，或说清楚为什么这一节不需要游戏。',
 }
 
 function markdownFallback(raw, reason = 'unknown_type') {
@@ -191,20 +197,26 @@ function markdownFallback(raw, reason = 'unknown_type') {
   }
 }
 
-/** 批量入口：把 render_block 的文档收成 {blocks, dropped}，供路由与前端共用。 */
-export function renderBlocks(payload) {
+/**
+ * 批量入口：把 render_block 的文档收成 {blocks, dropped, generatedGaps}，供路由与前端共用。
+ * 默认按生成路径处理（generatedFirst: true）：内置游戏目录里的 id 不代做，
+ * 要么模型现写 code 块，要么如实报告缺口。要重放已落库的旧文档请显式传 { generatedFirst: false }。
+ */
+export function renderBlocks(payload, options = { generatedFirst: true }) {
   const list = Array.isArray(payload?.blocks) ? payload.blocks : Array.isArray(payload) ? payload : []
   const blocks = []
   const dropped = []
+  const gaps = new Set()
   for (const [index, raw] of list.entries()) {
-    const result = validateBlock(raw)
+    const result = validateBlock(raw, options)
     if (result.ok) blocks.push(result.block)
     else {
       dropped.push({ index, type: text(raw?.type, 40) || 'unknown', reason: result.reason })
+      for (const gap of result.gaps || []) gaps.add(gap)
       if (result.degraded) blocks.push(result.degraded)
     }
   }
-  return { blocks: layoutBlocks(blocks), dropped, canDeliver: blocks.length > 0 }
+  return { blocks: layoutBlocks(blocks), dropped, generatedGaps: [...gaps], canDeliver: blocks.length > 0 }
 }
 
 /**
