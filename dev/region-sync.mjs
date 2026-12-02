@@ -31,6 +31,7 @@ const TARGET = path.join(ROOT, 'app', 'dist', 'region')
 // 否则自治区的界面能加载、但所有请求都会打到静态托管上 404。
 const PREFIX = '/region'
 const API_PREFIX = '/functions/v1/app/region'
+const dryRun = process.argv.includes('--skip-if-fresh')
 const dry = argv.includes('--dry')
 
 /** 去品牌与去外链清单：命中即替换或删除，全部记录进报告。 */
@@ -114,6 +115,33 @@ const report = { copied: 0, patched: 0, dropped: [], rewrites: {}, bytes: 0 }
 const copy = (from, to) => {
   fs.mkdirSync(path.dirname(to), { recursive: true })
   fs.copyFileSync(from, to)
+}
+
+/*
+ * vite build 会把整个 app/dist 清空（emptyOutDir），自治区产物就在里面：
+ * 所以每次前端构建之后，/region 都会消失，界面必然报"此页面出错了/桥未响应"。
+ * 这不是上游问题，是构建顺序问题——因此 postbuild 必须重跑本脚本，
+ * 而重跑要便宜：源没变就直接跳过（--skip-if-fresh）。
+ */
+const sourceStamp = () => {
+  const files = walk(SOURCE)
+  let bytes = 0
+  let newest = 0
+  for (const file of files) {
+    try { const stat = fs.statSync(file); bytes += stat.size; newest = Math.max(newest, Math.floor(stat.mtimeMs)) } catch { /* 读不到就当作变了 */ }
+  }
+  return `${files.length}:${bytes}:${newest}`
+}
+
+if (dryRun && fs.existsSync(path.join(TARGET, 'index.html'))) {
+  try {
+    const previous = JSON.parse(fs.readFileSync(path.join(TARGET, 'region-manifest.json'), 'utf8'))
+    if (previous.sourceStamp === sourceStamp()) {
+      console.log(`自治区产物已是最新（${previous.sourceStamp}），跳过重同步。`)
+      process.exit(0)
+    }
+    console.log(`产物过期：源指纹 ${previous.sourceStamp || '（无）'} → ${sourceStamp()}，重新同步。`)
+  } catch { console.log('清单读不到，重新同步。') }
 }
 
 if (!dry) fs.rmSync(TARGET, { recursive: true, force: true })
@@ -213,6 +241,7 @@ const manifest = {
   entry: inspection.entry || '',
   warnings: inspection.warnings || [],
   bridge: 'coisle.region.v1',
+  sourceStamp: sourceStamp(),
 }
 
 if (!dry) {
