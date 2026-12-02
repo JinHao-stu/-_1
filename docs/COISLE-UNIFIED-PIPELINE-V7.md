@@ -665,7 +665,25 @@ classDef dead fill:#f2f2f2,stroke:#999,stroke-dasharray:3 3
 CRITICAL_ROUTES 从 19 条涨到 26 条；harness 涨到 376 条（含连打 26 次必须看见限流降级）。
 当前：全量回归 105 文件 / 980 断言 / 0 失败，构建 ✓，唯一 FAIL 仍是"仓库同步"= 未推送。
 
-**仍未闭合的两项（诚实记账）：**
-1. 戳目前只有"用户点复核"这一个生产者；组装链路（`/api/assembly/draft`）还没在交付前自动给
-   关键论断盖戳，所以"没点复核就没有戳"是常态——抽屉对此如实显示 `sources_only`，但自动化才是终点。
-2. `search_video` 结果需要周期性对 B 站风控做在线复验；配额已耗尽，无法在本轮实测。
+**接线之后仍开着的一项：**
+`search_video` 的结果需要周期性对 B 站风控做在线复验（命中过再判可信，不能只信一次实测快照）；
+本轮配额耗尽，无法在线跑复验，因此 `video-search` 的可信度目前仍以最后一次实测为准。
+
+## 17. v6.26.0 追加 · 自动盖戳：把"点复核才有链"改成"交付即有链"
+
+第 16 节记的第一条未闭合项已闭合。上一版戳只有抽屉里"复核"这一个生产者，没人点就永远是
+`sources_only`。现在 `/api/assembly/draft` 组装完成后自动过核验：
+
+- `functions/evidence-trace.mjs` 新增 `autoVerifyPlan` / `runAutoVerify`（纯函数）：
+  已过戳的论断跳过（幂等）；没有来源正文的标 `no_source_text` 而不是硬造一条"查过了"；
+  每份草稿最多 6 条，超出记 `over_cap`；核验实现由调用方注入，本模块不耦合 `adversarialVerify`。
+- 双运行时同构（`routes.mjs` 与 `handleAssembly` 共用同一份纯函数）；戳并进 `result.stamps`，
+  顺带成为块级重生成的旧戳来源。事件 `verification.stamped`（`via=assembly.auto`），
+  整批无来源时落 `verification.failed`——让站长看得见"这一稿根本没得查"。
+- 刻意的取舍：**查不过也落戳**。单来源过不了「独立来源一致性」，于是抽屉显示
+  `verified_failed` 而不是 `sources_only`——"查过没过"和"根本没查"必须是两种状态，
+  否则自动化只是给空面换了个说法。
+
+实测：`autoVerify.stamped=1 / passed=0`，戳签名自洽，抽屉回 `verified_failed`；
+`dev/evidence-trace-test` 21/21、`assembly-test` 16/16、harness 378/378、
+全量回归 105 文件 / 986 断言 / 0 失败；门禁新增"交付前自动盖戳已接线"。
