@@ -1,3 +1,5 @@
+import { fromLegacy, nextInterval, nextState } from './fsrs.mjs'
+
 import { SEED_CARDS } from './seed.mjs'
 
 const DAY = 24 * 60 * 60 * 1000
@@ -144,6 +146,16 @@ export function reviewCard(doc, id, gradeValue, requestId = '', now = new Date()
     }
     srs.due = new Date(timestamp + srs.interval * DAY).toISOString()
   }
+  // FSRS-6 的 DSR 状态：评分映射 Again/Hard/Good/Easy，到期由目标留存率反推。
+  // SM-2 的 interval/ease/due 继续保留，旧客户端与旧数据不受影响。
+  const fsrsRating = grade === 0 ? 1 : grade === 1 ? 2 : grade === 2 ? 3 : 4
+  const previousFsrs = srs.fsrs && typeof srs.fsrs === 'object' ? srs.fsrs : fromLegacy({ card: srs })
+  const elapsedDays = srs.lastReviewed ? Math.max(0, (timestamp - Date.parse(srs.lastReviewed)) / DAY) : 0
+  const nextFsrs = nextState({ card: { srs, fsrs: previousFsrs }, rating: fsrsRating, elapsedDays, now: at })
+  srs.fsrs = nextFsrs
+  const fsrsInterval = nextInterval({ state: nextFsrs, desiredRetention: nextFsrs.desiredRetention ?? 0.9, now: at })
+  srs.interval = Math.max(grade === 0 ? 0 : 1, fsrsInterval)
+  srs.due = new Date(timestamp + (srs.interval ? srs.interval * DAY : 10 * 60 * 1000)).toISOString()
   srs.reps += 1
   srs.lastGrade = grade
   srs.lastReviewed = at.toISOString()

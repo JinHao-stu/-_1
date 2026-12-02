@@ -547,3 +547,16 @@ classDef dead fill:#f2f2f2,stroke:#999,stroke-dasharray:3 3
 | `GUI` 双工具 + 区块注册表 | ✅ v6.19.0 | 新增 `functions/block-registry.mjs`：每个块类型的**排版跨度、成本、图注/来源是否必需、对应设计规范模块**收成一份元数据；`registryProtocol()` 由注册表**生成模型提示词清单**（提示词与校验器同源，不可能再漂移）；`readMe(modules)` 渐进披露设计规范（layout/chart/diagram/sim/game/code/style）；`validateBlock`/`enforceRegistry` 给出精确拒绝原因（`caption_required`/`evidence_required`/`unknown_type`）并降级为文字，**代码块降级时不把源码吐给用户**；`RENDER_TOOL_PROTOCOL` 写清 `read_me` → `render_block` 的顺序与「一次最多两个满宽交互块」。前端 `app/src/lib/block-registry.js` re-export，`UiDocument.jsx` 渲染前统一过注册表；新路由 `/api/ui/read-me` 双运行时并进入关键路由门禁。测试 12 项，接口 301/301，全量回归 92 文件 / 761 断言 / 0 失败 |
 
 | `EVO` 受控进化闭环 | ✅ v6.20.0 | 新增 `functions/evolution.mjs`：`attributeFailures` 按层归因（retrieval/tool/prompt/workflow/render/verification），**置信度 <0.5 一律转人工打标不出提案**；`editBudget(round)=⌈4/轮次⌉` 编辑预算退火（一次改十处等于没测）；`proposeEdits` 只允许六个外围面（skill_markdown/tool_description/retrieval_params/palette_cost/action_prior/prompt_template），并把 signals 的既有改进提案并入同一谱系；`screenCandidate` 拒绝触碰受保护核心（verifier、评测集、留出集、权限、密钥、计费、四道硬门本身）；`evaluateCandidate` 四道门槛：留出、OOD 保留、成本比、**相对结构基线的增益**（只涨在分布内判为过拟合，跟平台流程一样好判为拟合平台）；`canaryPlan` 影子→1%→10%→100% 且写明「回滚只回文本与参数，事实层不回退」；`sunsetVerdict` 要求两轮**不同评测集**一致才允许拆硬规则。路由 `/api/evolution`、`/evaluate`、`/approve` 双运行时；事件 `evolution.proposed/evaluated/released/rolled_back/sunset_reviewed`；测试 8 项、接口 306/306、全量 93 文件 / 769 断言 / 0 失败 |
+
+## 10. v6.21.0 · FSRS-6 真替换半衰期、误解树晋级、视频检索、导图存储层、Region 内嵌
+
+| 项 | 状态 | 说明 |
+|---|---|---|
+| `FS` FSRS-6 替换半衰期 | ✅ | 新增 `functions/fsrs.mjs`（DSR 三变量、19 项公开默认权重、`R=(1+FACTOR·t/S)^DECAY`、目标留存率反推间隔、SM-2 双向迁移）。**研究校正**：我原以为 FACTOR≈0.9127，查证后官方仓库无此值，按可核对值实现且指数取 `DECAY`（取 `-DECAY` 会让 R 随时间上升）。`mastery.mjs` 的概念保留率不再用写死的 120 天半衰期，改读 `record.fsrs`（缺字段按等价半衰期迁移）；`cards.mjs` 复习后写 `srs.fsrs` 并用目标留存率反推 `due`，SM-2 字段全部保留兼容旧前端。`fitParameters` 诚实返回 `calibrated:false`，不假装有训练 |
+| `LB3` 误解树规则确认晋级 | ✅ | 新增 `functions/misconception.mjs`：模型只能提议 `candidate`；晋级要**规则签名命中或第二次独立观测**（异题 + 异 requestId + 间隔 ≥10 分钟）；消解要**迁移题 + 延迟重测双证据且不同题不同提交、间隔 ≥20 小时**；`resolved` 再犯 `reopen` 保留历史。`plan.mjs` 接入 propose/promote/resolve，`violationsFor + remedyFor` 随 `/api/mastery/attempt` 返回，反馈由违规集合现算而不是套模板 |
+| `GV` search_video | ✅ 已实测 | 实测 B 站 `search/all/v2` 在无 cookie、无 wbi 时返回真实 bvid；高频会退化成只有 `v_voucher` 的风控空壳。`functions/video-search.mjs` 因此规定：只接受形状合法的 bvid、命中风控/空结果一律 `degraded` 并只给搜索页、**禁止编造 id**；带缓存与超时。注册为工具 `search_video` 并注入两条运行时的工具循环，`/api/media/video/search` 双运行时 |
+| `GM` 导图服务端化（存储层） | ✅ 一半 | 新增 `functions/mindmaps.mjs` + `mindmap_library`/`mindmap_docs` 两个文档键 + `/api/mindmaps`、`/api/mindmaps/library`、`/api/mindmap/<id>`（GET/PUT/DELETE）双运行时；单份 260KB、总量 1.8MB、40 份上限，**超限明确拒绝并返回淘汰名单**（不静默丢数据），事件 `mindmap.saved/evicted`。**前端仍写 localStorage，尚未切换**：这是下一步 S8b，不做完就不算「孤岛清零」 |
+| `A6` Region 深度内嵌 | ✅ | 下行增加 `learnerBrief`（只取服务端投影摘要，原始账本不进沙箱）；上行内容改为先调 `/api/region/artifact` 登记成**有版本、来源标 region、标记 untrusted** 的产物再交聊天；新窗口链接带上 `?local` 参数 |
+| `admin` 状态码统一 | ✅ | 本地管理端未授权由 401/403 改为与云端一致的 **404 not_found**（不暴露管理面存在），`site-admin-test` 5/5 仍通过 |
+
+验证：接口与调度 316/316；全量回归 **97 个测试文件 / 838 断言 / 0 失败**；18 条关键路由双运行时；构建 ✓；版本 6.21.0。

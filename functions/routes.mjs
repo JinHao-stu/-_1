@@ -79,6 +79,8 @@ import { dispatchDelegation, planDelegation, teamTaskText, workerSystemPrompt } 
 import { authorizeDispatch, recordDispatch } from './gateway.mjs'
 import { RENDER_TOOL_PROTOCOL, readMe } from './block-registry.mjs'
 import { attributeFailures, appendLineage, canaryPlan, evaluateCandidate, evolutionDigest, normalizeEvolution, proposeEdits, screenCandidate } from './evolution.mjs'
+import { deleteDoc, mindmapDigest, normalizeMindmapLibrary, putDoc, removeLibraryEntry, upsertLibrary } from './mindmaps.mjs'
+import { normalizeArtifact } from './artifact-registry.mjs'
 import { webSearch, webRead, wikiLookup, buildWebSearchSummary } from './web-tools.mjs'
 import { videoMeta, resolveBilibiliPlayUrl } from './video-meta.mjs'
 import { listen, readLearnerState, chooseStance, proposeMoves, rankMoves, decide } from './director.mjs'
@@ -95,6 +97,7 @@ import { normalizeCanvas, publicCanvas } from './canvas.mjs'
 import { normalizeWorkflowsDoc } from './workflows.mjs'
 import { fetchEvidenceUrl, fetchEvidenceContent, fetchImportLink } from './outbound-url.mjs'
 import { searchNetease, resolveNetease, fetchNeteaseAudio, parseMediaLink } from './media-proxy.mjs'
+import { VIDEO_SEARCH_RULES, searchVideos, videoSearchPageUrl as videoSearchPageUrlOf } from './video-search.mjs'
 import { searchPreview } from './music-preview.mjs'
 import { createCloudAssetStore } from './assets.mjs'
 import { vetMemoryCandidate } from './memory-system.mjs'
@@ -517,6 +520,19 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
 
   function webToolOptions() {
     return evidenceFetch ? { fetchImpl: evidenceFetch } : {}
+  }
+
+  // 视频检索：命中给真实 bvid 与可播源；未命中明确「没查到」，把搜索页交给用户，绝不返回编造 id。
+  async function videoSearchTool(query) {
+    const result = await searchVideos(query, { limit: 6 })
+    return {
+      hits: result.results.length,
+      summary: result.ok
+        ? result.results.map((item, index) => `${index + 1}. ${item.title}｜${item.author}｜${item.duration || '时长未知'}｜bvid=${item.bvid}`).join('\n')
+        : `${result.reason}。搜索页：${videoSearchPageUrlOf(query)}`,
+      sources: result.results.map((item) => ({ title: item.title, url: `https://www.bilibili.com/video/${item.bvid}`, bvid: item.bvid, author: item.author })),
+      degraded: result.degraded === true,
+    }
   }
 
   async function webSearchTool(query) {
@@ -994,6 +1010,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
       toolHint: body.allowTools === false ? '' : [
         KNOWLEDGE_TOOL_HINT,
         RENDER_TOOL_PROTOCOL,
+        VIDEO_SEARCH_RULES,
         mcpToolHint(mcpCatalog),
         buildTeamActionHint(teamCatalog),
         await capabilityDigestFor(ownerId),
@@ -1020,6 +1037,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         readWeb: webReadTool,
         wiki: wikiTool,
         githubSearch: githubSkillTool,
+        searchVideo: videoSearchTool,
         mcpCatalog,
         callMcp: mcpCatalog?.tools?.length ? await mcpExecutionBroker(ownerId, mcpCatalog, withTimeout(60000)) : undefined,
       })
@@ -1609,6 +1627,8 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           readWeb: webReadTool,
           wiki: wikiTool,
           githubSearch: githubSkillTool,
+          searchVideo: videoSearchTool,
+        searchVideo: videoSearchTool,
           mcpCatalog: memberMcp,
           callMcp: memberCallMcp,
         })
@@ -4419,6 +4439,8 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
             downgrades: result.downgrades || [],
             stateRejected: result.stateRejected || [],
             disclosure: result.disclosure || null,
+            violations: result.violations || [],
+            remedy: result.remedy || null,
           })
         }
         throw Object.assign(new Error('掌握度更新太频繁，请稍后重试'), { statusCode: 409, code: 'MASTERY_ATTEMPT_CONFLICT' })
@@ -4866,6 +4888,117 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         return json({ donate: next.donate })
       }
 
+      /* 导图与画布服务端化：目录与正文分开存，超限明确拒绝并告诉前端淘汰了谁。 */
+      if (path === '/api/mindmaps' && method === 'GET') {
+        const [library, docs] = await Promise.all([
+          readDoc(db, ownerId, DOC_KEYS.mindmapLibrary).catch(() => null),
+          readDoc(db, ownerId, DOC_KEYS.mindmapDocs).catch(() => null),
+        ])
+        return json({
+          library: normalizeMindmapLibrary(library).items,
+          digest: mindmapDigest(library, docs),
+          revision: normalizeMindmapLibrary(library).revision,
+          limits: { perDoc: 260000, total: 1800000, docs: 40 },
+        })
+      }
+
+      if (path === '/api/mindmaps/library' && method === 'PUT') {
+        const body = await readJson(request)
+        const current = await readDoc(db, ownerId, DOC_KEYS.mindmapLibrary).catch(() => null)
+        if (body.removeId) {
+          const next = removeLibraryEntry(current, body.removeId)
+          await writeDoc(db, ownerId, DOC_KEYS.mindmapLibrary, next)
+          return json({ ok: true, library: next.items, revision: next.revision })
+        }
+        const result = upsertLibrary(current, body.entry)
+        if (!result.changed) return fail(400, '目录条目不完整', 'BAD_ENTRY')
+        await writeDoc(db, ownerId, DOC_KEYS.mindmapLibrary, result.library)
+        return json({ ok: true, library: result.library.items, revision: result.library.revision, dropped: result.dropped || '' })
+      }
+
+      if (path.startsWith('/api/mindmap/')) {
+        const id = decodeURIComponent(path.slice('/api/mindmap/'.length)).slice(0, 60)
+        if (!id) return fail(400, '缺少导图 id', 'NO_ID')
+        if (method === 'GET') {
+          const docs = await readDoc(db, ownerId, DOC_KEYS.mindmapDocs).catch(() => null)
+          const doc = (docs && typeof docs.docs === 'object' ? docs.docs : {})[id] || null
+          if (!doc) return fail(404, '这份导图还没有云端副本', 'MINDMAP_NOT_FOUND')
+          return json({ doc })
+        }
+        if (method === 'PUT' || method === 'POST') {
+          const body = await readJson(request)
+          const [docs, library] = await Promise.all([
+            readDoc(db, ownerId, DOC_KEYS.mindmapDocs).catch(() => null),
+            readDoc(db, ownerId, DOC_KEYS.mindmapLibrary).catch(() => null),
+          ])
+          const result = putDoc(docs, id, { ...body.body, updatedAt: new Date().toISOString() })
+          if (!result.ok) {
+            const code = result.error === 'TOO_LARGE' ? 'MINDMAP_TOO_LARGE' : result.error === 'STORE_FULL' ? 'MINDMAP_STORE_FULL' : 'BAD_MINDMAP'
+            return fail(result.error === 'STORE_FULL' ? 507 : 400, result.error === 'TOO_LARGE' ? `这份图太大（${result.bytes} > ${result.limit} 字节）` : '导图存储已满，请先删除旧版本', code)
+          }
+          await writeDoc(db, ownerId, DOC_KEYS.mindmapDocs, result.store)
+          const nextLibrary = upsertLibrary(library, {
+            id,
+            title: body.title || (body.body && body.body.title) || '未命名导图',
+            kind: body.kind || (body.body && body.body.kind) || 'mindmap',
+            updatedAt: new Date().toISOString(),
+            nodes: Array.isArray(body.body?.nodes) ? body.body.nodes.length : 0,
+            bytes: result.bytes,
+          }).library
+          await writeDoc(db, ownerId, DOC_KEYS.mindmapLibrary, nextLibrary)
+          appendOwnerEvents(ownerId, [{
+            type: 'mindmap.saved',
+            at: nowISO(),
+            actor: 'user',
+            payload: { mindmapId: id, bytes: result.bytes, totalBytes: result.totalBytes, evicted: result.evicted, kind: body.kind || 'mindmap' },
+          }, ...(result.evicted.length ? [{
+            type: 'mindmap.evicted',
+            at: nowISO(),
+            actor: 'system',
+            payload: { evicted: result.evicted, reason: '超出总字节或份数上限' },
+          }] : [])]).catch(() => {})
+          return json({ ok: true, bytes: result.bytes, totalBytes: result.totalBytes, evicted: result.evicted, revision: result.store.revision })
+        }
+        if (method === 'DELETE') {
+          const [docs, library] = await Promise.all([
+            readDoc(db, ownerId, DOC_KEYS.mindmapDocs).catch(() => null),
+            readDoc(db, ownerId, DOC_KEYS.mindmapLibrary).catch(() => null),
+          ])
+          const nextDocs = deleteDoc(docs, id)
+          await writeDoc(db, ownerId, DOC_KEYS.mindmapDocs, nextDocs)
+          await writeDoc(db, ownerId, DOC_KEYS.mindmapLibrary, removeLibraryEntry(library, id).library ?? removeLibraryEntry(library, id))
+          return json({ ok: true, removed: nextDocs.removed === true })
+        }
+        return fail(405, '方法不允许')
+      }
+
+      /* 自治区上行内容：先登记为有版本的产物，再交给聊天继续，来源可追溯。 */
+      if (path === '/api/region/artifact' && method === 'POST') {
+        const body = await readJson(request)
+        const artifact = normalizeArtifact({
+          id: String(body.id || `region_${Date.now().toString(36)}`).slice(0, 180),
+          kind: ['note', 'doc', 'mindmap', 'canvas', 'game', 'drawing', 'deck', 'sheet', 'quiz'].includes(body.kind) ? body.kind : 'note',
+          title: String(body.title || '自治区产物').slice(0, 180),
+          view: String(body.view || 'vault').slice(0, 40),
+          payload: body.payload && typeof body.payload === 'object' ? body.payload : null,
+          source: 'region',
+        }, new Date())
+        if (!artifact) return fail(400, '产物缺少 id 或类型', 'BAD_ARTIFACT')
+        const spine = await readDoc(db, ownerId, DOC_KEYS.conversations).catch(() => null)
+        const list = Array.isArray(spine?.artifacts) ? spine.artifacts : []
+        const without = list.filter((item) => item?.id !== artifact.id)
+        const previous = list.find((item) => item?.id === artifact.id)
+        const versioned = { ...artifact, version: (Number(previous?.version) || 0) + 1 }
+        await writeDoc(db, ownerId, DOC_KEYS.conversations, { ...(spine || {}), artifacts: [...without, versioned].slice(-120) })
+        appendOwnerEvents(ownerId, [{
+          type: 'artifact.emitted',
+          at: nowISO(),
+          actor: 'agent',
+          payload: { kind: 'region-artifact', id: versioned.id, title: versioned.title, version: versioned.version, source: 'region' },
+        }]).catch(() => {})
+        return json({ ok: true, artifact: versioned, untrusted: true })
+      }
+
       if (path === '/api/canvas') {
         const doc = await ensureDoc(db, ownerId, DOC_KEYS.canvas)
         if (method === 'GET') return json(publicCanvas(doc))
@@ -5003,6 +5136,13 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         } catch (error) {
           return fail(error?.status || 502, String(error?.message || '试听搜索失败').slice(0, 180), error?.code || 'PREVIEW_SEARCH_FAILED')
         }
+      }
+
+      if (path === '/api/media/video/search') {
+        const url = new URL(request.url)
+        const query = method === 'POST' ? String((await readJson(request).catch(() => ({}))).query || '').slice(0, 200)
+          : String(url.searchParams.get('q') || '').slice(0, 200)
+        return json(await videoSearchTool(query))
       }
 
       if (path === '/api/media/link/resolve') {

@@ -9,7 +9,7 @@ export { parseSuggestionLines, shouldSuggestTeam } from './agent-actions.mjs'
 
 const MAX_TOOL_QUERY = 300
 const TOOL_NAMES = new Set([
-  'search_knowledge', 'search_literature', 'web_search', 'web_read', 'wiki', 'github_search',
+  'search_knowledge', 'search_literature', 'web_search', 'web_read', 'wiki', 'github_search', 'search_video',
 ])
 /** 内置工具的能力声明：只读还是要写、会不会外发，供能力索引与自动执行判据使用。 */
 export const TOOL_CAPABILITIES = Object.freeze([
@@ -19,6 +19,7 @@ export const TOOL_CAPABILITIES = Object.freeze([
   { kind: 'tool', id: 'web_read', name: '网页读取', description: '抓取指定 URL 正文（白名单外域名拒绝）', whenToUse: '已有具体链接需要读全文时', readOnly: true, trustLevel: 'untrusted', tags: ['web', '抓取', '正文', 'url'] },
   { kind: 'tool', id: 'wiki', name: '百科条目', description: '维基百科条目摘要与链接', whenToUse: '需要背景性概念解释时', readOnly: true, trustLevel: 'verified', tags: ['wiki', '百科', '概念'] },
   { kind: 'tool', id: 'github_search', name: '代码仓库检索', description: '公开仓库与代码检索，用于工程级证据定位', whenToUse: '需要 commit、文件行号或实现参考时', readOnly: true, trustLevel: 'untrusted', tags: ['github', '代码', 'repo', '工程'] },
+  { kind: 'tool', id: 'search_video', name: '视频检索', description: 'B 站视频检索，返回真实 bvid、标题、UP 主与时长', whenToUse: '这段内容看一遍比读一遍快时；只有拿到真实 bvid 才允许出播放器', readOnly: true, trustLevel: 'untrusted', tags: ['视频', 'b站', 'bilibili', '讲解', '演示'] },
 ])
 const TOOL_RE = /TOOL_CALL:\s*(?:mcp\s*\|\s*([^\s|]{1,300})\s*\|\s*(.{0,20000})|([a-zA-Z_]+)\s*\|\s*([^\n]{1,300}))/
 const TEAM_TASK_MAX = 3000
@@ -227,6 +228,7 @@ export async function runAgentTurn(profile, {
   readWeb,
   wiki,
   githubSearch,
+  searchVideo,
   mcpCatalog = null,
   callMcp,
 } = {}) {
@@ -285,6 +287,14 @@ export async function runAgentTurn(profile, {
           : { hits: 0, summary: 'GitHub 检索工具未配置。' }
       } catch (error) {
         result = { hits: 0, summary: `GitHub 检索失败：${String(error?.message || error).slice(0, 200)}。` }
+      }
+    } else if (call.tool === 'search_video') {
+      try {
+        result = typeof searchVideo === 'function'
+          ? await searchVideo(call.query)
+          : { hits: 0, summary: '视频检索工具未配置：不要编造视频 id，直接说明没查到。' }
+      } catch (error) {
+        result = { hits: 0, summary: `视频检索失败：${String(error?.message || error).slice(0, 200)}。禁止编造视频 id。` }
       }
     } else if (call.tool === 'mcp') {
       try {

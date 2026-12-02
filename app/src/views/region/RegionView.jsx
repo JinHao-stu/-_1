@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, ExternalLink, RefreshCw, ShieldCheck } from 'lucide-react'
 import { Btn } from '../../components/ui/ui.jsx'
-import { appendEventsApi } from '../../lib/api.js'
+import { api, appendEventsApi } from '../../lib/api.js'
 import './region.css'
 
 const REGION_PATH = '/region/index.html'
@@ -45,6 +45,7 @@ export default function RegionView({ onNavigate, cloud = true, user = null, them
   const [manifest, setManifest] = useState(null)
   const [log, setLog] = useState([])
   const [attempt, setAttempt] = useState(0)
+  const [brief, setBrief] = useState('')
 
   const push = useCallback((payload) => {
     const frame = frameRef.current
@@ -76,7 +77,17 @@ export default function RegionView({ onNavigate, cloud = true, user = null, them
     return () => { cancelled = true }
   }, [])
 
-  // 上下文下行：主题、身份、当前概念与对话，让自治区看起来像长在全站里
+  // 学习者简报：只取服务端投影好的摘要文本，原始账本不进沙箱。
+  useEffect(() => {
+    if (!ready) return
+    let cancelled = false
+    api('/api/learner-state')
+      .then((data) => { if (!cancelled) setBrief(String(data?.prompt || '').slice(0, 1800)) })
+      .catch(() => { if (!cancelled) setBrief('') })
+    return () => { cancelled = true }
+  }, [ready])
+
+  // 上下文下行：主题、身份、当前概念、学习者简报与对话标题，让自治区像长在全站里
   useEffect(() => {
     if (!ready) return
     push({
@@ -85,10 +96,11 @@ export default function RegionView({ onNavigate, cloud = true, user = null, them
       user: user ? { id: String(user.id || ''), name: String(user.name || user.handle || '') } : null,
       // 只给摘要级信息：原始账本与密钥不进沙箱
       concept: currentConcept ? { id: currentConcept.id, name: currentConcept.name, mastery: currentConcept.mastery } : null,
+      learnerBrief: brief || '',
       conversationTitle: String(conversationTitle || '').slice(0, 120),
       at: new Date().toISOString(),
     })
-  }, [ready, theme, user, currentConcept, conversationTitle, push])
+  }, [ready, theme, user, currentConcept, brief, conversationTitle, push])
 
   // 桥看门狗：超时即判定崩溃，并做一次有限自动重载，避免用户对着白屏反复手点。
   useEffect(() => {
@@ -135,6 +147,11 @@ export default function RegionView({ onNavigate, cloud = true, user = null, them
           payload,
         }
         setLog((items) => [`${artifact.title} · ${artifact.kind}`, ...items].slice(0, 6))
+        // 先登记为有版本的产物（来源标 region、按不可信处理），再交给聊天继续。
+        api('/api/region/artifact', {
+          method: 'POST',
+          body: { id: artifact.id, kind: artifact.kind, title: artifact.title, view: artifact.view, payload: artifact.payload },
+        }).catch(() => null)
         // 沙箱内容一律按不可信外部产物处理：显式标注来源，不与用户本人的话混为一谈
         onNavigate?.('chat', { prompt: `【来自自治区 · 外部产物，未经全站查证】\n我把自治区的「${artifact.title}」带回来了，请基于它继续，并按外部内容对待。` })
         return
@@ -174,7 +191,7 @@ export default function RegionView({ onNavigate, cloud = true, user = null, them
         <div className="ui-row" style={{ gap: 8 }}>
           {log.length ? <span className="ui-muted" style={{ fontSize: 11 }}>{log[0]}</span> : null}
           <Btn size="sm" variant="ghost" onClick={() => reload(true)}><RefreshCw size={12} /> 重载</Btn>
-          <a className="ui-btn ui-btn-subtle ui-btn-sm" href={REGION_PATH} target="_blank" rel="noreferrer"><ExternalLink size={12} /> 新窗口</a>
+          <a className="ui-btn ui-btn-subtle ui-btn-sm" href={src} target="_blank" rel="noreferrer"><ExternalLink size={12} /> 新窗口</a>
         </div>
       </header>
       {degraded ? (

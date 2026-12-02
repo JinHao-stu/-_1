@@ -811,6 +811,7 @@ async function handleAgent(req, res) {
           sources: [{ title: `维基百科 · ${data.title}`, url: data.url, domain: `${data.lang}.wikipedia.org`, snippet: String(data.summary || '').slice(0, 240) }],
         }
       },
+      searchVideo: videoSearchTool,
       githubSearch: async (query) => {
         try {
           const data = await skillMod.discoverSkills(query, { limit: 3 })
@@ -1029,6 +1030,8 @@ async function handlePlan(req, res, action) {
       downgrades: result.downgrades || [],
       stateRejected: result.stateRejected || [],
       disclosure: result.disclosure || null,
+      violations: result.violations || [],
+      remedy: result.remedy || null,
     })
   }
   if (action === 'mastery') {
@@ -1054,6 +1057,80 @@ async function handlePlan(req, res, action) {
     const next = mod.normalizePlan(body?.plan || body)
     store.writeJSON('plan.json', next)
     return json(res, 200, mod.publicPlan(next))
+  }
+  return fail(res, 405, '方法不允许')
+}
+
+// 导图与画布服务端存储（与云端同一模块）：目录与正文分开，超限明确拒绝。
+async function handleMindmaps(req, res, url, id) {
+  const mod = await import('../functions/mindmaps.mjs')
+  const readLibrary = () => store.readJSON('mindmap_library.json', null)
+  const readDocs = () => store.readJSON('mindmap_docs.json', null)
+  if (url.pathname === '/api/mindmaps' && req.method === 'GET') {
+    const library = mod.normalizeMindmapLibrary(readLibrary())
+    return json(res, 200, {
+      library: library.items,
+      digest: mod.mindmapDigest(readLibrary(), readDocs()),
+      revision: library.revision,
+      limits: { perDoc: 260000, total: 1800000, docs: 40 },
+    })
+  }
+  if (url.pathname === '/api/mindmaps/library' && req.method === 'PUT') {
+    const body = await readBody(req)
+    const current = readLibrary()
+    if (body.removeId) {
+      const next = mod.removeLibraryEntry(current, body.removeId)
+      store.writeJSON('mindmap_library.json', next)
+      return json(res, 200, { ok: true, library: next.items, revision: next.revision })
+    }
+    const result = mod.upsertLibrary(current, body.entry)
+    if (!result.changed) return fail(res, 400, '目录条目不完整', 'BAD_ENTRY')
+    store.writeJSON('mindmap_library.json', result.library)
+    return json(res, 200, { ok: true, library: result.library.items, revision: result.library.revision, dropped: result.dropped || '' })
+  }
+  if (!id) return fail(res, 404, '接口不存在', 'not_found')
+  if (req.method === 'GET') {
+    const docs = mod.normalizeMindmapDocs(readDocs()).docs
+    if (!docs[id]) return fail(res, 404, '这份导图还没有云端副本', 'MINDMAP_NOT_FOUND')
+    return json(res, 200, { doc: docs[id] })
+  }
+  if (req.method === 'PUT' || req.method === 'POST') {
+    const body = await readBody(req)
+    const docs = readDocs()
+    const library = readLibrary()
+    const result = mod.putDoc(docs, id, { ...body.body, updatedAt: new Date().toISOString() })
+    if (!result.ok) {
+      const code = result.error === 'TOO_LARGE' ? 'MINDMAP_TOO_LARGE' : result.error === 'STORE_FULL' ? 'MINDMAP_STORE_FULL' : 'BAD_MINDMAP'
+      return fail(res, result.error === 'STORE_FULL' ? 507 : 400, result.error === 'TOO_LARGE' ? `这份图太大（${result.bytes} > ${result.limit} 字节）` : '导图存储已满，请先删除旧版本', code)
+    }
+    store.writeJSON('mindmap_docs.json', result.store)
+    const nextLibrary = mod.upsertLibrary(library, {
+      id,
+      title: body.title || body.body?.title || '未命名导图',
+      kind: body.kind || body.body?.kind || 'mindmap',
+      updatedAt: new Date().toISOString(),
+      nodes: Array.isArray(body.body?.nodes) ? body.body.nodes.length : 0,
+      bytes: result.bytes,
+    }).library
+    store.writeJSON('mindmap_library.json', nextLibrary)
+    await appendLocalEvents([{
+      type: 'mindmap.saved',
+      at: new Date().toISOString(),
+      actor: 'user',
+      payload: { mindmapId: id, bytes: result.bytes, totalBytes: result.totalBytes, evicted: result.evicted, kind: body.kind || 'mindmap' },
+    }, ...(result.evicted.length ? [{
+      type: 'mindmap.evicted',
+      at: new Date().toISOString(),
+      actor: 'system',
+      payload: { evicted: result.evicted, reason: '超出总字节或份数上限' },
+    }] : [])])
+    return json(res, 200, { ok: true, bytes: result.bytes, totalBytes: result.totalBytes, evicted: result.evicted, revision: result.store.revision })
+  }
+  if (req.method === 'DELETE') {
+    const nextDocs = mod.deleteDoc(readDocs(), id)
+    store.writeJSON('mindmap_docs.json', nextDocs)
+    store.writeJSON('mindmap_library.json', mod.removeLibraryEntry(readLibrary(), id))
+    return json(res, 200, { ok: true, removed: nextDocs.removed === true })
   }
   return fail(res, 405, '方法不允许')
 }
@@ -1531,6 +1608,20 @@ async function handleCollab(req, res, url, roomId = '', sub = '') {
   if (req.method !== 'GET') return fail(res, 405, '方法不允许')
   const since = Number(url.searchParams.get('since')) || 0
   return json(res, 200, { room: mod.roomSince(room, since), limits: mod.COLLAB_LIMITS })
+}
+
+// 视频检索：与云端共用 video-search 模块。未命中只说没查到并给搜索页，绝不编造 bvid。
+async function videoSearchTool(query) {
+  const mod = await import('../functions/video-search.mjs')
+  const result = await mod.searchVideos(query, { limit: 6 })
+  return {
+    hits: result.results.length,
+    summary: result.ok
+      ? result.results.map((item, index) => `${index + 1}. ${item.title}｜${item.author}｜${item.duration || '时长未知'}｜bvid=${item.bvid}`).join('\n')
+      : `${result.reason}。搜索页：${mod.videoSearchPageUrl(query)}`,
+    sources: result.results.map((item) => ({ title: item.title, url: `https://www.bilibili.com/video/${item.bvid}`, bvid: item.bvid, author: item.author })),
+    degraded: result.degraded === true,
+  }
 }
 
 async function handleMediaLink(req, res, url) {
@@ -2426,6 +2517,7 @@ async function handleTeamChat(req, res, teamId, { emit = null } = {}) {
             sources: [{ title: `维基百科 · ${data.title}`, url: data.url, domain: `${data.lang}.wikipedia.org`, snippet: String(data.summary || '').slice(0, 240) }],
           }
         },
+        searchVideo: videoSearchTool,
         githubSearch: async (query) => {
           try {
             const data = await skillMod.discoverSkills(query, { limit: 3 })
@@ -4291,7 +4383,8 @@ async function handleLocalAdmin(req, res, url) {
     append({ level: 'info', kind: 'admin_login', actorId: LOCAL_ADMIN_OWNER, path: url.pathname, message: '管理员会话已签发' })
     return json(res, 200, { token: await admin.issueAdminToken(current, LOCAL_ADMIN_OWNER), owners: current.owners })
   }
-  if (!authorized) return fail(res, 401, '需要管理员身份', 'ADMIN_REQUIRED')
+  // 与云端 requireAdminSite 同码：未授权时管理面按「接口不存在」处理，不透露它存在。
+  if (!authorized) return fail(res, 404, '接口不存在', 'not_found')
   if (url.pathname === '/api/admin/auth/password' && req.method === 'POST') {
     const body = await readBody(req)
     const credential = await admin.hashAdminPassword(body.password)
@@ -4336,12 +4429,12 @@ async function handleLocalAdmin(req, res, url) {
     return json(res, 200, { owners: result.doc.owners, removed: result.removed })
   }
   if (url.pathname === '/api/admin/restrictions' && req.method === 'GET') {
-    if (!verified) return fail(res, 403, '需要管理员会话', 'ADMIN_REQUIRED')
+    if (!verified) return fail(res, 404, '接口不存在', 'not_found')
     return json(res, 200, { restrictions: admin.listRestrictions(current) })
   }
   const restrictionLocal = url.pathname.match(/^\/api\/admin\/users\/([^/]+)\/restriction$/)
   if (restrictionLocal && (req.method === 'PUT' || req.method === 'POST')) {
-    if (!verified) return fail(res, 403, '需要管理员会话', 'ADMIN_REQUIRED')
+    if (!verified) return fail(res, 404, '接口不存在', 'not_found')
     const target = decodeURIComponent(restrictionLocal[1])
     const body = await readBody(req)
     const result = admin.setRestriction(current, target, body)
@@ -4660,6 +4753,33 @@ async function route(req, res) {
     if (pathname === '/api/learner-state') return await handleLearnerState(req, res)
     if (pathname === '/api/director/decide') return await handleDirectorDecide(req, res)
     if (pathname === '/api/mastery/attempt') return await handlePlan(req, res, 'attempt')
+    if (pathname === '/api/mindmaps' || pathname === '/api/mindmaps/library') return await handleMindmaps(req, res, url, '')
+    if (pathname.startsWith('/api/mindmap/')) return await handleMindmaps(req, res, url, decodeURIComponent(pathname.slice('/api/mindmap/'.length)).slice(0, 60))
+    if (pathname === '/api/region/artifact') {
+      const mod = await import('../functions/artifact-registry.mjs')
+      const body = await readBody(req)
+      const artifact = mod.normalizeArtifact({
+        id: String(body.id || `region_${Date.now().toString(36)}`).slice(0, 180),
+        kind: ['note', 'doc', 'mindmap', 'canvas', 'game', 'drawing', 'deck', 'sheet', 'quiz'].includes(body.kind) ? body.kind : 'note',
+        title: String(body.title || '自治区产物').slice(0, 180),
+        view: String(body.view || 'vault').slice(0, 40),
+        payload: body.payload && typeof body.payload === 'object' ? body.payload : null,
+        source: 'region',
+      }, new Date())
+      if (!artifact) return fail(res, 400, '产物缺少 id 或类型', 'BAD_ARTIFACT')
+      const spine = store.readJSON('conversations.json', null)
+      const list = Array.isArray(spine?.artifacts) ? spine.artifacts : []
+      const previous = list.find((item) => item?.id === artifact.id)
+      const versioned = { ...artifact, version: (Number(previous?.version) || 0) + 1 }
+      store.writeJSON('conversations.json', { ...(spine || {}), artifacts: [...list.filter((item) => item?.id !== artifact.id), versioned].slice(-120) })
+      await appendLocalEvents([{
+        type: 'artifact.emitted',
+        at: new Date().toISOString(),
+        actor: 'agent',
+        payload: { kind: 'region-artifact', id: versioned.id, title: versioned.title, version: versioned.version, source: 'region' },
+      }])
+      return json(res, 200, { ok: true, artifact: versioned, untrusted: true })
+    }
     if (pathname === '/api/canvas') return await handleCanvas(req, res)
     if (pathname === '/api/workflows') return await handleWorkflows(req, res)
     if (pathname === '/api/mcp') return await handleMcp(req, res, null, null)
@@ -4811,6 +4931,11 @@ async function route(req, res) {
       if (collab) return await handleCollab(req, res, url, collab[1], collab[2] || '')
     }
     if (pathname === '/api/media/bilibili/stream') return await handleBilibiliStream(req, res, url)
+    if (pathname === '/api/media/video/search') {
+      const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readBody(req) : {}
+      const query = String(body.query || url.searchParams.get('q') || '').slice(0, 200)
+      return json(res, 200, await videoSearchTool(query))
+    }
     if (pathname === '/api/media/link/resolve') return await handleMediaLink(req, res, url)
     if (pathname === '/api/verify/adversarial') return await handleAdversarialVerify(req, res)
     if (pathname === '/api/focus/session') return await handleLocalFocus(req, res)

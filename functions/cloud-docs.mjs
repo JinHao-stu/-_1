@@ -41,10 +41,12 @@ export const DOC_KEYS = {
   gameJobs: 'game_jobs',
   gateway: 'gateway',
   evolution: 'evolution',
+  mindmapLibrary: 'mindmap_library',
+  mindmapDocs: 'mindmap_docs',
 }
 
 
-export const VERSION = '6.20.0'
+export const VERSION = '6.21.0'
 
 const DEFAULT_CONFIG = {
   version: 4,

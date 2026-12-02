@@ -69,6 +69,7 @@ export const UI_MODEL_PROTOCOL = [
   '- game：可玩小游戏。game 取 memory（配对翻牌）/connect（概念连线）/rush（限时选择闯关）/matching（配对）/ordering（排序）/sorting（分类排序）、统计游戏 plinko（弹球板：小球随机下落落槽，直观展示样本均值→钟形，可改 n/小球数/重放）与 dice_heavy（重骰子：掷 n 枚骰子取平均，n 可拖，右侧直方图）；以及真实沙箱 HTML 游戏 market_shop（开小店/当市长：定价、进货、供需、预算与分数）与 plinko_challenge（弹球板挑战：有限小球、目标槽、得分与反馈）；另有现成益智沙箱游戏 open_2048（数字合成）、open_hanoi（汉诺塔）、open_nim（尼姆博弈）、open_life（生命游戏）、math_defender（数学守卫），选中即玩、不需要额外素材。给出 items（配对项）或 questions（闯关题），纯前端计分。',
   '- quiz：主动考核（正确项会被服务端剥离），每个选项必须写 feedback。',
   '- steps：分步例题；compare：对比表；video：有真实 B 站/YouTube 链接或 BV 号/视频 id 时优先给可播放 video 块（provider + id + url），站内会直接起播放器；没有真实链接时改用 video_suggestion，绝不编造视频 id。',
+  '- 需要视频时先调 search_video 拿真实 bvid：命中就给 video 块；未命中就如实说「没查到」，可以改给搜索页链接，绝不编造视频 id。',
   '- video_suggestion：视频/百科建议。provider 取 bilibili/youtube（播放器）/baike/wiki（百科页链接），给 title、reason（“你也可以看这个：…”）与 https url；bilibili/youtube 另给 id（BV 号等）用于播放器。每节课建议 1–2 个。',
   '- review_note 复习笔记（items:[{k,v}]）；mistake_set 错题集（items:[{wrong,right,why}]）；flashcards 闪卡（items:[{q,a}]）；one_page 一页小结（md，很短）。结尾四件套：复习笔记 + 错题集 + 闪卡 + 一页小结。',
   '- lab_library：实验库入口卡（标题 + 可选 labs id 列表），让新用户看到 clt/regression/bayes/projectile/经济学模型/自建模型与 HTML 小游戏，一键试玩；不需要正文解释。',

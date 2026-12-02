@@ -3,6 +3,8 @@
  * Persistence is deliberately caller-owned: pass the returned document back to
  * buildPath/recordMasteryAttempt after saving it with the rest of the user state.
  */
+import { fromLegacy, nextState, rateNow } from './fsrs.mjs'
+
 export const DEFAULT_EXAM_GOAL = 0.8
 export const MIN_MASTERY_ATTEMPTS = 3
 const DAY = 24 * 60 * 60 * 1000
@@ -37,9 +39,10 @@ function masteryOf(record, now) {
   const adjustedAttempts = Math.max(0, record.attempts - cardCount * 0.65)
   const adjustedCorrect = Math.max(0, record.correctCount - cardCorrect * 0.65)
   const posterior = (adjustedCorrect + 1) / (adjustedAttempts + 2)
-  const last = Date.parse(record.lastAttemptAt)
-  const age = Number.isFinite(last) ? Math.max(0, (now.getTime() - last) / DAY) : 0
-  const retention = Math.exp(-age * Math.LN2 / 120)
+  // 保留率不再用写死的 120 天半衰期：有 DSR 状态就用 FSRS 的 R，
+  // 没有就按同一半衰期迁移出等价状态，保证旧数据表现连续。
+  const state = record.fsrs && typeof record.fsrs === 'object' ? record.fsrs : fromLegacy({ halfLifeDays: 120 })
+  const retention = clamp(rateNow({ state, now }))
   return round(clamp(posterior * (0.75 + 0.25 * retention)))
 }
 
@@ -95,6 +98,7 @@ export function normalizeMastery(input, now = new Date()) {
       ...(text(value.subject) ? { subject: text(value.subject).slice(0, 120) } : {}),
       ...(text(value.examName) ? { examName: text(value.examName).slice(0, 160) } : {}),
       lastAttemptAt: iso(value.lastAttemptAt, history.at(-1)?.at || ''),
+      ...(value.fsrs && typeof value.fsrs === 'object' ? { fsrs: value.fsrs } : {}),
       history,
       updatedAt: iso(value.updatedAt),
     }
@@ -140,6 +144,16 @@ export function recordMasteryAttempt(input, conceptId, attempt = {}, now = new D
     history,
     updatedAt: at,
   }
+  // DSR 状态随作答推进：评分映射 Again/Hard/Good/Easy（受助降级、迁移升级），
+  // 读取路径（normalizeMastery）绝不改状态，只有真实作答才改。
+  record.fsrs = nextState({
+    card: { fsrs: previous.fsrs && typeof previous.fsrs === 'object' ? previous.fsrs : fromLegacy({ halfLifeDays: 120 }) },
+    rating: correct ? (attempt.hintUsed === true ? 2 : attempt.transfer === true ? 4 : 3) : 1,
+    elapsedDays: Number.isFinite(Date.parse(previous.lastAttemptAt || ''))
+      ? Math.max(0, (now.getTime() - Date.parse(previous.lastAttemptAt)) / DAY)
+      : 0,
+    now,
+  })
   record.mastery = masteryOf(record, now)
   record.facets = facetsOf(history)
   state.concepts[index] = record

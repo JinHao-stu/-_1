@@ -1,5 +1,6 @@
 import { findCardReviewConcept, normalizeMastery, recordMasteryAttempt, updateMasteryConcept } from './mastery.mjs'
 import { normalizeDisclosure, recordDisclosure, shouldWithhold } from './disclosure.mjs'
+import { misconceptionDigest, normalizeMisconceptions, promote, proposeCandidate, remedyFor, reopen, resolve, violationsFor } from './misconception.mjs'
 
 const WEEKDAY_LABELS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
 
@@ -109,6 +110,7 @@ export function normalizePlan(input) {
     checkins,
     mastery: normalizeMastery(src.mastery),
     disclosure: normalizeDisclosure(src.disclosure),
+    misconceptions: normalizeMisconceptions(src.misconceptions),
     cardReviewIds: ids(src.cardReviewIds),
     attemptIds: ids(src.attemptIds),
     updatedAt: new Date().toISOString(),
@@ -194,6 +196,44 @@ export function applyMasteryAttempt(input, payload = {}, now = new Date()) {
   if (!stateCheck.ok) {
     return { plan, recorded: false, duplicate: false, stateRejected: stateCheck.issues, metaApplied: meta, downgrades }
   }
+  // 误解账本：判题模型只能提议候选，晋级要规则签名或第二次独立观测，
+  // 消解要迁移题 + 延迟重测两类证据。账本的输入因此不再是模型随口一说。
+  let misconceptions = normalizeMisconceptions(plan.misconceptions)
+  const observation = {
+    requestId,
+    conceptId: concept.id,
+    correct: payload.correct === true,
+    quizId: str(payload.itemRef || payload.quizId, 60),
+    optionId: str(payload.optionId, 24),
+    answer: str(payload.answer, 120),
+    itemKind: meta.itemKind,
+    at: now.toISOString(),
+  }
+  const signature = observation.optionId
+    ? { kind: 'option', optionIds: [observation.optionId] }
+    : (observation.answer ? { kind: 'answer', answer: observation.answer } : { kind: 'none' })
+  if (signature.kind !== 'none') {
+    const proposed = proposeCandidate(misconceptions, {
+      conceptId: concept.id,
+      label: str(payload.errorLabel || payload.misconception, 80) || (observation.optionId ? `错选 ${observation.optionId}` : '答错'),
+      source: observation.optionId ? 'rule' : 'model',
+      signature,
+      constraints: Array.isArray(payload.constraints) ? payload.constraints : [],
+      evidence: [observation],
+    }, now)
+    misconceptions = proposed.state
+    if (payload.correct !== true) {
+      misconceptions = promote(misconceptions, { candidateId: proposed.item?.id, observation, now }).state
+    } else {
+      misconceptions = resolve(misconceptions, {
+        misconceptionId: proposed.item?.id,
+        evidence: { transfer: payload.transferEvidence, delayed: payload.delayedEvidence },
+        now,
+      }).state
+    }
+  }
+  const violations = violationsFor(misconceptions, { conceptId: concept.id, answers: [observation] })
+  const remedy = remedyFor(violations, { concept: concept.name })
   // 受助作答与「说出去的解法要素」一起进披露账本：跨轮累计才拦得住分次泄答。
   const revealed = str(payload.revealed || payload.meta?.revealed || '', 4000)
   const disclosure = meta.hintUsed || revealed
@@ -214,6 +254,7 @@ export function applyMasteryAttempt(input, payload = {}, now = new Date()) {
       ...advancePlan(plan, now),
       mastery: nextMastery,
       disclosure,
+      misconceptions,
       attemptIds: [...plan.attemptIds, requestId].slice(-500),
     },
     recorded: true,
@@ -221,6 +262,9 @@ export function applyMasteryAttempt(input, payload = {}, now = new Date()) {
     metaApplied: meta,
     downgrades,
     stateCheck,
+    violations,
+    remedy,
+    misconceptionDigest: misconceptionDigest(misconceptions, now),
     disclosure: { ratio: withhold.ratio, revealed: withhold.revealed, expected: withhold.expected, turns: withhold.turns, withhold: withhold.blocked, reason: withhold.reason },
   }
 }
