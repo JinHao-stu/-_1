@@ -46,6 +46,34 @@ export default function RegionView({ onNavigate, cloud = true, user = null, them
   const [log, setLog] = useState([])
   const [attempt, setAttempt] = useState(0)
   const [brief, setBrief] = useState('')
+  // 嵌入面不再自己决定要不要加载：先向全站调度层申请额度（分流 + 节流），
+  // 拿不到额度就只给降级出口，不去起 iframe——防崩溃靠"少开"，不是靠"开了再救"。
+  const [policy, setPolicy] = useState({ phase: 'checking', mode: '', reason: '', note: '', retryAfterMs: 0, pollIntervalMs: 0 })
+
+  useEffect(() => {
+    let cancelled = false
+    api('/api/embed/policy', { method: 'POST', body: { action: 'acquire', surface: 'region' } })
+      .then((data) => {
+        if (cancelled) return
+        setPolicy({
+          phase: data?.allowed ? 'allowed' : 'denied',
+          mode: String(data?.mode || ''),
+          reason: String(data?.reason || ''),
+          note: String(data?.note || ''),
+          retryAfterMs: Number(data?.pollIntervalMs || data?.throttle?.retryAfterMs || 0),
+          pollIntervalMs: Number(data?.pollIntervalMs || 0),
+        })
+      })
+      .catch(() => {
+        // 调度层读不到不等于自治区坏了：放行但说明原因，别把可用功能变成新的故障源。
+        if (!cancelled) setPolicy({ phase: 'allowed', mode: 'unknown', reason: '调度层未应答，按本地默认加载', note: '', retryAfterMs: 0, pollIntervalMs: 0 })
+      })
+    return () => {
+      cancelled = true
+      // 卸载即还额度：忘记释放由服务端的 TTL 兜底回收。
+      api('/api/embed/policy', { method: 'POST', body: { action: 'release', surface: 'region' } }).catch(() => {})
+    }
+  }, [])
 
   const push = useCallback((payload) => {
     const frame = frameRef.current
@@ -98,13 +126,18 @@ export default function RegionView({ onNavigate, cloud = true, user = null, them
       concept: currentConcept ? { id: currentConcept.id, name: currentConcept.name, mastery: currentConcept.mastery } : null,
       learnerBrief: brief || '',
       conversationTitle: String(conversationTitle || '').slice(0, 120),
+      // 分流结论一起下去：沙箱里的桥据此决定心跳节奏与是否提示"重连式轮询"
+      realtime: policy.mode || '',
+      pollIntervalMs: policy.pollIntervalMs || 0,
       at: new Date().toISOString(),
     })
-  }, [ready, theme, user, currentConcept, brief, conversationTitle, push])
+  }, [ready, theme, user, currentConcept, brief, conversationTitle, push, policy])
 
   // 桥看门狗：超时即判定崩溃，并做一次有限自动重载，避免用户对着白屏反复手点。
   useEffect(() => {
     if (ready) return undefined
+    // 还没批下来、或被节流挡住时，iframe 根本没挂载——这时"没握手"不是崩溃。
+    if (policy.phase === 'checking' || policy.phase === 'denied') return undefined
     const timer = setTimeout(() => {
       const reason = classifyFailure(frameRef.current)
       // 界面自己跑得好、只是没跟宿主握手：这不是崩溃。
@@ -126,7 +159,7 @@ export default function RegionView({ onNavigate, cloud = true, user = null, them
       reportEvent({ type: 'region.degraded', actor: 'system', payload: { reason, reloads: reloadsRef.current } })
     }, READY_MS)
     return () => clearTimeout(timer)
-  }, [ready, attempt])
+  }, [ready, attempt, policy.phase])
 
   useEffect(() => {
     const onMessage = (event) => {
@@ -185,6 +218,32 @@ export default function RegionView({ onNavigate, cloud = true, user = null, them
   }, [])
 
   const degraded = status.phase === 'degraded'
+  const throttled = policy.phase === 'denied'
+
+  if (throttled) {
+    return (
+      <div className="region-shell">
+        <header className="region-bar">
+          <div className="ui-row" style={{ gap: 8 }}>
+            <span className="ui-mono" style={{ fontSize: 10.5, opacity: 0.7 }}>自治区 · 独立沙箱</span>
+            <span className="ui-tag ui-tag-outline">已限流 · 未加载</span>
+          </div>
+          <div className="ui-row" style={{ gap: 8 }}>
+            <Btn size="sm" variant="ghost" onClick={() => setPolicy({ phase: 'checking', mode: '', reason: '', note: '', retryAfterMs: 0, pollIntervalMs: 0 })}><RefreshCw size={12} /> 再申请一次</Btn>
+            <a className="ui-btn ui-btn-subtle ui-btn-sm" href="/region/index.html" target="_blank" rel="noreferrer"><ExternalLink size={12} /> 新窗口打开</a>
+          </div>
+        </header>
+        <div className="region-note">
+          <ShieldCheck size={12} /> <b>全站调度没放行，所以这一面没加载。</b>{policy.reason}
+          {policy.retryAfterMs ? <span style={{ marginLeft: 6 }}>约 {Math.ceil(policy.retryAfterMs / 1000)} 秒后可再开。</span> : null}
+          <div style={{ marginTop: 8, fontSize: 11, opacity: 0.75 }}>
+            这是有意的：嵌入面各自起 iframe、长连接与轮询会互相挤爆，"自治区一直有问题"里就有一层是并发过载。
+            想现在就进去，用右上角新窗口打开；想放宽，去设置里把预算档位调高。
+          </div>
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="region-shell">
@@ -192,7 +251,7 @@ export default function RegionView({ onNavigate, cloud = true, user = null, them
         <div className="ui-row" style={{ gap: 8 }}>
           <span className="ui-mono" style={{ fontSize: 10.5, opacity: 0.7 }}>自治区 · 独立沙箱</span>
           <span className={`ui-tag ${ready ? 'ui-tag-accent' : status.phase === 'unlinked' ? 'ui-tag-outline' : 'ui-tag-outline'}`}>
-            {ready ? '桥已连接' : status.phase === 'retrying' ? '自动重载中' : status.phase === 'warning' ? '产物有告警' : status.phase === 'unlinked' ? '界面已加载 · 桥未响应' : '等待加载'}
+            {policy.phase === 'checking' ? '申请额度中' : policy.phase === 'denied' ? '已限流 · 未加载' : ready ? '桥已连接' : status.phase === 'retrying' ? '自动重载中' : status.phase === 'warning' ? '产物有告警' : status.phase === 'unlinked' ? '界面已加载 · 桥未响应' : '等待加载'}
           </span>
           {manifest?.indexHash ? <span className="ui-mono" style={{ fontSize: 10, opacity: 0.55 }}>{manifest.indexHash}</span> : null}
         </div>

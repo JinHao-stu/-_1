@@ -84,6 +84,8 @@ export const EVENT_TYPES = Object.freeze([
   // 自治区沙箱可观测：崩溃不再只是白屏
   'region.loaded',
   'region.degraded',
+  'embed.policy_denied',
+  'embed.surface_released',
   'region.reloaded',
   // 委派主干：拆题、派单、验收、分歧都要能被回放
   'delegation.planned',

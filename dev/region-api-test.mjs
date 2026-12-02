@@ -133,3 +133,25 @@ test('实时帧契约：hello 建立连接、heartbeat 只保活', () => {
     assert.ok(Number.isNaN(Date.parse(frame.at)) === false)
   }
 })
+
+// 云端撑不起长连接：事件接口必须回一份合法的 event-stream，让 EventSource 的重连本身就是轮询回退。
+test('事件接口在无长连接时回合法 event-stream', async () => {
+  const h = createHarness()
+  let captured = null
+  const respond = (status, headers, body) => { captured = { status, headers, body }; return { responded: true } }
+  const out = await handleRegionApi({ ...h.deps, respond, path: '/region/api/events', method: 'GET', body: {}, searchParams: new URLSearchParams({ since: 'cursor:7' }) })
+  assert.equal(out.responded, true)
+  assert.equal(captured.status, 200)
+  assert.equal(captured.headers['content-type'], 'text/event-stream; charset=utf-8')
+  assert.equal(captured.headers['x-accel-buffering'], 'no')
+  assert.ok(captured.body.startsWith('retry: '), '首行必须是 retry，浏览器才按它重连')
+  const frames = captured.body.split('\n\n').filter((chunk) => chunk.startsWith('data: ')).map((chunk) => JSON.parse(chunk.slice(6)))
+  assert.equal(frames[0].kind, 'resumed')
+  assert.equal(frames[0].cursor, 'cursor:7')
+  assert.equal(frames[1].kind, 'heartbeat')
+  assert.equal(frames[1].cursor, 'cursor:8', '游标必须往前走，否则客户端会重放同一段')
+  // 没有 respond 的老调用方（纯测试/本地 JSON 路径）仍然拿到可解析的 JSON，不破坏兼容。
+  const legacy = await handleRegionApi({ ...h.deps, path: '/region/api/events', method: 'GET', body: {}, searchParams: new URLSearchParams() })
+  assert.ok(Array.isArray(legacy.body?.frames), '无 respond 时回落 JSON 轮询响应')
+  assert.equal(legacy.body.mode, 'polling')
+})

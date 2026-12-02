@@ -2122,6 +2122,9 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         writeDoc: (key, content) => writeDoc(db, ownerId, key, content),
         json,
         fail,
+        // 云端函数是请求/响应模型：事件接口回一份带 retry 的合法 event-stream 后立即结束，
+        // EventSource 会按 retry 自动重开，等价于轮询回退，上游一行都不用改。
+        respond: (status, headers, body) => new Response(body, { status, headers }),
         // 全站能力桥：自治区按需读真数据，不复制一份平行世界
         site: {
           listNotes: async () => {
@@ -5304,6 +5307,45 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
       }
 
       /* 自治区上行内容：先登记为有版本的产物，再交给聊天继续，来源可追溯。 */
+      /*
+       * 嵌入面调度入口（S19 延伸）：iframe 类界面（自治区/浏览器/画布…）不再各自决定要不要加载，
+       * 而是先来申请额度。分流看平台能力（能不能撑长连接），节流看用户档位（并发 + 每分钟次数），
+       * 超限时返回可读的降级出口而不是错误码——防崩溃要靠"少开"，不是靠"开了再救"。
+       */
+      if (path === '/api/embed/policy') {
+        const embed = await import('./embed-router.mjs')
+        const body = method === 'GET' ? Object.fromEntries(new URL(request.url).searchParams.entries()) : await readJson(request)
+        const action = String(body.action || 'acquire').slice(0, 12)
+        const tier = String(body.tier || (await readDoc(db, ownerId, DOC_KEYS.config).catch(() => null))?.budgetTier || 'standard').slice(0, 12)
+        const doc = await readDoc(db, ownerId, DOC_KEYS.embed).catch(() => null)
+        if (action === 'release') {
+          const next = embed.releaseEmbed(doc, body.surface)
+          await writeDoc(db, ownerId, DOC_KEYS.embed, next)
+          appendOwnerEvents(ownerId, [{ type: 'embed.surface_released', at: nowISO(), actor: 'user', payload: { surface: String(body.surface || '').slice(0, 20), active: next.active.length } }]).catch(() => {})
+          return json({ ok: true, released: next.released === true, summary: embed.embedSummary(next, { tier }) })
+        }
+        if (action === 'status') return json({ ok: true, summary: embed.embedSummary(doc, { tier }), budget: embed.embedBudget(tier) })
+        const streaming = typeof globalThis.ReadableStream === 'function' && String(globalThis.process?.env?.COISLE_STREAMING || '') === '1'
+        const decision = embed.routeEmbed(doc, { surface: body.surface, tier, streaming, runId: body.runId, health: body.health || null })
+        await writeDoc(db, ownerId, DOC_KEYS.embed, decision.state).catch(() => {})
+        if (!decision.allowed) {
+          appendOwnerEvents(ownerId, [{ type: 'embed.policy_denied', at: nowISO(), actor: 'system', payload: { surface: decision.surface, mode: decision.mode, reason: decision.reason, tier: decision.budget ? undefined : tier } }]).catch(() => {})
+        }
+        return json({
+          ok: true,
+          allowed: decision.allowed,
+          reused: decision.reused === true,
+          surface: decision.surface,
+          mode: decision.mode,
+          reason: decision.reason,
+          note: embed.explainEmbed(decision),
+          pollIntervalMs: decision.pollIntervalMs || decision.throttle?.retryAfterMs || 0,
+          budget: decision.budget,
+          throttle: decision.throttle,
+          fallback: decision.fallback || null,
+        })
+      }
+
       if (path === '/api/region/artifact' && method === 'POST') {
         const body = await readJson(request)
         const artifact = normalizeArtifact({

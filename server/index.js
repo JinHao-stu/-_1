@@ -3414,6 +3414,11 @@ async function handleRegionApi(req, res, pathname) {
     writeDoc,
     json: (value) => json(res, 200, value),
     fail: (status, message, code) => fail(res, status, message, code),
+    // 云端撑不起长连接时，事件接口回一份合法 event-stream 让 EventSource 自动重连（重连式轮询）。
+    respond: (status, headers, text) => {
+      res.writeHead(status, Object.assign({ 'content-type': 'text/plain; charset=utf-8' }, headers))
+      res.end(text)
+    },
     site: (() => {
       const vaultMod = () => import('../functions/notes.mjs')
       const webMod = () => import('../functions/web-tools.mjs')
@@ -5159,6 +5164,40 @@ async function route(req, res) {
     }
     if (pathname === '/api/mindmaps' || pathname === '/api/mindmaps/library') return await handleMindmaps(req, res, url, '')
     if (pathname.startsWith('/api/mindmap/')) return await handleMindmaps(req, res, url, decodeURIComponent(pathname.slice('/api/mindmap/'.length)).slice(0, 60))
+    /* 嵌入面调度（与云端同构）：本地能维持长连接，streaming 为真；节流口径完全一致。 */
+    if (pathname === '/api/embed/policy') {
+      const embed = await import('../functions/embed-router.mjs')
+      const body = req.method === 'GET' ? Object.fromEntries(new URL(req.url, 'http://localhost').searchParams.entries()) : await readBody(req)
+      const action = String(body.action || 'acquire').slice(0, 12)
+      const cfg = store.loadConfig()
+      const tier = String(body.tier || cfg.budgetTier || 'standard').slice(0, 12)
+      const doc = store.readJSON('embed_policy.json', null)
+      if (action === 'release') {
+        const next = embed.releaseEmbed(doc, body.surface)
+        store.writeJSON('embed_policy.json', next)
+        appendLocalEvents([{ type: 'embed.surface_released', at: nowISO(), actor: 'user', payload: { surface: String(body.surface || '').slice(0, 20), active: next.active.length } }]).catch(() => {})
+        return json(res, 200, { ok: true, released: next.released === true, summary: embed.embedSummary(next, { tier }) })
+      }
+      if (action === 'status') return json(res, 200, { ok: true, summary: embed.embedSummary(doc, { tier }), budget: embed.embedBudget(tier) })
+      const decision = embed.routeEmbed(doc, { surface: body.surface, tier, streaming: true, runId: body.runId, health: body.health || null })
+      store.writeJSON('embed_policy.json', decision.state)
+      if (!decision.allowed) {
+        appendLocalEvents([{ type: 'embed.policy_denied', at: nowISO(), actor: 'system', payload: { surface: decision.surface, mode: decision.mode, reason: decision.reason } }]).catch(() => {})
+      }
+      return json(res, 200, {
+        ok: true,
+        allowed: decision.allowed,
+        reused: decision.reused === true,
+        surface: decision.surface,
+        mode: decision.mode,
+        reason: decision.reason,
+        note: embed.explainEmbed(decision),
+        pollIntervalMs: decision.pollIntervalMs || decision.throttle?.retryAfterMs || 0,
+        budget: decision.budget,
+        throttle: decision.throttle,
+        fallback: decision.fallback || null,
+      })
+    }
     if (pathname === '/api/region/artifact') {
       const mod = await import('../functions/artifact-registry.mjs')
       const body = await readBody(req)

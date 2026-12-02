@@ -48,6 +48,9 @@ export function regionEventHeartbeat(cursor = 0, at = new Date().toISOString()) 
   return { kind: 'heartbeat', cursor: `cursor:${Number(cursor) || 0}`, at: text(at, 40) }
 }
 
+// EventSource 重连间隔：云端没有长连接，这个数就是轮询周期，改它等于同时改实时性与请求量。
+const EMBED_POLL_RETRY_MS = 3000
+
 const text = (value, max = 300) => String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max)
 const id = (prefix) => `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
 
@@ -118,7 +121,7 @@ const emptyList = (key) => ({ [key]: [] })
  * deps: { path, method, body, user, readDoc, writeDoc, json, fail, searchParams }
  */
 export async function handleRegionApi(deps) {
-  const { path, method, body, user, readDoc, writeDoc, json, fail, searchParams, callModel, site } = deps
+  const { path, method, body, user, readDoc, writeDoc, json, fail, respond, searchParams, callModel, site } = deps
   if (!user) return fail(401, '需要登录后使用自治区', 'login_required')
 
   // 环境描述符：前端靠它决定要不要走云端登录/团队；私有部署里这些能力全部关闭，
@@ -205,8 +208,24 @@ export async function handleRegionApi(deps) {
   if (path === '/region/api/events') {
     const since = text(searchParams?.get('since') || body?.since || '0', 40)
     const cursor = Number(String(since).replace('cursor:', '')) || 0
+    /*
+     * 云端撑不起长连接，但 EventSource 自己会按 retry 重连——
+     * 所以这里回一份**合法的 event-stream**：握手帧 + 一帧增量 + retry: 提示，然后立刻结束响应。
+     * 界面看到的就是一条会不断重开的流，等价于轮询回退，不需要改上游一行代码。
+     * 本地服务另有真 SSE（长连接 + 心跳），两边帧格式仍由 regionEvent* 两个纯函数统一。
+     */
+    const frames = [regionEventHello(cursor), regionEventHeartbeat(cursor + 1)]
+    const bodyText = `retry: ${EMBED_POLL_RETRY_MS}\n\n` + frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join('')
+    if (typeof respond === 'function') {
+      return respond(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache, no-transform',
+        'x-accel-buffering': 'no',
+        'x-coisle-realtime': 'reconnect-polling',
+      }, bodyText)
+    }
     await new Promise((resolve) => setTimeout(resolve, Math.min(20000, Number(searchParams?.get('waitMs')) || 1200)))
-    return json({ frames: [regionEventHeartbeat(cursor)], cursor: `cursor:${cursor}`, mode: 'polling', capabilities: { streaming: false, reason: '云端单次请求 60 秒上限，改用轮询；本地服务用 SSE 真流' } })
+    return json({ frames, cursor: `cursor:${cursor + 1}`, mode: 'polling', capabilities: { streaming: false, reason: '云端用重连式事件流；本地服务用 SSE 真流' } })
   }
 
   if (path === '/region/api/bots') {

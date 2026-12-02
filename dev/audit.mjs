@@ -126,7 +126,7 @@ const CRITICAL_ROUTES = [
   '/api/supervisor/plan', '/api/supervisor/dispatch',
   '/api/assembly/draft', '/api/ui/read-me',
   '/api/evolution', '/api/reading', '/api/supervisor/thread', '/api/verify/claim-package',
-  '/api/palace/layout', '/api/learning/activity', '/api/learning/observation',  '/api/evidence/trace', '/api/learning/trace',
+  '/api/palace/layout', '/api/learning/activity', '/api/learning/observation',  '/api/evidence/trace', '/api/learning/trace', '/api/embed/policy',
 ]
 const cloudSource = read('functions/routes.mjs')
 const localSource = read('server/index.js')
@@ -231,6 +231,8 @@ add('统一观测写回已接线', observationWired.length === 2 && fs.existsSyn
   observationWired.length === 2 ? 'canvas / dream / workflow 三面复用同一观测写回口径（云端与本地都有）' : '缺运行时接线：' + observationWired.join(', '))
 add('交付前自动盖戳已接线', ['functions/routes.mjs', 'server/index.js'].filter((file) => /runAutoVerify\(/.test(w5(file))).length === 2,
   '组装交付时自动过三轮核验并落戳（云端与本地同一份纯函数），查不过也留记录')
+add('嵌入面调度已接线', ['functions/routes.mjs', 'server/index.js'].filter((file) => w5(file).includes("'/api/embed/policy'") && /routeEmbed\(/.test(w5(file))).length === 2 && fs.existsSync(path.join(ROOT, 'functions/embed-router.mjs')) && fs.existsSync(path.join(ROOT, 'dev/embed-router-test.mjs')),
+  'iframe 类界面统一向 /api/embed/policy 申请额度：分流看平台能力，节流看用户档位，超限给可读降级出口')
 add('证据抽屉读侧已接线', ['functions/routes.mjs', 'server/index.js'].filter((file) => w5(file).includes("'/api/evidence/trace'") && /traceEvidence\(/.test(w5(file))).length === 2 && fs.existsSync(path.join(ROOT, 'functions/evidence-trace.mjs')) && fs.existsSync(path.join(ROOT, 'dev/evidence-trace-test.mjs')),
   '论断→来源→戳→决策回放在云端与本地都有入口，限流走同一份纯函数')
 

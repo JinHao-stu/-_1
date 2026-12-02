@@ -121,6 +121,16 @@ async function check(name, path, opts, expectStatus, verify) {
   return data
 }
 
+// 有些接口按契约回的是合法 event-stream（云端用它把 EventSource 的重连变成轮询回退），
+// 这类响应没有 JSON 可解析，所以单独按文本断言，不能让 check() 把它当成 null 崩掉。
+async function checkStream(name, path, opts, expectStatus, verify) {
+  const response = await handle(ctx(path, opts))
+  const text = await response.clone().text()
+  const ok = response.status === expectStatus && (!verify || verify(text))
+  results.push({ name, status: response.status, expected: expectStatus, ok, data: ok ? undefined : { body: text.slice(0, 240) } })
+  return text
+}
+
 async function chatRaw(user, body = {}) {
   const response = await handle(ctx('/api/chat', { user, method: 'POST', body }))
   return { status: response.status, text: await response.text() }
@@ -278,7 +288,14 @@ await check('region bots persist in region docs', '/region/api/bots', { user, me
 await check('region bots list', '/region/api/bots', { user }, 200, (d) => Array.isArray(d.bots) && d.bots.some((b) => b.name === '自治区测试机器人'))
 await check('region bot engine start is honestly unavailable', `/region/api/bots/${encodeURIComponent((await check('region bot id probe', '/region/api/bots', { user }, 200, () => true)).bots[0].id)}/start`, { user, method: 'POST' }, 200, (d) => d.unavailable === true && /沙箱/.test(d.reason))
 await check('region groups persist', '/region/api/groups', { user, method: 'POST', body: { title: '自治区团队', members: ['a'] } }, 200, (d) => d.group?.id && d.group.members.length === 1)
-await check('region events poll returns cursor', '/region/api/events?since=cursor:3&waitMs=1', { user }, 200, (d) => Array.isArray(d.frames) && d.mode === 'polling')
+await checkStream('region events returns a reconnectable event-stream', '/region/api/events?since=cursor:3', { user }, 200, (text) => {
+  const chunks = text.split('\n\n').filter((block) => block.startsWith('data: '))
+  if (!text.startsWith('retry: ')) return false
+  if (chunks.length < 2) return false
+  const first = JSON.parse(chunks[0].slice(6))
+  const second = JSON.parse(chunks[1].slice(6))
+  return first.kind === 'resumed' && first.cursor === 'cursor:3' && second.kind === 'heartbeat' && second.cursor === 'cursor:4'
+})
 await check('region unimplemented endpoint is explicit', '/region/api/whatever', { user }, 200, (d) => d.unavailable === true && d.ok === false)
 await check('region requires login', '/region/api/bots', { user: null }, 401, (d) => d.code === 'login_required')
 await check('game job create', '/api/game/jobs', { user, method: 'POST', body: { topic: '中心极限定理', kind: 'game', tier: 'standard' } }, 200, (d) => d.job?.id && d.job.tier === 'standard' && d.job.status === 'queued' && Array.isArray(d.job.stepsDone) && d.job.progress === 0)
@@ -2098,6 +2115,14 @@ await check('assembly draft skips claims with no source text', '/api/assembly/dr
   user, method: 'POST',
   body: { sections: [{ title: '裸断言', claims: [{ text: '这个方法显著提升成绩 30%' }], draft: '一句话结论。' }], evidence: [] },
 }, 200, (d) => d.autoVerify && d.autoVerify.stamped === 0 && d.autoVerify.skipped >= 1 && d.autoVerify.skippedReasons.includes('no_source_text'))
+/* S19 延伸：iframe 类界面统一向调度层申请额度——分流看能力、节流看档位。 */
+await check('embed policy admits a surface and reports the routing mode', '/api/embed/policy', { user, method: 'POST', body: { action: 'acquire', surface: 'region', tier: 'standard' } }, 200, (d) => d.allowed === true && ['stream', 'poll'].includes(d.mode) && d.budget.concurrent === 3 && /真流|轮询|重连/.test(d.note))
+await check('embed policy reuses the same surface without a new slot', '/api/embed/policy', { user, method: 'POST', body: { action: 'acquire', surface: 'region', tier: 'standard' } }, 200, (d) => d.allowed === true && d.reused === true && d.throttle.used >= 2)
+await check('embed policy status counts what is open', '/api/embed/policy', { user, method: 'POST', body: { action: 'status', tier: 'standard' } }, 200, (d) => d.summary.active === 1 && d.summary.bySurface.region === 1)
+await check('embed policy releases the slot', '/api/embed/policy', { user, method: 'POST', body: { action: 'release', surface: 'region' } }, 200, (d) => d.released === true && d.summary.active === 0)
+await check('embed policy rejects an unknown surface instead of guessing', '/api/embed/policy', { user, method: 'POST', body: { action: 'acquire', surface: 'whatever' } }, 200, (d) => d.allowed === false && d.mode === 'degraded' && /未知的嵌入面/.test(d.reason))
+await check('embed policy is honest about a missing budget tier', '/api/embed/policy', { user, method: 'POST', body: { action: 'acquire', surface: 'canvas', tier: 'nonsense' } }, 200, (d) => d.allowed === true && d.budget.concurrent === 3)
+
 let failed = 0
 for (const r of results) {
   if (!r.ok) failed += 1
