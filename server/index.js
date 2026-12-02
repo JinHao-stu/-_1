@@ -1083,8 +1083,10 @@ async function handleMindmaps(req, res, url, id) {
       store.writeJSON('mindmap_library.json', next)
       return json(res, 200, { ok: true, library: next.items, revision: next.revision })
     }
-    const result = mod.upsertLibrary(current, body.entry)
-    if (!result.changed) return fail(res, 400, '目录条目不完整', 'BAD_ENTRY')
+    const result = Array.isArray(body.entries) && body.entries.length
+      ? mod.upsertLibraryBatch(current, body.entries)
+      : mod.upsertLibrary(current, body.entry)
+    if (!result.changed && !result.touched?.length) return fail(res, 400, '目录条目不完整', 'BAD_ENTRY')
     store.writeJSON('mindmap_library.json', result.library)
     return json(res, 200, { ok: true, library: result.library.items, revision: result.library.revision, dropped: result.dropped || '' })
   }

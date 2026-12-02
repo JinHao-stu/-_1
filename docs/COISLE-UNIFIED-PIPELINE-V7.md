@@ -560,3 +560,15 @@ classDef dead fill:#f2f2f2,stroke:#999,stroke-dasharray:3 3
 | `admin` 状态码统一 | ✅ | 本地管理端未授权由 401/403 改为与云端一致的 **404 not_found**（不暴露管理面存在），`site-admin-test` 5/5 仍通过 |
 
 验证：接口与调度 316/316；全量回归 **97 个测试文件 / 838 断言 / 0 失败**；18 条关键路由双运行时；构建 ✓；版本 6.21.0。
+
+## 11. v6.22.0 · S8b：导图前端真的切到云端（孤岛清零这一步做完了）
+
+- `functions/mindmaps.mjs` 加 `upsertLibraryBatch`，`/api/mindmaps/library` 支持一次传整份目录（避免 N 次往返），双运行时。
+- `app/src/views/mindmap/doc-library.js` 加云同步层，**不改既有同步调用点**：
+  - 本地 localStorage 仍是即时缓存——切文档、渲染不等网络，UX 不变；
+  - `saveDocBody` / `saveLibrary` 写缓存后自动排队上传（1.2s 去抖）；
+  - `pullFromCloud()` 打开时拉一次：云端更新覆盖本地、本地独有保留并排队补传、**云端为空而本地有内容时整份迁移上去**（一次性，之后以云端为准）；
+  - 队列持久化在 `coisle.mindmap.sync.v1`，离线时保留、`online` 事件自动补传；失败**不假装已同步**，状态标 `offline` 并带原因。
+- `MindMapView` 订阅同步状态，工具条加「已同步 / 待传 N / 离线待传」徽标（`aria-live`），迁移成功给一次 toast。
+- 实测（本地起服务）：保存 → 目录出现条目 → 批量目录写入 → 读回正文 → 删除，五步全通；`excalidraw` 与 `free` 场景仍走各自 canvas 存储，是下一步要并入同一目录的对象。
+- 审计：接口 317/317、全量回归 97 文件 / 838 断言 / 0 失败、构建 ✓、版本 6.22.0。

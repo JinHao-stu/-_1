@@ -1325,3 +1325,25 @@
 @media (max-width: 640px) {
   .mindmap-workspaces button span { display: none; }
 }
+
+/* 云同步状态徽标 */
+.mm-sync-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line, rgba(0, 0, 0, 0.12));
+  font-size: 11px;
+  color: var(--ink-2, rgba(0, 0, 0, 0.62));
+  white-space: nowrap;
+}
+.mm-sync-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ink-2, rgba(0, 0, 0, 0.4));
+}
+.mm-sync-dot.is-synced { background: #2f9e6b; }
+.mm-sync-dot.is-offline { background: #d07a2c; }
+.mm-sync-dot.is-idle { background: rgba(120, 120, 120, 0.55); }

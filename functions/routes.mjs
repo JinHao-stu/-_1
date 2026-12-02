@@ -79,7 +79,7 @@ import { dispatchDelegation, planDelegation, teamTaskText, workerSystemPrompt } 
 import { authorizeDispatch, recordDispatch } from './gateway.mjs'
 import { RENDER_TOOL_PROTOCOL, readMe } from './block-registry.mjs'
 import { attributeFailures, appendLineage, canaryPlan, evaluateCandidate, evolutionDigest, normalizeEvolution, proposeEdits, screenCandidate } from './evolution.mjs'
-import { deleteDoc, mindmapDigest, normalizeMindmapLibrary, putDoc, removeLibraryEntry, upsertLibrary } from './mindmaps.mjs'
+import { deleteDoc, mindmapDigest, normalizeMindmapLibrary, putDoc, removeLibraryEntry, upsertLibrary, upsertLibraryBatch } from './mindmaps.mjs'
 import { normalizeArtifact } from './artifact-registry.mjs'
 import { webSearch, webRead, wikiLookup, buildWebSearchSummary } from './web-tools.mjs'
 import { videoMeta, resolveBilibiliPlayUrl } from './video-meta.mjs'
@@ -4910,8 +4910,10 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           await writeDoc(db, ownerId, DOC_KEYS.mindmapLibrary, next)
           return json({ ok: true, library: next.items, revision: next.revision })
         }
-        const result = upsertLibrary(current, body.entry)
-        if (!result.changed) return fail(400, '目录条目不完整', 'BAD_ENTRY')
+        const result = Array.isArray(body.entries) && body.entries.length
+          ? upsertLibraryBatch(current, body.entries)
+          : upsertLibrary(current, body.entry)
+        if (!result.changed && !result.touched?.length) return fail(400, '目录条目不完整', 'BAD_ENTRY')
         await writeDoc(db, ownerId, DOC_KEYS.mindmapLibrary, result.library)
         return json({ ok: true, library: result.library.items, revision: result.library.revision, dropped: result.dropped || '' })
       }

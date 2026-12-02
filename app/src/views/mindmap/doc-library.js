@@ -8,12 +8,193 @@
  * 兼容：老的单一导图仍然在服务端 canvas 上；第一次打开时由 MindMapView 把它登记成
  * 「我的导图」，之后切换文档时只把当前文档镜像回 canvas，CanvasView 仍然能打开它。
  */
+import { api } from '../../lib/api.js'
 import { getOwnerScope, ownerScopedKey } from '../../lib/owner-scope.js'
 import { buildMindTree } from '../../lib/mindmap.js'
 
 const LIB_BASE = 'coisle.mindmap.library.v1'
 const DOC_BASE = 'coisle.mindmap.doc.v1'
 export const MAX_DOCUMENTS = 40
+
+/**
+ * 云端同步层：本地 localStorage 仍然是即时缓存（切换文档不能等网络），
+ * 但云端是事实源——打开时拉、编辑后排队上传、离线时把待传内容留在本地。
+ * 第一次上云时如果云端是空的，就把本地整份导图迁移上去，避免「换了设备就没了」。
+ */
+const SYNC_BASE = 'coisle.mindmap.sync.v1'
+const PUSH_DEBOUNCE_MS = 1200
+const PULL_DOC_LIMIT = 12
+
+const pendingDocs = new Map()
+const pendingLibrary = new Map()
+let pushTimer = null
+let syncState = { status: 'idle', queued: 0, lastError: '', lastSyncedAt: '' }
+const syncListeners = new Set()
+
+function notifySync() {
+  const snapshot = { ...syncState, queued: pendingDocs.size + pendingLibrary.size }
+  for (const listener of syncListeners) listener(snapshot)
+}
+
+export function subscribeMindmapSync(listener) {
+  syncListeners.add(listener)
+  listener({ ...syncState, queued: pendingDocs.size + pendingLibrary.size })
+  return () => syncListeners.delete(listener)
+}
+
+export function mindmapSyncState() {
+  return { ...syncState, queued: pendingDocs.size + pendingLibrary.size }
+}
+
+function syncKey(owner) {
+  return ownerScopedKey(SYNC_BASE)
+}
+
+function persistQueues(owner = getOwnerScope()) {
+  try {
+    localStorage.setItem(syncKey(owner), JSON.stringify({
+      docs: [...pendingDocs.entries()].slice(-MAX_DOCUMENTS),
+      library: [...pendingLibrary.entries()].slice(-MAX_DOCUMENTS),
+    }))
+  } catch { /* 隐私模式或配额已满：队列留在内存里，下次再试 */ }
+}
+
+function restoreQueues(owner = getOwnerScope()) {
+  try {
+    const raw = JSON.parse(localStorage.getItem(syncKey(owner)) || 'null')
+    if (!raw) return
+    for (const [id, body] of Array.isArray(raw.docs) ? raw.docs : []) if (!pendingDocs.has(id)) pendingDocs.set(id, body)
+    for (const [id, entry] of Array.isArray(raw.library) ? raw.library : []) if (!pendingLibrary.has(id)) pendingLibrary.set(id, entry)
+    notifySync()
+  } catch { /* 坏队列直接忽略 */ }
+}
+
+export function queueDoc(id, body, owner = getOwnerScope()) {
+  if (!id || !isRecord(body)) return
+  pendingDocs.set(id, body)
+  persistQueues(owner)
+  notifySync()
+  if (pushTimer) return
+  pushTimer = setTimeout(() => {
+    pushTimer = null
+    flushMindmapQueue(owner).catch(() => { /* 状态已在队列里 */ })
+  }, PUSH_DEBOUNCE_MS)
+}
+
+export function queueLibraryEntry(entry, owner = getOwnerScope()) {
+  if (!entry?.id) return
+  pendingLibrary.set(entry.id, { id: entry.id, title: entry.name, kind: 'mindmap', updatedAt: entry.updatedAt, nodes: 0 })
+  persistQueues(owner)
+  notifySync()
+}
+
+/** 把待传内容推上云；任何一次失败都保留队列并标成离线，不假装成功。 */
+export async function flushMindmapQueue(owner = getOwnerScope()) {
+  if (!pendingDocs.size && !pendingLibrary.size) return { ok: true, sent: 0 }
+  let sent = 0
+  const docEntries = [...pendingDocs.entries()]
+  for (const [id, body] of docEntries) {
+    try {
+      await api(`/api/mindmap/${encodeURIComponent(id)}`, { method: 'PUT', body: { kind: 'mindmap', body } })
+      pendingDocs.delete(id)
+      sent += 1
+    } catch (error) {
+      syncState = { ...syncState, status: 'offline', lastError: String(error?.message || error).slice(0, 140) }
+      persistQueues(owner)
+      notifySync()
+      return { ok: false, sent, error: syncState.lastError }
+    }
+  }
+  if (pendingLibrary.size) {
+    const entries = [...pendingLibrary.values()]
+    try {
+      await api('/api/mindmaps/library', { method: 'PUT', body: { entries } })
+      pendingLibrary.clear()
+      sent += 1
+    } catch (error) {
+      syncState = { ...syncState, status: 'offline', lastError: String(error?.message || error).slice(0, 140) }
+      persistQueues(owner)
+      notifySync()
+      return { ok: false, sent, error: syncState.lastError }
+    }
+  }
+  syncState = { ...syncState, status: 'synced', lastError: '', lastSyncedAt: new Date().toISOString() }
+  persistQueues(owner)
+  notifySync()
+  return { ok: true, sent }
+}
+
+/**
+ * 打开导图时拉一次云端：
+ * - 云端为空而本地有内容：整份迁移上去（一次性，之后以云端为准）；
+ * - 云端更新：覆盖本地缓存；本地独有：保留并排队上传。
+ */
+export async function pullFromCloud(owner = getOwnerScope()) {
+  restoreQueues(owner)
+  let remote
+  try {
+    remote = await api('/api/mindmaps')
+  } catch (error) {
+    syncState = { ...syncState, status: 'offline', lastError: String(error?.message || error).slice(0, 140) }
+    notifySync()
+    return { ok: false, reason: syncState.lastError }
+  }
+  const library = loadLibrary(owner)
+  const remoteItems = Array.isArray(remote?.library) ? remote.library : []
+
+  if (!remoteItems.length && library.docs.length) {
+    for (const doc of library.docs.slice(0, MAX_DOCUMENTS)) {
+      const body = loadDocBody(doc.id, owner)
+      if (body) queueDoc(doc.id, body, owner)
+      queueLibraryEntry(doc, owner)
+    }
+    const flushed = await flushMindmapQueue(owner)
+    return { ok: flushed.ok, migrated: library.docs.length, sent: flushed.sent }
+  }
+
+  const remoteById = new Map(remoteItems.map((item) => [text(item.id, 100), item]))
+  const mergedDocs = []
+  for (const local of library.docs) {
+    const remoteEntry = remoteById.get(local.id)
+    if (!remoteEntry) {
+      mergedDocs.push(local)
+      const body = loadDocBody(local.id, owner)
+      if (body) queueDoc(local.id, body, owner)
+      queueLibraryEntry(local, owner)
+      continue
+    }
+    const remoteAt = Date.parse(text(remoteEntry.updatedAt, 40)) || 0
+    const localAt = Date.parse(local.updatedAt) || 0
+    if (remoteAt > localAt) {
+      try {
+        const fetched = await api(`/api/mindmap/${encodeURIComponent(local.id)}`)
+        if (fetched?.doc) {
+          saveDocBody(local.id, fetched.doc, owner)
+          mergedDocs.push({ ...local, name: text(remoteEntry.title, 160) || local.name, updatedAt: text(remoteEntry.updatedAt, 40) || local.updatedAt })
+          continue
+        }
+      } catch { /* 拉不到就保留本地版本，不覆盖用户内容 */ }
+    }
+    mergedDocs.push(local)
+  }
+  for (const item of remoteItems.slice(0, PULL_DOC_LIMIT)) {
+    if (mergedDocs.some((doc) => doc.id === item.id)) continue
+    const id = text(item.id, 100)
+    if (!id) continue
+    try {
+      const fetched = await api(`/api/mindmap/${encodeURIComponent(id)}`)
+      if (fetched?.doc) {
+        saveDocBody(id, fetched.doc, owner)
+        mergedDocs.push({ id, name: text(item.title, 160) || '未命名导图', updatedAt: text(item.updatedAt, 40) || new Date().toISOString(), rootId: '' })
+      }
+    } catch { /* 云端正文缺失时不建空壳条目 */ }
+  }
+
+  const next = normalizeLibrary({ ...library, docs: mergedDocs.slice(0, MAX_DOCUMENTS) })
+  saveLibrary(next, owner)
+  const flushed = await flushMindmapQueue(owner)
+  return { ok: true, docs: next.docs.length, sent: flushed.sent, migrated: 0 }
+}
 
 export const libraryKey = () => ownerScopedKey(LIB_BASE)
 export const docBodyKey = (id) => ownerScopedKey(`${DOC_BASE}.${String(id || '').replace(/[^\w-]/g, '')}`)
@@ -90,9 +271,11 @@ export function loadLibrary(owner = getOwnerScope()) {
 }
 
 export function saveLibrary(library, owner = getOwnerScope()) {
+  const next = normalizeLibrary(library)
   try {
-    localStorage.setItem(`${LIB_BASE}.${owner}`, JSON.stringify(normalizeLibrary(library)))
-  } catch { /* quota / privacy mode */ }
+    localStorage.setItem(libraryKey(), JSON.stringify(next))
+  } catch { /* 配额或隐私模式：本地写不进也仍要尝试上云 */ }
+  for (const doc of next.docs) queueLibraryEntry(doc, owner)
 }
 
 function normalizeBody(raw) {
@@ -118,12 +301,15 @@ export function loadDocBody(id, owner = getOwnerScope()) {
 
 export function saveDocBody(id, body, owner = getOwnerScope()) {
   if (!id || !body) return false
+  const clean = normalizeBody(body)
   try {
-    localStorage.setItem(`${DOC_BASE}.${owner}.${String(id).replace(/[^\w-]/g, '')}`, JSON.stringify(normalizeBody(body)))
-    return true
+    // 先写本地缓存：切换与渲染不能等网络。
+    localStorage.setItem(docBodyKey(id), JSON.stringify(clean))
   } catch {
     return false
   }
+  queueDoc(id, clean, owner)
+  return true
 }
 
 export function removeDocBody(id, owner = getOwnerScope()) {

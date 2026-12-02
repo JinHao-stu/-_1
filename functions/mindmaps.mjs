@@ -153,3 +153,14 @@ export function mindmapDigest(libraryInput, docsInput) {
     updatedAt: library.updatedAt,
   }
 }
+
+/** 批量 upsert：前端保存目录时一次传全部条目，避免 N 次往返。 */
+export function upsertLibraryBatch(input, entries) {
+  let library = normalizeMindmapLibrary(input)
+  const touched = []
+  for (const entry of (Array.isArray(entries) ? entries : []).slice(0, MINDMAP_LIMITS.library)) {
+    const result = upsertLibrary(library, entry)
+    if (result.changed) { library = result.library; touched.push(result.library.items[0]?.id || '') }
+  }
+  return { library, touched: touched.filter(Boolean) }
+}

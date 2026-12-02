@@ -29,8 +29,8 @@ import MermaidStudio from './MermaidStudio.jsx'
 import { Portal, PortalMenu } from './portal.jsx'
 import { MINDMAP_TEMPLATES, buildBlankDoc, buildTemplateDoc } from './mindmap-templates.js'
 import {
-  addDocument, crossLinkDocs, deleteDocument, docDisplayName, loadDocBody, loadLibrary,
-  newDocId, renameDocument, rootIdOf, saveDocBody, saveLibrary, setSplit, touchDocument,
+  addDocument, crossLinkDocs, deleteDocument, docDisplayName, flushMindmapQueue, loadDocBody, loadLibrary,
+  newDocId, pullFromCloud, renameDocument, rootIdOf, saveDocBody, saveLibrary, setSplit, subscribeMindmapSync, touchDocument,
 } from './doc-library.js'
 import SplitView from './SplitView.jsx'
 
@@ -309,6 +309,24 @@ export default function MindMapView({ onNavigate, payload }) {
     }
   }
   const boot = bootRef.current
+  // 云同步状态：本地缓存即时可用，云端才是事实源；离线时排队补传，绝不显示「已同步」骗人。
+  const [cloudSync, setCloudSync] = useState({ status: 'idle', queued: 0, lastError: '', lastSyncedAt: '' })
+  useEffect(() => {
+    const unsubscribe = subscribeMindmapSync(setCloudSync)
+    let cancelled = false
+    pullFromCloud().then((result) => {
+      if (cancelled) return
+      if (result?.ok) {
+        const next = loadLibrary()
+        const active = next.docs.find((item) => item.id === next.activeId) || next.docs[0] || null
+        setLibrary(active ? { ...next, activeId: active.id } : next)
+        if (result.migrated) showToast(`已把本地 ${result.migrated} 份导图迁移到云端`, 'success')
+      }
+    }).catch(() => { /* 状态已由同步层标记为离线 */ })
+    const online = () => { flushMindmapQueue().catch(() => {}) }
+    window.addEventListener('online', online)
+    return () => { cancelled = true; unsubscribe(); window.removeEventListener('online', online) }
+  }, [showToast])
   const [mode, setMode] = useState(() => {
     const requested = stored.mode
     return MODES.some((item) => item.id === requested) ? requested : 'logic'
@@ -2885,6 +2903,18 @@ const importMermaid = async (source = mermaidText) => {
                 <ChevronDown size={13} />
               </button>
             </div>
+            <span
+              className="mm-sync-chip"
+              title={cloudSync.status === 'offline'
+                ? `云端同步暂停：${cloudSync.lastError || '网络不可用'}；本地内容已保留，联网后自动补传`
+                : cloudSync.status === 'synced'
+                  ? `已同步到云端 · ${(cloudSync.lastSyncedAt || '').slice(11, 19)}`
+                  : `待上传 ${cloudSync.queued} 项`}
+              aria-live="polite"
+            >
+              <i className={`mm-sync-dot is-${cloudSync.status || 'idle'}`} aria-hidden="true" />
+              {cloudSync.status === 'offline' ? '离线待传' : cloudSync.queued ? `待传 ${cloudSync.queued}` : cloudSync.status === 'synced' ? '已同步' : '同步中'}
+            </span>
             <button type="button" className="mm-doc-new" onClick={() => setDocDialog({ mode: 'new', name: '', templateId: 'blank' })} title="新建导图" aria-label="新建导图">
               <FilePlus2 size={14} />
             </button>
