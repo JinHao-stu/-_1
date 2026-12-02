@@ -4911,6 +4911,25 @@ async function route(req, res) {
         mastery: planMod.publicPlan(result.plan).mastery,
       })
     }
+    /* 观测投影（与云端同构）：只读投影，供学习面板与巡检按面/概念取回写结果。 */
+    if (pathname === '/api/learning/trace' && req.method === 'GET') {
+      const obsMod = await import('../functions/observation.mjs')
+      const query = new URL(req.url, 'http://localhost').searchParams
+      const stored = obsMod.normalizeObservations(store.readJSON('observation.json', null))
+      const surface = String(query.get('surface') || '').trim().slice(0, 20)
+      const conceptId = String(query.get('conceptId') || '').trim().slice(0, 100)
+      const limit = Number(query.get('limit')) || undefined
+      const items = obsMod.recentObservations(stored, limit)
+        .filter((item) => (!surface || item.surface === surface) && (!conceptId || item.conceptId === conceptId))
+      return json(res, 200, {
+        version: 1,
+        surfaces: obsMod.OBSERVATION_SURFACES,
+        digest: obsMod.observationDigest(stored),
+        items,
+        updatedAt: stored.updatedAt,
+        filter: { surface, conceptId },
+      })
+    }
     if (pathname === '/api/learning/observation') {
       const obsMod = await import('../functions/observation.mjs')
       const planMod = await import('../functions/plan.mjs')
@@ -5255,6 +5274,36 @@ async function route(req, res) {
     }
     if (pathname === '/api/media/link/resolve') return await handleMediaLink(req, res, url)
     if (pathname === '/api/verify/adversarial') return await handleAdversarialVerify(req, res)
+
+    /* 证据抽屉读侧（与云端同构）：判定与限流都走 functions/evidence-trace.mjs，这里只取本地账本。 */
+    if (pathname === '/api/evidence/trace') {
+      const traceMod = await import('../functions/evidence-trace.mjs')
+      const body = req.method === 'GET' ? Object.fromEntries(new URL(req.url, 'http://localhost').searchParams.entries()) : await readBody(req)
+      const claim = String(body.claim || body.text || '').trim().slice(0, 800)
+      const claimId = String(body.claimId || '').trim().slice(0, 100)
+      if (!claim && !claimId) return fail(res, 400, '先选中一句论断，再看它凭什么', 'NO_CLAIM')
+      const stateDoc = store.readJSON('evidence-trace.json', null)
+      const rate = traceMod.rateLimit(stateDoc?.rate)
+      store.writeJSON('evidence-trace.json', { version: 1, rate: rate.state, updatedAt: nowISO() })
+      if (!rate.allowed) {
+        appendLocalEvents([{ type: 'evidence.trace_throttled', at: nowISO(), actor: 'system', payload: { claimId, retryAfterMs: rate.retryAfterMs, deniedTotal: rate.state.deniedTotal } }]).catch(() => {})
+        return json(res, 200, { ok: true, degraded: true, rate, trace: null, digest: null, note: rate.reason })
+      }
+      const eventsDoc = store.readJSON('events.json', null)
+      const conversation = loadConversations().find((item) => item && item.id === String(body.conversationId || '')) || null
+      const trace = traceMod.traceEvidence({
+        claim,
+        claimId,
+        conceptId: String(body.conceptId || '').slice(0, 100),
+        conversationId: conversation?.id || '',
+        messages: Array.isArray(conversation?.messages) ? conversation.messages.slice(-60) : [],
+        events: Array.isArray(eventsDoc?.events) ? eventsDoc.events.slice(-400) : Array.isArray(eventsDoc) ? eventsDoc.slice(-400) : [],
+        stamps: Array.isArray(body.stamps) ? body.stamps.slice(0, 24) : [],
+        blockEvidence: Array.isArray(body.evidence) ? body.evidence.slice(0, 12) : [],
+      })
+      appendLocalEvents([{ type: 'evidence.trace_opened', at: nowISO(), actor: 'user', payload: { claimId: trace.claimId, verdict: trace.verdict, sources: trace.sources.length, stamps: trace.stamps.length, replay: trace.replay.length } }]).catch(() => {})
+      return json(res, 200, { ok: true, rate, trace, digest: traceMod.traceDigest(trace), note: trace.note })
+    }
     if (pathname === '/api/verify/claim-package') return await handleVerifierClaimPackage(req, res)
     if (pathname === '/api/focus/session') return await handleLocalFocus(req, res)
     if (pathname === '/api/commitment/session') return await handleCommitment(req, res, url, 'session')

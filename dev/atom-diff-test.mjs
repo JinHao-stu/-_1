@@ -26,6 +26,7 @@ import {
   regenerationPlan,
   stripCosmetic,
 } from '../functions/atom-diff.mjs'
+import { normalizeUiDocument } from '../functions/ui-protocol.mjs'
 
 /* 共用素材：一条已盖戳的 prose 块 */
 const STAMPED = [{ text: '回收率为 82%', evidence: [{ id: 'e1', tier: 'L2', truncatedAt: null }] }]
@@ -398,3 +399,24 @@ test('常量与规则表已导出且冻结，规则都带作用域与「为什�
   for (const value of [MAX_ATOMS_PER_BLOCK, MAX_BLOCKS, MAX_DIFF_LIST]) assert.ok(Number.isInteger(value) && value > 0)
   assert.equal(Object.isFrozen(ATOM_CHANNELS), true)
 })
+
+// S10 之后生成路径不再收内置目录游戏：game→code 换了载体，但两边都没有事实原子，
+// 按注册表规则仍算可复用（只有换进"必须挂来源"的载体才强制重查）。这里把两条都钉住。
+{
+  const before = { id: 'g1', type: 'game', game: 'plinko' }
+  const after = { id: 'g1', type: 'code', kind: 'html', caption: '现写', code: '<html><body><script>/* 现写的抽样分布沙盒 */</script></body></html>' }
+  const stamps = [{ id: 's1', text: '约 82%', claim: '约 82%', evidenceIds: ['e1'], level: 'L2' }]
+  const moved = regenerationPlan([after], [before], stamps)
+  assert.equal(moved.plan[0].typeChanged, true)
+  assert.equal(moved.plan[0].reuse, true, '没有事实原子换载体不强制重查')
+  const intoEvidenceRequired = regenerationPlan(
+    [{ id: 'f1', type: 'figure', caption: '回收率柱状图', shape: 'rect', attrs: { x: 120, y: 40, fill: '#1a2b3c' } }],
+    [{ id: 'f1', type: 'prose', md: '回收率 82%，样本 240 例。' }],
+    [{ id: 's2', text: '回收率 82%', claim: '回收率 82%', evidenceIds: ['e1'], level: 'L2' }],
+  )
+  assert.equal(intoEvidenceRequired.plan[0].typeChanged, true)
+  assert.ok(intoEvidenceRequired.plan[0].reasons.includes('type_changed'), '事实搬进必须挂来源的载体必须重查')
+  assert.equal(intoEvidenceRequired.plan[0].reuse, false)
+  const legacyRead = normalizeUiDocument({ protocol: 'coisle.ui/v1', blocks: [before] })
+  assert.ok(legacyRead.doc.blocks.some((block) => block.type === 'game'), '读旧文档仍保留 game 块（兼容红线）')
+}

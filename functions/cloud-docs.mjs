@@ -44,7 +44,7 @@ export const DOC_KEYS = {
   evolution: 'evolution',
   mindmapLibrary: 'mindmap_library',
   mindmapDocs: 'mindmap_docs',
-  observation: 'observation',
+  observation: 'observation',  trace: 'evidence_trace',
 }
 
 

@@ -126,7 +126,7 @@ const CRITICAL_ROUTES = [
   '/api/supervisor/plan', '/api/supervisor/dispatch',
   '/api/assembly/draft', '/api/ui/read-me',
   '/api/evolution', '/api/reading', '/api/supervisor/thread', '/api/verify/claim-package',
-  '/api/palace/layout', '/api/learning/activity', '/api/learning/observation',
+  '/api/palace/layout', '/api/learning/activity', '/api/learning/observation',  '/api/evidence/trace', '/api/learning/trace',
 ]
 const cloudSource = read('functions/routes.mjs')
 const localSource = read('server/index.js')
@@ -226,9 +226,11 @@ add('查证者结构隔离已接线', verifierWired.length === 2 && fs.existsSyn
 const regenWired = ['functions/routes.mjs', 'server/index.js'].filter((file) => /conversationRegen\(/.test(w5(file)))
 add('块级重生成复用判定已接线', regenWired.length === 2 && fs.existsSync(path.join(ROOT, 'functions/atom-diff.mjs')) && fs.existsSync(path.join(ROOT, 'dev/atom-diff-test.mjs')),
   regenWired.length === 2 ? '会话保存口在云端与本地都跑 GUI.REGEN→G2 原子 diff，新增原子/换来源不得沿用旧戳' : '缺运行时接线：' + regenWired.join(', '))
-const observationWired = ['functions/routes.mjs', 'server/index.js'].filter((file) => /recordObservation|observationFromActivity/.test(w5(file)))
+const observationWired = ['functions/routes.mjs', 'server/index.js'].filter((file) => /recordObservation/.test(w5(file)))
 add('统一观测写回已接线', observationWired.length === 2 && fs.existsSync(path.join(ROOT, 'functions/observation.mjs')) && fs.existsSync(path.join(ROOT, 'dev/observation-test.mjs')),
   observationWired.length === 2 ? 'canvas / dream / workflow 三面复用同一观测写回口径（云端与本地都有）' : '缺运行时接线：' + observationWired.join(', '))
+add('证据抽屉读侧已接线', ['functions/routes.mjs', 'server/index.js'].filter((file) => w5(file).includes("'/api/evidence/trace'") && /traceEvidence\(/.test(w5(file))).length === 2 && fs.existsSync(path.join(ROOT, 'functions/evidence-trace.mjs')) && fs.existsSync(path.join(ROOT, 'dev/evidence-trace-test.mjs')),
+  '论断→来源→戳→决策回放在云端与本地都有入口，限流走同一份纯函数')
 
 // ---------- 6. 构建与测试 ----------
 const summarize = (output) => {

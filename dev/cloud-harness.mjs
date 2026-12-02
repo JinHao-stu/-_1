@@ -2072,6 +2072,20 @@ await check('changing only the evidence source must be reverified', '/api/conver
   body: { messages: [...regenBase, { id: 'a1', role: 'assistant', courseDoc: { blocks: [{ id: 'p1', type: 'prose', md: '回收率为 82%，样本 240 例；其中女生 96 人。', evidence: '换成班级台账' }] }, meta: { stamps: baseStamps } }] },
 }, 200, (d) => d.regen?.mustReverify === 1 && /来源/.test(d.regen.note))
 
+/* S19 · 证据抽屉读侧：论断→来源→戳→决策回放，限流要能看见。 */
+const stamped = await check('verify a claim and keep the stamp for the drawer', '/api/verify/claim-package', {
+  user, method: 'POST', body: { claim: '间隔重复能把长期保持率提高约三成', sources: verifiedSources },
+}, 200, (d) => d.ok === true && Boolean(d.stamp?.id))
+await check('learning trace projects recorded observations', '/api/learning/trace', { user }, 200, (d) => d.surfaces?.length === 14 && d.digest?.total >= 2 && d.items?.length >= 1 && Boolean(d.items[0].surface))
+await check('evidence trace replays the stamped claim', '/api/evidence/trace', {
+  user, method: 'POST', body: { claim: '间隔重复能把长期保持率提高约三成', claimId: stamped?.claimId || stamped?.stamp?.claimId, stamps: [stamped?.stamp].filter(Boolean), evidence: [{ id: 'e-local', title: '校内问卷', url: 'https://forms.example.org/q', tier: 'L2', chars: 900 }] },
+}, 200, (d) => d.ok === true && d.trace?.verdict === 'verified' && d.trace.stamps.length === 1 && d.trace.stamps[0].signatureOk === true && d.trace.sources.length >= 1 && d.digest.replay >= 1 && d.rate?.allowed === true)
+await check('evidence trace refuses an empty claim', '/api/evidence/trace', { user, method: 'POST', body: { claim: '  ' } }, 400, (d) => d.code === 'NO_CLAIM')
+for (let index = 0; index < 24; index += 1) {
+  await check(`evidence trace rate limit downgrades (round ${index + 1})`, '/api/evidence/trace', { user, method: 'POST', body: { claim: '间隔重复能把长期保持率提高约三成' } }, 200, (d) => d.ok === true)
+}
+await check('evidence trace reports throttling as a visible downgrade', '/api/evidence/trace', { user, method: 'POST', body: { claim: '间隔重复能把长期保持率提高约三成' } }, 200, (d) => d.degraded === true && d.rate.allowed === false && d.trace === null && /每分钟/.test(d.note) && d.rate.retryAfterMs > 0)
+
 let failed = 0
 for (const r of results) {
   if (!r.ok) failed += 1

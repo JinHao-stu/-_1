@@ -5063,6 +5063,25 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
       /* 统一观测写回 · 画布协作 / 梦境与种子 / 工作流编排共用的第二条边（v7）。
          规则见 functions/observation.mjs：无 conceptId 只算参与度；结果型观测才转调
          plan.mjs 的 applyMasteryAttempt，记账与降级一律复用现有那套，不另写规则。 */
+      /* 观测投影（S19 学习侧读入口）：把三个面的写回结果按面/概念投影出来，只读不改账。 */
+      if (path === '/api/learning/trace' && method === 'GET') {
+        const query = new URL(request.url).searchParams
+        const stored = normalizeObservations(await readDoc(db, ownerId, DOC_KEYS.observation).catch(() => null))
+        const surface = String(query.get('surface') || '').trim().slice(0, 20)
+        const conceptId = String(query.get('conceptId') || '').trim().slice(0, 100)
+        const limit = Number(query.get('limit')) || undefined
+        const items = recentObservations(stored, limit)
+          .filter((item) => (!surface || item.surface === surface) && (!conceptId || item.conceptId === conceptId))
+        return json({
+          version: 1,
+          surfaces: OBSERVATION_SURFACES,
+          digest: observationDigest(stored),
+          items,
+          updatedAt: stored.updatedAt,
+          filter: { surface, conceptId },
+        })
+      }
+
       if (path === '/api/learning/observation') {
         if (method === 'GET') {
           const storedDoc = normalizeObservations(await readDoc(db, ownerId, DOC_KEYS.observation).catch(() => null))
@@ -5465,6 +5484,43 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         }
       }
 
+
+      /*
+       * S19 · 证据抽屉读侧：一条论断 → 挂过哪些来源 → 盖过哪些戳 → 当时怎么定的。
+       * 判定与限流都在 functions/evidence-trace.mjs（纯函数，两条运行时共用一份），
+       * 这里只做取数与落账；限流超限不报错，返回可见的降级说明（红线：降级对用户可见）。
+       */
+      if (path === '/api/evidence/trace') {
+        const traceMod = await import('./evidence-trace.mjs')
+        const body = method === 'GET' ? Object.fromEntries(new URL(request.url).searchParams.entries()) : await readJson(request)
+        const claim = String(body.claim || body.text || '').trim().slice(0, 800)
+        const claimId = String(body.claimId || '').trim().slice(0, 100)
+        if (!claim && !claimId) return fail(400, '先选中一句论断，再看它凭什么', 'NO_CLAIM')
+        const stateDoc = await readDoc(db, ownerId, DOC_KEYS.trace).catch(() => null)
+        const rate = traceMod.rateLimit(stateDoc?.rate)
+        await writeDoc(db, ownerId, DOC_KEYS.trace, { version: 1, rate: rate.state, updatedAt: nowISO() }).catch(() => {})
+        if (!rate.allowed) {
+          appendOwnerEvents(ownerId, [{ type: 'evidence.trace_throttled', at: nowISO(), actor: 'system', payload: { claimId, retryAfterMs: rate.retryAfterMs, deniedTotal: rate.state.deniedTotal } }]).catch(() => {})
+          return json({ ok: true, degraded: true, rate, trace: null, digest: null, note: rate.reason })
+        }
+        const [eventsDoc, convList] = await Promise.all([
+          readDoc(db, ownerId, DOC_KEYS.events).catch(() => null),
+          readList(ownerId, DOC_KEYS.conversations).catch(() => []),
+        ])
+        const conversation = convList.find((item) => item && item.id === String(body.conversationId || '')) || null
+        const trace = traceMod.traceEvidence({
+          claim,
+          claimId,
+          conceptId: String(body.conceptId || '').slice(0, 100),
+          conversationId: conversation?.id || '',
+          messages: Array.isArray(conversation?.messages) ? conversation.messages.slice(-60) : [],
+          events: Array.isArray(eventsDoc?.events) ? eventsDoc.events.slice(-400) : [],
+          stamps: Array.isArray(body.stamps) ? body.stamps.slice(0, 24) : [],
+          blockEvidence: Array.isArray(body.evidence) ? body.evidence.slice(0, 12) : [],
+        })
+        appendOwnerEvents(ownerId, [{ type: 'evidence.trace_opened', at: nowISO(), actor: 'user', payload: { claimId: trace.claimId, verdict: trace.verdict, sources: trace.sources.length, stamps: trace.stamps.length, replay: trace.replay.length } }]).catch(() => {})
+        return json({ ok: true, rate, trace, digest: traceMod.traceDigest(trace), note: trace.note })
+      }
       /* S13 · 隔离查证：查证者没有任何账本写句柄，唯一出口是盖戳；工具缺失即 fail-closed，绝不放行。 */
       if (path === '/api/verify/claim-package' && method === 'POST') {
         const body = await readJson(request)

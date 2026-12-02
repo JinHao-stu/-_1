@@ -62,7 +62,8 @@ export const EVENT_TYPES = Object.freeze([
   // 证据与查证：结论必须能在事实层被追溯（v7 S2）
   'claim.created',
   'evidence.linked',
-  'evidence.rejected',
+  'evidence.rejected',  'evidence.trace_opened',
+  'evidence.trace_throttled',
   'verification.stamped',
   'verification.failed',
   // 查证者结构隔离（v7 S13）：会话上出现账本写句柄必须显形成事件，不能静默 500。
