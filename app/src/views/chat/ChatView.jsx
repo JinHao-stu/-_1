@@ -24,6 +24,7 @@ import { buildLearnerState, learnerStatePrompt } from '../../../../functions/lea
 import { flagOn } from '../../lib/runtime-flags.js'
 import { chooseStance, decide, listen, proposeMoves, rankMoves, readLearnerState } from '../../lib/director.js'
 import { parseUiDocument } from '../../lib/ui-protocol.js'
+import { readBudgetTier } from '../../lib/budget.js'
 import UiDocument from '../../components/ui/UiDocument.jsx'
 import { buildPersona, loadProfileSettings, personaPrompt } from '../../components/personalization.js'
 import { studyMethodPrompt } from '../../lib/learning-methods.js'
@@ -405,6 +406,27 @@ function mergeStamps(previous, incoming, max = 40) {
   for (const item of list) byId.set(String(item.id), item)
   return [...byId.values()].sort((a, b) => String(b.at || "").localeCompare(String(a.at || ""))).slice(0, max)
 }
+/**
+ * 把并行取证的验收结果写成一段可引用的说明（给课程生成当语境，不是给用户看的正文）。
+ * 刻意区分三种状态：已验收、未验收（带缺陷）、扇出受限排队——
+ * 只有第一种能进结论，其余必须带着不确定性说出来，否则"委派了一圈"反而成了编造依据的幌子。
+ */
+function delegationBrief(delegation) {
+  if (!delegation || !delegation.notes?.length) return ''
+  const lines = delegation.notes.map((note) => {
+    const state = note.ok ? '已验收' : `未验收（${(note.issues && note.issues.length ? note.issues.join('、') : '缺口未补')}）`;
+    const gaps = note.gaps && note.gaps.length ? `\n  缺口：${note.gaps.join('；')}` : '';
+    return `- ${state}：${note.title}\n  结论：${note.summary || '（worker 没给出可引用的结论）'}${gaps}`
+  })
+  const head = `【并行取证（档位 ${delegation.tier}，${delegation.accepted}/${delegation.tasks} 已验收）】`
+  const tail = [
+    '以上只有标「已验收」的可以作为讲解依据；未验收的要显式说明不确定，不能写进结论里冒充核实过。',
+    delegation.fanoutReason ? `扇出受限：${delegation.fanoutReason}` : '',
+    delegation.nextAction ? `下一步建议：${delegation.nextAction}` : '',
+  ].filter(Boolean).join('\n')
+  return `${head}\n${lines.join('\n')}\n${tail}`
+}
+
 function parseAssistantOutput(input) {
   // 生成路径：模型点名站内内置小游戏目录时不代做（块被丢弃并记缺口），
   // 已落库的旧消息不走这里，仍按原样渲染，旧课程不会突然玩不了。
@@ -2298,6 +2320,66 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
           createdAt: new Date().toISOString(),
         }], token)
         const dropPending = () => commitMessages((current) => current.filter((m) => m.id !== coursePendingId), token)
+        /*
+         * 主聊天也走委派链路（S19 延伸）。以前"委派 → 并行 worker → 组装"只活在独立的专家团入口里，
+         * 日常问问题拿到的仍是单轮直答——这正是"讲授方式奇怪"的根因，不是提示词能调出来的。
+         * 三条硬约束：
+         *  - 规划或派单任何一步失败/降级，都当作"没有委派"继续讲：链路不能反过来把回答堵死；
+         *  - 档位 fast 不扇出（那是用户明确要的"直接答"），档位与专家团共用同一个设置；
+         *  - 只有验收通过的结论才进课程语境，未验收的带着缺口说明一起交给模型，不冒充已核实。
+         */
+        const budgetTier = readBudgetTier()
+        let delegation = null
+        if (!isOffline && activeProfile && budgetTier !== 'fast') {
+          try {
+            const planned = await api('/api/supervisor/plan', {
+              method: 'POST',
+              body: { goal: `讲清楚这个学习问题：${rawText.slice(0, 500)}`, budget: budgetTier },
+            })
+            const tasks = Array.isArray(planned?.tasks) ? planned.tasks : []
+            if (!planned?.degraded && tasks.length >= 2) {
+              const dispatched = await api('/api/supervisor/dispatch', {
+                method: 'POST',
+                body: {
+                  tasks: tasks.map((task) => ({
+                    ...task,
+                    members: (task.members || []).map((m) => (typeof m === 'string' ? m : m?.name) || '').filter(Boolean),
+                  })),
+                  budget: budgetTier,
+                },
+              })
+              const rows = Array.isArray(dispatched?.results) ? dispatched.results : []
+              if (rows.length) {
+                delegation = {
+                  tier: String(dispatched?.budget?.tier || budgetTier).slice(0, 12),
+                  tasks: rows.length,
+                  accepted: rows.filter((row) => row?.complete === true).length,
+                  deferred: Number(dispatched?.deferred) || 0,
+                  fanoutReason: String(dispatched?.fanoutReason || '').slice(0, 160),
+                  nextAction: String(dispatched?.nextAction || '').slice(0, 200),
+                  notes: rows.map((row) => ({
+                    title: String(row?.taskTitle || row?.taskId || '').slice(0, 80),
+                    ok: row?.complete === true,
+                    summary: String(row?.summary || '').slice(0, 900),
+                    gaps: (Array.isArray(row?.gaps) ? row.gaps : []).map((g) => String(g).slice(0, 120)).slice(0, 3),
+                    issues: (Array.isArray(row?.issues) ? row.issues : []).map((g) => String(g).slice(0, 80)).slice(0, 3),
+                  })),
+                }
+                commitMessages((current) => current.map((m) => (m.id === coursePendingId
+                  ? {
+                    ...m,
+                    content: [
+                      `正在并行取证（档位 ${delegation.tier}）：拆成 ${delegation.tasks} 个子任务，已验收 ${delegation.accepted} 个${delegation.deferred ? `，${delegation.deferred} 个因扇出上限排队` : ''}…`,
+                      ...delegation.notes.map((note) => `${note.ok ? '· 已验收' : '· 未验收'}：${note.title}`),
+                    ].join('\n'),
+                  }
+                  : m)), token)
+              }
+            }
+          } catch {
+            delegation = null
+          }
+        }
         try {
           const lesson = await api('/api/teach/lesson', {
             method: 'POST',
@@ -2307,6 +2389,7 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
               context: [
                 route.context,
                 handoffBlock,
+                delegationBrief(delegation),
                 learningConcept
                   ? `学习者状态（来自真实作答，不要当人格标签）：${learningConcept.name} 掌握度 ${Math.round((Number(learningConcept.mastery) || 0) * 100)}%，累计作答 ${Number(learningConcept.attempts) || 0} 次。`
                   : '',

@@ -116,7 +116,18 @@ export async function dispatchDelegation({ tasks, budgetTier = 'standard', siteM
     }))
     results.push(...settled)
   }
+  // 验收结果除了"过没过"还要带上 worker 的实际结论：
+  // 以前只回 findings 计数，组装端（主聊天、专家团）拿不到内容，
+  // "委派 → 并行 → 组装"就退化成"委派 → 并行 → 只拿到几个布尔"。
   const verdicts = results.map((item) => ({
+    taskTitle: String(item.task?.title || item.task?.id || '').slice(0, 120),
+    summary: (Array.isArray(item.returned?.findings) ? item.returned.findings : [])
+      .map((line) => String(line || '').trim())
+      .filter(Boolean)
+      .slice(0, 4)
+      .join('；')
+      .slice(0, 1200),
+    gaps: (Array.isArray(item.returned?.gaps) ? item.returned.gaps : []).map((line) => String(line || '').slice(0, 160)).slice(0, 4),
     ...(item.returned
       ? judgeReturn(item.task, item.returned)
       : { taskId: item.task.id, complete: false, issues: ['worker_unavailable'], missingAcceptance: item.task.acceptance, gaps: [], findings: 0, evidenceIds: [] }),

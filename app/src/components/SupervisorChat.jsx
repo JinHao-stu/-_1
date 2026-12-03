@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { readBudgetTier, writeBudgetTier } from '../lib/budget.js'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import {
   ArrowUpRight, Bot, Check, ChevronRight, ClipboardList, Loader2, Send, Trash2, Users, X,
@@ -151,7 +152,7 @@ export default function SupervisorChat({ open, onClose, onNavigateTeam }) {
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
   const [stage, setStage] = useState('')
-  const [budget, setBudget] = useState('standard')
+  const [budget, setBudget] = useState(() => readBudgetTier())
   const [gateway, setGateway] = useState(null)
   const [error, setError] = useState('')
   const scrollRef = useRef(null)
@@ -424,7 +425,7 @@ export default function SupervisorChat({ open, onClose, onNavigateTeam }) {
               key={option.id}
               type="button"
               className={`ui-chip${budget === option.id ? ' is-active' : ''}`}
-              onClick={() => setBudget(option.id)}
+              onClick={() => { const next = option.id; setBudget(next); writeBudgetTier(next) }}
               title={option.hint}
               aria-pressed={budget === option.id}
             >
