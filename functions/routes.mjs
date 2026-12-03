@@ -2122,9 +2122,38 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         writeDoc: (key, content) => writeDoc(db, ownerId, key, content),
         json,
         fail,
-        // 云端函数是请求/响应模型：事件接口回一份带 retry 的合法 event-stream 后立即结束，
-        // EventSource 会按 retry 自动重开，等价于轮询回退，上游一行都不用改。
-        respond: (status, headers, body) => new Response(body, { status, headers }),
+        // 云端函数是请求/响应模型，但只回一帧就结束并不够用：
+        // EventSource 把"服务端关闭连接"当成错误，自治区界面连续失败后显示「仍然无法连接」
+        // （这是部署后实测发现的，不是推测）。所以在真正的 EventSource 请求上把流 held 住：
+        // 先给首帧，再每 5 秒补一帧心跳，约 40 秒主动收尾（平台单请求上限 60 秒），
+        // 浏览器会在两次请求之间无缝续上，界面看到的是"活着的连接"。
+        // 判据用 Accept：只有 EventSource 会带 text/event-stream，
+        // 自动化测试与普通 fetch 因此仍然立刻返回，不会把回归跑成 40 秒等待。
+        respond: (status, headers, body) => {
+          const type = String(headers?.['content-type'] || '')
+          const wantsStream = String(request.headers.get('accept') || '').includes('text/event-stream')
+          if (status !== 200 || !type.startsWith('text/event-stream') || !wantsStream) {
+            return new Response(body, { status, headers })
+          }
+          const encoder = new TextEncoder()
+          let ticks = 0
+          const stream = new ReadableStream({
+            start(controller) {
+              controller.enqueue(encoder.encode(String(body || '')))
+              const timer = setInterval(() => {
+                ticks += 1
+                controller.enqueue(encoder.encode(`data: ${JSON.stringify({ kind: 'heartbeat', cursor: `cursor:hold-${ticks}`, at: nowISO() })}\n\n`))
+                if (ticks >= 7) {
+                  clearInterval(timer)
+                  try { controller.close() } catch { /* 客户端已断开 */ }
+                }
+              }, 5000)
+              const stop = () => { clearInterval(timer); try { controller.close() } catch { /* 已关闭 */ } }
+              request.signal?.addEventListener?.('abort', stop)
+            },
+          })
+          return new Response(stream, { status, headers })
+        },
         // 全站能力桥：自治区按需读真数据，不复制一份平行世界
         site: {
           listNotes: async () => {
