@@ -269,7 +269,12 @@ export async function handleRegionApi(deps) {
     // 上游 live-events.ts 第一行就写着：EventSource 会隐藏 SSE 注释心跳，
     // 活性只认服务端显式发的 kind:"ping" 帧（40 秒听不到就判 stale）。
     // 这里以前发自创的 kind:"heartbeat"，界面因此一直显示「仍然无法连接」。
-    const built = regionStreamFrames(cursor, [regionHelloFrame(cursor)])
+    // 首次连接（没有游标）给 resumed:false，触发一次快照重读把界面拉起来；
+    // 重连时客户端会带上游标（since / lastEventId），这时给 resumed:true，
+    // 否则每 3 秒重连都重读一遍快照，白打接口。
+    const firstLook = !String(searchParams?.get('since') || '').trim()
+    const hello = { ...regionHelloFrame(cursor), resumed: firstLook ? false : true }
+    const built = regionStreamFrames(cursor, [hello])
     // regionStreamFrames 内部自己 +1，这里传"上一帧用过的游标"，不能再 +1（否则 id 跳号）
     const beat = regionStreamFrames(built.cursor, [regionPingFrame(built.cursor)], { header: false })
     const bodyText = built.text + beat.text

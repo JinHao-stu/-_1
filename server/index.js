@@ -3377,10 +3377,12 @@ async function startRegionEventStream(req, res, pathname, searchParams) {
   res.writeHead(200, region.regionStreamHeaders())
   // 帧格式统一由 functions/region-api.mjs 构造：本地与云端必须发同样的东西，
   // 否则"本地能连、云上判死"这种只在部署形态里复现的分裂会一直存在。
-  const opening = places
-    ? [region.regionHelloFrame(cursor)]
-    : [{ kind: 'resumed', resumed: true, cursor: `cursor:${cursor}` }]
-  const sent = region.regionStreamFrames(places ? cursor : 0, opening)
+  // 两条路径都发上游认识的帧：hello（首次 resumed:false 触发快照，带游标时 true）+ ping 心跳。
+  // 以前非 places 分支发的是自创的 kind:"resumed"，上游既不当 ping 也不当 hello，
+  // 于是活性无从证明——云上和本地表现不一致的根源之一。
+  const firstLook = !String(searchParams.get('since') || '').trim()
+  const opening = [{ ...region.regionHelloFrame(cursor), resumed: firstLook ? false : true }]
+  const sent = region.regionStreamFrames(cursor, [opening[0]])
   const firstBeat = region.regionStreamFrames(sent.cursor, [region.regionPingFrame(sent.cursor)], { header: false })
   res.write(sent.text + firstBeat.text)
   let ticks = 1
@@ -3453,6 +3455,10 @@ async function handleRegionApi(req, res, pathname) {
     },
   })
   if (handled) return handled
+  // 模块已经把响应写出去了就不能再"补一个 404"：本地 deps 的 json/fail 返回 undefined，
+  // 光看 handled 的真假会误判，于是对同一个响应二次 writeHead，
+  // 抛 ERR_HTTP_HEADERS_SENT 变成 500（/region/api/webhooks、/routines 在本地就是这样崩的）。
+  if (res.headersSent) return undefined
   return fail(res, 404, '自治区接口不存在', 'NOT_FOUND')
 }
 

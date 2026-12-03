@@ -160,7 +160,8 @@ test('事件接口在无长连接时回合法 event-stream', async () => {
   // 上游 live-events.ts 对 hello 有硬性要求：resumed 必须是布尔、cursor 必须是字符串，
   // 否则整帧被丢弃；resumed:false 会触发一次快照重读，把界面从空状态拉起来。
   assert.equal(frames[0].kind, 'hello')
-  assert.equal(frames[0].resumed, false)
+  // 带着 since 来的是重连：resumed 必须为 true，否则每 3 秒重连都会重读一遍快照
+  assert.equal(frames[0].resumed, true)
   assert.equal(typeof frames[0].cursor, 'string')
   // 心跳必须是 kind:"ping"：EventSource 会隐藏 SSE 注释心跳，活性只认这一帧。
   // 以前发自创的 heartbeat，上游当它是未知业务帧，40 秒听不到 ping 就判 stale，
@@ -212,4 +213,15 @@ test('判活端点没有登录时不放行', async () => {
   const h = createHarness()
   const out = await handleRegionApi({ ...h.deps, user: undefined, path: '/region/api/places/cloud/events', method: 'GET', body: {}, searchParams: new URLSearchParams() })
   assert.equal(out.status, 401)
+})
+
+
+test('首次连接才用 resumed:false 触发一次快照重读', async () => {
+  const h = createHarness()
+  let captured = null
+  const respond = (status, headers, body) => { captured = { body }; return { responded: true } }
+  await handleRegionApi({ ...h.deps, respond, path: '/region/api/events', method: 'GET', body: {}, searchParams: new URLSearchParams() })
+  const first = JSON.parse(captured.body.split('\n\n').map((b) => b.split('\n').find((l) => l.startsWith('data: '))).filter(Boolean)[0].slice(6))
+  assert.equal(first.kind, 'hello')
+  assert.equal(first.resumed, false, '没有游标时应触发快照')
 })

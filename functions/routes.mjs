@@ -2122,39 +2122,15 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         writeDoc: (key, content) => writeDoc(db, ownerId, key, content),
         json,
         fail,
-        // 云端函数是请求/响应模型，但只回一帧就结束并不够用：
-        // EventSource 把"服务端关闭连接"当成错误，自治区界面连续失败后显示「仍然无法连接」
-        // （这是部署后实测发现的，不是推测）。所以在真正的 EventSource 请求上把流 held 住：
-        // 先给首帧，再每 5 秒补一帧心跳，约 40 秒主动收尾（平台单请求上限 60 秒），
-        // 浏览器会在两次请求之间无缝续上，界面看到的是"活着的连接"。
-        // 判据用 Accept：只有 EventSource 会带 text/event-stream，
-        // 自动化测试与普通 fetch 因此仍然立刻返回，不会把回归跑成 40 秒等待。
-        respond: (status, headers, body) => {
-          const type = String(headers?.['content-type'] || '')
-          const wantsStream = String(request.headers.get('accept') || '').includes('text/event-stream')
-          if (status !== 200 || !type.startsWith('text/event-stream') || !wantsStream) {
-            return new Response(body, { status, headers })
-          }
-          const encoder = new TextEncoder()
-          let ticks = 0
-          const stream = new ReadableStream({
-            start(controller) {
-              controller.enqueue(encoder.encode(String(body || '')))
-              const timer = setInterval(() => {
-                ticks += 1
-                const beat = regionStreamFrames(ticks - 1, [regionPingFrame(ticks - 1)], { header: false })
-                controller.enqueue(encoder.encode(beat.text))
-                if (ticks >= 10) {
-                  clearInterval(timer)
-                  try { controller.close() } catch { /* 客户端已断开 */ }
-                }
-              }, 5000)
-              const stop = () => { clearInterval(timer); try { controller.close() } catch { /* 已关闭 */ } }
-              request.signal?.addEventListener?.('abort', stop)
-            },
-          })
-          return new Response(stream, { status, headers })
-        },
+        /*
+         * 云端不能用流式响应：实测 GET /region/api/events 返回 502（21ms 就被网关掐断），
+         * EventSource 因此永远 open 不了，界面 4 秒判 late、20 秒判 help，
+         * 显示「仍然无法连接。请检查网络连接、登录状态以及广告拦截器」。
+         * 所以这里一次返回完整的 event-stream 文本（retry + hello + ping），
+         * 活性由帧本身证明而不是靠连接持续打开：EventSource 会按 retry 自行重开，
+         * 每次重开都拿到新的 hello/ping，等价于上游契约里的"ping 证明流还可用"。
+         */
+        respond: (status, headers, body) => new Response(String(body ?? ''), { status, headers }),
         // 全站能力桥：自治区按需读真数据，不复制一份平行世界
         site: {
           listNotes: async () => {

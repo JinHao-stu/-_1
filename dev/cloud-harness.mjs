@@ -295,7 +295,7 @@ await checkStream('region events returns a reconnectable event-stream', '/region
   if (chunks.length < 2) return false
   const first = JSON.parse(chunks[0].slice(6))
   const second = JSON.parse(chunks[1].slice(6))
-  return first.kind === 'hello' && first.resumed === false && typeof first.cursor === 'string' && second.kind === 'ping' && Number(second.cursor.replace('id-', '')) > Number(first.cursor.replace('id-', ''))
+  return first.kind === 'hello' && typeof first.resumed === 'boolean' && typeof first.cursor === 'string' && second.kind === 'ping' && Number(second.cursor.replace('id-', '')) > Number(first.cursor.replace('id-', ''))
 })
 await checkStream('region liveness stream opens with a hello frame', '/region/api/places/cloud/events?bot=b1&since=id-0', { user }, 200, (text) => {
   if (!text.startsWith('retry: ')) return false
