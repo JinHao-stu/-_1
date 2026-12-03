@@ -2076,14 +2076,24 @@ export async function buildBriefLesson({
 }
 
 /** 讲题分级：默认仍给完整课程；只有「问法本身很窄」才走一屏短讲，避免把简单问题过度加工。 */
-export function lessonDepth({ concept = '', question = '', plan = null, depth = 'auto' } = {}) {
+const DEPTH_REQUEST = /完整一节|系统讲|讲透|从头讲|整套|课程|章节|第.章|规划|复习计划|备考|讲一下|讲讲|教我|带我学|推导|证明|展开讲|详细讲|深入/
+// 用户明确要短的：这条必须赢过下面所有长度启发式。
+const DEPTH_QUICK = /简单点|简短|短一点|一句话|只要结论|别展开|粗略|快速过一下/
+// 对比型/因果型问句：它们看着短，但一屏答不完——正是被旧规则误伤成 brief 的那一类。
+const DEPTH_CONTRAST = /不等于|为什么.{0,12}不|凭什么|怎么来的|怎么推|差别在哪|什么关系|为什么会|到底|本质/
+
+export function lessonDepth({ concept = '', question = '', plan = null, depth = 'auto', explicit = false } = {}) {
   if (depth === 'brief' || depth === 'full') return depth
   const asked = String(question || '').trim()
-  // 明确要系统学，或带着课程/计划上下文：整节课。
-  if (/完整一节|系统讲|从头讲|整套|课程|章节|第.章|规划|复习计划|备考|讲一下|讲讲|教我|带我学|推导|证明/.test(asked)) return 'full'
+  if (DEPTH_QUICK.test(asked)) return 'brief'
+  // 用户在模式选择器里点名要"讲给我/带我做"时，depth 由调用方带 explicit 传进来：
+  // 以前显式选模式反而拿到 null，被长度规则压成一屏短答——"怎么问都是简单问题"就是这么来的。
+  if (explicit) return 'full'
+  if (DEPTH_REQUEST.test(asked)) return 'full'
   if (plan && Array.isArray(plan.courses) && plan.courses.length) return 'full'
-  // 窄问句：定义型、原因型、对比型、单步操作型，或一句话的小问句。
-  const narrow = /^(什么是|啥是|何谓|解释一下|怎么理解|如何理解|为什么不|为什么|什么区别|啥区别|区别是|怎么算|如何算|怎么证)/.test(asked)
+  if (DEPTH_CONTRAST.test(asked)) return 'full'
+  // 窄问句：纯定义型、单步操作型，且真的很短，才给一屏短答。
+  const narrow = /^(什么是|啥是|何谓|怎么算|如何算|什么区别|啥区别|区别是)/.test(asked)
   const oneLiner = asked.length <= 24 && /^[^。！？\n]+[？?]$/.test(asked)
   return (narrow || oneLiner) && asked.length <= 32 ? 'brief' : 'full'
 }
@@ -2134,7 +2144,15 @@ export async function handleLessonRequest({ body = {}, callModel = null, profile
   const plan = source.plan && typeof source.plan === 'object' ? source.plan : null
   const now = source.now ? new Date(source.now) : new Date()
   const wantsModel = useModel !== false && source.useModel !== false
-  const depth = lessonDepth({ concept, question, plan, depth: inline(source.depth || 'auto', 12) })
+  const depth = lessonDepth({
+    concept,
+    question,
+    plan,
+    depth: inline(source.depth || 'auto', 12),
+    // 调用方点名要完整讲授（用户在模式选择器里选了「讲给我/带我做」）时，
+    // 长度启发式必须让路，否则选什么模式都没区别。
+    explicit: source.explicitDepth === true,
+  })
   const result = depth === 'brief'
     ? await buildBriefLesson({
       concept,

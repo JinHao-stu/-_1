@@ -118,7 +118,22 @@ export function normalizeRegionConfig(raw) {
 export function publicRegionConfig(config) {
   const next = normalizeRegionConfig(config)
   delete next.apiKeyPresent
-  return { ...next, hasKey: Boolean(config?.apiKey), apiKey: null }
+  /*
+   * 上游好几块面板把 `state.config.team` 当作"这个部署有没有团队"的开关
+   * （TeamFilesPage.tsx:155 读 config?.team?.name，use-room-work、VaultSettings 同理）。
+   * 我们以前不给这个字段，于是那些面板不是报错、而是**静默不出现**——
+   * 这就是"我没看到其他组件发挥作用"的一部分。
+   * fleet 明确给 available:false：沙箱里没有常驻机器，得让它显示"没有"而不是"未知"。
+   */
+  return {
+    ...next,
+    hasKey: Boolean(config?.apiKey),
+    apiKey: null,
+    team: { id: 'coisle', name: '共屿自治区' },
+    cloudHome: false,
+    fleet: { available: false },
+    onboarding: { completedAt: new Date(next.updatedAt || Date.now()).getTime() },
+  }
 }
 
 /*
@@ -486,11 +501,22 @@ export async function handleRegionApi(deps) {
   if (path === '/region/api/places/cloud/events') {
     const since = text(searchParams?.get('since') || deps.lastEventId || body?.since || '0', 40)
     const cursor = Number(String(since).replace(/^id-/, '')) || 0
+    /*
+     * place-chat.ts:157 见到 `resumed !== true` 就重读一遍完整快照，而它每 3 秒重连一次
+     * （FIRST_TRIES=3、RETRY_MS=[1,2,5,15]）。这条判活以前**永远**发 resumed:false，
+     * 于是沙箱在无休止地重读快照——超时与"network error"类提示就是这么被催出来的。
+     * 带游标回来的就是重连，必须给 resumed:true。
+     */
+    // 首次连接上游根本不带 since（place-chat.ts:138 只在有游标时才拼 &since），
+    // 而零游标表示"一条帧都没消费过"——这两种都必须 resumed:false 才会触发首读。
+    const rawCursor = String(searchParams?.get('since') || deps.lastEventId || body?.since || '').trim()
+    const firstLook = !rawCursor || cursor === 0
+    const hello = { ...regionHelloFrame(cursor), resumed: !firstLook }
     if (typeof respond === 'function') {
-      return respond(200, regionStreamHeaders(), regionStreamFrames(cursor, [regionHelloFrame(cursor)]).text)
+      return respond(200, regionStreamHeaders(), regionStreamFrames(cursor, [hello]).text)
     }
     // 没有流式能力的调用方（老测试、纯 JSON 客户端）仍然拿到可解析的整包
-    return json({ frames: [regionHelloFrame(cursor)], cursor: `id-${cursor + 1}`, mode: 'polling', capabilities: { streaming: false, reason: '该宿主未提供流式响应；界面按重连式读取' } })
+    return json({ frames: [hello], cursor: `id-${cursor + 1}`, mode: 'polling', capabilities: { streaming: false, reason: '该宿主未提供流式响应；界面按重连式读取' } })
   }
 
   if (path === '/region/api/events') {
@@ -658,6 +684,39 @@ export async function handleRegionApi(deps) {
     return json({ ok: false, unavailable: true, reason: '尚未配置可用模型，团队回合无法执行。' })
   }
 
+  /*
+   * 团队文件：上游 TeamFilesPage 直接读 `listing.entries.length`（TeamFilesPage.tsx:170），
+   * 我们以前回 `{files:[]}` → entries 是 undefined → 点开就 TypeError。
+   * 契约是 TeamFilesListing {path,entries,used,cap,uploadMax,admin}（shared/team-files.ts:20），
+   * 内容接共屿真实笔记库，不是再造一个平行世界。
+   */
+  if (path === '/region/api/team-files') {
+    const folder = text(searchParams?.get('path'), 200)
+    const notes = site && typeof site.listNotes === 'function' ? await site.listNotes().catch(() => []) : []
+    const entries = (Array.isArray(notes) ? notes : []).slice(0, 300).map((note) => ({
+      name: text(String(note.path || '').split('/').pop() || note.title || '未命名', 120),
+      path: text(note.path, 200),
+      kind: 'file',
+      size: Number(note.size) || 0,
+      modifiedAt: Date.parse(note.updated || '') || Date.now(),
+      canDelete: true,
+      mine: true,
+    }))
+    return json({ path: folder, entries, used: entries.length, cap: 300, uploadMax: 2 * 1024 * 1024, admin: true })
+  }
+
+  // 上游要的是 rows（inbox.ts:66 用 Array.isArray(view.rows) 判定）；给 items 会让收件箱永久空转
+  if (path === '/region/api/inbox') return json({ rows: [], anchor: null, botId: null })
+
+  // 用量面板要 groupBy/groups（UsageSection.tsx:40），给它 {usage:{...}} 会让它 map undefined
+  if (path === '/region/api/usage') return json({ groupBy: 'user', groups: [], caps: null })
+
+  // 主题历史面板读 items.length；缺键即崩
+  if (path === '/region/api/themes/history') return json({ items: [] })
+
+  // 技能库真正打的是 /api/skills-library（SkillsSection.tsx:67），不是 /api/skills
+  if (path === '/region/api/skills-library') return json({ skills: [] })
+
   if (path === '/region/api/board') {
     const doc = await readDoc(REGION_DOC_KEYS.board).catch(() => null)
     return json({ items: Array.isArray(doc?.items) ? doc.items : [], groupId: text(searchParams?.get('groupId'), 60) })
@@ -682,19 +741,28 @@ export async function handleRegionApi(deps) {
       }],
     }),
     '/region/api/cli-candidates': () => ({ candidates: [], unavailable: true }),
-    '/region/api/themes': () => json({ themes: [], active: 'coisle' }),
-    '/region/api/sidebar-sections': () => json({ sections: [] }),
-    '/region/api/announcements': () => json({ announcements: [] }),
-    '/region/api/notifications': () => json({ notifications: [] }),
-    '/region/api/inbox': () => ({ items: [] }),
-    '/region/api/usage': () => ({ usage: { requests: 0, tokens: 0 } }),
+    // 表里只能放**载荷**：外层已经 json() 过一次，项内再套一次会让云端拿到
+    // JSON.stringify(Response) = {}，客户端读不到任何字段（主题/公告/通知全废就是这么来的）。
+    '/region/api/themes': () => ({ themes: [], active: 'coisle' }),
+    '/region/api/sidebar-sections': () => ({ sections: [] }),
+    '/region/api/announcements': () => ({ announcements: [] }),
+    '/region/api/notifications': () => ({ notifications: [] }),
     '/region/api/files': () => emptyList('files'),
-    '/region/api/team-files': () => emptyList('files'),
     '/region/api/skills': () => emptyList('skills'),
     '/region/api/mcp/servers': () => emptyList('servers'),
     '/region/api/connectors': () => emptyList('connectors'),
-    '/region/api/routines': () => emptyList('routines'),
-    '/region/api/webhooks': () => emptyList('webhooks'),
+    /*
+     * 上游用 snapshotArrays(answer, "routines", "runs") 逐个校验必需数组，
+     * 少一个键就抛 `Invalid snapshot: runs is not a list`，整个水合被打回无限重试——
+     * 云上实测 console 里连刷 6 条同样的 warn，界面上却什么都不显示。
+     */
+    '/region/api/routines': () => ({ routines: [], runs: [] }),
+    '/region/api/webhooks': () => ({
+      webhooks: [],
+      attempts: [],
+      // WebhookIngressStatus 是对象，不是数组：给错形状会连带这块面板崩
+      ingress: { available: false, baseUrl: '', error: '共屿自治区没有常驻接收端，webhook 入口未开放' },
+    }),
     '/region/api/fleet': () => emptyList('machines'),
     '/region/api/license': () => ({ status: 'private', note: '私有部署，无厂商授权检查' }),
     '/region/api/diagnostics/launch': () => ({ ok: true, mode: 'embedded' }),

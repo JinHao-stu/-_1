@@ -4,6 +4,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { buildSectionPrompt, sectionIntent, toneRules } from '../functions/lesson-prompt.mjs'
+import { lessonDepth } from '../functions/lesson.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = (...parts) => fs.readFileSync(path.join(ROOT, ...parts), 'utf8')
@@ -58,4 +59,18 @@ test('接线：情绪与学习状态真的从请求走到正文生成', () => {
   assert.ok(/affect: lessonAffect/.test(chat), '课程请求要带上本轮情绪')
   assert.ok(/turnAffectRef\.current = decision\.affect/.test(chat), '导演算出的情绪要留住（以前算完就丢）')
   assert.ok(!/courseQuizItems/.test(chat), '小狗题不再被剥到课程末尾集中作答')
+})
+
+
+// 站长反馈："我只要问一个问题你们就分流为简单的问题，万一想要系统讲呢"。
+// 旧规则把任何以"为什么/什么是"开头、≤32 字的问题一律压成 brief，
+// 而且客户端传的是 'teach'/'solve' 这种 lessonDepth 根本不认的词——选择器一直是空转的。
+test('短问句不再被长度规则误判成一屏短答', () => {
+  assert.equal(lessonDepth({ question: '为什么置信区间不等于 95% 概率' }), 'full', '对比型问句一屏答不完')
+  assert.equal(lessonDepth({ question: '为什么样本方差不除以 n' }), 'full')
+  assert.equal(lessonDepth({ question: '什么是 p 值' }), 'brief', '纯定义型短问句仍然给短答')
+  assert.equal(lessonDepth({ question: '系统讲讲中心极限定理' }), 'full')
+  assert.equal(lessonDepth({ question: '什么是 p 值，简单点' }), 'brief', '明确要短的必须赢过其它规则')
+  assert.equal(lessonDepth({ question: '什么是 p 值', explicit: true }), 'full', '用户点名要讲，长度启发式必须让路')
+  assert.equal(lessonDepth({ question: '什么是 p 值', depth: 'brief', explicit: true }), 'brief', '显式 depth 优先于 explicit')
 })

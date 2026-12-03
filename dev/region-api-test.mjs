@@ -294,6 +294,56 @@ test('判活端点在没有流式能力时回落 JSON', async () => {
   assert.ok(Array.isArray(out.body.frames) && out.body.frames[0].kind === 'hello')
 })
 
+// place-chat.ts:157 见 resumed!==true 就重读整份快照，而它每 3 秒重连一次：
+// 判活端点以前恒发 resumed:false，沙箱因此无休止重读快照，超时与"network error"被催出来。
+test('判活流重连时必须给 resumed:true', async () => {
+  const h = createHarness()
+  let captured = null
+  const respond = (status, headers, body) => { captured = { status, headers, body }; return { responded: true } }
+  await handleRegionApi({ ...h.deps, respond, path: '/region/api/places/cloud/events', method: 'GET', body: {}, searchParams: new URLSearchParams({ since: 'id-7' }) })
+  const frame = JSON.parse(captured.body.split('\n\n').map((b) => b.split('\n').find((l) => l.startsWith('data: '))).filter(Boolean)[0].slice(6))
+  assert.equal(frame.kind, 'hello')
+  assert.equal(frame.resumed, true, '带游标的重连不能再触发整份快照重读')
+
+  captured = null
+  await handleRegionApi({ ...h.deps, respond, path: '/region/api/places/cloud/events', method: 'GET', body: {}, searchParams: new URLSearchParams() })
+  const firstFrame = JSON.parse(captured.body.split('\n\n').map((b) => b.split('\n').find((l) => l.startsWith('data: '))).filter(Boolean)[0].slice(6))
+  assert.equal(firstFrame.resumed, false, '没有游标时必须 false，好把界面从空状态拉起来')
+
+  captured = null
+  await handleRegionApi({ ...h.deps, respond, path: '/region/api/places/cloud/events', method: 'GET', body: {}, searchParams: new URLSearchParams({ since: 'id-0' }) })
+  const zeroFrame = JSON.parse(captured.body.split('\n\n').map((b) => b.split('\n').find((l) => l.startsWith('data: '))).filter(Boolean)[0].slice(6))
+  assert.equal(zeroFrame.resumed, false, '零游标等于一条都没消费过，仍按首读处理')
+})
+
+test('团队文件与收件箱按上游契约回形状，不再让面板崩或空转', async () => {
+  const h = createHarness()
+  h.deps.site = { listNotes: async () => [{ path: '资料/极限定理.md', title: '极限定理', updated: '2026-12-01T00:00:00.000Z' }] }
+  const files = await handleRegionApi({ ...h.deps, path: '/region/api/team-files', method: 'GET', body: {}, searchParams: new URLSearchParams({ path: '' }) })
+  // TeamFilesPage.tsx:170 直接读 listing.entries.length：给 {files:[]} 就是 TypeError
+  assert.ok(Array.isArray(files.body.entries), 'entries 必须是数组（TeamFilesListing 契约）')
+  assert.equal(files.body.entries[0].kind, 'file')
+  assert.equal(typeof files.body.entries[0].modifiedAt, 'number')
+  assert.equal(files.body.entries[0].name, '极限定理.md')
+  assert.equal(typeof files.body.admin, 'boolean')
+  assert.ok(files.body.cap > 0 && files.body.uploadMax > 0)
+
+  const inbox = await handleRegionApi({ ...h.deps, path: '/region/api/inbox', method: 'GET', body: {}, searchParams: new URLSearchParams() })
+  assert.ok(Array.isArray(inbox.body.rows), 'inbox.ts:66 用 Array.isArray(view.rows) 判定，给 items 会永久空转')
+
+  const usage = await handleRegionApi({ ...h.deps, path: '/region/api/usage', method: 'GET', body: {}, searchParams: new URLSearchParams() })
+  assert.equal(usage.body.groupBy, 'user')
+  assert.ok(Array.isArray(usage.body.groups), 'UsageSection 会 map groups，缺键即崩')
+
+  const themes = await handleRegionApi({ ...h.deps, path: '/region/api/themes/history', method: 'GET', body: {}, searchParams: new URLSearchParams() })
+  assert.ok(Array.isArray(themes.body.items))
+
+  const config = await handleRegionApi({ ...h.deps, path: '/region/api/config', method: 'GET', body: {}, searchParams: new URLSearchParams() })
+  // 多个面板以 config.team 存在为开关；没有它它们不是报错，而是根本不出现
+  assert.equal(config.body.team.name, '共屿自治区')
+  assert.equal(config.body.fleet.available, false, '沙箱没有常驻机器，要如实 false')
+})
+
 test('心跳帧用契约里被显式忽略的 ping，不自创 kind', () => {
   const beat = regionStreamFrames(4, [regionPingFrame(4)], { header: false })
   assert.ok(!beat.text.startsWith('retry'), '续帧不该重复 retry 头')
@@ -329,6 +379,8 @@ test('空形状端点必须真的答，而不是返回一个裸对象', async ()
     '/region/api/webhooks', '/region/api/routines', '/region/api/files', '/region/api/team-files',
     '/region/api/skills', '/region/api/mcp/servers', '/region/api/connectors', '/region/api/fleet',
     '/region/api/license', '/region/api/inbox', '/region/api/usage', '/region/api/diagnostics/launch',
+    '/region/api/themes', '/region/api/sidebar-sections', '/region/api/announcements', '/region/api/notifications',
+    '/region/api/instances', '/region/api/cli-candidates',
   ]
   for (const path of paths) {
     const out = await handleRegionApi({ ...h.deps, path, method: 'GET', body: {}, searchParams: new URLSearchParams() })
@@ -336,5 +388,24 @@ test('空形状端点必须真的答，而不是返回一个裸对象', async ()
     assert.equal(out.status, 200, `${path} 应走 json() 得到 200`)
     assert.ok(out.body && typeof out.body === 'object', `${path} 的响应体必须是对象`)
     assert.ok(!('ok' in out.body && out.body.unavailable === true), `${path} 已实现，不该落到 unavailable 兜底`)
+    // 表里的项只能放载荷：以前 5 个端点在项内又套了一层 json()，
+    // 外层再包一次后云端拿到 JSON.stringify(Response) = {}，客户端什么都读不到。
+    assert.ok(!(out.body.status === 200 && 'body' in out.body), `${path} 被双重包装，客户端只会看到嵌套信封`)
   }
+})
+
+// 上游 snapshotArrays 会逐个校验必需数组：少一个键就整块水合失败并无限重试，
+// 界面上却没有任何可见错误——这正是"很多功能点不动"的成因，必须按契约上锁。
+test('必需数组键位：routines 要带 runs，webhooks 要带 attempts 与 ingress 对象', async () => {
+  const h = createHarness()
+  const routines = await handleRegionApi({ ...h.deps, path: '/region/api/routines', method: 'GET', body: {}, searchParams: new URLSearchParams({ since: String(Date.now()) }) })
+  assert.ok(Array.isArray(routines.body.routines), 'routines 必须是数组')
+  assert.ok(Array.isArray(routines.body.runs), 'runs 缺失会让 snapshotArrays 抛 Invalid snapshot: runs is not a list')
+
+  const webhooks = await handleRegionApi({ ...h.deps, path: '/region/api/webhooks', method: 'GET', body: {}, searchParams: new URLSearchParams() })
+  assert.ok(Array.isArray(webhooks.body.webhooks))
+  assert.ok(Array.isArray(webhooks.body.attempts), 'attempts 缺省会走 ?? [] 但面板仍需要形状一致')
+  assert.equal(typeof webhooks.body.ingress, 'object')
+  assert.equal(typeof webhooks.body.ingress.available, 'boolean', 'WebhookIngressStatus 是对象不是数组')
+  assert.equal(webhooks.body.ingress.available, false, '没有常驻接收端必须如实说 false')
 })

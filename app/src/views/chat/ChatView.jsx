@@ -2194,7 +2194,16 @@ const sendRef = useRef(null)
       : ''
     const composed = [rawText, quoteBlock, attachmentBlock].filter(Boolean).join('\n\n')
     const activeMode = typeof mode === 'undefined' ? 'auto' : mode
-    const depthIntent = activeMode === 'auto' && typeof detectDepthIntent === 'function' ? detectDepthIntent(rawText) : null
+    /*
+     * 深度以前是"猜"出来的，而且传的还是错的词表：detectDepthIntent 回 'teach'/'solve'，
+     * lessonDepth 只认 'brief'/'full'，所以它对整节课/一屏的影响一直是 0。
+     * 现在：用户显式选了讲授类模式 → 直接要完整课程；没选 → 交给服务端按文本判。
+     */
+    const QUICK_ASK = /简单点|简短|短一点|一句话|只要结论|别展开|快速过一下/
+    const TEACHING_MODES = new Set(['teach', 'guide', 'solve', 'visualize'])
+    const depthIntent = QUICK_ASK.test(rawText)
+      ? 'brief'
+      : TEACHING_MODES.has(activeMode) ? 'full' : null
     const modeOverride = depthIntent ? (depthIntent === 'research' ? 'guide' : depthIntent) : ''
     // 自动推断只影响本轮 prompt（modeOverride），不写回用户选择的全局模式。
     let route
