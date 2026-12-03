@@ -204,6 +204,17 @@ for (const file of appFiles) {
 const bareImports = [...imports].filter((i) => !i.startsWith('@') ? true : true)
 const externalMissing = [...imports].filter((i) => !declaredDeps.has(i) && !['react', 'react-dom'].includes(i))
 add('依赖声明', externalMissing.length === 0, externalMissing.length ? `app/src 用了未声明的依赖：${externalMissing.join(', ')}` : `外部依赖 ${imports.size} 个都在 package.json 中`)
+// 本地服务不许再抄一份版本号：它必须通过 functions/cloud-version.cjs 读 cloud-docs.mjs。
+// 以前 server/index.js 写死 '6.2.0'，与云端差二十多个版本，"用 /api/health 校验线上一致"在本地侧是假的。
+const bridgeSource = fs.existsSync(path.join(ROOT, 'functions', 'cloud-version.cjs')) ? read('functions/cloud-version.cjs') : ''
+const bridgeParses = /cloud-docs\.mjs/.test(bridgeSource) && /module\.exports\s*=\s*version/.test(bridgeSource)
+const serverUsesBridge = /const VERSION = require\('\.\.\/functions\/cloud-version\.cjs'\)/.test(read('server/index.js'))
+const serverHardcodes = /const VERSION = '\d+\.\d+\.\d+'/.test(read('server/index.js'))
+add('版本号（本地服务同源）', Boolean(version) && bridgeParses && serverUsesBridge && !serverHardcodes,
+  !bridgeParses ? 'functions/cloud-version.cjs 缺失或不再从 cloud-docs.mjs 取版本'
+    : serverHardcodes ? 'server/index.js 里还写死了一份版本号'
+      : !serverUsesBridge ? 'server/index.js 没有引用 functions/cloud-version.cjs'
+        : `本地与云端同源：${version}`)
 add('版本号', Boolean(version) && rootPkgVersion === version && appPkgVersion === version, version
   ? `云端 ${version} / 根 package ${rootPkgVersion || '缺失'} / 前端 package ${appPkgVersion || '缺失'}（三者必须一致）`
   : '没有找到 functions/cloud-docs.mjs 的 VERSION')

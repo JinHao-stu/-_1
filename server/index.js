@@ -23,7 +23,9 @@ const { createLocalAssetStore } = require('./assets')
 const PORT = Number(process.env.PORT || 8787)
 const HOST = '127.0.0.1'
 const DIST = path.join(store.ROOT, 'app', 'dist')
-const VERSION = '6.2.0'
+// 版本只有一个来源：functions/cloud-docs.mjs。以前这里写死过一份 '6.2.0'，
+// 与云端差了二十多个版本，导致"用 /api/health 的 version 校验线上一致"在本地侧一直是假的。
+const VERSION = require('../functions/cloud-version.cjs')
 const LOCAL_RESEARCH_OWNER = 'local-user'
 
 // ---------------------------------------------------------------------------
