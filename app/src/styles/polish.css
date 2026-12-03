@@ -1070,3 +1070,12 @@
 .memory-layer-tag.is-procedural { color: var(--sem-mastered); border-color: color-mix(in srgb, var(--sem-mastered) 30%, var(--line)); }
 .memory-layer-tag.is-episodic { color: var(--sem-unverified); border-color: color-mix(in srgb, var(--sem-unverified) 30%, var(--line)); }
 @media (max-width: 520px) { .memory-arch { grid-template-columns: 1fr; } .memory-arch-card em { display: none; } }
+
+/* 回答模式：三选一，和既有设置卡片同一套玻璃质感 */
+.settings-mode-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 4px; }
+.settings-mode-option { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border-radius: var(--r-md, 14px); border: 1px solid var(--line); background: var(--card, transparent); color: inherit; text-align: left; cursor: pointer; transition: border-color .18s ease, background .18s ease, transform .18s ease; }
+.settings-mode-option:hover { border-color: var(--accent); transform: translateY(-1px); }
+.settings-mode-option.is-active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.settings-mode-name { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; }
+.settings-mode-hint { font-size: 11.5px; line-height: 1.5; color: var(--ink-2); }
+@media (max-width: 720px) { .settings-mode-row { grid-template-columns: 1fr; } }

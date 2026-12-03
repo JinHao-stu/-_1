@@ -5,6 +5,7 @@ import {
   Package, Palette, Plus, QrCode, RefreshCw, SlidersHorizontal, Sparkles, Trash2, Upload, X,
 } from 'lucide-react'
 import { MEMORY_LAYERS, layerOf, memoryHealth } from '../../lib/memory-system.js'
+import { RESPONSE_MODES, readResponseMode, writeResponseMode } from '../../lib/response-mode.js'
 import { useApp } from '../../lib/app-context.jsx'
 import {
   apiUrl,
@@ -151,6 +152,8 @@ export default function SettingsView({ payload, onConsumePayload, canAdmin = fal
     addMemory, updateMemory, deleteMemory, vault, cloud, social, saveDonate,
   } = useApp()
   const [activeSection, setActiveSection] = useState('appearance')
+  // 回答模式：决定一次提问要不要生成完整课程、要不要并行取证
+  const [responseMode, setResponseMode] = useState(() => readResponseMode())
   const navSections = SECTIONS
   const [editing, setEditing] = useState(null)
   const [deleteProfile, setDeleteProfile] = useState(null)
@@ -758,6 +761,33 @@ export default function SettingsView({ payload, onConsumePayload, canAdmin = fal
           </motion.div>
 
           <div className="settings-bento-grid">
+            {/* 回答模式：预算与深度交回用户 */}
+            <SettingsCard id="s-mode" register={registerRef('mode')} span={12} index={0} className="settings-card-mode">
+              <SettingsHead
+                overline="RESPONSE"
+                title="回答模式"
+                desc="决定一次提问花多久、做到多实。改了立刻生效，下一句就按新模式走。"
+              />
+              <div className="settings-mode-row" role="radiogroup" aria-label="回答模式">
+                {RESPONSE_MODES.map((mode) => {
+                  const active = responseMode === mode.id
+                  return (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      className={`settings-mode-option${active ? ' is-active' : ''}`}
+                      onClick={() => { setResponseMode(writeResponseMode(mode.id).id) }}
+                    >
+                      <span className="settings-mode-name">{active ? <Check size={12} /> : null}{mode.label}</span>
+                      <span className="settings-mode-hint">{mode.hint}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            </SettingsCard>
+
             {/* 个人与外观 */}
             <SettingsCard id="s-appearance" register={registerRef('appearance')} span={5} index={0} className="settings-card-appearance">
               <SettingsHead

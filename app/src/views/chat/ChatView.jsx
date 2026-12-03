@@ -25,6 +25,7 @@ import { flagOn } from '../../lib/runtime-flags.js'
 import { chooseStance, decide, listen, proposeMoves, rankMoves, readLearnerState } from '../../lib/director.js'
 import { parseUiDocument } from '../../lib/ui-protocol.js'
 import { readBudgetTier } from '../../lib/budget.js'
+import { responseModePlan } from '../../lib/response-mode.js'
 import UiDocument from '../../components/ui/UiDocument.jsx'
 import { buildPersona, loadProfileSettings, personaPrompt } from '../../components/personalization.js'
 import { studyMethodPrompt } from '../../lib/learning-methods.js'
@@ -2201,9 +2202,16 @@ const sendRef = useRef(null)
      */
     const QUICK_ASK = /简单点|简短|短一点|一句话|只要结论|别展开|快速过一下/
     const TEACHING_MODES = new Set(['teach', 'guide', 'solve', 'visualize'])
-    const depthIntent = QUICK_ASK.test(rawText)
+    // 回答模式由用户决定：聊天模式永不进课程链路；满血模式强制完整课程；
+    // 全能模式沿用原有判意。预算档位与它同步写，不会出现"选了聊天仍在扇出"。
+    const modePlan = responseModePlan()
+    const depthIntent = modePlan.lesson === 'off'
       ? 'brief'
-      : TEACHING_MODES.has(activeMode) ? 'full' : null
+      : modePlan.lesson === 'full'
+        ? (QUICK_ASK.test(rawText) ? 'brief' : 'full')
+        : QUICK_ASK.test(rawText)
+          ? 'brief'
+          : TEACHING_MODES.has(activeMode) ? 'full' : null
     const modeOverride = depthIntent ? (depthIntent === 'research' ? 'guide' : depthIntent) : ''
     // 自动推断只影响本轮 prompt（modeOverride），不写回用户选择的全局模式。
     let route
@@ -2322,7 +2330,7 @@ const sendRef = useRef(null)
       // 完整课程接口：教学类问题优先走 /api/teach/lesson；不存在 / 失败 / 离线时静默回退到普通对话流。
       // 不再要求用户说「讲讲/教我」这类关键词：只要问题被判定为教学或解题意图，
       // 就优先进入完整课程，让图/实验/例题/小测主动出现。
-      const wantsFullLesson = !files.length
+      let wantsFullLesson = !files.length
         && !planMode
         && route.kind === 'model'
         && !route.parsed.mentions.length
@@ -2339,6 +2347,7 @@ const sendRef = useRef(null)
             && (depthIntent === 'teach'
               || depthIntent === 'solve'
               || /讲讲|讲一下|讲透|系统讲|从头讲|仔细讲|教我|我不懂|没听懂|看不懂|怎么理解|什么是|为什么|怎么|如何|原理|定理|推导|证明|解释一下|带我学|关系|区别/.test(rawText))))
+      if (modePlan.lesson === 'off') wantsFullLesson = false
       if (wantsFullLesson && !isOffline && activeProfile) {
         // 课程生成最长约 100 秒：先落一条可见进度，期间不允许再发新消息，
         // 避免用户以为卡住而重复发送。失败时这条占位会被移除并回退普通聊天。
