@@ -47,6 +47,8 @@ export default function RegionView({ onNavigate, cloud = true, user = null, them
   const [log, setLog] = useState([])
   const [attempt, setAttempt] = useState(0)
   const [brief, setBrief] = useState('')
+  // 沙箱自报的实时状态：reconnecting / offline / 空（没渲染出来或已连上）
+  const [liveState, setLiveState] = useState('')
   // 嵌入面不再自己决定要不要加载：先向全站调度层申请额度（分流 + 节流），
   // 拿不到额度就只给降级出口，不去起 iframe——防崩溃靠"少开"，不是靠"开了再救"。
   const [policy, setPolicy] = useState({ phase: 'checking', mode: '', reason: '', note: '', retryAfterMs: 0, pollIntervalMs: 0 })
@@ -148,6 +150,24 @@ export default function RegionView({ onNavigate, cloud = true, user = null, them
     }, 1200)
     return () => clearInterval(timer)
   }, [ready, policy.phase, push, attempt])
+
+  /*
+   * 沙箱的实时状态是可读的：上游界面在自己重试时会在根节点写 data-live-connection。
+   * 宿主把它读出来如实说明，而不是让用户对着「请检查网络连接、登录状态以及广告拦截器」发呆
+   * ——那句话在部署形态本身不支持长连接时永远是错的。
+   */
+  useEffect(() => {
+    if (!ready) return undefined
+    let timer = null
+    const read = () => {
+      let state = ''
+      try { state = frameRef.current?.contentDocument?.querySelector?.('[data-live-connection]')?.getAttribute('data-live-connection') || '' } catch { state = '' }
+      setLiveState((current) => (current === state ? current : state))
+    }
+    read()
+    timer = setInterval(read, 2500)
+    return () => clearInterval(timer)
+  }, [ready])
 
   // 桥看门狗：超时即判定崩溃，并做一次有限自动重载，避免用户对着白屏反复手点。
   useEffect(() => {
@@ -300,6 +320,21 @@ export default function RegionView({ onNavigate, cloud = true, user = null, them
           {status.phase === 'warning' ? <span className="ui-muted"> · 产物告警：{status.reason}</span> : null}
         </div>
       )}
+      {ready && (liveState === 'reconnecting' || liveState === 'offline') ? (
+        <div className="region-note" role="status">
+          <AlertTriangle size={12} /> <b>界面已连上，但沙箱自己的实时通道没通（{liveState === 'offline' ? '离线' : '重连中'}）。</b>
+          这不是你的网络、登录状态或广告拦截器的问题：当前部署形态的函数是请求/响应式，
+          撑不起上游那种需要持续打开的连接，所以聊天里的新回复不会自己冒出来。
+          <div className="ui-row" style={{ gap: 8, marginTop: 8 }}>
+            <Btn size="sm" variant="ghost" onClick={() => reload(false)}><RefreshCw size={12} /> 重试连接</Btn>
+            <a className="ui-btn ui-btn-subtle ui-btn-sm" href={src} target="_blank" rel="noreferrer"><ExternalLink size={12} /> 新窗口打开</a>
+          </div>
+          <div className="ui-muted" style={{ fontSize: 11, marginTop: 6 }}>
+            彻底解决需要上游支持"短连接 + 拉增量"的实时模式，或把自治区放到能维持长连接的环境里。
+            上游产物不是我能改的源码，所以这里先把状态如实读出来告诉你，不再让界面把责任推给你的网络。
+          </div>
+        </div>
+      ) : null}
       <iframe
         ref={frameRef}
         className="region-frame"

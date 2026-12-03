@@ -88,7 +88,7 @@ const BRIDGE_SHIM = [
   '    // 宿主在没等到 ready 时会反复 ping，所以握手是电平的、不是一次性的边沿：',
   '    // 只靠 load 那一次 postMessage 会丢（宿主的监听器可能比我晚挂上），',
   '    // 一丢就被判成「桥未响应」，用户只能手动点重载。',
-  '    if (data.type === \'coisle:ping\') announce()',
+  '    if (data.type === \'coisle:ping\' || data.type === \'coisle:hello\') announce()',
   '  })',
   '  const announce = () => post(\'coisle:ready\', { path: location.pathname, title: document.title })',
   '  if (document.readyState === \'complete\') announce()',
