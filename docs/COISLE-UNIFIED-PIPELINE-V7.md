@@ -733,3 +733,43 @@ RegionView 那句"产物未部署（404）：需要构建后运行 node dev/regi
   这轮没在浏览器里点开一个真实外部页面走一遍；
 - 云端"重连式 event-stream"验证的是本地 HTTP 响应形状，部署后的真实行为要上线后才能确认；
 - 抽屉与自治区的像素级观感仍受内嵌浏览器面板可见性限制，部分结论来自 DOM 结构与命中测试。
+
+## 19. 更正：云上自治区实时通道**没有**被修好（以及为什么我之前判断错了）
+
+上一条提交的标题写着"云上实时判死…修掉"。部署后实测证明这句话不成立，在此更正。
+
+**我错在哪**：我根据上游 `websocket-events.ts` 的源码（非 loopback 主机优先试 WebSocket）
+推断"云上走的是 WS，所以 SSE 改动无关"。但打包产物里那个守卫被编译成了
+`... && !0 && ...`（恒 false），**这个构建根本不走 WebSocket**。
+结论：我从源码推断了一个被打包器消掉的行为，属于"读代码得出的结论没跟产物对账"。
+
+**实测到的事实（云上，登录后在页面内计时）**：
+- `/functions/v1/app/region/api/events?window=1&frames=thread&screens=off`
+  返回 200、`content-type: text/event-stream`；
+- 分块是**增量到达**的：首块 748ms，之后每约 5 秒一块（748 / 5731 / 10740 / 15745 / 20746 / 25745 / 30766 ms）；
+  也就是说 ping 心跳确实送到了，不是被平台整包缓冲。
+- 但界面仍然显示「仍然无法连接。请检查网络连接、登录状态，以及针对此网站的广告或跟踪拦截器」。
+
+**这条提示真正的驱动方式**（`src/components/LiveConnectionStrip.tsx`）：
+它由外部传入的 `connected` 布尔值驱动，`connected` 为假时挂三个计时器：
+4 秒 → 探一次会话端点、4 秒 → `late`、**20 秒 → `help`**（就是那句"请检查网络/拦截器"）。
+所以问题不是"收不到 ping"，而是**上游 store 里的 `connected` 一直没被置真**。
+而 `live-events.ts` 里把 `livePhaseNow = "open"` 与 `handlers.onOpen?.()` 写在了
+`if (sourceIsSocket && !helloReceived)` 分支内——事件流路径下这条相位推进是否另有入口，
+是我还没读完、也不能凭猜写进契约的部分。
+
+**因此本轮已验证生效的与未验证的**：
+- 已验证生效（有测试与实跑证据）：判活端点从"完全没实现"补成合法 event-stream；
+  心跳从自创 `heartbeat` 改成上游显式识别的 `ping`（`isLivePing`）；
+  hello 帧补上 `resumed:boolean` 与 `cursor:string`（上游对这两项有硬要求，缺一个整帧被丢）；
+  SSE 帧之间补回空行分隔（缺了它第二帧不会被派发）；云端 held 时长拉到 50 秒。
+  这些是正确性修复，不是可选项。
+- 未验证生效：云上那条提示是否消失。**答案是没消失**。
+
+**下一步（不靠猜的那条路）**：在 `live-events.ts` 里定位事件流路径下 `connected` 的赋值链
+（`onOpen` / `livePhaseNow` / store 订阅到 `LiveConnectionStrip` 的 `connected` prop），
+确认它期待的第一帧到底是 `hello`、`snapshot` 还是首个业务帧，再让 COISLE 的判活端点补上那一帧。
+这需要读上游 3–4 个文件并配一次实测，是一次独立工作的量，不适合塞在本轮尾巴上做 half-done。
+
+**另一件没做的事**：主聊天默认走"委派 → 并行 → 组装"这条链路（"讲授方式奇怪"的根因判断）
+本轮完全没动，没有半成品留在树上。
