@@ -98,7 +98,7 @@ import { discoverSkills } from './skill-discovery.mjs'
 import { marketCandidates, installMarketItem } from './markets.mjs'
 import { buildDreamPair, runDream } from './dream.mjs'
 import { extractJson, handleLessonRequest } from './lesson.mjs'
-import { handleRegionApi, normalizeRegionConfig, REGION_DOC_KEYS } from './region-api.mjs'
+import { handleRegionApi, normalizeRegionConfig, regionPingFrame, regionStreamFrames, REGION_DOC_KEYS } from './region-api.mjs'
 import { advanceJob, createJob, jobProgress, nextStep, normalizeJob, normalizeJobsDoc, upsertJob } from './game-jobs.mjs'
 import { buildStepPrompt, stepOutput } from './game-studio.mjs'
 import { SITE_SOCIAL, normalizeSocialGlobal, normalizeSocialUser, publicSocial, makeTicket } from './social.mjs'
@@ -2142,8 +2142,9 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
               controller.enqueue(encoder.encode(String(body || '')))
               const timer = setInterval(() => {
                 ticks += 1
-                controller.enqueue(encoder.encode(`data: ${JSON.stringify({ kind: 'heartbeat', cursor: `cursor:hold-${ticks}`, at: nowISO() })}\n\n`))
-                if (ticks >= 7) {
+                const beat = regionStreamFrames(ticks - 1, [regionPingFrame(ticks - 1)], { header: false })
+                controller.enqueue(encoder.encode(beat.text))
+                if (ticks >= 10) {
                   clearInterval(timer)
                   try { controller.close() } catch { /* 客户端已断开 */ }
                 }

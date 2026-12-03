@@ -3370,34 +3370,38 @@ async function handleGameJobs(req, res, url, pathname) {
  * 本地没有常驻进程可推事件，所以用心跳帧把连接维持住：kind 不在界面处理范围内会被忽略，
  * 但足以让它退出重连循环；真要有事件（桥接产物、任务状态）时，同一帧格式直接复用。
  */
-async function startRegionEventStream(req, res, searchParams) {
+async function startRegionEventStream(req, res, pathname, searchParams) {
   const region = await import('../functions/region-api.mjs')
-  let cursor = Number(String(searchParams.get('since') || '').replace('cursor:', '')) || 0
-  res.writeHead(200, {
-    'Content-Type': 'text/event-stream; charset=utf-8',
-    'Cache-Control': 'no-cache, no-transform',
-    Connection: 'keep-alive',
-    'X-Accel-Buffering': 'no',
-  })
-  res.write('retry: 3000\n\n')
-  const send = (frame) => {
-    try { res.write(`data: ${JSON.stringify(frame)}\n\n`) } catch { /* 客户端已断开 */ }
-  }
-  send(region.regionEventHello(cursor))
-  const tick = setInterval(() => {
-    cursor += 1
-    send(region.regionEventHeartbeat(cursor))
+  const places = pathname === '/region/api/places/cloud/events'
+  let cursor = Number(String(searchParams.get('since') || '').replace(/^id-/, '').replace('cursor:', '')) || 0
+  res.writeHead(200, region.regionStreamHeaders())
+  // 帧格式统一由 functions/region-api.mjs 构造：本地与云端必须发同样的东西，
+  // 否则"本地能连、云上判死"这种只在部署形态里复现的分裂会一直存在。
+  const opening = places
+    ? [region.regionHelloFrame(cursor)]
+    : [{ kind: 'resumed', resumed: true, cursor: `cursor:${cursor}` }]
+  const sent = region.regionStreamFrames(places ? cursor : 0, opening)
+  const firstBeat = region.regionStreamFrames(sent.cursor, [region.regionPingFrame(sent.cursor)], { header: false })
+  res.write(sent.text + firstBeat.text)
+  let ticks = 1
+  const timer = setInterval(() => {
+    ticks += 1
+    const next = sent.cursor + ticks
+    // kind=ping 是上游显式忽略的心跳帧；自创 kind 会被当成业务帧送进 placeFrame。
+    const beat = region.regionStreamFrames(next, [region.regionPingFrame(next)])
+    try { res.write(beat.text) } catch { clearInterval(timer); return }
+    if (ticks >= 24) { clearInterval(timer); try { res.end() } catch { /* 已断开 */ } }
   }, 5000)
-  if (typeof tick.unref === 'function') tick.unref()
-  const stop = () => clearInterval(tick)
+  if (typeof timer.unref === 'function') timer.unref()
+  const stop = () => clearInterval(timer)
   req.on('close', stop)
   req.on('error', stop)
   res.on('error', stop)
 }
 
 async function handleRegionApi(req, res, pathname) {
-  if (pathname === '/region/api/events' && req.method === 'GET') {
-    return await startRegionEventStream(req, res, new URL(req.url, 'http://127.0.0.1').searchParams)
+  if ((pathname === '/region/api/events' || pathname === '/region/api/places/cloud/events') && req.method === 'GET') {
+    return await startRegionEventStream(req, res, pathname, new URL(req.url, 'http://127.0.0.1').searchParams)
   }
   const mod = await import('../functions/region-api.mjs')
   const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readBody(req) : {}

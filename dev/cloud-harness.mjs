@@ -289,13 +289,22 @@ await check('region bots list', '/region/api/bots', { user }, 200, (d) => Array.
 await check('region bot engine start is honestly unavailable', `/region/api/bots/${encodeURIComponent((await check('region bot id probe', '/region/api/bots', { user }, 200, () => true)).bots[0].id)}/start`, { user, method: 'POST' }, 200, (d) => d.unavailable === true && /沙箱/.test(d.reason))
 await check('region groups persist', '/region/api/groups', { user, method: 'POST', body: { title: '自治区团队', members: ['a'] } }, 200, (d) => d.group?.id && d.group.members.length === 1)
 await checkStream('region events returns a reconnectable event-stream', '/region/api/events?since=cursor:3', { user }, 200, (text) => {
-  const chunks = text.split('\n\n').filter((block) => block.startsWith('data: '))
   if (!text.startsWith('retry: ')) return false
+  // 一帧是 "id: id-N" + "data: {...}" 两行，中间以空行分隔：不能按块首判断
+  const chunks = text.split('\n\n').map((block) => block.split('\n').find((line) => line.startsWith('data: '))).filter(Boolean)
   if (chunks.length < 2) return false
   const first = JSON.parse(chunks[0].slice(6))
   const second = JSON.parse(chunks[1].slice(6))
-  return first.kind === 'resumed' && first.cursor === 'cursor:3' && second.kind === 'heartbeat' && second.cursor === 'cursor:4'
+  return first.kind === 'hello' && first.resumed === false && typeof first.cursor === 'string' && second.kind === 'ping' && Number(second.cursor.replace('id-', '')) > Number(first.cursor.replace('id-', ''))
 })
+await checkStream('region liveness stream opens with a hello frame', '/region/api/places/cloud/events?bot=b1&since=id-0', { user }, 200, (text) => {
+  if (!text.startsWith('retry: ')) return false
+  const chunks = text.split('\n\n').filter((block) => block.includes('data: '))
+  if (chunks.length < 1) return false
+  const frame = JSON.parse(chunks[0].slice(chunks[0].indexOf('data: ') + 6))
+  return frame.kind === 'hello' && frame.resumed === false && /id: id-1/.test(chunks[0])
+})
+await check('region liveness stream refuses anonymous callers', '/region/api/places/cloud/events?bot=b1', { user: null }, 401, (d) => d.code === 'login_required')
 await check('region unimplemented endpoint is explicit', '/region/api/whatever', { user }, 200, (d) => d.unavailable === true && d.ok === false)
 await check('region requires login', '/region/api/bots', { user: null }, 401, (d) => d.code === 'login_required')
 await check('game job create', '/api/game/jobs', { user, method: 'POST', body: { topic: '中心极限定理', kind: 'game', tier: 'standard' } }, 200, (d) => d.job?.id && d.job.tier === 'standard' && d.job.status === 'queued' && Array.isArray(d.job.stepsDone) && d.job.progress === 0)

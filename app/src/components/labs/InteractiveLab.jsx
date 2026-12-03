@@ -11,6 +11,8 @@ import {
   LAB_KINDS,
   defaultQuestionsFor,
 } from './registry.js'
+import { normalizeModelSpec } from '../../lib/ui-protocol.js'
+import SimModelBlock from '../ui/blocks/SimModelBlock.jsx'
 
 // ============================================================
 // COISLE Labs · 交互实验渲染器
@@ -252,6 +254,10 @@ export function normalizeLab(raw) {
   const idBase = clean(source.id, 64).replace(/[^A-Za-z0-9_-]/g, '')
   const id = idBase || `lab-${hashString(`${resolvedTitle}|${derive}|${JSON.stringify(controls)}`).slice(0, 8)}`
 
+  // 声明式模型（参数 → 表达式 → 曲线）：与 sim 块共用同一份规格校验与表达式白名单，
+  // 不在这里另写一套求值规则，否则两条渲染路径会对同一个 spec 给出不同结论。
+  const model = normalizeModelSpec(source.model || source) || null
+
   return {
     protocol: LAB_PROTOCOL,
     protocolRaw,
@@ -264,6 +270,7 @@ export function normalizeLab(raw) {
     deriveRaw,
     deriveLabel: LAB_DERIVE_LABELS[derive] || LAB_DERIVE_LABELS.custom,
     controls,
+    model,
     html,
     mode: clean(source.mode, 20),
     questions,
@@ -1811,6 +1818,27 @@ function LabExplanation({ text }) {
   )
 }
 
+/**
+ * 声明式模型实验：直接把规格交给 sim 块那一份渲染器（同一个受控表达式求值器、
+ * 同一套白名单），不在 lab 里再实现一遍曲线绘制。
+ */
+function ModelLab({ lab, onEvent }) {
+  const block = useMemo(() => ({
+    type: 'sim',
+    engine: 'model',
+    title: lab.title,
+    caption: lab.subtitle || lab.task || '拖动参数，先看预测再看图',
+    model: lab.model,
+    controls: lab.controls,
+    task: lab.task,
+  }), [lab])
+  return (
+    <div className="lab-model" data-lab-id={lab.id} onDoubleClick={() => onEvent?.({ type: 'lab:open', labId: lab.id })}>
+      <SimModelBlock block={block} />
+    </div>
+  )
+}
+
 function UnsupportedLab({ lab }) {
   return (
     <div className="lab-unsupported">
@@ -1855,6 +1883,9 @@ export default function LabRenderer({ spec, onEvent, compact = false, className 
   else if (lab.derive === 'regression') body = <RegressionLab {...props} />
   else if (lab.derive === 'bayes') body = <BayesLab {...props} />
   else if (lab.derive === 'projectile') body = <ProjectileLab {...props} />
+  // 声明式模型走这里：模型自己写的"参数 → 表达式 → 曲线"是 S10 之后的正路，
+  // 之前表里没有 model，任何自建实验都会掉进下面的 UNSUPPORTED 文本框。
+  else if (lab.model && (lab.derive === 'model' || lab.derive === 'custom')) body = <ModelLab {...props} />
   else body = <UnsupportedLab lab={lab} />
 
   return (

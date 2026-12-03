@@ -29,6 +29,7 @@ export const LAB_DERIVE_LABELS = {
   regression: '线性回归',
   bayes: '贝叶斯更新',
   projectile: '抛体运动',
+  model: '声明式模型',
   custom: '自定义实验',
 }
 
@@ -49,6 +50,19 @@ export const DERIVE_ALIASES = {
   projectile: 'projectile',
   motion: 'projectile',
   kinematics: 'projectile',
+  // 声明式"参数 → 模型 → 曲线"：这是 S10 之后模型自己写实验的正路，
+  // 以前表里没有它，任何自建模型都会被渲染成 UNSUPPORTED 文本框。
+  model: 'model',
+  declarative: 'model',
+  'model-sim': 'model',
+  model_sim: 'model',
+  formulas: 'model',
+  expression: 'model',
+  expressions: 'model',
+  // 历史写法：旧课程里写过的自建 labId 也归到声明式模型，不再掉进不支持
+  'custom-learning-curve': 'model',
+  'custom-model': 'model',
+  'self-built': 'model',
 }
 
 // ------------------------------------------------------------

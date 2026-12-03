@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { handleRegionApi, normalizeRegionConfig, publicRegionConfig, regionEventHeartbeat, regionEventHello, REGION_DOC_KEYS } from '../functions/region-api.mjs'
+import {
+  handleRegionApi,
+  normalizeRegionConfig,
+  publicRegionConfig,
+  regionEventHeartbeat,
+  regionEventHello,
+  regionPingFrame,
+  regionStreamFrames,
+  regionStreamHeaders,
+  regionHelloFrame,
+  REGION_DOC_KEYS,
+} from '../functions/region-api.mjs'
 
 /** 用内存文档库与假模型跑一遍自治区接口：不碰网络，只验证行为契约。 */
 function createHarness(initial = {}) {
@@ -145,13 +156,60 @@ test('事件接口在无长连接时回合法 event-stream', async () => {
   assert.equal(captured.headers['content-type'], 'text/event-stream; charset=utf-8')
   assert.equal(captured.headers['x-accel-buffering'], 'no')
   assert.ok(captured.body.startsWith('retry: '), '首行必须是 retry，浏览器才按它重连')
-  const frames = captured.body.split('\n\n').filter((chunk) => chunk.startsWith('data: ')).map((chunk) => JSON.parse(chunk.slice(6)))
-  assert.equal(frames[0].kind, 'resumed')
-  assert.equal(frames[0].cursor, 'cursor:7')
-  assert.equal(frames[1].kind, 'heartbeat')
-  assert.equal(frames[1].cursor, 'cursor:8', '游标必须往前走，否则客户端会重放同一段')
+  const frames = captured.body.split('\n\n').map((block) => block.split('\n').find((line) => line.startsWith('data: '))).filter(Boolean).map((line) => JSON.parse(line.slice(6)))
+  // 上游 live-events.ts 对 hello 有硬性要求：resumed 必须是布尔、cursor 必须是字符串，
+  // 否则整帧被丢弃；resumed:false 会触发一次快照重读，把界面从空状态拉起来。
+  assert.equal(frames[0].kind, 'hello')
+  assert.equal(frames[0].resumed, false)
+  assert.equal(typeof frames[0].cursor, 'string')
+  // 心跳必须是 kind:"ping"：EventSource 会隐藏 SSE 注释心跳，活性只认这一帧。
+  // 以前发自创的 heartbeat，上游当它是未知业务帧，40 秒听不到 ping 就判 stale，
+  // 界面因此一直显示「仍然无法连接。请检查网络连接、登录状态以及广告拦截器」。
+  assert.equal(frames[1].kind, 'ping')
+  assert.ok(Number(frames[1].cursor.replace('id-', '')) > Number(frames[0].cursor.replace('id-', '')), '游标必须往前走，否则客户端会重放同一段')
+  assert.ok(/id: id-\d+/.test(captured.body), '必须带 id 行，EventSource 用它记 lastEventId 续读')
   // 没有 respond 的老调用方（纯测试/本地 JSON 路径）仍然拿到可解析的 JSON，不破坏兼容。
   const legacy = await handleRegionApi({ ...h.deps, path: '/region/api/events', method: 'GET', body: {}, searchParams: new URLSearchParams() })
   assert.ok(Array.isArray(legacy.body?.frames), '无 respond 时回落 JSON 轮询响应')
   assert.equal(legacy.body.mode, 'polling')
+})
+
+
+// 判活端点：上游 place-chat 用它决定"连接是否活着"，缺它 = 界面必然进致命态。
+test('判活端点回合法 event-stream 与契约帧', async () => {
+  const h = createHarness()
+  let captured = null
+  const respond = (status, headers, body) => { captured = { status, headers, body }; return { responded: true } }
+  const out = await handleRegionApi({ ...h.deps, respond, path: '/region/api/places/cloud/events', method: 'GET', body: {}, searchParams: new URLSearchParams({ bot: 'b1' }) })
+  assert.equal(out.responded, true)
+  assert.equal(captured.status, 200)
+  assert.equal(captured.headers['content-type'], 'text/event-stream; charset=utf-8')
+  assert.ok(captured.body.startsWith('retry: '), '首行必须是 retry，EventSource 才有节奏')
+  assert.ok(/id: id-1\n/.test(captured.body), '必须带 id 行，客户端用它当 since 续读')
+  const frame = JSON.parse(captured.body.split('\n\n').map((b) => b.split('\n').find((l) => l.startsWith('data: '))).filter(Boolean)[0].slice(6))
+  assert.equal(frame.kind, 'hello')
+  assert.equal(frame.resumed, false, 'resumed:false 才会触发一次重读，把界面从空状态拉起来')
+})
+
+test('判活端点在没有流式能力时回落 JSON', async () => {
+  const h = createHarness()
+  const out = await handleRegionApi({ ...h.deps, path: '/region/api/places/cloud/events', method: 'GET', body: {}, searchParams: new URLSearchParams() })
+  assert.equal(out.body.mode, 'polling')
+  assert.equal(out.body.capabilities.streaming, false)
+  assert.ok(Array.isArray(out.body.frames) && out.body.frames[0].kind === 'hello')
+})
+
+test('心跳帧用契约里被显式忽略的 ping，不自创 kind', () => {
+  const beat = regionStreamFrames(4, [regionPingFrame(4)], { header: false })
+  assert.ok(!beat.text.startsWith('retry'), '续帧不该重复 retry 头')
+  assert.match(beat.text, /"kind":"ping"/)
+  assert.equal(beat.cursor, 5)
+  assert.equal(regionStreamHeaders()['content-type'], 'text/event-stream; charset=utf-8')
+  assert.equal(regionHelloFrame(2).cursor, 'id-2')
+})
+
+test('判活端点没有登录时不放行', async () => {
+  const h = createHarness()
+  const out = await handleRegionApi({ ...h.deps, user: undefined, path: '/region/api/places/cloud/events', method: 'GET', body: {}, searchParams: new URLSearchParams() })
+  assert.equal(out.status, 401)
 })

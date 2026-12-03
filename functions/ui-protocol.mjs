@@ -977,7 +977,7 @@ function normalizeSim(block) {
   return withMeta({ type: 'sim', engine, controls, predict, task: text(block.task, 200) }, block)
 }
 
-function normalizeModelSpec(raw) {
+export function normalizeModelSpec(raw) {
   const source = raw && typeof raw === 'object' ? raw : {}
   const rawVar = String(source.var || source.variable || '').trim()
   const varName = /^[A-Za-z_][A-Za-z0-9_]{0,20}$/.test(rawVar)

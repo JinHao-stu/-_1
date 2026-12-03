@@ -51,6 +51,39 @@ export function regionEventHeartbeat(cursor = 0, at = new Date().toISOString()) 
 // EventSource 重连间隔：云端没有长连接，这个数就是轮询周期，改它等于同时改实时性与请求量。
 const EMBED_POLL_RETRY_MS = 3000
 
+/*
+ * 事件流的帧与请求头：本地 SSE、云端 held-stream 与 JSON 回落共用同一份构造，
+ * 避免"本地能连、云上不能"这种只在部署形态里复现的分裂。
+ * kind 取值遵循上游 place-chat.ts：hello 触发重读、ping 被忽略、power/sleeping 让流安静下来。
+ */
+export function regionStreamHeaders() {
+  return {
+    'content-type': 'text/event-stream; charset=utf-8',
+    'cache-control': 'no-cache, no-transform',
+    'x-accel-buffering': 'no',
+  }
+}
+
+export function regionHelloFrame(cursor = 0) {
+  return { kind: 'hello', resumed: false, cursor: `id-${Number(cursor) || 0}` }
+}
+
+export function regionPingFrame(cursor = 0) {
+  return { kind: 'ping', cursor: `id-${Number(cursor) || 0}` }
+}
+
+/** 把帧序列写成 event-stream 文本；id 行会被 EventSource 记成 lastEventId 供下次续读。 */
+export function regionStreamFrames(cursor = 0, frames = [], { header = true } = {}) {
+  let text = header ? 'retry: 3000\n\n' : ''
+  let next = Number(cursor) || 0
+  for (const frame of frames) {
+    next += 1
+    // 每帧必须以空行结尾：SSE 靠空行界定一条事件，少了它后面的帧不会被派发。
+    text += `id: id-${next}\ndata: ${JSON.stringify({ ...frame, cursor: `id-${next}` })}\n\n`
+  }
+  return { text, cursor: next }
+}
+
 const text = (value, max = 300) => String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max)
 const id = (prefix) => `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
 
@@ -205,6 +238,25 @@ export async function handleRegionApi(deps) {
     return json({ ok: false, unavailable: true, capability })
   }
 
+  /*
+   * 自治区界面的"活连接"判活端点。
+   * 上游 place-chat.ts 用的是 /api/places/cloud/events?bot=<key>，
+   * 它把 EventSource 连续三次打不开当成致命（FIRST_TRIES=3 → cannot() →
+   * 界面显示「仍然无法连接。请检查网络连接、登录状态以及广告拦截器」）。
+   * 这个端点以前我们根本没实现：catch-all 回的是 200 JSON，
+   * content-type 不对 → EventSource 永远 open 不了 → 必然进致命态。
+   * 帧格式按上游契约来：hello 触发一次重读、ping 被显式忽略、id 行当游标回传。
+   */
+  if (path === '/region/api/places/cloud/events') {
+    const since = text(searchParams?.get('since') || body?.since || '0', 40)
+    const cursor = Number(String(since).replace(/^id-/, '')) || 0
+    if (typeof respond === 'function') {
+      return respond(200, regionStreamHeaders(), regionStreamFrames(cursor, [regionHelloFrame(cursor)]).text)
+    }
+    // 没有流式能力的调用方（老测试、纯 JSON 客户端）仍然拿到可解析的整包
+    return json({ frames: [regionHelloFrame(cursor)], cursor: `id-${cursor + 1}`, mode: 'polling', capabilities: { streaming: false, reason: '该宿主未提供流式响应；界面按重连式读取' } })
+  }
+
   if (path === '/region/api/events') {
     const since = text(searchParams?.get('since') || body?.since || '0', 40)
     const cursor = Number(String(since).replace('cursor:', '')) || 0
@@ -214,8 +266,13 @@ export async function handleRegionApi(deps) {
      * 界面看到的就是一条会不断重开的流，等价于轮询回退，不需要改上游一行代码。
      * 本地服务另有真 SSE（长连接 + 心跳），两边帧格式仍由 regionEvent* 两个纯函数统一。
      */
-    const frames = [regionEventHello(cursor), regionEventHeartbeat(cursor + 1)]
-    const bodyText = `retry: ${EMBED_POLL_RETRY_MS}\n\n` + frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join('')
+    // 上游 live-events.ts 第一行就写着：EventSource 会隐藏 SSE 注释心跳，
+    // 活性只认服务端显式发的 kind:"ping" 帧（40 秒听不到就判 stale）。
+    // 这里以前发自创的 kind:"heartbeat"，界面因此一直显示「仍然无法连接」。
+    const built = regionStreamFrames(cursor, [regionHelloFrame(cursor)])
+    // regionStreamFrames 内部自己 +1，这里传"上一帧用过的游标"，不能再 +1（否则 id 跳号）
+    const beat = regionStreamFrames(built.cursor, [regionPingFrame(built.cursor)], { header: false })
+    const bodyText = built.text + beat.text
     if (typeof respond === 'function') {
       return respond(200, {
         'content-type': 'text/event-stream; charset=utf-8',
@@ -225,7 +282,7 @@ export async function handleRegionApi(deps) {
       }, bodyText)
     }
     await new Promise((resolve) => setTimeout(resolve, Math.min(20000, Number(searchParams?.get('waitMs')) || 1200)))
-    return json({ frames, cursor: `cursor:${cursor + 1}`, mode: 'polling', capabilities: { streaming: false, reason: '云端用重连式事件流；本地服务用 SSE 真流' } })
+    return json({ frames: [regionHelloFrame(cursor), regionPingFrame(cursor + 1)], cursor: `id-${cursor + 2}`, mode: 'polling', capabilities: { streaming: false, reason: '该宿主未提供流式响应；界面按重连式读取' } })
   }
 
   if (path === '/region/api/bots') {

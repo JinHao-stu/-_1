@@ -7,6 +7,7 @@ import Modal from '../../components/ui/Modal.jsx'
 import { ownerScopedKey } from '../../lib/owner-scope.js'
 import { loadExcalidraw } from './excalidraw-runtime.js'
 import { buildScene, cardSkeleton, sceneDiff } from './excalidraw-scene.js'
+import { loadScene, pullScene, saveScene } from './doc-library.js'
 import '@excalidraw/excalidraw/index.css'
 
 const STORE_KEY = 'coisle.mindmap.excalidraw.v2'
