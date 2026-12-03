@@ -42,7 +42,7 @@ import Stepper from '../components/Stepper.jsx'
 import StudyLock from '../components/growth/StudyLock.jsx'
 import { useApp } from '../lib/app-context.jsx'
 import { getAdminIdentity } from '../lib/api.js'
-import { api } from '../lib/api.js'
+import { api, appendEventsApi } from '../lib/api.js'
 import { focusTimer } from '../lib/focus-timer.js'
 import { commitmentLock } from '../lib/commitment-lock.js'
 import { readScoped, removeScoped, setOwnerScope, writeScoped } from '../lib/owner-scope.js'
@@ -267,6 +267,46 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
     const raf1 = requestAnimationFrame(() => { raf2 = requestAnimationFrame(() => setMorphOpen(true)) })
     const t = setTimeout(() => setMorphGone(true), 1150)
     return () => { cancelAnimationFrame(raf1); if (raf2) cancelAnimationFrame(raf2); clearTimeout(t) }
+  }, [])
+
+  /*
+   * 长任务记录器。有些卡顿只在真人的前台标签页里出现（隐藏标签会暂停 rAF，
+   * 自动化环境测不出来），所以这里把证据落到站点自己的事件日志里：
+   * 下次谁点动了什么卡住，日志里就有毫秒数与触发元素，不用靠用户描述。
+   */
+  useEffect(() => {
+    let last = 0
+    const report = (payload) => {
+      const now = Date.now()
+      // 一次会话最多留几条，别把日志刷成噪音
+      if (now - last < 4000) return
+      last = now
+      try { appendEventsApi([{ type: 'ui.longtask', actor: 'system', payload }]).catch(() => {}) } catch { /* 日志失败不能拖垮界面 */ }
+    }
+    let observer = null
+    try {
+      observer = new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) {
+          if (entry.duration > 350) report({ ms: Math.round(entry.duration), via: 'longtask', target: String(entry.name || '').slice(0, 40) })
+        }
+      })
+      observer.observe({ entryTypes: ['longtask'] })
+    } catch { /* 不支持就退回帧间隔 */ }
+    let prev = performance.now()
+    let raf = 0
+    const loop = () => {
+      const now = performance.now()
+      const gap = now - prev
+      prev = now
+      // 只在页面真的可见时判帧：隐藏标签 rAF 被浏览器暂停，gap 大不代表卡
+      if (document.visibilityState === 'visible' && gap > 500) {
+        const active = document.activeElement
+        report({ ms: Math.round(gap), via: 'framegap', target: String(active?.className || active?.tagName || '').slice(0, 60) })
+      }
+      raf = requestAnimationFrame(loop)
+    }
+    raf = requestAnimationFrame(loop)
+    return () => { if (raf) cancelAnimationFrame(raf); observer?.disconnect?.() }
   }, [])
 
   /*

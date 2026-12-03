@@ -74,3 +74,13 @@ test('短问句不再被长度规则误判成一屏短答', () => {
   assert.equal(lessonDepth({ question: '什么是 p 值', explicit: true }), 'full', '用户点名要讲，长度启发式必须让路')
   assert.equal(lessonDepth({ question: '什么是 p 值', depth: 'brief', explicit: true }), 'brief', '显式 depth 优先于 explicit')
 })
+
+// 站长原话："总是内置的原本的东西，一个中心极限定理的实验我问啥他都有。"
+// 根因是提示词自相矛盾：一条要求"每节课开头放一个实验库"，另一条要求
+// "不许每节课都同一个固定实验"。强制那条赢了，于是目录变成固定片头。
+test('实验库不再是每节课的强制开场，也不许整张目录照搬', () => {
+  const cheatsheet = buildSectionPrompt({ concept: '光合作用', chapter: {}, index: 0, total: 2 })
+  assert.ok(!/每节课开头放一个/.test(cheatsheet), '强制片头那条必须删掉')
+  assert.ok(/只在.*本课概念真能落到|只在/.test(cheatsheet) && /只列相关的那一两个/.test(cheatsheet), '要约束成"相关才放、只列相关的"')
+  assert.ok(/别再重复放/.test(cheatsheet), '本轮用过就不再塞')
+})

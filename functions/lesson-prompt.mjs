@@ -73,7 +73,9 @@ const BLOCK_CHEATSHEET = [
   '- game：{ "type":"game", "game":"matching|connect|memory|rush", "title":"","prompt":"", "items":[{"a":"术语","b":"解释"}] }；统计小游戏（CLT/概率类优先）：plinko = { "type":"game","game":"plinko","ballCount":500,"n":8,"distribution":"uniform|skewed","prompt":"…" }（弹球板：小球随机下落落槽，直观展示样本均值→钟形，可改 n/小球数/重放）；dice_heavy = { "type":"game","game":"dice_heavy","dice":3,"throws":600,"prompt":"…" }（一次掷 n 枚骰子取平均，右侧直方图）；真实 HTML 游戏：market_shop = { "type":"game","game":"market_shop","mode":"shop|mayor","targetProfit":260,"rounds":14,"prompt":"…" }（开小店/当市长：定价、进货、供需、预算、分数反馈）；plinko_challenge = { "type":"game","game":"plinko_challenge","ballCount":15,"n":9,"targetScore":30,"prompt":"…" }（有限小球、目标槽、得分与分布反馈）。',
   '- video_suggestion：{ "type":"video_suggestion", "provider":"bilibili|youtube|baike|wiki", "title":"…", "reason":"你也可以看这个：…", "url":"https://…" }。每节课 1–2 个；只给真实可点开的官方搜索页/百科页，不写编造的 id。',
   '- plan_tasks（严格老师）：{ "type":"plan_tasks", "strict":true, "note":"必须完成；不交不进入下一课。", "items":[{"title":"必做 1／3：…","kind":"practice|homework|recitation","due":"2026-12-01","start":"19:00","minutes":20,"course":"…"}] }。必须含 3 道练习、2 项课后作业、2 项背诵。',
-  '- lab_library（实验库入口）：{ "type":"lab_library", "title":"实验库", "prompt":"选一个先试玩", "labs":["clt","regression","bayes","projectile","economics-supply-demand","custom-learning-curve","market_shop","plinko_challenge"] }。每节课开头放一个，让新用户知道有哪些实验。',
+  // 原来这条写的是"每节课开头放一个"，而同文件另一条又写"不许每节课都同一个固定实验"——
+  // 两条互相矛盾，强制那条赢了，所以不管问什么都先甩一张内置目录。站长指的就是这个。
+  '- lab_library（实验库入口）：{ "type":"lab_library", "title":"实验库", "prompt":"选一个先试玩", "labs":["…"] }。**只在**本课概念真能落到某个现成实验时才放，并且 labs 只列相关的那一两个（不要整张目录，更不要放在第一节开头当固定片头）。概念和现有实验都不匹配时，改用 sim/model 现写，或者干脆不放。学生这轮已经用过实验库就别再重复放。',
   '- 结尾四件套：review_note = { "type":"review_note","items":[{"k":"要点","v":"…"}] }（复习笔记）；mistake_set = { "type":"mistake_set","items":[{"wrong":"错答","right":"正确","why":"为什么"}] }（错题集）；flashcards = { "type":"flashcards","items":[{"q":"正面","a":"背面"}] }（闪卡）；one_page = { "type":"one_page","md":"一页小结（很短）" }。',
   // 这三种渲染器早就有了（UiDocument.jsx:597-600 + ui-protocol 的 normalizeQuiz/normalizeCompare），
   // 但从来没进过块清单，模型不知道能用，于是每节课都是散文+步骤，看着就"不直观"。

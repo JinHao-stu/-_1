@@ -1074,8 +1074,8 @@ export function frontloadExperiment(blocks) {
   const list = Array.isArray(blocks) ? [...blocks] : []
   const head = []
   if (list[0]?.type === 'prose' && list[0].variant === 'summary') head.push(list.shift())
-  const labIndex = list.findIndex((block) => block.type === 'lab_library')
-  if (labIndex >= 0) head.push(...list.splice(labIndex, 1))
+  // 实验库目录不再被顶到最前面当片头：它是一排内置入口，每次开场先甩它，
+  // 学生看到的就是"问什么都一样"。要提前的是**这一节自己的**交互块（下面的 game/sim/plot）。
   const order = ['game', 'sim', 'plot']
   let picked = -1
   let pickedType = ''
