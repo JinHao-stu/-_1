@@ -84,3 +84,14 @@ test('实验库不再是每节课的强制开场，也不许整张目录照搬',
   assert.ok(/只在.*本课概念真能落到|只在/.test(cheatsheet) && /只列相关的那一两个/.test(cheatsheet), '要约束成"相关才放、只列相关的"')
   assert.ok(/别再重复放/.test(cheatsheet), '本轮用过就不再塞')
 })
+
+// 生产日志铁证：POST /api/teach/lesson → 502 · 53608ms（平台 60 秒硬顶）。
+// 根因是章节串行生成（每章一次模型调用、每次上限 30 秒），章一多必然超顶，
+// 前端退回纯文本——用户看到的"讲得跟豆包一样、实验一个都不出来"就是这么来的。
+test('章节生成必须并发，且总预算留在平台硬顶之内', () => {
+  const source = read('functions', 'lesson.mjs')
+  assert.ok(/SECTION_CONCURRENCY = 3/.test(source), '章节要并发 3 路，否则三章就顶穿 60 秒')
+  assert.ok(!/for \(const \[index, chapter\] of chapters\.entries\(\)\)/.test(source), '不能退回串行 for 循环')
+  assert.ok(/const deadline = Date\.now\(\) \+ 40000/.test(source), '生成阶段预算 40 秒，给组装与回传留余量')
+  assert.ok(/Promise\.all\(sectionWorkers\)/.test(source), '并发任务必须被等待')
+})

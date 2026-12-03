@@ -1731,7 +1731,8 @@ export async function buildLesson({
   const stages = { outline: false, chapters: 0, sections: 0, rewrite: false, repair: false }
   // 模型轮次总预算必须留在云端 55 秒上限内：留 10 秒给组装与落库，
   // 超预算的章节直接跳过，交付已生成的部分而不是整单失败。
-  const deadline = Date.now() + 45000
+  // 平台 60 秒硬顶。留 20 秒给组装、盖章与回传，所以生成阶段只给 40 秒。
+  const deadline = Date.now() + 40000
   const left = () => Math.max(0, deadline - Date.now())
   try {
     const outline = await generateOutline({
@@ -1745,27 +1746,44 @@ export async function buildLesson({
     stages.outline = true
     const chapters = outline.chapters.slice(0, 6)
     stages.chapters = chapters.length
-    const rawBlocks = []
-    for (const [index, chapter] of chapters.entries()) {
-      if (left() < 8000) break
-      try {
-        const blocks = await generateSection({
-          concept: topic,
-          outline,
-          chapter,
-          index,
-          total: chapters.length,
-          callModel,
-          timeoutMs: Math.max(5000, Math.min(30000, left() - 4000)),
-          learnerBrief,
-          affect,
-        })
-        rawBlocks.push(...blocks)
-        stages.sections += 1
-      } catch {
-        // 单章失败不拖垮整节课；后面的硬校验会补。
+    /*
+     * 章节必须并发生成。串行时每章一次模型调用（每次上限 30 秒），
+     * 三章就会顶穿平台的 60 秒硬顶——生产日志里就是
+     * `POST /api/teach/lesson → 502 · 53608ms`，前端只好退回纯文本聊天，
+     * 于是"讲得跟豆包一样、实验一个都不出来"。
+     * 并发 3 路 + 单章 22 秒上限：最坏两轮，仍在 60 秒内，并且按章节顺序拼回去。
+     */
+    const sectionResults = new Array(chapters.length).fill(null)
+    let sectionCursor = 0
+    const SECTION_CONCURRENCY = 3
+    const sectionWorkers = Array.from({ length: Math.min(SECTION_CONCURRENCY, chapters.length) }, async () => {
+      for (;;) {
+        const index = sectionCursor
+        sectionCursor += 1
+        if (index >= chapters.length) return
+        if (left() < 9000) { sectionResults[index] = []; continue }
+        try {
+          const blocks = await generateSection({
+            concept: topic,
+            outline,
+            chapter: chapters[index],
+            index,
+            total: chapters.length,
+            callModel,
+            timeoutMs: Math.max(6000, Math.min(22000, left() - 6000)),
+            learnerBrief,
+            affect,
+          })
+          sectionResults[index] = blocks
+          stages.sections += 1
+        } catch {
+          // 单章失败不拖垮整节课；后面的硬校验会补。
+          sectionResults[index] = []
+        }
       }
-    }
+    })
+    await Promise.all(sectionWorkers)
+    const rawBlocks = sectionResults.flat().filter(Boolean)
     if (!rawBlocks.length) {
       // 分节全失败时，至少别浪费掉已经拿到的大纲：用它做确定性课程。
       const recovered = normalizeLesson({
