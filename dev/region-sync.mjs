@@ -105,11 +105,13 @@ const BRIDGE_SHIM = [
   '  }',
   '  const checkGate = async () => {',
   '    for (const url of GATE) {',
-  '      try {',
-  '        const res = await fetch(url, { credentials: \'same-origin\' })',
-  '        if (res.status === 410) { shutdown(); return }',
-  '        if (res.ok) return',
-  '      } catch (e) {}',
+  '      let res = null',
+  '      try { res = await fetch(url, { credentials: \'same-origin\' }) } catch (e) { continue }',
+  '      if (res.status === 410) { shutdown(); return }',
+  '      // 静态托管会把没命中的路径 SPA 兜底成 200 的 HTML：那不代表接口答过。',
+  '      // 以前这里看见 200 就 return，于是封禁状态下界面照常渲染（云上实测过）。',
+  '      const ct = (res.headers && res.headers.get(\'content-type\')) || \'\'',
+  '      if (res.ok && ct.indexOf(\'json\') >= 0) return',
   '    }',
   '  }',
   '  void checkGate()',
@@ -390,6 +392,9 @@ function inspectBundle(target) {
   const indexFile = path.join(target, 'index.html')
   if (!fs.existsSync(indexFile)) return { warnings: ['缺少 index.html：自治区界面必然 404'] }
   const index = fs.readFileSync(indexFile, 'utf8')
+  // 注入的封禁自检必须"只有 JSON 才算接口答过"：静态托管会把未知路径兜底成 200 的 HTML，
+  // 早先版本见到 200 就停，结果封禁后界面照常渲染（云上实测复现过）。
+  if (!/indexOf\('json'\)/.test(index)) warnings.push('封禁自检缺少 content-type 判定：SPA 兜底会把它骗过去')
   const entry = index.match(/<script[^>]+src="([^"]+\.js)"/)
   if (!entry) warnings.push('index.html 找不到入口 script 标签')
   else if (!fs.existsSync(path.join(target, entry[1].replace(/^\/region\//, '')))) warnings.push(`入口脚本缺失：${entry[1]}`)
