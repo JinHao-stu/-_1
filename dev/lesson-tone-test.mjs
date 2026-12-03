@@ -5,6 +5,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { buildSectionPrompt, sectionIntent, toneRules } from '../functions/lesson-prompt.mjs'
 import { lessonDepth } from '../functions/lesson.mjs'
+import { LESSON_ARCS, chooseLessonArc } from '../functions/lesson-prompt.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = (...parts) => fs.readFileSync(path.join(ROOT, ...parts), 'utf8')
@@ -96,4 +97,24 @@ test('章节生成必须并发，且总预算留在平台硬顶之内', () => {
   const deadline = /const deadline = Date\.now\(\) \+ (\d+)/.exec(source)
   assert.ok(deadline && Number(deadline[1]) <= 30000, '生成阶段预算必须 ≤30 秒，否则仍会撞 502')
   assert.ok(/Promise\.all\(sectionWorkers\)/.test(source), '并发任务必须被等待')
+})
+
+// 站长要"多元路径，不是死的"：同一道题按问题类型与情绪走不同路线，
+// 而不是第 N 次同一个骨架。
+test('课程路线能按问题与情绪分流，且每条路线有不同章序', () => {
+  assert.deepEqual(Object.keys(LESSON_ARCS).sort(), ['balanced', 'detective', 'exam', 'intuition', 'rigor'])
+  assert.equal(chooseLessonArc({ question: '请证明这个不等式' }), 'rigor')
+  assert.equal(chooseLessonArc({ question: '这篇文献的结论可靠吗' }), 'detective')
+  assert.equal(chooseLessonArc({ question: '快要考试了，帮我复习' }), 'exam')
+  assert.equal(chooseLessonArc({ question: '为什么置信区间不等于95%概率', affect: { state: 'confused' } }), 'intuition')
+  assert.equal(chooseLessonArc({ question: '随便讲讲' }), 'balanced')
+  const orders = new Set(Object.values(LESSON_ARCS).map((arc) => arc.order))
+  assert.equal(orders.size, 5, '五条路线的章序必须真的不同，否则还是同一个骨架')
+})
+
+test('路线真的进了提示词与 meta，而不是只定义没用', () => {
+  const source = read('functions', 'lesson.mjs')
+  assert.ok(/chooseLessonArc\(\{ question: asked, affect, plan \}\)/.test(source), '生成时必须按题库选路线')
+  assert.ok(/buildSectionPrompt\(\{ concept, outline, chapter, index, total, learnerBrief, affect, arc \}\)/.test(source), '章节提示必须带路线')
+  assert.ok(/result\.meta\.arc = chooseLessonArc/.test(source), '路线要写进 meta，便于验收')
 })

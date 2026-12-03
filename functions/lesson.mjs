@@ -24,6 +24,7 @@ import {
   buildRepairPrompt,
   buildRewritePrompt,
   buildSectionPrompt,
+  chooseLessonArc,
   LESSON_SYSTEM_PROMPT,
 } from './lesson-prompt.mjs'
 
@@ -1592,10 +1593,10 @@ function normalizeOutline(raw, concept) {
   }
 }
 
-async function generateOutline({ concept, question, context, callModel, learnerBrief = '', timeoutMs = 30000 }) {
+async function generateOutline({ concept, question, context, callModel, learnerBrief = '', timeoutMs = 30000, arc = 'balanced' }) {
   const json = await callJsonWithRetry(callModel, {
     system: LESSON_SYSTEM_PROMPT,
-    messages: [{ role: 'user', content: buildOutlinePrompt({ concept, question, context, learnerBrief }) }],
+    messages: [{ role: 'user', content: buildOutlinePrompt({ concept, question, context, learnerBrief, arc }) }],
     temperature: 0.5,
     maxTokens: 1800,
   }, {
@@ -1607,7 +1608,7 @@ async function generateOutline({ concept, question, context, callModel, learnerB
   return normalizeOutline(json, concept)
 }
 
-async function generateSection({ concept, outline, chapter, index, total, callModel, timeoutMs = 30000, learnerBrief = '', affect = null }) {
+async function generateSection({ concept, outline, chapter, index, total, callModel, timeoutMs = 30000, learnerBrief = '', affect = null, arc = 'balanced' }) {
   const accept = (json) => {
     const payload = json?.chapter && typeof json.chapter === 'object' ? json.chapter : json
     const blocks = Array.isArray(payload?.blocks) ? payload.blocks : Array.isArray(payload) ? payload : []
@@ -1615,7 +1616,7 @@ async function generateSection({ concept, outline, chapter, index, total, callMo
   }
   const json = await callJsonWithRetry(callModel, {
     system: LESSON_SYSTEM_PROMPT,
-    messages: [{ role: 'user', content: buildSectionPrompt({ concept, outline, chapter, index, total, learnerBrief, affect }) }],
+    messages: [{ role: 'user', content: buildSectionPrompt({ concept, outline, chapter, index, total, learnerBrief, affect, arc }) }],
     temperature: 0.5,
     maxTokens: 2200,
   }, { label: `lesson_section_${index + 1}`, timeoutMs, retries: 1, accept })
@@ -1718,6 +1719,8 @@ export async function buildLesson({
   const topic = (usableConcept(explicitTopic) && !GENERIC_SUBJECT_RE.test(explicitTopic))
     ? explicitTopic
     : (usableConcept(askedTopic) ? askedTopic : (usableConcept(explicitTopic) ? explicitTopic : '这个概念'))
+  // 同一道题按问题类型/情绪走不同路线，避免"每节课一个骨架"
+  const arc = chooseLessonArc({ question: asked, affect, plan })
   const canModel = useModel !== false && typeof callModel === 'function'
 
   if (!canModel) {
@@ -1745,6 +1748,7 @@ export async function buildLesson({
       context: contextText,
       callModel,
       learnerBrief,
+      arc,
       timeoutMs: Math.max(5000, Math.min(14000, left())),
     })
     stages.outline = true
@@ -1777,6 +1781,7 @@ export async function buildLesson({
             timeoutMs: Math.max(5000, Math.min(12000, left() - 4000)),
             learnerBrief,
             affect,
+            arc,
           })
           sectionResults[index] = blocks
           stages.sections += 1
@@ -2200,7 +2205,9 @@ export async function handleLessonRequest({ body = {}, callModel = null, profile
       affect: affectSource,
     })
   // 云端 output 日志里能看到这条，用来定位"到底哪一段慢"（502 时是唯一线索）
-  try { console.log(`lesson timing: total=${Date.now() - startedAt}ms depth=${depth} stages=${JSON.stringify(result.meta.stages || {})}`) } catch { /* 日志失败不影响返回 */ }
+  try { console.log(`lesson timing: total=${Date.now() - startedAt}ms depth=${depth} arc=${result.meta.arc} stages=${JSON.stringify(result.meta.stages || {})}`) } catch { /* 日志失败不影响返回 */ }
+  // 路线写进 meta：前端/测试/日志都能看出这一节走的是哪一条，不用猜
+  result.meta.arc = chooseLessonArc({ question, affect: affectSource, plan })
   result.meta.request = {
     concept: result.meta.concept || concept,
     question: inline(question, 200),

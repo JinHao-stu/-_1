@@ -84,7 +84,58 @@ const BLOCK_CHEATSHEET = [
   '- compare（并排对比表）：{ "type":"compare", "title":"", "caption":"", "columns":["维度","A","B"], "rows":[["…","…","…"]] }。讲"两个很像但不同"的东西优先用它，不要写成三段散文。',
 ].join('\n')
 
-export function buildOutlinePrompt({ concept, question = '', context = '', learnerBrief = '' } = {}) {
+/*
+ * 课程路线：同一道题不再只有一条骨架。
+ * 以前"每节课都是同一套块"的根因不是模型不听话，而是只有一种配方；
+ * 这里给出五条配方，由 chooseLessonArc 按问题类型与情绪挑一条（或由模型在大纲里改写），
+ * 顺序写进提示，块序列自然不同——学生看到的是"这次讲法变了"，而不是第 N 次同样的模板。
+ */
+export const LESSON_ARCS = Object.freeze({
+  intuition: {
+    label: '直觉线',
+    order: '游戏/案例启发 → 图像 → 可交互实验 → 分步 → 小狗题 → 最多两步推导',
+    ask: '先把问题变成"你已经在做的一件事"（游戏或真实案例），再给能看见的图像，再让你动手验证，符号最后出现。',
+  },
+  rigor: {
+    label: '严谨线',
+    order: '定义与适用范围 → 图像 → 带依据的推导步骤 → 反例/边界实验 → 小狗题 → 结论',
+    ask: '先给定义和它成立的范围，再逐步推导并在每一步注明依据，最后用反例检查边界。',
+  },
+  detective: {
+    label: '侦探线',
+    order: '真实案例/文献片段 → 找矛盾 → 图像 → 实验验证 → 小狗题 → 下结论',
+    ask: '把概念变成一桩待破的案：先给证据，让学习者自己指出矛盾，再用实验验证，最后才下结论。',
+  },
+  exam: {
+    label: '考试线',
+    order: '诊断小测 → 针对性讲解 → 强制作答 → 后测 → 错题与下次检查点',
+    ask: '先诊断真实水平，只讲缺的那一块，然后强制作答并逐项反馈，最后给错题和下一次检查点。',
+  },
+  balanced: {
+    label: '均衡线',
+    order: '直觉锚点 → 图像 → 实验 → 分步 → 小狗题 → 收口动作',
+    ask: '直觉与严谨各半：先一个能看见的锚点，再一步推导，再一个能动手的实验。',
+  },
+})
+
+/** 纯函数：按问题类型与情绪挑路线。可被大纲覆盖，但不留空。 */
+export function chooseLessonArc({ question = '', affect = null, plan = null } = {}) {
+  const asked = String(question || '')
+  if (/证明|推导|定理|引理|成立条件|充分必要/.test(asked)) return 'rigor'
+  if (/文献|论文|研究|实验设计|数据|综述|科研|样本/.test(asked)) return 'detective'
+  if (/考试|备考|复习|测验|刷题|错题|模拟卷/.test(asked)) return 'exam'
+  const state = String(affect?.state || affect || '').toLowerCase()
+  if (/confus|困惑|不懂|frustrat|烦|挫败|anxious|焦虑/.test(state)) return 'intuition'
+  if (plan && Array.isArray(plan.courses) && plan.courses.length) return 'balanced'
+  return 'balanced'
+}
+
+export function arcBrief(arc) {
+  const picked = LESSON_ARCS[arc] || LESSON_ARCS.balanced
+  return `本轮路线：${picked.label}。章序参考：${picked.order}。${picked.ask}\n（路线是参考不是铁律：如果题目本身更适合另一条，就在大纲里说明并换，别硬套。）`
+}
+
+export function buildOutlinePrompt({ concept, question = '', context = '', learnerBrief = '', arc = 'balanced' } = {}) {
   const topic = String(concept || question || '这个概念').slice(0, 120)
   return [
     `要讲的概念：${topic}`,
@@ -92,6 +143,8 @@ export function buildOutlinePrompt({ concept, question = '', context = '', learn
     // 真实作答记录优先于任何画像假设：这就是“先诊断再讲”的依据。
     learnerBrief ? `学习者真实状态（来自作答与错误记录，不要当成标签，也不要编造）：\n${String(learnerBrief).slice(0, 900)}` : '',
     context ? `背景材料（只作参考，不要照抄）：${String(context).slice(0, 1200)}` : '',
+    '',
+    arcBrief(arc),
     '',
     '第一步：先做课程设计，不要写全文。只输出一个 JSON 对象，结构如下：',
     '{',
@@ -181,7 +234,7 @@ export function toneRules(affect) {
   return []
 }
 
-export function buildSectionPrompt({ concept, outline, chapter, index = 0, total = 1, learnerBrief = '', affect = null } = {}) {
+export function buildSectionPrompt({ concept, outline, chapter, index = 0, total = 1, learnerBrief = '', affect = null, arc = 'balanced' } = {}) {
   const chapterJson = JSON.stringify(chapter || {}, null, 2)
   const brief = String(learnerBrief || '').trim()
   const intent = sectionIntent(index, total)
@@ -197,6 +250,7 @@ export function buildSectionPrompt({ concept, outline, chapter, index = 0, total
     `建议使用的块：${Array.isArray(chapter?.blocks) ? chapter.blocks.join('、') : 'prose'}`,
     chapterJson,
     '',
+    arcBrief(arc),
     `这一节的任务（只做这一件，别把整节课压缩进来）：${intent.ask}`,
     studentLine,
     ...toneRules(affect),
