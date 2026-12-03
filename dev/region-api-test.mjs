@@ -318,15 +318,35 @@ test('判活流重连时必须给 resumed:true', async () => {
 
 test('团队文件与收件箱按上游契约回形状，不再让面板崩或空转', async () => {
   const h = createHarness()
-  h.deps.site = { listNotes: async () => [{ path: '资料/极限定理.md', title: '极限定理', updated: '2026-12-01T00:00:00.000Z' }] }
+  h.deps.site = {
+    listNotes: async () => [{ path: '资料/极限定理.md', title: '极限定理', updated: '2026-12-01T00:00:00.000Z' }],
+    readNote: async ({ path }) => (path === '资料/极限定理.md' ? { title: '极限定理', updated: '2026-12-01T00:00:00.000Z', content: '中心极限定理：样本均值趋于正态。' } : null),
+  }
   const files = await handleRegionApi({ ...h.deps, path: '/region/api/team-files', method: 'GET', body: {}, searchParams: new URLSearchParams({ path: '' }) })
   // TeamFilesPage.tsx:170 直接读 listing.entries.length：给 {files:[]} 就是 TypeError
   assert.ok(Array.isArray(files.body.entries), 'entries 必须是数组（TeamFilesListing 契约）')
-  assert.equal(files.body.entries[0].kind, 'file')
-  assert.equal(typeof files.body.entries[0].modifiedAt, 'number')
-  assert.equal(files.body.entries[0].name, '极限定理.md')
+  assert.equal(files.body.entries[0].kind, 'folder', '根目录先列文件夹，站内笔记的目录树要能下钻')
+  assert.equal(files.body.entries[0].path, '资料')
   assert.equal(typeof files.body.admin, 'boolean')
   assert.ok(files.body.cap > 0 && files.body.uploadMax > 0)
+
+  const drilled = await handleRegionApi({ ...h.deps, path: '/region/api/team-files', method: 'GET', body: {}, searchParams: new URLSearchParams({ path: '资料' }) })
+  assert.equal(drilled.body.entries.length, 1)
+  assert.equal(drilled.body.entries[0].kind, 'file')
+  assert.equal(drilled.body.entries[0].name, '极限定理.md')
+  assert.equal(drilled.body.entries[0].path, '资料/极限定理.md')
+  assert.equal(typeof drilled.body.entries[0].modifiedAt, 'number')
+
+  let fileOut = null
+  const respondFile = (status, headers, bodyText) => { fileOut = { status, headers, body: bodyText }; return { responded: true } }
+  await handleRegionApi({ ...h.deps, respond: respondFile, path: '/region/api/team-files/file', method: 'GET', body: {}, searchParams: new URLSearchParams({ path: '资料/极限定理.md' }) })
+  // 上游把 fileUrl 直接喂给文本预览（TeamFilesPage.tsx:29 + previewKind），所以必须是文件本身
+  assert.equal(fileOut.status, 200)
+  assert.match(fileOut.headers['content-type'], /text\/markdown/)
+  assert.equal(fileOut.body, '中心极限定理：样本均值趋于正态。')
+
+  const missing = await handleRegionApi({ ...h.deps, path: '/region/api/team-files/file', method: 'GET', body: {}, searchParams: new URLSearchParams({ path: '没有这份.md' }) })
+  assert.equal(missing.status, 404, '读不到要如实 404，不能回空内容假装成功')
 
   const inbox = await handleRegionApi({ ...h.deps, path: '/region/api/inbox', method: 'GET', body: {}, searchParams: new URLSearchParams() })
   assert.ok(Array.isArray(inbox.body.rows), 'inbox.ts:66 用 Array.isArray(view.rows) 判定，给 items 会永久空转')

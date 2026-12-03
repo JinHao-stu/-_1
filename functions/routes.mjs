@@ -2144,6 +2144,11 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
             const vaultDoc = await ensureDoc(db, ownerId, DOC_KEYS.vault)
             return listNotes(vaultDoc).notes.map((note) => ({ path: note.path, title: note.title, updated: note.updated || '' }))
           },
+          // 自治区读站内文件：同一个笔记库，不复制一份平行数据
+          readNote: async ({ path: rel }) => {
+            const vaultDoc = await ensureDoc(db, ownerId, DOC_KEYS.vault)
+            try { return readNote(vaultDoc, rel) } catch { return null }
+          },
           learnerState: async () => {
             const [planDoc, twinDoc, coachDoc, eventsDoc] = await Promise.all([
               ensureDoc(db, ownerId, DOC_KEYS.plan).catch(() => null),
@@ -2174,6 +2179,47 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
       })
       if (handled) return handled
       return fail(404, '自治区接口不存在', 'NOT_FOUND')
+    }
+
+    /*
+     * 全局 agent 调用自治区机器人：走的是和界面**同一条** handleRegionApi 路径，
+     * 不复制第二份会话实现——否则两边行为迟早分叉，正是这个仓库一直踩的坑。
+     * body: { botId | bot: 名字, text, threadId? }
+     */
+    if (path === '/api/region/ask') {
+      if (method !== 'POST') return fail(405, '方法不允许')
+      const askBody = await readJson(request).catch(() => ({}))
+      const text = String(askBody?.text || '').trim().slice(0, 4000)
+      if (!text) return fail(400, '要说清楚让机器人做什么', 'NO_MESSAGE')
+      const siteDoc = await readDoc(db, SITE_DOC.ownerId, SITE_DOC.key).catch(() => null)
+      if (normalizeSitePolicy(siteDoc?.policy).regionEnabled === false) return fail(410, '站长已关闭自治区', 'REGION_DISABLED')
+      const regionDeps = {
+        user,
+        searchParams: new URL(request.url).searchParams,
+        lastEventId: String(request.headers.get('last-event-id') || ''),
+        readDoc: (key) => readDoc(db, ownerId, key),
+        writeDoc: (key, content) => writeDoc(db, ownerId, key, content),
+        json,
+        fail,
+        respond: (status, headers, body) => new Response(String(body ?? ''), { status, headers }),
+        callModel: async ({ system, messages, maxTokens }) => {
+          const regionConfig = normalizeRegionConfig(await readDoc(db, ownerId, REGION_DOC_KEYS.config).catch(() => null))
+          const cfg = await loadConfigDoc(ownerId)
+          const profile = getProfile(cfg, cfg.activeProfileId, env)
+          if (!profile || (needsKey(profile) && !profile.apiKey)) throw Object.assign(new Error('尚未配置可用模型'), { statusCode: 400, code: 'NO_PROFILE' })
+          return callProvider(profile, { system, messages, temperature: regionConfig.temperature, maxTokens: Math.min(maxTokens || 900, regionConfig.maxTokens) }, withRequestTimeout(request, 50000))
+        },
+      }
+      const listResponse = await handleRegionApi({ ...regionDeps, path: '/region/api/bots', method: 'GET', body: {} })
+      const listed = typeof listResponse?.json === 'function' ? await listResponse.json() : listResponse
+      const bots = Array.isArray(listed?.bots) ? listed.bots : []
+      const wanted = String(askBody.botId || askBody.bot || '').trim()
+      const bot = bots.find((item) => (wanted && item.id === wanted) || (wanted && item.name === wanted)) || bots[0]
+      if (!bot) return fail(404, '自治区里还没有机器人；先在自治区中新建一个', 'NO_REGION_BOT')
+      const sentResponse = await handleRegionApi({ ...regionDeps, path: `/region/api/bots/${encodeURIComponent(bot.id)}/messages`, method: 'POST', body: { text, threadId: bot.threadId, source: 'global-agent' } })
+      const sent = typeof sentResponse?.json === 'function' ? await sentResponse.json() : sentResponse
+      if (!sent?.message) return fail(502, '自治区机器人没有返回内容', 'REGION_NO_REPLY')
+      return json({ ok: true, answer: String(sent.message.text || ''), bot: bot.name, botId: bot.id, threadId: sent.threadId, at: sent.message.at })
     }
 
     try {

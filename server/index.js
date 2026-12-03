@@ -3413,39 +3413,56 @@ async function localSitePolicy() {
   return normalizeSitePolicy(store.readJSON('site_policy.json', null))
 }
 
-async function handleRegionApi(req, res, pathname) {
-  if ((pathname === '/region/api/events' || pathname === '/region/api/places/cloud/events') && req.method === 'GET') {
-    return await startRegionEventStream(req, res, pathname, new URL(req.url, 'http://127.0.0.1').searchParams)
-  }
+/**
+ * 本地自治区依赖。抽成一个函数，是为了让"界面调用"和"全局 agent 调用"共用同一份实现：
+ * 复制两份早晚分叉，这个仓库今天已经为此修过好几种 bug。
+ * capture=true 时结果按值返回而不写 res——agent 是在一次请求里套两次自治区调用，
+ * 内层直接写响应会把机器人列表先吐给浏览器。
+ */
+async function buildRegionDeps(req, res, body, { capture = false } = {}) {
   const mod = await import('../functions/region-api.mjs')
-  const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readBody(req) : {}
+  const captured = { value: null }
   const localUser = { id: LOCAL_RESEARCH_OWNER, name: '本地用户' }
   const readDoc = async (key) => store.readJSON(`${key}.json`, null)
   const writeDoc = async (key, value) => { store.writeJSON(`${key}.json`, value); return value }
-  const handled = await mod.handleRegionApi({
-    path: pathname,
-    method: req.method,
-    body,
-    // 站长封禁：与云端同源判定，本地关掉后 /region/api/* 同样一律 410
-    regionDisabled: (await localSitePolicy()).regionEnabled === false,
+  const deps = {
     user: localUser,
-    searchParams: new URL(req.url, 'http://127.0.0.1').searchParams,
-    lastEventId: String(req.headers['last-event-id'] || ''),
     readDoc,
     writeDoc,
-    json: (value) => json(res, 200, value),
-    fail: (status, message, code) => fail(res, status, message, code),
+    mod,
+    // 站长封禁：与云端同源判定，本地关掉后 /region/api/* 同样一律 410
+    body,
+    regionDisabled: (await localSitePolicy()).regionEnabled === false,
+    searchParams: new URL(req.url, 'http://127.0.0.1').searchParams,
+    lastEventId: String(req.headers['last-event-id'] || ''),
+    json: (value) => (capture ? (captured.value = value, { status: 200, body: value, captured: true }) : json(res, 200, value)),
+    fail: (status, message, code) => (capture ? (captured.value = { error: message, code }, { status, body: captured.value, captured: true }) : fail(res, status, message, code)),
     // 云端撑不起长连接时，事件接口回一份合法 event-stream 让 EventSource 自动重连（重连式轮询）。
     respond: (status, headers, text) => {
+      if (capture) { captured.value = text; return { status, body: text, captured: true } }
       res.writeHead(status, Object.assign({ 'content-type': 'text/plain; charset=utf-8' }, headers))
       res.end(text)
+      return true
     },
     site: (() => {
       const vaultMod = () => import('../functions/notes.mjs')
       const webMod = () => import('../functions/web-tools.mjs')
       const learnerMod = () => import('../functions/learner-state.mjs')
       return {
-        listNotes: async () => (await vaultMod()).listNotes(store.loadConfig()).notes.map((note) => ({ path: note.path, title: note.title, updated: note.updated || '' })),
+        /*
+         * 本地笔记库是文件系统实现（server/vault.js：path/name/title/folder/mtime），
+         * 云端是文档实现（functions/notes.mjs：listNotes(doc)）。以前这里拿云端函数去读
+         * 一个 config 对象，于是本地站点文件桥**一直返回空**——两种运行时读的东西必须各自对，
+         * 但对外形状必须一致（updated 统一成 ISO 串）。
+         */
+        listNotes: async () => vault.listNotes(store.loadConfig()).notes.map((note) => ({
+          path: note.path,
+          title: note.title || note.name || note.path,
+          updated: note.mtime ? new Date(Number(note.mtime)).toISOString() : '',
+        })),
+        readNote: async ({ path: rel }) => {
+          try { return vault.readNote(store.loadConfig(), rel) } catch { return null }
+        },
         learnerState: async () => {
           const mod = await learnerMod()
           const state = mod.buildLearnerState({ plan: store.readJSON('plan.json', null), twin: store.readJSON('twin.json', null), coach: store.readJSON('coach.json', null), events: [] })
@@ -3465,10 +3482,23 @@ async function handleRegionApi(req, res, pathname) {
       const profile = own
         ? { id: 'region', name: '自治区自带 API', type: 'openai', baseUrl: regionConfig.baseUrl, apiKey: regionConfig.apiKey, model: regionConfig.model }
         : store.getProfile(cfg, cfg.activeProfileId)
-      if (!profile || (needsKey(profile) && !profile.apiKey)) return fail(res, 400, '尚未配置可用模型', 'NO_PROFILE')
-      return providers.callProvider(profile, { system, messages, temperature: regionConfig.temperature, maxTokens: Math.min(maxTokens || 900, regionConfig.maxTokens) }, withTimeout(50000))
+      if (!profile || (needsKey(profile) && !profile.apiKey)) {
+        if (capture) throw Object.assign(new Error('尚未配置可用模型'), { statusCode: 400, code: 'NO_PROFILE' })
+        return fail(res, 400, '尚未配置可用模型', 'NO_PROFILE')
+      }
+      return providers.callProvider(profile, { system, messages, temperature: regionConfig.temperature, maxTokens: Math.max(256, Math.min(maxTokens || 900, regionConfig.maxTokens)) }, withTimeout(50000))
     },
-  })
+  }
+  return { deps, captured }
+}
+
+async function handleRegionApi(req, res, pathname) {
+  if ((pathname === '/region/api/events' || pathname === '/region/api/places/cloud/events') && req.method === 'GET') {
+    return await startRegionEventStream(req, res, pathname, new URL(req.url, 'http://127.0.0.1').searchParams)
+  }
+  const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readBody(req) : {}
+  const { deps } = await buildRegionDeps(req, res, body)
+  const handled = await deps.mod.handleRegionApi({ ...deps, path: pathname, method: req.method })
   if (handled) return handled
   // 模块已经把响应写出去了就不能再"补一个 404"：本地 deps 的 json/fail 返回 undefined，
   // 光看 handled 的真假会误判，于是对同一个响应二次 writeHead，
@@ -5359,6 +5389,27 @@ async function route(req, res) {
     if (pathname === '/api/dream') return await handleDream(req, res)
     if (pathname === '/api/teach/lesson') return await handleTeachLesson(req, res)
     if (pathname === '/api/game/jobs' || pathname.startsWith('/api/game/jobs/')) return await handleGameJobs(req, res, url, pathname)
+    /*
+     * 全局 agent 调用自治区机器人（与云端 /api/region/ask 同契约、同实现）：
+     * 复用 handleRegionApi，不再写一份平行会话逻辑。
+     */
+    if (pathname === '/api/region/ask') {
+      if (req.method !== 'POST') return fail(res, 405, '方法不允许')
+      const ask = await readBody(req)
+      const askText = String(ask?.text || '').trim().slice(0, 4000)
+      if (!askText) return fail(res, 400, '要说清楚让机器人做什么', 'NO_MESSAGE')
+      if ((await localSitePolicy()).regionEnabled === false) return fail(res, 410, '站长已关闭自治区', 'REGION_DISABLED')
+      const { deps } = await buildRegionDeps(req, res, {}, { capture: true })
+      const listOut = await deps.mod.handleRegionApi({ ...deps, path: '/region/api/bots', method: 'GET', body: {} })
+      const bots = Array.isArray(listOut?.bots) ? listOut.bots : Array.isArray(listOut?.body?.bots) ? listOut.body.bots : []
+      const wanted = String(ask?.botId || ask?.bot || '').trim()
+      const bot = bots.find((item) => (wanted && item.id === wanted) || (wanted && item.name === wanted)) || bots[0]
+      if (!bot) return fail(res, 404, '自治区里还没有机器人；先在自治区中新建一个', 'NO_REGION_BOT')
+      const sentOut = await deps.mod.handleRegionApi({ ...deps, path: `/region/api/bots/${encodeURIComponent(bot.id)}/messages`, method: 'POST', body: { text: askText, threadId: bot.threadId, source: 'global-agent' } })
+      const sent = sentOut?.message ? sentOut : sentOut?.body
+      if (!sent?.message) return fail(res, 502, '自治区机器人没有返回内容', 'REGION_NO_REPLY')
+      return json(res, 200, { ok: true, answer: String(sent.message.text || ''), bot: bot.name, botId: bot.id, threadId: sent.threadId, at: sent.message.at })
+    }
     if (pathname.startsWith('/region/')) return await handleRegionApi(req, res, pathname)
     if (pathname === '/api/capabilities') {
       const capMod = await import('../functions/capability-index.mjs')

@@ -310,6 +310,12 @@ await checkStream('region events returns a reconnectable event-stream', '/region
  * 发消息回的是自创的 {messages:[{author}]}（界面收下却什么都不显示）、
  * 事件流一帧消息都不投（回复永远不到）。逐环上锁。
  */
+// 全局 agent 调用自治区：必须与界面走同一条实现，且错误可见而不是静默
+// 点名要用此时已存在的机器人：'接线链路机器人' 在下面的聊天链路自检里才建出来，
+// 在这里点名会静默回落到列表第一个，测的就不是"按名字路由"了。
+await check('global agent can ask a region bot by name', '/api/region/ask', { user, method: 'POST', body: { bot: '自治区测试机器人', text: '用一句话说清本轮要验收什么' } }, 200, (d) => d.ok === true && typeof d.answer === 'string' && d.answer.length > 0 && d.bot === '自治区测试机器人' && String(d.threadId || '').startsWith('thread_') && typeof d.at === 'number')
+await check('agent ask rejects empty task instead of inventing one', '/api/region/ask', { user, method: 'POST', body: { text: '   ' } }, 400, (d) => d.code === 'NO_MESSAGE')
+await check('agent ask says so when the region has no bot', '/api/region/ask', { user: { id: 'no-region-bots', name: '空账号' }, method: 'POST', body: { text: '做点什么' } }, 404, (d) => d.code === 'NO_REGION_BOT')
 // 链路自检先把模型收回站点档：上面那步把 region 自带 API 指到了占位域名，
 // 那个域名根本连不通，留着它就只能测到"网络失败"而不是契约本身。
 // 引擎清单必须是真载荷：表里的项以前套了一层 json()，被外层再包一次后前端只拿到 {}，

@@ -693,16 +693,50 @@ export async function handleRegionApi(deps) {
   if (path === '/region/api/team-files') {
     const folder = text(searchParams?.get('path'), 200)
     const notes = site && typeof site.listNotes === 'function' ? await site.listNotes().catch(() => []) : []
-    const entries = (Array.isArray(notes) ? notes : []).slice(0, 300).map((note) => ({
-      name: text(String(note.path || '').split('/').pop() || note.title || '未命名', 120),
-      path: text(note.path, 200),
-      kind: 'file',
-      size: Number(note.size) || 0,
-      modifiedAt: Date.parse(note.updated || '') || Date.now(),
-      canDelete: true,
-      mine: true,
-    }))
-    return json({ path: folder, entries, used: entries.length, cap: 300, uploadMax: 2 * 1024 * 1024, admin: true })
+    const prefix = folder ? folder.replace(/\/+$/, '') + '/' : ''
+    const files = []
+    const folders = new Set()
+    for (const note of (Array.isArray(notes) ? notes : [])) {
+      const rel = String(note.path || '')
+      if (!rel.startsWith(prefix)) continue
+      const rest = rel.slice(prefix.length)
+      const slash = rest.indexOf('/')
+      if (slash >= 0) { folders.add(prefix + rest.slice(0, slash)); continue }
+      files.push({
+        name: text(rest || note.title || '未命名', 120),
+        path: text(rel, 200),
+        kind: 'file',
+        size: Number(note.size) || String(note.content || '').length,
+        modifiedAt: Date.parse(note.updated || '') || Date.now(),
+        canDelete: true,
+        mine: true,
+      })
+    }
+    const entries = [
+      ...[...folders].sort().map((path) => ({ name: path.split('/').filter(Boolean).pop(), path, kind: 'folder', size: 0, modifiedAt: 0, canDelete: false, mine: false })),
+      ...files.sort((a, b) => b.modifiedAt - a.modifiedAt),
+    ].slice(0, 300)
+    return json({ path: folder, entries, used: files.length, cap: 300, uploadMax: 2 * 1024 * 1024, admin: true })
+  }
+
+  /*
+   * 站内文件进自治区：契约来自上游 TeamFilesPage.tsx:29
+   *   fileUrl = `${BASE}/file?path=…[&download=1]`，文件夹点击后按 ?path= 重新列目录（:137）。
+   * 内容就是共屿笔记库本身——自治区不再维护一份平行文件世界。
+   */
+  if (path === '/region/api/team-files/file') {
+    const target = text(searchParams?.get('path'), 200)
+    if (!target) return fail(400, '先说明要打开哪个文件', 'NO_PATH')
+    if (!site || typeof site.readNote !== 'function') return fail(404, '自治区未接上站点笔记库', 'NO_SITE_BRIDGE')
+    const note = await site.readNote({ path: target }).catch(() => null)
+    if (!note) return fail(404, '这份笔记不存在', 'NOT_FOUND')
+    // 上游把这个 URL 直接喂给文本/图片预览（previewKind），所以回**文件本身**而不是 JSON 信封，
+    // 否则预览区会显示一串花括号。
+    const body = String(note.content || '')
+    const headers = { 'content-type': 'text/markdown; charset=utf-8' }
+    if (searchParams?.get('download')) headers['content-disposition'] = `attachment; filename="${encodeURIComponent(text(note.title, 120) || 'note.md')}"`
+    if (typeof respond === 'function') return respond(200, headers, body)
+    return json({ path: target, content: body, title: text(note.title, 160), updated: note.updated || '' })
   }
 
   // 上游要的是 rows（inbox.ts:66 用 Array.isArray(view.rows) 判定）；给 items 会让收件箱永久空转
