@@ -998,3 +998,27 @@ const socket = overrides.createWebSocket
 线上因此仍停在 v6.28.0——那已经是好消息：真实模型回复在云上跑通了，
 `POST /region/api/bots/:id/messages` 回 `{message,threadId}`、`at` 是毫秒数、
 界面里能看见那条「置信区间…」的答复。剩下的就是这条连接横幅。
+
+## 25. v6.29.0 上线后的实测更正：§24 那句"横幅消失"只在本地成立
+
+v6.29.0 已发布（`/api/health` 报 6.29.0）。云上 `/region/index.html` 打开 24 秒后取样：
+
+```
+ws: 0                          ← 传输改写生效，不再尝试 WebSocket
+es: 1, opened: true, msgs: 2   ← EventSource 真的建立并收到了 hello+ping
+errs: 1                        ← 随后函数结束响应，流被关闭，触发 onerror
+strip: ["reconnecting"]        ← 横幅仍在
+```
+
+所以 §24 的结论要收窄：**改回 SSE 是必要的、但不充分**。
+
+- 已解决：不再走那条永远失败的 WS；消息帧能到达界面（这也是回复能显示的原因）。
+- 没解决：状态条。上游把"流被服务端关闭"当作连接丢失，而边缘函数**必须**返回完整响应
+  （§20 实测 ReadableStream 会被网关 502），所以这条流天生活不过一次请求。
+  一次 open→两帧→close 之后，重连计数进入 reconnecting，20 秒后判 help。
+
+真正能消掉横幅只剩两条路，都需要改动上游 mybot（579 个未提交文件，未获授权不动）：
+1. `live-events.ts` 把"成功建立且收到过 ping 帧"视为活性，不把服务端正常收尾当作连接丢失；
+2. 或者给页面一个可重入的电平式存活信号（例如宿主经 postMessage 心跳），而不是依赖 socket 持续打开。
+
+在改之前，云上的表现就是：**功能可用、横幅常亮**。这一点必须写清楚，不能让 §24 的本地结论替云上背书。
