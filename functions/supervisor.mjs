@@ -48,11 +48,15 @@ function normalizeTask(raw, index) {
   const source = raw && typeof raw === 'object' ? raw : {}
   const id = text(source.id || `t${index + 1}`, 60)
   const goal = text(source.goal || source.task || source.title, SPEC_LIMITS.goal)
+  // title 是给用户看的进度标题，必须单独保留：以前它只被当作 goal 的兜底，
+  // 结果派单结果里的 taskTitle 全是空的，主聊天进度只能显示一串空行。
+  const title = text(source.title, 80) || goal.slice(0, 40)
   const acceptance = [...new Set(list(source.acceptance).map((item) => text(item, 200)).filter(Boolean))].slice(0, SPEC_LIMITS.acceptance)
   const tools = [...new Set(list(source.tools).map((item) => text(item, 60)).filter(Boolean))].slice(0, SPEC_LIMITS.tools)
   const dependsOn = [...new Set(list(source.dependsOn).map((item) => text(item, 60)).filter(Boolean))].filter((item) => item !== id)
   return {
     id,
+    title,
     role: text(source.role || 'researcher', 40) || 'researcher',
     goal,
     outputSchema: text(source.outputSchema || 'findings[], evidence_ids[], acceptance_ref[], gaps[], self_check', 200),

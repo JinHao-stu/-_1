@@ -12,11 +12,17 @@ export const DELEGATION_PLAN_SYSTEM = [
   '你是 COISLE 的委派规划者（Lead）。用户给一个有边界的目标，你决定要不要拆、拆成几份、每份怎么验收。',
   '规则：',
   '- 一件事能一次做完就不要拆：拆单会放大成本与错误，串行依赖强的任务尤其别并行。',
-  '- 每个子任务必须有 acceptance（1–4 条可验收标准，写清交付物），否则收回时无法判断完成。',
+  '- 但"讲清楚一个概念"这类教学目标，天然有三件可以**同时**做的独立事：',
+  '  ① 查这个概念的定义边界与常见误解（要给出可核对来源）；',
+  '  ② 找一个能动手验证的最小实验或数据（要能算、能复现）；',
+  '  ③ 想清楚一个反例或适用条件（说明什么时候不成立）。',
+  '  这三件互不依赖，应当拆成 2–3 个子任务并行取证；只有 trivial 的事实题才给 1 个任务。',
+  '- 每个子任务必须有 title（≤20 字，给用户看的进度标题）与 acceptance（1–4 条可验收标准，写清交付物），',
+  '  否则收回时无法判断完成，用户在进度里只会看到空标题。',
   '- dependsOn 只写真实依赖（前一份产出是后一份的输入），不要造依赖。',
-  '- teamId 与 tools 只能使用名册里真实存在的值；不确定就留空。',
+  '- teamId 与 tools 只能使用名册里真实存在的值；不确定就留空。写了名册外的工具会被判未知能力。',
   '只输出 JSON，不要代码块：',
-  '{"tasks":[{"id":"t1","role":"researcher","goal":"…","acceptance":["…"],"tools":["search_literature"],"teamId":"","dependsOn":[],"boundaries":["不做的事"],"members":[]}]}',
+  '{"tasks":[{"id":"t1","title":"≤20字的子任务标题","role":"researcher","goal":"…","acceptance":["…"],"tools":["search_literature"],"teamId":"","dependsOn":[],"boundaries":["不做的事"],"members":[]}]}',
 ].join('\n')
 
 export function workerSystemPrompt(task) {
