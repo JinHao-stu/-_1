@@ -954,3 +954,47 @@ SSE 里能看到 `kind:"message"` 帧。真实模型回复还没验：本地 pro
 - 巡检/修复/询问的四个缺口没补：`/api/admin/inspect` 前端没有调用方、
   `diagnose` 只采 300 行日志且提示词写死、修复提案永远 `humanApprovalRequired` 且无处渲染、
   询问没有管理员问答通路。UI 去重（10 项清单，含 4 套并行动效库与 19 个重名文件）本轮一行未动。
+
+## 24. v6.29.0 · 云上「仍然无法连接」的最后一层：WS 拒了之后上游不回落到 SSE
+
+§19/§20 记下的是"云上的实时通道没修好"，但当时只说到现象。这次拿到硬证据：
+
+在部署站点打开 `/region/index.html`，探针 35 秒后仍报
+`ws:[{url:"wss://…/region/api/events", opened:false, refused:true}]`、`es:[]`，
+状态条 `data-live-connection="reconnecting"`、横幅「仍然无法连接」。
+也就是**WebSocket 被拒之后，上游一次都没尝试 EventSource**。
+
+原因在源码里只有一处：`src/lib/live-events.ts:190`
+
+```ts
+const socket = overrides.createWebSocket
+  ?? (!overrides.createEventSource && isDirectWebBrowser() ? websocketEvents : undefined)
+```
+
+`isDirectWebBrowser()` 为真（非 loopback 的普通浏览器）就先建 WS；边缘函数不可能把 HTTP
+升级成 WebSocket，于是这条路永远失败，而它不会自己换传输。共屿这边**改不了上游**
+（mybot 有 579 个未提交文件），但这条判定只有一个调用点、就是传输选择开关本身，
+所以在 `dev/region-sync.mjs` 的同步阶段把这台沙箱判成"非直连浏览器"
+（把那个压缩后的函数体替换成 `return false`），上游就走它自己写好的 EventSource 路径——
+而 `/region/api/events` 我们本来就答得上来（真 event-stream + 消息帧 + ping）。
+
+顺带修掉一个更阴的：EventSource 自动重连把游标放在 **`Last-Event-ID` 请求头**里，不是 `?since`。
+我们只读 query，于是每次 3 秒重连都被当成"首次连接"（`resumed:false`），
+上游每次都重读一遍完整快照——表现是接口被打爆、界面却始终像没连上。
+云端与本地都改成读头（`functions/routes.mjs`、`server/index.js`、本地长连接分支三处同源）。
+
+**过程里我自己错了一次，记下来免得再犯**：第一条替换规则把 `function Vy(){` 写成了
+`\(\{`（漏了空参数列表的 `\)`)，正则永远不命中。我先怀疑"上游改名了"，
+实际是我没让自检替我说话——`inspectBundle` 里那条 `wsTransport` 计数正是为此加的：
+规则没命中就不再静默发布，而是直接写进 manifest.warnings 让 RegionView 显示出来。
+
+**本地真浏览器实测**（127.0.0.1:8801，等 12 秒后取样）：
+`ws:0`、`es:[{url:"…/region/api/events?…", opened:true, msgs:10, errs:0}]`，
+「仍然无法连接」与「正在重新连接」都不再出现，`[data-live-connection]` 状态条整个消失，
+机器人与会话照常渲染。审计 1030/0、`dev/cloud-harness.mjs` 399/399。
+
+**云上这条还没验**：v6.29.0 推送完成但发布被账户存储配额挡住
+（`used 4.889 GB / limit 5.369 GB`，每次发布固定预留 544 MiB，可用只剩 ~458 MiB）。
+线上因此仍停在 v6.28.0——那已经是好消息：真实模型回复在云上跑通了，
+`POST /region/api/bots/:id/messages` 回 `{message,threadId}`、`at` 是毫秒数、
+界面里能看见那条「置信区间…」的答复。剩下的就是这条连接横幅。
