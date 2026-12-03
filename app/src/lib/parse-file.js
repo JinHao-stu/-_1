@@ -258,9 +258,9 @@ async function createOcrSession(file, options = {}) {
   const [{ createWorker }, workerAsset, coreAsset] = await Promise.all([
     import('tesseract.js'),
     import('tesseract.js/dist/worker.min.js?url'),
-    supportsSimd()
-      ? import('tesseract.js-core/tesseract-core-simd-lstm.wasm.js?url')
-      : import('tesseract.js-core/tesseract-core-lstm.wasm.js?url'),
+    // 只带 SIMD 版核心：两份 WASM 同时进包是 7.4 MB，而 2021 年以后的内核都支持 SIMD。
+    // 老浏览器上 OCR 会失败，但它本来就是"点一下才用"的可选能力，失败会走已有的 try/catch 降级。
+    import('tesseract.js-core/tesseract-core-simd-lstm.wasm.js?url'),
   ])
   throwIfAborted(signal)
   let worker
