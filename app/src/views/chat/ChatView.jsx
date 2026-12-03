@@ -2299,11 +2299,18 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
         && route.kind === 'model'
         && !route.parsed.mentions.length
         && rawText.length >= 6
-        // 由导演动作决定是否进课程链路；正则只在没有动作时兜底。
+        /*
+         * 门槛不能只在"导演没有动作"时才兜底。实测：问"为什么样本量越大，样本均值的分布越接近正态？"
+         * 导演给出 move=research（score 0.96）、stance=probe、teach=false，于是这道题绕开了
+         * 取证与组装链路，用户拿到的仍是单轮直答——而 research 恰恰是并行取证最该出场的地方。
+         * 所以：teach 直接进；导演选了"需要外部证据支撑的解释型动作"（research/explain/probe）时，
+         * 只要问题本身是解释形状，也进同一条链路。其它动作（计划、协作、点名、事实速答）仍尊重导演。
+         */
         && (turnRoute.teach
-          || (!turnRoute.move && (depthIntent === 'teach'
-            || depthIntent === 'solve'
-            || /讲讲|讲一下|讲透|系统讲|从头讲|仔细讲|教我|我不懂|没听懂|看不懂|怎么理解|什么是|为什么|怎么|如何|原理|定理|推导|证明|解释一下|带我学|关系|区别/.test(rawText))))
+          || ((!turnRoute.move || ['research', 'explain', 'probe'].includes(turnRoute.move))
+            && (depthIntent === 'teach'
+              || depthIntent === 'solve'
+              || /讲讲|讲一下|讲透|系统讲|从头讲|仔细讲|教我|我不懂|没听懂|看不懂|怎么理解|什么是|为什么|怎么|如何|原理|定理|推导|证明|解释一下|带我学|关系|区别/.test(rawText))))
       if (wantsFullLesson && !isOffline && activeProfile) {
         // 课程生成最长约 100 秒：先落一条可见进度，期间不允许再发新消息，
         // 避免用户以为卡住而重复发送。失败时这条占位会被移除并回退普通聊天。

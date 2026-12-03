@@ -37,3 +37,17 @@ test('进度可见：用户能看到拆了几个任务、验收了几个', () =>
   assert.ok(/正在并行取证（档位/.test(chat), '课程占位消息要说清委派进展，避免用户以为卡住')
   assert.ok(chat.includes('delegation.accepted} 个'), '要显示已验收数量')
 })
+
+// 实测过的门槛缺陷：导演对"为什么样本量越大…"给出 move=research（score 0.96），
+// 而旧条件要求 !turnRoute.move 才允许正则兜底，于是解释型问题整体绕开取证链路。
+test('解释型问题不再被导演的 research 动作挡在取证链路外', () => {
+  assert.ok(/\['research', 'explain', 'probe'\]\.includes\(turnRoute\.move\)/.test(chat), '研究/解释/探询类动作要允许进入取证链路')
+  assert.ok(!/&& \(!turnRoute\.move && \(depthIntent === 'teach'/.test(chat), '不能继续要求"导演没有动作"才兜底')
+})
+
+test('导演的其它动作仍然被尊重（不是把一切都变成课程）', () => {
+  // 事实速答、计划、协作、点名这些动作不该被顺手拉进课程链路
+  assert.ok(chat.includes("route.kind === 'model'"), '只有走模型问答的路由才可能进课程链路')
+  assert.ok(chat.includes('!files.length'), '带附件的问题保持原路径')
+  assert.ok(chat.includes('!planMode'), '计划模式保持原路径')
+})
