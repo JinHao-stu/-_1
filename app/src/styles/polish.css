@@ -1079,3 +1079,8 @@
 .settings-mode-name { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; }
 .settings-mode-hint { font-size: 11.5px; line-height: 1.5; color: var(--ink-2); }
 @media (max-width: 720px) { .settings-mode-row { grid-template-columns: 1fr; } }
+
+/* 讲法偏好：六个选项，两行三列；窄屏一行一个 */
+.settings-mode-row-arc { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); }
+.settings-mode-note { margin: 8px 0 0; font-size: 11.5px; color: var(--ink-2); }
+@media (max-width: 720px) { .settings-mode-row-arc { grid-template-columns: 1fr; } }

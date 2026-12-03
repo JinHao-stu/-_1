@@ -25,7 +25,7 @@ import { flagOn } from '../../lib/runtime-flags.js'
 import { chooseStance, decide, listen, proposeMoves, rankMoves, readLearnerState } from '../../lib/director.js'
 import { parseUiDocument } from '../../lib/ui-protocol.js'
 import { readBudgetTier } from '../../lib/budget.js'
-import { responseModePlan } from '../../lib/response-mode.js'
+import { readLessonArc, responseModePlan } from '../../lib/response-mode.js'
 import UiDocument from '../../components/ui/UiDocument.jsx'
 import { buildPersona, loadProfileSettings, personaPrompt } from '../../components/personalization.js'
 import { studyMethodPrompt } from '../../lib/learning-methods.js'
@@ -2434,6 +2434,8 @@ const sendRef = useRef(null)
               // 情绪直达正文生成：以前它算完就被丢弃，讲法因此不可能随学生状态变化。
               // 本轮文本先判一次，防止读到上一轮遗留的情绪。
               affect: lessonAffect,
+              // 学生在设置里点名的讲法；空串=交给服务端按学情自动选
+              arc: readLessonArc(),
               context: [
                 route.context,
                 handoffBlock,

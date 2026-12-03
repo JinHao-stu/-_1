@@ -108,13 +108,18 @@ test('课程路线能按问题与情绪分流，且每条路线有不同章序',
   assert.equal(chooseLessonArc({ question: '快要考试了，帮我复习' }), 'exam')
   assert.equal(chooseLessonArc({ question: '为什么置信区间不等于95%概率', affect: { state: 'confused' } }), 'intuition')
   assert.equal(chooseLessonArc({ question: '随便讲讲' }), 'balanced')
+  // 学生自己点的讲法永远优先于算法
+  assert.equal(chooseLessonArc({ question: '请证明这个定理', preferred: 'detective' }), 'detective')
+  // 学情：最近错得多 → 直觉线；掌握度高 → 严谨线
+  assert.equal(chooseLessonArc({ question: '讲讲方差', learner: { recentErrors: 4 } }), 'intuition')
+  assert.equal(chooseLessonArc({ question: '讲讲方差', learner: { mastery: 0.8 } }), 'rigor')
   const orders = new Set(Object.values(LESSON_ARCS).map((arc) => arc.order))
   assert.equal(orders.size, 5, '五条路线的章序必须真的不同，否则还是同一个骨架')
 })
 
 test('路线真的进了提示词与 meta，而不是只定义没用', () => {
   const source = read('functions', 'lesson.mjs')
-  assert.ok(/chooseLessonArc\(\{ question: asked, affect, plan \}\)/.test(source), '生成时必须按题库选路线')
+  assert.ok(/chooseLessonArc\(\{ question: asked, affect, plan, learner: learnerState, preferred: preferredArc \}\)/.test(source), '生成时必须带上学生点名的讲法与真实学情')
   assert.ok(/buildSectionPrompt\(\{ concept, outline, chapter, index, total, learnerBrief, affect, arc \}\)/.test(source), '章节提示必须带路线')
   assert.ok(/result\.meta\.arc = chooseLessonArc/.test(source), '路线要写进 meta，便于验收')
 })

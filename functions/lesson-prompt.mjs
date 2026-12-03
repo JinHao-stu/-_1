@@ -118,9 +118,25 @@ export const LESSON_ARCS = Object.freeze({
   },
 })
 
-/** 纯函数：按问题类型与情绪挑路线。可被大纲覆盖，但不留空。 */
-export function chooseLessonArc({ question = '', affect = null, plan = null } = {}) {
+/**
+ * 纯函数：挑路线。优先级从高到低：
+ *   1. 学生自己在界面上点的讲法（preferred）——用户的选择永远优先
+ *   2. 真实学情：最近错得多 / 掌握度低 → 直觉线；掌握度高 → 严谨或考试
+ *   3. 问题类型：证明、文献、备考各自一条
+ *   4. 情绪：困惑/挫败 → 直觉线
+ *   5. 默认均衡
+ * 这些全部来自已有数据（learnerBrief 背后的四本账、affect、plan），不是新的猜测。
+ */
+export function chooseLessonArc({ question = '', affect = null, plan = null, learner = null, preferred = '' } = {}) {
+  if (LESSON_ARCS[preferred]) return preferred
   const asked = String(question || '')
+  const mastery = Number(learner?.mastery)
+  const errors = Number(learner?.recentErrors)
+  if (Number.isFinite(errors) && errors >= 3) return 'intuition'
+  if (Number.isFinite(mastery) && mastery >= 0.7) {
+    if (/考试|备考|复习|测验|刷题|错题/.test(asked)) return 'exam'
+    return 'rigor'
+  }
   if (/证明|推导|定理|引理|成立条件|充分必要/.test(asked)) return 'rigor'
   if (/文献|论文|研究|实验设计|数据|综述|科研|样本/.test(asked)) return 'detective'
   if (/考试|备考|复习|测验|刷题|错题|模拟卷/.test(asked)) return 'exam'

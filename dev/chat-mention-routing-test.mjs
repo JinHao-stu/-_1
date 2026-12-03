@@ -80,6 +80,7 @@ function createSendHarness({ text, files = [], conversations = [], loadConversat
     turnAffectRef: { current: null }, listen: () => ({}), lessonTone: () => null,
     // 回答模式由设置页写入；这里给默认"全能"，点名路由的行为不受它影响。
     responseModePlan: () => ({ id: 'smart', tier: 'deep', lesson: 'auto' }),
+    readLessonArc: () => '',
     // 导演路由在组件内异步决策；测试里给一个「没有动作」的中性结果，让既有关键词兜底路径继续生效。
     decideRoute: async () => ({ move: '', teach: false, probe: false, research: false, lab: false, assess: false, plan: false, capture: false, support: false, stance: '', reason: '', signals: {}, learner: { motivation: 'ok', recentErrors: 0, evidence: [] } }),
     logRunQuietly: () => {}, webQueryOf: (value) => String(value || ''),

@@ -5,7 +5,7 @@ import {
   Package, Palette, Plus, QrCode, RefreshCw, SlidersHorizontal, Sparkles, Trash2, Upload, X,
 } from 'lucide-react'
 import { MEMORY_LAYERS, layerOf, memoryHealth } from '../../lib/memory-system.js'
-import { RESPONSE_MODES, readResponseMode, writeResponseMode } from '../../lib/response-mode.js'
+import { LESSON_ARC_OPTIONS, RESPONSE_MODES, readLessonArc, readResponseMode, writeLessonArc, writeResponseMode } from '../../lib/response-mode.js'
 import { useApp } from '../../lib/app-context.jsx'
 import {
   apiUrl,
@@ -154,6 +154,7 @@ export default function SettingsView({ payload, onConsumePayload, canAdmin = fal
   const [activeSection, setActiveSection] = useState('appearance')
   // 回答模式：决定一次提问要不要生成完整课程、要不要并行取证
   const [responseMode, setResponseMode] = useState(() => readResponseMode())
+  const [lessonArc, setLessonArc] = useState(() => readLessonArc())
   const navSections = SECTIONS
   const [editing, setEditing] = useState(null)
   const [deleteProfile, setDeleteProfile] = useState(null)
@@ -786,6 +787,25 @@ export default function SettingsView({ payload, onConsumePayload, canAdmin = fal
                   )
                 })}
               </div>
+              <div className="settings-mode-row settings-mode-row-arc" role="radiogroup" aria-label="讲法偏好">
+                {LESSON_ARC_OPTIONS.map((option) => {
+                  const active = lessonArc === option.id
+                  return (
+                    <button
+                      key={option.id || 'auto'}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      className={`settings-mode-option${active ? ' is-active' : ''}`}
+                      onClick={() => { setLessonArc(writeLessonArc(option.id)) }}
+                    >
+                      <span className="settings-mode-name">{active ? <Check size={12} /> : null}{option.label}</span>
+                      <span className="settings-mode-hint">{option.hint}</span>
+                    </button>
+                  )
+                })}
+              </div>
+              <p className="settings-mode-note">讲法只在「满血模式」下生效；点哪一个，下一节课就按哪条路线排块。</p>
             </SettingsCard>
 
             {/* 个人与外观 */}

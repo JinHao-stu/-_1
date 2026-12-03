@@ -1709,6 +1709,8 @@ export async function buildLesson({
   // 导演算出的情绪状态。以前它只到前端就被丢弃，正文生成从没看过它，
   // 所以"讲得没人味"不是措辞问题，是这条线根本没接上。
   affect = null,
+  // 学生在界面上点名的讲法；空字符串表示交给数据自动选
+  preferredArc = '',
 } = {}) {
   const asked = inline(question, 800)
   const contextText = typeof context === 'string'
@@ -1720,7 +1722,7 @@ export async function buildLesson({
     ? explicitTopic
     : (usableConcept(askedTopic) ? askedTopic : (usableConcept(explicitTopic) ? explicitTopic : '这个概念'))
   // 同一道题按问题类型/情绪走不同路线，避免"每节课一个骨架"
-  const arc = chooseLessonArc({ question: asked, affect, plan })
+  const arc = chooseLessonArc({ question: asked, affect, plan, learner: learnerState, preferred: preferredArc })
   const canModel = useModel !== false && typeof callModel === 'function'
 
   if (!canModel) {
@@ -2160,6 +2162,7 @@ export async function handleLessonRequest({ body = {}, callModel = null, profile
   const source = body && typeof body === 'object' ? body : {}
   // 前端没显式给 affect 时，从请求体里取（导演那一份会随课程请求一起发来）
   const affectSource = affect || source.affect || source.directorAffect || null
+  const preferredArc = typeof source.arc === 'string' ? source.arc.slice(0, 20) : ''
   const question = inline(source.question || source.message || source.prompt || source.text, 800)
   const explicit = inline(source.concept || source.topic || source.subject, 120)
   const explicitTopic = normalizeConcept(explicit)
@@ -2203,11 +2206,12 @@ export async function handleLessonRequest({ body = {}, callModel = null, profile
       learnerBrief,
       learnerState,
       affect: affectSource,
+      preferredArc,
     })
   // 云端 output 日志里能看到这条，用来定位"到底哪一段慢"（502 时是唯一线索）
   try { console.log(`lesson timing: total=${Date.now() - startedAt}ms depth=${depth} arc=${result.meta.arc} stages=${JSON.stringify(result.meta.stages || {})}`) } catch { /* 日志失败不影响返回 */ }
   // 路线写进 meta：前端/测试/日志都能看出这一节走的是哪一条，不用猜
-  result.meta.arc = chooseLessonArc({ question, affect: affectSource, plan })
+  result.meta.arc = chooseLessonArc({ question, affect: affectSource, plan, learner: learnerState, preferred: preferredArc })
   result.meta.request = {
     concept: result.meta.concept || concept,
     question: inline(question, 200),

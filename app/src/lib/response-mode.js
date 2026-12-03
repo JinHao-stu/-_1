@@ -45,3 +45,28 @@ export function responseModePlan() {
   const id = readResponseMode()
   return RESPONSE_MODES.find((mode) => mode.id === id) || RESPONSE_MODES[2]
 }
+/*
+ * 讲法偏好：学生自己点"这次怎么讲"。空串=交给数据自动选（学情+问题类型+情绪）。
+ * 服务端 chooseLessonArc 里 preferred 优先级最高——用户的选择永远压过算法。
+ */
+const ARC_KEY = 'coisle.lesson.arc.v1'
+export const LESSON_ARC_OPTIONS = [
+  { id: '', label: '自动', hint: '按你的错题和问题类型选' },
+  { id: 'intuition', label: '先玩后讲', hint: '游戏/案例 → 图 → 实验' },
+  { id: 'rigor', label: '先证后练', hint: '定义 → 推导 → 反例' },
+  { id: 'detective', label: '当侦探', hint: '案例/文献 → 找矛盾' },
+  { id: 'exam', label: '模拟考', hint: '诊断 → 强制作答 → 错题' },
+  { id: 'balanced', label: '均衡', hint: '锚点 → 图 → 实验' },
+]
+
+export function readLessonArc() {
+  let raw = ''
+  try { raw = readScoped(ARC_KEY) } catch { raw = '' }
+  return LESSON_ARC_OPTIONS.some((option) => option.id === raw) ? raw : ''
+}
+
+export function writeLessonArc(id) {
+  const next = LESSON_ARC_OPTIONS.some((option) => option.id === id) ? id : ''
+  try { writeScoped(ARC_KEY, next) } catch { /* 存储不可用时保持自动 */ }
+  return next
+}
