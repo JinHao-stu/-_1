@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { buildSectionPrompt, sectionIntent, toneRules } from '../functions/lesson-prompt.mjs'
+import { buildOutlinePrompt, buildSectionPrompt, sectionIntent, toneRules } from '../functions/lesson-prompt.mjs'
 import { lessonDepth } from '../functions/lesson.mjs'
 import { LESSON_ARCS, chooseLessonArc } from '../functions/lesson-prompt.mjs'
 
@@ -120,6 +120,41 @@ test('课程路线能按问题与情绪分流，且每条路线有不同章序',
 test('路线真的进了提示词与 meta，而不是只定义没用', () => {
   const source = read('functions', 'lesson.mjs')
   assert.ok(/chooseLessonArc\(\{ question: asked, affect, plan, learner: learnerState, preferred: preferredArc \}\)/.test(source), '生成时必须带上学生点名的讲法与真实学情')
-  assert.ok(/buildSectionPrompt\(\{ concept, outline, chapter, index, total, learnerBrief, affect, arc \}\)/.test(source), '章节提示必须带路线')
+  assert.ok(/buildSectionPrompt\(\{ concept, outline, chapter, index, total, learnerBrief, affect, arc, support \}\)/.test(source), '章节提示必须带路线与学情起点')
   assert.ok(/result\.meta\.arc = chooseLessonArc/.test(source), '路线要写进 meta，便于验收')
+})
+
+// 站长原话："教学链路和方式很不好，不是顶尖技术。"
+// 顶尖与"搜索式回答"的分界：起点来自真实学情（先诊断/先补前置）、
+// 坡度是示范→半扶→独立、练习打最弱的那一面。
+test('教学起点必须由真实学情决定，而不是默认从零讲', () => {
+  const blind = buildOutlinePrompt({ concept: '期望', arc: 'balanced', support: { diagnoseFirst: true, prereq: '', weakFacet: '' } })
+  assert.match(blind, /第一章必须是诊断/, '没有作答记录时必须先诊断')
+  assert.ok(!/必须先补这个前置/.test(blind), '没有前置缺口时不能凭空补前置')
+
+  const withPrereq = buildOutlinePrompt({ concept: '期望', arc: 'balanced', support: { diagnoseFirst: false, prereq: '联合分布', weakFacet: '' } })
+  assert.match(withPrereq, /「联合分布」还没掌握/)
+  assert.match(withPrereq, /第一章必须先补这个前置/)
+  assert.ok(!/第一章必须是诊断/.test(withPrereq), '有前置缺口时第一章讲前置，不是讲诊断')
+
+  const known = buildOutlinePrompt({ concept: '期望', arc: 'balanced', support: { diagnoseFirst: false, prereq: '', weakFacet: '' } })
+  assert.ok(!/第一章必须是诊断|必须先补这个前置/.test(known))
+})
+
+test('每节都要有"示范→半扶→独立"的坡度，练习打最弱面', () => {
+  const plain = buildSectionPrompt({ concept: '期望', chapter: {}, arc: 'balanced' })
+  assert.match(plain, /完整示范 → 半扶 → 独立/, '坡度是硬规则，没有学情数据也要有')
+
+  const targeted = buildSectionPrompt({ concept: '期望', chapter: {}, arc: 'balanced', support: { weakFacet: '条件化' } })
+  assert.match(targeted, /最弱的那一面「条件化」/)
+  assert.match(targeted, /错误选项写成最常见的两种误用/)
+})
+
+test('学情起点在主链路里真的被计算并传下去', () => {
+  const source = read('functions', 'lesson.mjs')
+  assert.ok(/diagnoseFirst: !stateConcept \|\| Number\(stateConcept\.attempts\) < 1/.test(source), '无记录才诊断')
+  assert.ok(/Number\(item\.attempts\) >= 2 && Number\(item\.mastery\) < 0\.5/.test(source), '前置判断用真实作答与掌握度')
+  assert.ok(/weakFacet: facetEntry/.test(source), '最弱面来自 facets')
+  assert.ok(/buildOutlinePrompt\(\{ concept, question, context, learnerBrief, arc, support \}\)/.test(source), '大纲必须收到起点')
+  assert.ok(/buildSectionPrompt\(\{ concept, outline, chapter, index, total, learnerBrief, affect, arc, support \}\)/.test(source), '章节必须收到弱面')
 })

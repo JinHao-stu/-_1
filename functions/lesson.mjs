@@ -1593,10 +1593,10 @@ function normalizeOutline(raw, concept) {
   }
 }
 
-async function generateOutline({ concept, question, context, callModel, learnerBrief = '', timeoutMs = 30000, arc = 'balanced' }) {
+async function generateOutline({ concept, question, context, callModel, learnerBrief = '', timeoutMs = 30000, arc = 'balanced', support = null }) {
   const json = await callJsonWithRetry(callModel, {
     system: LESSON_SYSTEM_PROMPT,
-    messages: [{ role: 'user', content: buildOutlinePrompt({ concept, question, context, learnerBrief, arc }) }],
+    messages: [{ role: 'user', content: buildOutlinePrompt({ concept, question, context, learnerBrief, arc, support }) }],
     temperature: 0.5,
     maxTokens: 1800,
   }, {
@@ -1608,7 +1608,7 @@ async function generateOutline({ concept, question, context, callModel, learnerB
   return normalizeOutline(json, concept)
 }
 
-async function generateSection({ concept, outline, chapter, index, total, callModel, timeoutMs = 30000, learnerBrief = '', affect = null, arc = 'balanced' }) {
+async function generateSection({ concept, outline, chapter, index, total, callModel, timeoutMs = 30000, learnerBrief = '', affect = null, arc = 'balanced', support = null }) {
   const accept = (json) => {
     const payload = json?.chapter && typeof json.chapter === 'object' ? json.chapter : json
     const blocks = Array.isArray(payload?.blocks) ? payload.blocks : Array.isArray(payload) ? payload : []
@@ -1616,7 +1616,7 @@ async function generateSection({ concept, outline, chapter, index, total, callMo
   }
   const json = await callJsonWithRetry(callModel, {
     system: LESSON_SYSTEM_PROMPT,
-    messages: [{ role: 'user', content: buildSectionPrompt({ concept, outline, chapter, index, total, learnerBrief, affect, arc }) }],
+    messages: [{ role: 'user', content: buildSectionPrompt({ concept, outline, chapter, index, total, learnerBrief, affect, arc, support }) }],
     temperature: 0.5,
     maxTokens: 2200,
   }, { label: `lesson_section_${index + 1}`, timeoutMs, retries: 1, accept })
@@ -1723,6 +1723,29 @@ export async function buildLesson({
     : (usableConcept(askedTopic) ? askedTopic : (usableConcept(explicitTopic) ? explicitTopic : '这个概念'))
   // 同一道题按问题类型/情绪走不同路线，避免"每节课一个骨架"
   const arc = chooseLessonArc({ question: asked, affect, plan, learner: learnerState, preferred: preferredArc })
+
+  /*
+   * 教学起点必须来自真实学情，而不是默认"从零讲"：
+   *  - 没有这个概念的作答记录 → 先诊断（diagnostic），别假装知道他会什么
+   *  - 前置概念没掌握 → 先补前置两分钟，再讲正题
+   *  - 有分面数据 → 练习必须打他最弱的那一面
+   * 这三条都是"像老师"与"像搜索"的分界线，且全部只用已有账本，不新增数据源。
+   */
+  const stateConcept = (Array.isArray(learnerState?.concepts) ? learnerState.concepts : [])
+    .find((item) => item.name === topic || item.id === topic) || null
+  const weakPrereq = (Array.isArray(stateConcept?.prerequisites) ? stateConcept.prerequisites : [])
+    .map((id) => (Array.isArray(learnerState?.concepts) ? learnerState.concepts : []).find((item) => item.id === id))
+    .filter((item) => item && Number(item.attempts) >= 2 && Number(item.mastery) < 0.5)[0] || null
+  const facetEntry = stateConcept?.facets && typeof stateConcept.facets === 'object'
+    ? Object.entries(stateConcept.facets)
+        .filter(([, value]) => Number.isFinite(Number(value)))
+        .sort((a, b) => Number(a[1]) - Number(b[1]))[0]
+    : null
+  const support = {
+    diagnoseFirst: !stateConcept || Number(stateConcept.attempts) < 1,
+    prereq: weakPrereq?.name || '',
+    weakFacet: facetEntry ? String(facetEntry[0]).slice(0, 40) : '',
+  }
   const canModel = useModel !== false && typeof callModel === 'function'
 
   if (!canModel) {
@@ -1751,6 +1774,7 @@ export async function buildLesson({
       callModel,
       learnerBrief,
       arc,
+      support,
       timeoutMs: Math.max(5000, Math.min(14000, left())),
     })
     stages.outline = true
@@ -1784,6 +1808,7 @@ export async function buildLesson({
             learnerBrief,
             affect,
             arc,
+            support,
           })
           sectionResults[index] = blocks
           stages.sections += 1

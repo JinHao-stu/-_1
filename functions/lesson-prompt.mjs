@@ -151,7 +151,7 @@ export function arcBrief(arc) {
   return `本轮路线：${picked.label}。章序参考：${picked.order}。${picked.ask}\n（路线是参考不是铁律：如果题目本身更适合另一条，就在大纲里说明并换，别硬套。）`
 }
 
-export function buildOutlinePrompt({ concept, question = '', context = '', learnerBrief = '', arc = 'balanced' } = {}) {
+export function buildOutlinePrompt({ concept, question = '', context = '', learnerBrief = '', arc = 'balanced', support = null } = {}) {
   const topic = String(concept || question || '这个概念').slice(0, 120)
   return [
     `要讲的概念：${topic}`,
@@ -161,6 +161,12 @@ export function buildOutlinePrompt({ concept, question = '', context = '', learn
     context ? `背景材料（只作参考，不要照抄）：${String(context).slice(0, 1200)}` : '',
     '',
     arcBrief(arc),
+    support?.prereq
+      ? `起点：学习者的前置概念「${support.prereq}」还没掌握（作答两次以上仍低于 50%）。第一章必须先补这个前置，两分钟内讲清、配一道小题；补完再进正题。`
+      : '',
+    support?.diagnoseFirst
+      ? '起点：这个概念**没有**学习者的作答记录。第一章必须是诊断（diagnostic 块，2–3 题、30 秒能答完、不评分），用结果决定后面从哪里讲起，禁止假设他已经会了。'
+      : '',
     '',
     '第一步：先做课程设计，不要写全文。只输出一个 JSON 对象，结构如下：',
     '{',
@@ -250,7 +256,7 @@ export function toneRules(affect) {
   return []
 }
 
-export function buildSectionPrompt({ concept, outline, chapter, index = 0, total = 1, learnerBrief = '', affect = null, arc = 'balanced' } = {}) {
+export function buildSectionPrompt({ concept, outline, chapter, index = 0, total = 1, learnerBrief = '', affect = null, arc = 'balanced', support = null } = {}) {
   const chapterJson = JSON.stringify(chapter || {}, null, 2)
   const brief = String(learnerBrief || '').trim()
   const intent = sectionIntent(index, total)
@@ -267,6 +273,10 @@ export function buildSectionPrompt({ concept, outline, chapter, index = 0, total
     chapterJson,
     '',
     arcBrief(arc),
+    support?.weakFacet
+      ? `练习口径：这一节的小狗题必须打学习者最弱的那一面「${support.weakFacet}」——题干要逼他只用这一面判断，错误选项写成最常见的两种误用。`
+      : '',
+    '坡度（硬规则）：同一类题按"完整示范 → 半扶 → 独立"三步走。第一个例子把每一步都写全并标注依据；第二个例子只写前两步，第三步留空并提示"你来补"；第三个才让学生独立做。不要把三题都做成同一难度。',
     `这一节的任务（只做这一件，别把整节课压缩进来）：${intent.ask}`,
     studentLine,
     ...toneRules(affect),
