@@ -1022,3 +1022,51 @@ strip: ["reconnecting"]        ← 横幅仍在
 2. 或者给页面一个可重入的电平式存活信号（例如宿主经 postMessage 心跳），而不是依赖 socket 持续打开。
 
 在改之前，云上的表现就是：**功能可用、横幅常亮**。这一点必须写清楚，不能让 §24 的本地结论替云上背书。
+
+## 26. v6.31.0 · 上游活性判定改完之后，云上横幅真的没了（附全过程证据）
+
+§25 记下的是"改回 SSE 必要但不充分"。这次拿到站长授权动 mybot，改了两处，
+**在部署站点上验证通过**：打开 `/region/index.html` 30 秒后取样——
+
+```
+version 6.31.0 · strip: [] · late: false · help: false
+ws: 0 · es: [{ opened: true, msgs: 2 }]
+```
+
+对比 §25 的同一指标（`strip:["reconnecting"]`、`help:true`、`es` 建了又错）。
+
+### mybot 侧改了什么
+
+`src/lib/live-events.ts`：`current.onerror = () => connectionLost(current)` 是病根——
+EventSource 在**服务端正常结束响应**时同样触发 error。边缘函数不可能维持长连接
+（§20 实测 ReadableStream 被网关 502），所以每一轮"合法的、故意结束的" event-stream
+都被判成断线并向页面报错。现在加一个状态位 `heardFrame`：本轮只要收到过帧，
+随后的关闭就是正常轮询收尾——安静地 600ms 后重开，**不报 onError、不走退避**。
+600ms 远小于状态条的 4 秒阈值，所以它永远不会亮。
+
+`src/lib/plain-error.ts`：`AbortSignal.timeout()` 和产物内置的 livekit 客户端会说
+`signal timed out after 30000 ms`；旧的 `TIMED_OUT` 有 `$` 锚，这种带时长的裸形式
+落不进任何 technical 规则，于是英文原文直接漏到界面上（站长的第 4 条抱怨）。
+放宽一个分支即可，带前缀的形式本来就能翻成中文。
+
+### 共屿侧同时补齐的（这些不需要上游）
+
+`Invalid snapshot: runs is not a list` 在生产 console 里连刷 6 条的那个问题已经消失，
+根因是空形状表**靠猜键名**：上游 `snapshotArrays(answer, "routines", "runs")`
+逐个校验必需数组，少一个键整份水合被打回无限重试；表里还有 5 项在项内又套了一层
+`json()`，被外层再包一次后云端只拿到 `{}`。站内文件按 `TeamFilesListing` 做成
+真能下钻的目录树，读文件回原始 Markdown（上游把它直接喂给文本预览）。
+另外挖出一处真正的双运行时分裂：本地站点桥拿云端的 `listNotes(doc)` 去读一个 config，
+所以**本地的站内文件一直是空的**。
+
+生产实测：`/api/region/ask` 按机器人名字点名，返回真模型答案（标准误 vs 标准差，
+内容与例子都对）；`/region/api/team-files?path=` 列出站长笔记库里 7 个真实目录。
+
+### 还没做
+
+- 状态条虽然不报了，但沙箱里那些**永远做不到**的能力（本地 CLI 引擎、桌面浏览器接管、
+  常驻队列、fleet、语音）仍然是可见但拒绝的按钮。站长要求"任何按钮和功能都有效"，
+  诚实的做法是**按能力把它们隐藏**而不是留着报错——`REGION_CAPABILITIES` 已经把
+  事实报给前端了，缺的是让上游按 capability 收起入口。这是下一件事。
+- 云上还残留一个预期 404：封禁探针先试静态 `/region/api/health`（云上没有这个路径），
+  再试函数地址。逻辑正确但产生噪音，把顺序反过来就干净了。
