@@ -269,8 +269,23 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
     return () => { cancelAnimationFrame(raf1); if (raf2) cancelAnimationFrame(raf2); clearTimeout(t) }
   }, [])
 
+  /*
+   * 自治区开关由站长在站点策略里控制，/api/health 会把结果带下来。
+   * 这里只负责"入口消失"；真正的关闭发生在服务端（/region/api/* 一律 410），
+   * 所以即使有人直接敲 /region/index.html 也只剩一块关停提示。
+   */
+  const [regionEnabled, setRegionEnabled] = useState(true)
+  useEffect(() => {
+    let alive = true
+    api('/api/health').then((data) => {
+      if (alive && data && data.regionEnabled === false) setRegionEnabled(false)
+    }).catch(() => { /* 读不到就保持可见：不能因为一次探测失败把功能藏掉 */ })
+    return () => { alive = false }
+  }, [])
+
   // 全站锁：严格模式只放行学习入口；承诺模式锁娱乐/非学习入口。
   const lockBlocks = (id) => {
+    if (id === 'teams' && !regionEnabled) return true
     if (!id || id === 'new') return false
     if (strictLocked) return !STRICT_LEARNING_VIEWS.has(id)
     if (commitLocked) return LEISURE_VIEWS.has(id)
@@ -279,6 +294,10 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
 
   const denyLocked = (id) => {
     const label = VIEW_LABELS[id] || id
+    if (id === 'teams' && !regionEnabled) {
+      showToast('自治区已由站长关闭。恢复入口在管理面板 → 站点管理。', 'warn')
+      return
+    }
     if (strictLocked) {
       showToast(`严格模式进行中：「${label}」暂不可用。先完成当前任务，或通过练习题解锁。`, 'warn')
       setLockWake((value) => value + 1)
@@ -374,7 +393,7 @@ export default function Shell({ pendingPrompt = null, onPromptConsumed = null })
     { id: 'workflows', icon: Workflow, label: '工作流', active: view === 'workflows' },
     { id: 'cards', icon: Layers, label: '闪卡', active: view === 'cards' },
     { id: 'plan', icon: CalendarDays, label: '伴学计划', active: view === 'plan' },
-    { id: 'teams', icon: Bot, label: '专家团', active: view === 'teams' },
+    ...(regionEnabled ? [{ id: 'teams', icon: Bot, label: '专家团', active: view === 'teams' }] : []),
     { id: 'commons', icon: Users, label: '经验', active: view === 'commons' },
     { id: 'dream', icon: MoonStar, label: '梦境', active: view === 'dream' },
     { id: 'community', icon: Globe2, label: '知识社区', active: view === 'community' },

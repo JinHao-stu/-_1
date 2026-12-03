@@ -2051,6 +2051,8 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         hasSiteProfile: Boolean(profile),
         publicApi: !profile ? 'none' : enabled ? 'configured' : 'disabled',
         publicApiEnabled: enabled,
+        // 前端据此把自治区入口整块摘掉（真拦截在 /region/* 那侧）
+        regionEnabled: policy.regionEnabled !== false,
         uptime: 0,
       })
     }
@@ -2112,7 +2114,10 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
     // 自治区（/region/*）：界面与数据都自成一套，配置不与全站共用。
     if (path.startsWith('/region/')) {
       const regionBody = ['POST', 'PUT', 'PATCH'].includes(method) ? await readJson(request).catch(() => ({})) : {}
+      // 站长封禁从站点策略读：静态产物任何人都能直接打开，只有 API 侧拒绝才是真关掉
+      const siteDoc = await readDoc(db, SITE_DOC.ownerId, SITE_DOC.key).catch(() => null)
       const handled = await handleRegionApi({
+        regionDisabled: normalizeSitePolicy(siteDoc?.policy).regionEnabled === false,
         path,
         method,
         body: regionBody,
@@ -2174,6 +2179,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         || path === '/api/admin/owners' || path.startsWith('/api/admin/owners/')
         || path === '/api/admin/logs' || path === '/api/admin/inspect' || path === '/api/admin/cache/clear'
         || path === '/api/admin/site' || path === '/api/admin/site/test' || path === '/api/admin/site/policy'
+        || path === '/api/admin/region'
         || path === '/api/admin/totp/setup' || path === '/api/admin/totp/enable' || path === '/api/admin/totp/disable') {
         const adminDoc = await loadAdminDoc()
         // 站点的 request.url 是边缘网关内网地址，不能拿它和浏览器 Origin 比 host；
@@ -2464,6 +2470,29 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           })
         }
 
+        if (path === '/api/admin/region' && method === 'PUT') {
+          await requireAdminSite(request, ownerId, user)
+          const regionInput = await readJson(request).catch(() => ({}))
+          const storedRegion = await readDoc(db, SITE_DOC.ownerId, SITE_DOC.key).catch(() => null)
+          const nextRegionPolicy = normalizeSitePolicy({ ...storedRegion?.policy, regionEnabled: regionInput?.regionEnabled !== false })
+          await writeDoc(db, SITE_DOC.ownerId, SITE_DOC.key, {
+            ...(storedRegion || {}),
+            ownerId: storedRegion?.ownerId || ownerId,
+            ownerName: String(storedRegion?.ownerName || user.name || ''),
+            profile: storedRegion?.profile ?? null,
+            policy: nextRegionPolicy,
+            updatedAt: nowISO(),
+          })
+          // 站点策略有缓存，/api/health 读的是缓存；不刷新就会出现"已封禁但前端还显示开放"。
+          setSiteProfileCache(siteDefaultProfile(env), nextRegionPolicy, storedRegion?.ownerId || ownerId, String(storedRegion?.ownerName || user.name || ''))
+          await appendAdminLog({ level: 'warn', kind: 'region_policy', actorId: ownerId, path, message: nextRegionPolicy.regionEnabled ? '自治区已重新开放' : '自治区已被站长封禁' })
+          return json({ ok: true, regionEnabled: nextRegionPolicy.regionEnabled, at: nowISO() })
+        }
+        if (path === '/api/admin/region' && method === 'GET') {
+          await requireAdminSite(request, ownerId, user)
+          const storedRegion = await readDoc(db, SITE_DOC.ownerId, SITE_DOC.key).catch(() => null)
+          return json({ ok: true, regionEnabled: normalizeSitePolicy(storedRegion?.policy).regionEnabled, at: nowISO() })
+        }
         if (path === '/api/admin/site/test' && method === 'POST') {
           const body = await readJson(request)
           const type = normalizeProfileType(body.type)

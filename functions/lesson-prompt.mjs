@@ -75,6 +75,11 @@ const BLOCK_CHEATSHEET = [
   '- plan_tasks（严格老师）：{ "type":"plan_tasks", "strict":true, "note":"必须完成；不交不进入下一课。", "items":[{"title":"必做 1／3：…","kind":"practice|homework|recitation","due":"2026-12-01","start":"19:00","minutes":20,"course":"…"}] }。必须含 3 道练习、2 项课后作业、2 项背诵。',
   '- lab_library（实验库入口）：{ "type":"lab_library", "title":"实验库", "prompt":"选一个先试玩", "labs":["clt","regression","bayes","projectile","economics-supply-demand","custom-learning-curve","market_shop","plinko_challenge"] }。每节课开头放一个，让新用户知道有哪些实验。',
   '- 结尾四件套：review_note = { "type":"review_note","items":[{"k":"要点","v":"…"}] }（复习笔记）；mistake_set = { "type":"mistake_set","items":[{"wrong":"错答","right":"正确","why":"为什么"}] }（错题集）；flashcards = { "type":"flashcards","items":[{"q":"正面","a":"背面"}] }（闪卡）；one_page = { "type":"one_page","md":"一页小结（很短）" }。',
+  // 这三种渲染器早就有了（UiDocument.jsx:597-600 + ui-protocol 的 normalizeQuiz/normalizeCompare），
+  // 但从来没进过块清单，模型不知道能用，于是每节课都是散文+步骤，看着就"不直观"。
+  '- diagnostic（开场 30 秒小测，**不评分**，只用来决定后面怎么讲）：{ "type":"diagnostic", "title":"先测一下", "items":[{"question":"…（一道就够）","options":[{"text":"…","correct":true,"feedback":"选这个说明你卡在哪一步"}]}] }；1–2 题，只在需要先摸清状态时用。',
+  '- post_check（收口后测）：形状同 quiz，type 用 post_check，放在最后一节末尾，题干写"不看提示再做一次"；全课最多一次。',
+  '- compare（并排对比表）：{ "type":"compare", "title":"", "caption":"", "columns":["维度","A","B"], "rows":[["…","…","…"]] }。讲"两个很像但不同"的东西优先用它，不要写成三段散文。',
 ].join('\n')
 
 export function buildOutlinePrompt({ concept, question = '', context = '', learnerBrief = '' } = {}) {
@@ -130,8 +135,57 @@ export function buildOutlinePrompt({ concept, question = '', context = '', learn
   ].filter(Boolean).join('\n')
 }
 
-export function buildSectionPrompt({ concept, outline, chapter, index = 0, total = 1 } = {}) {
+/**
+ * 这一节在学生眼里该干什么。没有它，模型每一节都写同一段"先目标、再分步、最后小狗题"，
+ * 学生会立刻感到"讲法没变"——因为它确实没变。
+ */
+const SECTION_INTENT = [
+  { key: 'anchor', ask: '这一节只负责把一个具体锚点立起来：一个能算的数、一张能看的图、一个能做的动作。**先给锚点，再给名字**。不要下定义超过两句。' },
+  { key: 'mechanism', ask: '这一节负责把机制讲透：为什么这样动、改动哪个量会怎样。必须含一次"你先猜，再验证"（sim 的 predict 或 quiz 的一个选项）。' },
+  { key: 'contrast', ask: '这一节负责制造对比：给一个最像但**不成立**的情形，让学生自己说出差在哪。用 counterexample 或 compare。' },
+  { key: 'use', ask: '这一节负责用起来：一道真实场景的小任务，做完能拿到一个可检查的结果（数字、图、结论三选一）。' },
+  { key: 'close', ask: '这一节负责收口：把前面几节连成一句学生自己能复述的话，然后给**一个 5 分钟内能做完**的动作。不要再引入新术语。' },
+]
+
+export function sectionIntent(index = 0, total = 1) {
+  const at = Math.max(0, Number(index) || 0)
+  const count = Math.max(1, Number(total) || 1)
+  if (count === 1) return SECTION_INTENT[0]
+  if (at === 0) return SECTION_INTENT[0]
+  if (at === count - 1) return SECTION_INTENT[4]
+  return SECTION_INTENT[1 + (at % 3)]
+}
+
+/**
+ * 情绪落到写作约束上，而不是落到一句安慰话上。
+ * affect 来自导演那一份（inferAffect/nextComfortMove），以前算完就被前端丢掉，
+ * 正文生成从来没看过它——这是"不共情"最实际的解释。
+ */
+export function toneRules(affect) {
+  const state = String(affect?.state || affect || '').toLowerCase()
+  if (!state) return []
+  if (/confus|困惑|不懂/.test(state)) {
+    return ['- 学生现在困惑：句子不超过 20 字，一次只讲一件事，任何抽象说法后面立刻跟一个能看见或能算的东西。', '- 不要说"很简单""显然"；不要一次纠正两个以上的问题。']
+  }
+  if (/frustrat|烦|气馁|挫败|numb/.test(state)) {
+    return ['- 学生现在有点烦：开场第一句先准确说出他做对的那一步（只说一处，要具体到动作），然后把这一节压到 2 个块。', '- 这一节不要布置任何新作业，不要提"必须掌握"。']
+  }
+  if (/bored|无聊|轻车|会了/.test(state)) {
+    return ['- 学生已经会了基础：跳过铺垫，直接给变式或反例，并留一个有挑战的预测（错了才有信息）。', '- 允许提高难度，但要说明为什么这一题值得他花时间。']
+  }
+  if (/anxious|焦虑|紧张|怕/.test(state)) {
+    return ['- 学生对结果紧张：明确写"这一步做错是有用的，它告诉我该重讲哪一块"，并把检查点做成一次 30 秒的小测而不是评分。', '- 不要出现排名、分数、"落后"这类词。']
+  }
+  return []
+}
+
+export function buildSectionPrompt({ concept, outline, chapter, index = 0, total = 1, learnerBrief = '', affect = null } = {}) {
   const chapterJson = JSON.stringify(chapter || {}, null, 2)
+  const brief = String(learnerBrief || '').trim()
+  const intent = sectionIntent(index, total)
+  const studentLine = brief
+    ? `这个学生的真实状态（**写正文时按它调整起点、例子和节奏**，不要照抄这段话）：\n${brief.slice(0, 1200)}`
+    : '目前**没有**这个学生的任何数据：这一节开场先放一个 diagnostic 块（1–2 题、30 秒能答完、不评分），用它的结果决定后面怎么讲；**禁止**假装了解他。'
   return [
     `课程概念：${String(concept || '').slice(0, 120)}`,
     `完整大纲（只作上下文）：${JSON.stringify(outline || {}).slice(0, 3500)}`,
@@ -141,14 +195,19 @@ export function buildSectionPrompt({ concept, outline, chapter, index = 0, total
     `建议使用的块：${Array.isArray(chapter?.blocks) ? chapter.blocks.join('、') : 'prose'}`,
     chapterJson,
     '',
+    `这一节的任务（只做这一件，别把整节课压缩进来）：${intent.ask}`,
+    studentLine,
+    ...toneRules(affect),
+    '',
     '只输出一个 JSON 对象：{ "blocks": [ ... ] }。',
-    '要求（学生是“可能对数字紧张（不要假设一定如此）、想要直观、容易走神”的）：',
-    '- 开头先写一句 30 字以内的“本节目标”大白话（prose，variant 用 intuition）。',
+    '硬性排版要求：',
+    '- 开头第一块是 prose（variant=intuition），**不超过 30 字**，写给这个学生此刻的状态，不写"本节目标"这种模板话。',
     '- 分步讲解：正文短，配一个小图（svg）或一个可做的动作；steps 块每块 ≤2 步、每步必须带 action。',
-    '- 本章结尾给一组小狗题 quiz（2–3 道很简单的题，标题写“小狗题”）；下一页不要让答案先出现。',
+    '- 需要图就用 svg；需要函数曲线就用 plot；需要动手就用 sim（必须带 predict）；概念之间的关系讲不清就用 compare；需要学生先self-check就用 diagnostic。',
+    '- 每节**最多一个** quiz（2–3 道很简单的题，标题写"小狗题"，每个选项都要 feedback）；它必须留在它所属的位置，不要集中到课程末尾。',
     '- 把本章最容易答错的一点，用另一种表征再讲一遍（prose，variant 用 example 或 counterexample）。',
-    '- 需要图就用 svg；需要函数曲线就用 plot；需要交互实验就用 sim；不要重复其他章节。',
     '- 不要输出 diagram / 结尾四件套（review_note/mistake_set/flashcards/one_page）（这两类由整体统一生成）。',
+    '- 块的种类要跟着内容走：连续三节用同一组块型就是错的；这一节选最适合它的两到四种。',
     '- 公式用 $...$ / $$...$$，一节不超过一个公式；不要在 JSON 字符串里写未转义的反斜杠。',
     '',
     BLOCK_CHEATSHEET,

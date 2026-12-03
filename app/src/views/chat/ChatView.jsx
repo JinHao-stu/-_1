@@ -53,7 +53,6 @@ import AnnotationsDialog from '../../components/ai/AnnotationsDialog.jsx'
 import { addAnnotation, useAnnotations } from '../../components/ai/annotations.js'
 import SuggestionCard from '../../components/ai/SuggestionCard.jsx'
 import CommandPalette from '../../components/ai/CommandPalette.jsx'
-import Questionnaire from '../../components/ai/Questionnaire.jsx'
 import {
   CommandPalette as GlobalSearchPalette,
   SpringyInput, DateRange, ExpandCard, StorageMeter, StatCard, DynamicMenu,
@@ -694,8 +693,20 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
   const sedimentCheckedRef = useRef(false)
   const pendingPromptRef = useRef(null)
   const autoSendRef = useRef(null)
-  const sendRef = useRef(null)
+  /**
+ * 这节课该用什么语气。本轮文本先判：学生刚说"我不懂"，就不能沿用上一轮导演算出的"他已经很熟了"。
+ * 没有本轮信号时才用导演那份，它可能因为网络失败而缺席——那时宁可没有情绪，也不能用错的。
+ */
+function lessonTone(affect, signals) {
+  if (signals?.confusion) return { state: 'confused', evidence: ['turn-text'] }
+  if (signals?.frustration) return { state: 'frustrated', evidence: ['turn-text'] }
+  return affect && typeof affect.state === 'string' ? affect : null
+}
+
+const sendRef = useRef(null)
   const sendingRef = useRef(null)
+  // 本轮导演算出的情绪状态（困惑/挫败/无聊/焦虑），供课程生成改写语气
+  const turnAffectRef = useRef(null)
   const loadingRequestRef = useRef(null)
   const handoffRef = useRef(null)
   const draftOwnerRef = useRef('__init__')
@@ -1337,8 +1348,14 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
         directorStance = decision.stance
         directorMoves = Array.isArray(decision.moves) ? decision.moves : directorMoves
         directorDecision = decision.decision || directorDecision
+        // 情绪以前到这里就被丢掉了：正文生成从没读过它，所以"讲得没人味"是接线问题而不是措辞问题。
+        // 导演在 runAssistant 里跑，课程请求在 send 里发，跨 useCallback 只能走 ref 传。
+        if (decision.affect && typeof decision.affect === 'object') turnAffectRef.current = decision.affect
       }
     } catch { /* 本地导演继续工作 */ }
+    // 服务端没回情绪状态时，用本地判出的困惑/挫败兜底：情绪不能因为一次网络失败就消失
+    if (!turnAffectRef.current && directorSignals.confusion) turnAffectRef.current = { state: 'confused', confidence: 0.5, evidence: ['local-signals'] }
+    if (!turnAffectRef.current && directorSignals.frustration) turnAffectRef.current = { state: 'frustrated', confidence: 0.5, evidence: ['local-signals'] }
     setTutorNudge(directorStance.stance === 'support' && (learnerState.motivation === 'low' || directorSignals.frustration)
       ? { reason: directorStance.reason, evidence: learnerState.evidence }
       : null)
@@ -2129,6 +2146,8 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
 
   const send = useCallback(async (textArg, filesArg, opts = {}) => {
     const rawText = String(textArg ?? input).trim()
+    // 新一轮开始：上一轮的情绪不能带进来（否则会拿"你已经很熟了"去讲学生刚说不懂的东西）
+    turnAffectRef.current = null
     const files = filesArg ?? attachments
     // 生成中还想追问：不打断当前回答，先排成气泡挂在输入框上方。
     if (streaming || sendingRef.current) {
@@ -2388,11 +2407,15 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
           }
         }
         try {
+          const lessonAffect = lessonTone(turnAffectRef.current, listen(rawText))
           const lesson = await api('/api/teach/lesson', {
             method: 'POST',
             body: {
               concept: learningConcept?.name || '',
               question: rawText,
+              // 情绪直达正文生成：以前它算完就被丢弃，讲法因此不可能随学生状态变化。
+              // 本轮文本先判一次，防止读到上一轮遗留的情绪。
+              affect: lessonAffect,
               context: [
                 route.context,
                 handoffBlock,
@@ -4033,15 +4056,9 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
     const ev = evidence[msg.id] || msg.evidence || null
     const traceSteps = buildTraceSteps(msg, { evidence: ev })
     const courseBlocks = Array.isArray(msg.courseDoc?.blocks) ? msg.courseDoc.blocks : []
-    const courseQuizItems = courseBlocks
-      .filter((block) => block?.type === 'quiz')
-      .flatMap((block) => (Array.isArray(block.items) ? block.items : []).map((item, itemIndex) => ({
-        ...item,
-        answer: Number.isInteger(block?.answers?.[itemIndex]) ? block.answers[itemIndex] : null,
-      })))
-    const courseDocForRender = courseQuizItems.length
-      ? { ...msg.courseDoc, blocks: courseBlocks.filter((block) => block?.type !== 'quiz') }
-      : msg.courseDoc
+    // 小狗题留在它所属的章节里：以前这里把所有 quiz 剥出来堆到课程最后，
+    // 讲完三段才一次性做题，节奏被自己拆掉了——"费劲、不生动"有一部分就是这个。
+    const courseDocForRender = msg.courseDoc
     return (
       <motion.div
         key={msg.id}
@@ -4186,21 +4203,6 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
                     logEvent({ type: 'artifact.emitted', payload: { kind: `course:${kind}`, ...(payload?.engine ? { engine: payload.engine } : {}) } })
                   }}
                 />
-                {courseQuizItems.length ? (
-                  <Questionnaire
-                    items={courseQuizItems}
-                    title="课程检查理解"
-                    onComplete={({ answers, correct, total }) => {
-                      logEvent({
-                        type: 'questionnaire.completed',
-                        payload: { messageId: msg.id, count: answers.length, correct, total },
-                      })
-                      if (total > 0) {
-                        recordQuizOutcome(msg.conceptId || learningConcept?.id, correct / total >= 0.6, `course:${msg.id}:questionnaire`)
-                      }
-                    }}
-                  />
-                ) : null}
               </>
             ) : msg.ui?.length ? (
               <>

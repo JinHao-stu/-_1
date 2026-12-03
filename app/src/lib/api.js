@@ -121,6 +121,9 @@ export const clearAdminCache = () => adminApi('/api/admin/cache/clear', { method
 export const getAdminSite = () => adminApi('/api/admin/site')
 export const saveAdminSite = (payload) => adminApi('/api/admin/site', { method: 'PUT', body: payload })
 export const saveAdminSitePolicy = (payload) => adminApi('/api/admin/site/policy', { method: 'PUT', body: payload })
+// 自治区封禁：GET 读当前状态，PUT 写。关掉后服务端 /region/api/* 一律 410，前端入口整块消失。
+export const getAdminRegion = () => adminApi('/api/admin/region')
+export const saveAdminRegion = (payload) => adminApi('/api/admin/region', { method: 'PUT', body: payload })
 export const testAdminSite = (payload) => adminApi('/api/admin/site/test', { method: 'POST', body: payload })
 export const disableAdminSite = () => adminApi('/api/admin/site', { method: 'DELETE' })
 export const getConfig = () => api('/api/config')

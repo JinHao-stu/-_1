@@ -3373,32 +3373,41 @@ async function handleGameJobs(req, res, url, pathname) {
 async function startRegionEventStream(req, res, pathname, searchParams) {
   const region = await import('../functions/region-api.mjs')
   const places = pathname === '/region/api/places/cloud/events'
-  let cursor = Number(String(searchParams.get('since') || '').replace(/^id-/, '').replace('cursor:', '')) || 0
   res.writeHead(200, region.regionStreamHeaders())
-  // 帧格式统一由 functions/region-api.mjs 构造：本地与云端必须发同样的东西，
-  // 否则"本地能连、云上判死"这种只在部署形态里复现的分裂会一直存在。
-  // 两条路径都发上游认识的帧：hello（首次 resumed:false 触发快照，带游标时 true）+ ping 心跳。
-  // 以前非 places 分支发的是自创的 kind:"resumed"，上游既不当 ping 也不当 hello，
-  // 于是活性无从证明——云上和本地表现不一致的根源之一。
-  const firstLook = !String(searchParams.get('since') || '').trim()
-  const opening = [{ ...region.regionHelloFrame(cursor), resumed: firstLook ? false : true }]
-  const sent = region.regionStreamFrames(cursor, [opening[0]])
-  const firstBeat = region.regionStreamFrames(sent.cursor, [region.regionPingFrame(sent.cursor)], { header: false })
-  res.write(sent.text + firstBeat.text)
-  let ticks = 1
-  const timer = setInterval(() => {
+  /*
+   * 本地长连接与云端整包共用 regionStreamPlan：帧内容、游标语义一模一样，
+   * 这样"本地能收到回复、云上收不到"就没法再诞生。以前本地只发 hello+ping，
+   * 一条消息都不投，界面在本地同样等不到回复。
+   */
+  let cursor = region.regionCursorSeq(searchParams.get('since'))
+  const readDoc = async () => (places
+    ? { version: 1, seq: 0, threads: {} }
+    : region.normalizeThreadsDoc(store.readJSON(`${region.REGION_DOC_KEYS.threads}.json`, null)))
+  let ticks = 0
+  const tick = async () => {
+    const plan = region.regionStreamPlan(await readDoc(), cursor)
+    cursor = plan.frames.reduce((max, item) => Math.max(max, Number(item.seq) || 0), Number(cursor) || 0)
+    try {
+      res.write((ticks === 0 ? `retry: ${region.REGION_STREAM_RETRY_MS}\n\n` : '') + plan.frames.map((item) => region.regionFrameText(item.seq, item.frame)).join(''))
+    } catch {
+      clearInterval(timer)
+    }
     ticks += 1
-    const next = sent.cursor + ticks
-    // kind=ping 是上游显式忽略的心跳帧；自创 kind 会被当成业务帧送进 placeFrame。
-    const beat = region.regionStreamFrames(next, [region.regionPingFrame(next)])
-    try { res.write(beat.text) } catch { clearInterval(timer); return }
     if (ticks >= 24) { clearInterval(timer); try { res.end() } catch { /* 已断开 */ } }
-  }, 5000)
+  }
+  const timer = setInterval(() => { void tick() }, 5000)
   if (typeof timer.unref === 'function') timer.unref()
   const stop = () => clearInterval(timer)
   req.on('close', stop)
   req.on('error', stop)
   res.on('error', stop)
+  await tick()
+}
+
+/** 本地站点策略：与云端共用同一份 normalizeSitePolicy，缺字段按默认（自治区开启）读。 */
+async function localSitePolicy() {
+  const { normalizeSitePolicy } = await import('../functions/usage.mjs')
+  return normalizeSitePolicy(store.readJSON('site_policy.json', null))
 }
 
 async function handleRegionApi(req, res, pathname) {
@@ -3414,6 +3423,8 @@ async function handleRegionApi(req, res, pathname) {
     path: pathname,
     method: req.method,
     body,
+    // 站长封禁：与云端同源判定，本地关掉后 /region/api/* 同样一律 410
+    regionDisabled: (await localSitePolicy()).regionEnabled === false,
     user: localUser,
     searchParams: new URL(req.url, 'http://127.0.0.1').searchParams,
     readDoc,
@@ -4882,6 +4893,7 @@ async function route(req, res) {
         dist: fs.existsSync(DIST),
         uptime: Math.round(process.uptime()),
         hasProfile: store.loadConfig().profiles.length > 0,
+        regionEnabled: (await localSitePolicy()).regionEnabled !== false,
       })
     }
     if (pathname === '/api/openapi' && req.method === 'GET') {
@@ -5175,6 +5187,18 @@ async function route(req, res) {
     if (pathname === '/api/mindmaps' || pathname === '/api/mindmaps/library') return await handleMindmaps(req, res, url, '')
     if (pathname.startsWith('/api/mindmap/')) return await handleMindmaps(req, res, url, decodeURIComponent(pathname.slice('/api/mindmap/'.length)).slice(0, 60))
     /* 嵌入面调度（与云端同构）：本地能维持长连接，streaming 为真；节流口径完全一致。 */
+    // 自治区封禁（与云端 /api/admin/region 同契约）
+    if (pathname === '/api/admin/region') {
+      if (req.method === 'GET') return json(res, 200, { ok: true, regionEnabled: (await localSitePolicy()).regionEnabled, at: nowISO() })
+      if (req.method !== 'PUT') return fail(res, 405, '方法不允许')
+      const regionInput = await readBody(req)
+      const current = await localSitePolicy()
+      const { normalizeSitePolicy } = await import('../functions/usage.mjs')
+      const next = normalizeSitePolicy({ ...current, regionEnabled: regionInput?.regionEnabled !== false })
+      store.writeJSON('site_policy.json', next)
+      appendLocalEvents([{ type: 'region.policy', at: nowISO(), actor: 'owner', payload: { regionEnabled: next.regionEnabled } }]).catch(() => {})
+      return json(res, 200, { ok: true, regionEnabled: next.regionEnabled, at: nowISO() })
+    }
     if (pathname === '/api/embed/policy') {
       const embed = await import('../functions/embed-router.mjs')
       const body = req.method === 'GET' ? Object.fromEntries(new URL(req.url, 'http://localhost').searchParams.entries()) : await readBody(req)

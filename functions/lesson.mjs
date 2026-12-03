@@ -1607,7 +1607,7 @@ async function generateOutline({ concept, question, context, callModel, learnerB
   return normalizeOutline(json, concept)
 }
 
-async function generateSection({ concept, outline, chapter, index, total, callModel, timeoutMs = 30000 }) {
+async function generateSection({ concept, outline, chapter, index, total, callModel, timeoutMs = 30000, learnerBrief = '', affect = null }) {
   const accept = (json) => {
     const payload = json?.chapter && typeof json.chapter === 'object' ? json.chapter : json
     const blocks = Array.isArray(payload?.blocks) ? payload.blocks : Array.isArray(payload) ? payload : []
@@ -1615,7 +1615,7 @@ async function generateSection({ concept, outline, chapter, index, total, callMo
   }
   const json = await callJsonWithRetry(callModel, {
     system: LESSON_SYSTEM_PROMPT,
-    messages: [{ role: 'user', content: buildSectionPrompt({ concept, outline, chapter, index, total }) }],
+    messages: [{ role: 'user', content: buildSectionPrompt({ concept, outline, chapter, index, total, learnerBrief, affect }) }],
     temperature: 0.5,
     maxTokens: 2200,
   }, { label: `lesson_section_${index + 1}`, timeoutMs, retries: 1, accept })
@@ -1705,6 +1705,9 @@ export async function buildLesson({
   now = new Date(),
   learnerBrief = '',
   learnerState = null,
+  // 导演算出的情绪状态。以前它只到前端就被丢弃，正文生成从没看过它，
+  // 所以"讲得没人味"不是措辞问题，是这条线根本没接上。
+  affect = null,
 } = {}) {
   const asked = inline(question, 800)
   const contextText = typeof context === 'string'
@@ -1754,6 +1757,8 @@ export async function buildLesson({
           total: chapters.length,
           callModel,
           timeoutMs: Math.max(5000, Math.min(30000, left() - 4000)),
+          learnerBrief,
+          affect,
         })
         rawBlocks.push(...blocks)
         stages.sections += 1
@@ -2114,8 +2119,10 @@ export function withholdSolutions(lesson, state) {
   return lesson
 }
 
-export async function handleLessonRequest({ body = {}, callModel = null, profile = null, useModel = true, verifyMedia = null, learnerBrief = '', learnerState = null } = {}) {
+export async function handleLessonRequest({ body = {}, callModel = null, profile = null, useModel = true, verifyMedia = null, learnerBrief = '', learnerState = null, affect = null } = {}) {
   const source = body && typeof body === 'object' ? body : {}
+  // 前端没显式给 affect 时，从请求体里取（导演那一份会随课程请求一起发来）
+  const affectSource = affect || source.affect || source.directorAffect || null
   const question = inline(source.question || source.message || source.prompt || source.text, 800)
   const explicit = inline(source.concept || source.topic || source.subject, 120)
   const explicitTopic = normalizeConcept(explicit)
@@ -2149,6 +2156,7 @@ export async function handleLessonRequest({ body = {}, callModel = null, profile
       now,
       learnerBrief,
       learnerState,
+      affect: affectSource,
     })
   result.meta.request = {
     concept: result.meta.concept || concept,

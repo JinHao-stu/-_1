@@ -4,6 +4,9 @@ const TIME_ZONE = 'Asia/Shanghai'
 export const DEFAULT_SITE_POLICY = {
   enabled: true,
   ownerBypass: true,
+  // 自治区总闸：关掉之后 /region/api/* 一律 410，前端把入口整块摘掉。
+  // 默认 true 是对既有站点的向后兼容（老数据没这个字段 = 保持开启）。
+  regionEnabled: true,
   limits: {
     dailyRequests: 60,
     dailyTokens: 120000,
@@ -23,6 +26,7 @@ export function normalizeSitePolicy(raw) {
   return {
     enabled: source.enabled !== false,
     ownerBypass: source.ownerBypass !== false,
+    regionEnabled: source.regionEnabled !== false,
     limits: {
       dailyRequests: clampInt(limits.dailyRequests, 0, 100000, DEFAULT_SITE_POLICY.limits.dailyRequests),
       dailyTokens: clampInt(limits.dailyTokens, 0, 50000000, DEFAULT_SITE_POLICY.limits.dailyTokens),

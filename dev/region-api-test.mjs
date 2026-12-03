@@ -10,6 +10,9 @@ import {
   regionStreamFrames,
   regionStreamHeaders,
   regionHelloFrame,
+  normalizeThreadsDoc,
+  threadPage,
+  regionCursorSeq,
   REGION_DOC_KEYS,
 } from '../functions/region-api.mjs'
 
@@ -53,17 +56,106 @@ test('region config keeps its own key server-side and never returns it', async (
 test('a region bot answers through the injected model and the thread persists', async () => {
   const api = createHarness()
   const created = await api.call('/region/api/bots', 'POST', { name: '证据审查员', role: '只看证据' })
-  const botId = created.body.bot.id
-  const replied = await api.call(`/region/api/bots/${botId}/messages`, 'POST', { text: '这段推导可靠吗？' })
-  assert.equal(replied.body.engine, 'coisle')
-  assert.equal(replied.body.messages.length, 2)
-  assert.match(replied.body.messages[1].text, /这段推导可靠吗/)
-  assert.match(api.calls[0].system, /证据审查员/, 'bot 的角色设定进入 system')
-  const memory = api.docs[REGION_DOC_KEYS.memory]
-  assert.equal(memory.threads[botId].length, 2, '线程落在自治区自己的文档里')
+  const bot = created.body.bot
+  // 上游把 bot 当"带会话的行"渲染：没有 threadId 就点不开会话
+  assert.ok(bot.threadId, '新建 bot 必须带确定性 threadId')
+  assert.equal(bot.threadId, `thread_${bot.id}`, 'threadId 由 id 推导，刷新不能换线程')
+  assert.deepEqual(bot.messages, [], 'POST 回执也要能被 botAdded 直接吃下')
 
-  const empty = await api.call(`/region/api/bots/${botId}/messages`, 'POST', { text: '   ' })
+  const replied = await api.call(`/region/api/bots/${bot.id}/messages`, 'POST', { text: '这段推导可靠吗？', sendId: 's-1' })
+  assert.equal(replied.body.engine, 'coisle')
+  // 上游 store.tsx:2346 只认 `{message, threadId}`；回 messages 等于界面收下响应却什么都不显示
+  assert.equal(typeof replied.body.message?.id, 'string', '回执必须是单条 WireMessage')
+  assert.equal(replied.body.message.role, 'bot')
+  assert.equal(replied.body.message.kind, 'text')
+  assert.equal(replied.body.threadId, bot.threadId)
+  assert.match(replied.body.message.text, /这段推导可靠吗/)
+  assert.equal(typeof replied.body.message.at, 'number', '上游 Message.at 是毫秒数，不是 ISO 串')
+  assert.match(api.calls[0].system, /证据审查员/, 'bot 的角色设定进入 system')
+
+  const threads = api.docs[REGION_DOC_KEYS.threads]
+  assert.equal(threads.threads[bot.threadId].length, 2, '一问一答落在同一条线程里')
+  assert.deepEqual(threads.threads[bot.threadId].map((item) => item.role), ['user', 'bot'])
+  assert.ok(threads.threads[bot.threadId].every((item) => Number(item.seq) > 0), '每条消息带游标 seq')
+
+  const listed = await handleRegionApi({ ...api.deps, path: '/region/api/bots', method: 'GET', searchParams: new URLSearchParams({ messages: '20', tail: '20' }) })
+  const row = listed.body.bots.find((item) => item.id === bot.id)
+  assert.equal(row.messages.length, 2, '快照必须带会话尾，否则界面以为这条会话是空的')
+  assert.equal(row.hasMore, false)
+  assert.equal(row.title, '证据审查员', 'WireBot.title 缺失会让列表行显示为空')
+  assert.ok(['green', 'blue', 'red', 'orange', 'purple', 'cyan', 'pink', 'yellow', 'teal', 'coral', 'silver', 'chrome'].includes(row.color), 'color 必须是上游 MAUS_COLORS 之一')
+  assert.equal(row.avatarUrl, null, '上游要求 avatarUrl 恒在（无头像时为 null）')
+  assert.equal(row.unread, false, 'Bot.unread 是非可选字段')
+  // 上游组件直接读 bot.modelSelection.instanceId：缺一个就会 "Cannot read properties of undefined
+  // (reading 'instanceId')" → 整个界面变成「此页面出错了」，且只在列表非空时发作
+  assert.equal(row.modelSelection.instanceId, 'coisle')
+  assert.equal(typeof row.modelSelection.model, 'string')
+  const instances = await handleRegionApi({ ...api.deps, path: '/region/api/instances', method: 'GET', searchParams: new URLSearchParams() })
+  assert.ok(Array.isArray(instances.body.instances), '空形状表的载荷不能再套一层 json()，否则前端只拿到 {}')
+  assert.equal(instances.body.instances[0].instanceId, row.modelSelection.instanceId, 'bot 指向的引擎必须在清单里')
+
+  const page = await handleRegionApi({ ...api.deps, path: `/region/api/threads/${bot.threadId}/messages`, method: 'GET', searchParams: new URLSearchParams({ limit: '1' }) })
+  assert.equal(page.body.messages.length, 1, '整页接口按 limit 取尾')
+  assert.equal(page.body.hasMore, true, '更早的还有，hasMore=start>0')
+  assert.equal(page.body.activeLeafId, threads.threads[bot.threadId][1].id)
+
+  const empty = await api.call(`/region/api/bots/${bot.id}/messages`, 'POST', { text: '   ' })
   assert.equal(empty.status, 400)
+})
+
+// 机器人不回话的真正落点：事件流以前只发 hello+ping，一帧消息都不投。
+test('事件流按 seq 补投新消息，且游标用消息自己的 seq', async () => {
+  const api = createHarness()
+  const bot = (await api.call('/region/api/bots', 'POST', { name: '接线员' })).body.bot
+  await api.call(`/region/api/bots/${bot.id}/messages`, 'POST', { text: '第一条' })
+  const seq = api.docs[REGION_DOC_KEYS.threads].seq
+  let captured = null
+  const respond = (status, headers, body) => { captured = { status, headers, body }; return { responded: true } }
+  await handleRegionApi({ ...api.deps, respond, path: '/region/api/events', method: 'GET', body: {}, searchParams: new URLSearchParams({ since: 'id-0' }) })
+  const frames = captured.body.split('\n\n')
+    .map((block) => block.split('\n').find((line) => line.startsWith('data: ')))
+    .filter(Boolean).map((line) => JSON.parse(line.slice(6)))
+  const replyRow = api.docs[REGION_DOC_KEYS.threads].threads[bot.threadId][1]
+  const message = frames.find((frame) => frame.kind === 'message' && frame.message?.id === replyRow.id)
+  assert.ok(message, '游标之后的新消息必须补投，否则界面永远等不到回复')
+  assert.equal(message.threadId, bot.threadId)
+  assert.equal(message.message.seq, seq)
+  // 同一条消息已在 POST 回执里给过：上游 store.tsx:1199 按 id 去重，补投不会重复显示
+  assert.ok(captured.body.includes(`id: id-${seq}`), 'SSE id 必须就是 seq，客户端回传的 since 才与文档同源')
+  assert.equal(frames.length, 4, 'hello + 一问一答两帧 + ping')
+  assert.equal(frames[0].resumed, true, '带 since 的重连不能再触发快照')
+
+  // 游标必须**幂等**：同一份文档读两次，seq 不能自己往前走。
+  // 以前 normalizeThreadsDoc 每次读都重编号，游标越追越远，补投永远为空——症状正是"发出去没反应"。
+  const again = normalizeThreadsDoc(api.docs[REGION_DOC_KEYS.threads])
+  assert.equal(again.seq, seq, '重复读取不能让 seq 增长')
+  assert.deepEqual(again.threads[bot.threadId].map((item) => item.seq), [1, 2])
+  let second = null
+  await handleRegionApi({ ...api.deps, respond: (s, h, b) => { second = b; return {} }, path: '/region/api/events', method: 'GET', body: {}, searchParams: new URLSearchParams({ since: `id-${seq}` }) })
+  const secondFrames = second.split('\n\n').map((b) => b.split('\n').find((l) => l.startsWith('data: '))).filter(Boolean).map((l) => JSON.parse(l.slice(6)))
+  assert.equal(secondFrames.length, 2, '游标到末尾后只剩 hello+ping，不重放历史')
+  assert.equal(secondFrames[0].cursor, `id-${seq}`)
+})
+
+test('region 会话回执是上游认的 session 记录，不是自创的 signedIn', async () => {
+  const api = createHarness()
+  const session = await api.call('/region/api/auth/session')
+  // 上游 src/lib/session.ts:76 只认 kind:"session" + 字符串 id，否则退化成 loopback（"这台机器不是主人"）
+  assert.equal(session.body.kind, 'session')
+  assert.equal(session.body.id, 'u1')
+  assert.ok(session.body.scopes.includes('admin') && session.body.scopes.includes('client'))
+  assert.equal(typeof session.body.expiresAt, 'number')
+})
+
+test('normalizeThreadsDoc 能读没有 seq 的旧文档（向后兼容红线）', () => {
+  const legacy = normalizeThreadsDoc({ threads: { thread_a: [{ id: 'm1', role: 'bot', text: '旧消息', at: 5 }] } })
+  assert.equal(legacy.threads.thread_a[0].seq, 1, '旧数据按顺序补 seq，读旧文档不能崩')
+  assert.equal(legacy.seq, 1)
+  assert.equal(normalizeThreadsDoc(null).seq, 0)
+  assert.equal(threadPage([], 10).activeLeafId, null)
+  assert.equal(regionCursorSeq(''), null, '没有游标 = 首次连接')
+  assert.equal(regionCursorSeq('id-12'), 12)
+  assert.equal(regionCursorSeq('cursor:9'), 9)
 })
 
 test('a region group turn speaks as each member and stays bounded', async () => {
@@ -167,7 +259,9 @@ test('事件接口在无长连接时回合法 event-stream', async () => {
   // 以前发自创的 heartbeat，上游当它是未知业务帧，40 秒听不到 ping 就判 stale，
   // 界面因此一直显示「仍然无法连接。请检查网络连接、登录状态以及广告拦截器」。
   assert.equal(frames[1].kind, 'ping')
-  assert.ok(Number(frames[1].cursor.replace('id-', '')) > Number(frames[0].cursor.replace('id-', '')), '游标必须往前走，否则客户端会重放同一段')
+  // id 就是消息游标 seq：无增量时 hello 与 ping 同序号是**正确**的，
+  // 硬要 ping 更大只会逼出一个文档里不存在的 seq，下次 since 就对不上。
+  assert.match(frames[1].cursor, /^id-\d+$/, '游标必须是 id-<seq> 形状')
   assert.ok(/id: id-\d+/.test(captured.body), '必须带 id 行，EventSource 用它记 lastEventId 续读')
   // 没有 respond 的老调用方（纯测试/本地 JSON 路径）仍然拿到可解析的 JSON，不破坏兼容。
   const legacy = await handleRegionApi({ ...h.deps, path: '/region/api/events', method: 'GET', body: {}, searchParams: new URLSearchParams() })

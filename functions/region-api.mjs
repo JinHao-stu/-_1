@@ -17,7 +17,11 @@ export const REGION_DOC_KEYS = Object.freeze({
   groups: 'region_groups',
   memory: 'region_team_memory',
   board: 'region_board',
+  threads: 'region_threads',
 })
+
+/** 上游 shared/wire.ts 的 MausColor 全集；给错值吉祥物会渲染成无色，界面看着像坏了。 */
+export const REGION_MAUS_COLORS = Object.freeze(['green', 'blue', 'red', 'orange', 'purple', 'cyan', 'pink', 'yellow', 'teal', 'coral', 'silver', 'chrome'])
 
 export const REGION_CAPABILITIES = Object.freeze({
   // 浏览器沙箱里跑不了 CLI 引擎、本地工作区与常驻进程，全部如实关闭
@@ -49,7 +53,8 @@ export function regionEventHeartbeat(cursor = 0, at = new Date().toISOString()) 
 }
 
 // EventSource 重连间隔：云端没有长连接，这个数就是轮询周期，改它等于同时改实时性与请求量。
-const EMBED_POLL_RETRY_MS = 3000
+export const REGION_STREAM_RETRY_MS = 3000
+const EMBED_POLL_RETRY_MS = REGION_STREAM_RETRY_MS
 
 /*
  * 事件流的帧与请求头：本地 SSE、云端 held-stream 与 JSON 回落共用同一份构造，
@@ -116,21 +121,151 @@ export function publicRegionConfig(config) {
   return { ...next, hasKey: Boolean(config?.apiKey), apiKey: null }
 }
 
+/*
+ * 上游把 bot 当成"带会话的行"来渲染（src/state/chat-snapshot.ts 直接读 bot.messages，
+ * 点开时按 bot.threadId 拉整页）。以前的返回里没有 threadId，也没有 messages，
+ * 于是机器人列表看着有名字、点进去永远是一片空——这就是"自治区里机器人用不了"的第一层。
+ * threadId 必须由 id **确定性推导**：给随机值等于每次刷新换一条线程，历史当场消失。
+ */
 export function normalizeBot(raw) {
   if (!raw || typeof raw !== 'object') return null
   const name = text(raw.name, 80)
   if (!name) return null
+  const botId = text(raw.id, 60) || id('bot')
+  const threadId = text(raw.threadId, 60) || `thread_${botId}`
   return {
-    id: text(raw.id, 60) || id('bot'),
+    id: botId,
+    threadId,
+    mainThreadId: text(raw.mainThreadId, 60) || threadId,
     name,
+    title: text(raw.title, 120) || name,
+    description: text(raw.description, 300) || text(raw.role, 300),
     role: text(raw.role, 160),
     model: text(raw.model, 120),
     engine: 'coisle',
     status: ['idle', 'running', 'paused', 'error'].includes(raw.status) ? raw.status : 'idle',
     soul: text(raw.soul, 4000),
+    color: REGION_MAUS_COLORS.includes(raw.color) ? raw.color : 'blue',
+    notifications: Boolean(raw.notifications),
+    // 上游把这两项当非可选字段直接读（unread 参与未读点渲染）。给缺省值，不给 undefined。
+    unread: Boolean(raw.unread),
+    /*
+     * modelSelection 是**必填**：上游组件写的是 `bot.modelSelection.instanceId`，
+     * 少了它只要列表里出现一个机器人，整个界面就抛 "Cannot read properties of undefined
+     * (reading 'instanceId')" → 表现为「此页面出错了」。
+     * instanceId 必须与 /region/api/instances 里那一台对得上，否则引擎状态栏找不着它。
+     */
+    modelSelection: { instanceId: 'coisle', model: text(raw.model, 120) || 'coisle' },
+    avatarUrl: typeof raw.avatarUrl === 'string' && raw.avatarUrl ? text(raw.avatarUrl, 400) : null,
+    tasks: [],
     createdAt: text(raw.createdAt, 40) || new Date().toISOString(),
     updatedAt: text(raw.updatedAt, 40) || new Date().toISOString(),
   }
+}
+
+/** 上游 WireMessage：id / role("bot"|"user") / kind / text / **at 是毫秒数**（store.tsx 的 `at: number`）。
+ * 以前这里回的是 `{author, text, at: ISO 字符串}`——字段名是编的、时间类型也不对，界面排不出顺序。 */
+export function wireMessage(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const body = String(raw.text ?? '').slice(0, 20000)
+  if (!body.trim()) return null
+  const at = Number(raw.at)
+  return {
+    id: text(raw.id, 60) || id('msg'),
+    role: raw.role === 'user' ? 'user' : 'bot',
+    kind: 'text',
+    text: body,
+    at: Number.isFinite(at) && at > 0 ? Math.round(at) : Date.now(),
+    ...(raw.sendId ? { sendId: text(raw.sendId, 60) } : {}),
+    ...(raw.seq !== undefined ? { seq: Number(raw.seq) || 0 } : {}),
+  }
+}
+
+/** 会话分页，语义与上游 server/thread-history.ts:15 一致：正序取尾，hasMore=start>0，activeLeafId=最后一条。 */
+export function threadPage(messages, limit = 50, before = '') {
+  const list = Array.isArray(messages) ? messages.filter(Boolean) : []
+  const size = Math.max(1, Math.min(200, Number(limit) || 50))
+  const end = before ? list.findIndex((item) => item.id === before) : -1
+  const stop = end >= 0 ? end : list.length
+  const start = Math.max(0, stop - size)
+  return {
+    messages: list.slice(start, stop),
+    hasMore: start > 0,
+    activeLeafId: list.length ? list[list.length - 1].id : null,
+  }
+}
+
+/** 线程文档：`{threads: {threadId: WireMessage[]}}`，正序、每条带全局 seq。seq 是实时流补投帧的唯一游标。 */
+export function normalizeThreadsDoc(raw) {
+  const source = raw && typeof raw === 'object' ? raw : {}
+  const threads = {}
+  let seq = Number(source.seq) || 0
+  for (const [key, list] of Object.entries(source.threads && typeof source.threads === 'object' ? source.threads : {})) {
+    const threadId = text(key, 60)
+    if (!threadId) continue
+    // 已经带 seq 的消息必须**保留原值**：重新编号会让游标每读一次就往前跑，
+    // 客户端下次 since 回来时永远大于所有 seq，补投直接变空——表现为"消息发出去了但界面不动"。
+    // 旧数据没有 seq（仓库红线：读旧文档不能崩）才按出现顺序补号。
+    threads[threadId] = (Array.isArray(list) ? list : []).map((item) => {
+      const message = wireMessage(item)
+      if (!message) return null
+      const held = Number(message.seq)
+      if (Number.isFinite(held) && held > 0) {
+        if (held > seq) seq = held
+        return { ...message, seq: held }
+      }
+      seq += 1
+      return { ...message, seq }
+    }).filter(Boolean).slice(-400)
+  }
+  return { version: 1, seq, threads }
+}
+
+/** 把游标 `id-12` / `cursor:12` / `12` 统一成数字；没有游标返回 null（=首次连接）。 */
+export function regionCursorSeq(value) {
+  const raw = String(value ?? '').trim()
+  if (!raw) return null
+  const matched = /(\d+)\s*$/.exec(raw)
+  return matched ? Number(matched[1]) : null
+}
+
+/** 取 seq 大于游标的消息帧（跨线程，按 seq 正序），用于 event-stream 补投。 */
+export function regionPendingFrames(threadsDoc, since, limit = 20) {
+  const cursor = Number(since) || 0
+  const rows = []
+  for (const [threadId, list] of Object.entries(threadsDoc?.threads || {})) {
+    for (const message of Array.isArray(list) ? list : []) {
+      if (Number(message?.seq) > cursor) rows.push({ threadId, message })
+    }
+  }
+  rows.sort((a, b) => (a.message.seq || 0) - (b.message.seq || 0))
+  return rows.slice(0, Math.max(0, Math.min(50, Number(limit) || 20)))
+}
+
+/**
+ * 一次事件流要写出的全部帧（含游标），本地 SSE 与云端整包共用同一份构造：
+ * 两边帧内容不同就会出现"本地能收到回复、云上收不到"这种只在部署形态里复现的分裂。
+ * resumed 只在没有游标的首连时为 false（那一次需要重读快照）。
+ */
+export function regionStreamPlan(threadsDoc, since) {
+  const head = Number(threadsDoc?.seq) || 0
+  const firstLook = since === null || since === undefined
+  const pending = firstLook ? [] : regionPendingFrames(threadsDoc, since)
+  const newest = pending.length ? Math.max(head, ...pending.map((row) => Number(row.message.seq) || 0)) : head
+  return {
+    head,
+    frames: [
+      { seq: head, frame: { ...regionHelloFrame(head), resumed: !firstLook } },
+      ...pending.map((row) => ({ seq: Number(row.message.seq) || head, frame: { kind: 'message', threadId: row.threadId, message: row.message } })),
+      { seq: newest, frame: regionPingFrame(newest) },
+    ],
+  }
+}
+
+/** 单帧的 event-stream 文本：id 行就是 seq，EventSource 会把它当 lastEventId 回传成 since。 */
+export function regionFrameText(seq, frame) {
+  const at = Number(seq) || 0
+  return `id: id-${at}\ndata: ${JSON.stringify({ ...frame, cursor: `id-${at}` })}\n\n`
 }
 
 export function normalizeGroup(raw) {
@@ -154,8 +289,93 @@ const emptyList = (key) => ({ [key]: [] })
  * deps: { path, method, body, user, readDoc, writeDoc, json, fail, searchParams }
  */
 export async function handleRegionApi(deps) {
-  const { path, method, body, user, readDoc, writeDoc, json, fail, respond, searchParams, callModel, site } = deps
+  const { path, method, body, user, readDoc, writeDoc, json, fail, respond, searchParams, callModel, site, regionDisabled = false } = deps
+  /*
+   * 站长封禁闸。它必须在**服务端**拦，而不是只把导航栏藏起来：
+   * 自治区的界面是静态产物，任何人拿到 /region/index.html 都能直接打开，
+   * 只在前端隐藏入口等于没关。410 是"这里以前有、现在站长撤了"，
+   * 注入产物里的宿主脚本认出它就会把整块界面换成关停提示。
+   */
+  if (regionDisabled) return fail(410, '站长已关闭自治区', 'REGION_DISABLED')
   if (!user) return fail(401, '需要登录后使用自治区', 'login_required')
+
+  const regionBots = async () => {
+    const doc = await readDoc(REGION_DOC_KEYS.bots).catch(() => null)
+    return (Array.isArray(doc?.bots) ? doc.bots : []).map(normalizeBot).filter(Boolean)
+  }
+  const threadsDoc = async () => normalizeThreadsDoc(await readDoc(REGION_DOC_KEYS.threads).catch(() => null))
+
+  /** 追加消息并盖上全局递增 seq：seq 是 event-stream 补投帧的唯一游标，不能靠时间戳（同毫秒会撞）。 */
+  async function appendThread(threadId, messages) {
+    const doc = await threadsDoc()
+    const base = Number(doc.seq) || 0
+    const at = Date.now()
+    const stamped = messages.map((item, index) => ({ ...item, seq: base + index + 1, at: item.at || at + index }))
+    doc.seq = base + stamped.length
+    doc.threads = { ...doc.threads, [threadId]: [...(doc.threads[threadId] || []), ...stamped].slice(-400) }
+    await writeDoc(REGION_DOC_KEYS.threads, doc)
+    return stamped
+  }
+
+  /** 快照行：每个 bot 带上会话尾，正在打开的那条给整页——上游靠这两个字段决定能否进入对话。 */
+  async function snapshotRows(bots) {
+    const want = Number(searchParams?.get('messages'))
+    const tail = Number(searchParams?.get('tail')) || 20
+    const opened = new Set(text(searchParams?.get('open'), 600).split(',').filter(Boolean))
+    const doc = await threadsDoc()
+    return bots.map((bot) => {
+      const list = doc.threads[bot.threadId] || []
+      const size = opened.has(bot.threadId) || opened.has(bot.id) ? Math.max(Number.isFinite(want) ? want : tail, 50) : (Number.isFinite(want) && want >= 0 ? want || tail : tail)
+      if (size <= 0) return { ...bot, messages: [], hasMore: false }
+      const page = threadPage(list, size)
+      return { ...bot, messages: page.messages, hasMore: page.hasMore, ...(page.activeLeafId ? { activeLeafId: page.activeLeafId } : {}) }
+    })
+  }
+
+  async function snapshotGroups() {
+    const doc = await readDoc(REGION_DOC_KEYS.groups).catch(() => null)
+    const groups = (Array.isArray(doc?.groups) ? doc.groups : []).map(normalizeGroup).filter(Boolean)
+    const threads = await threadsDoc()
+    return groups.map((group) => {
+      const threadId = `thread_${group.id}`
+      const page = threadPage(threads.threads[threadId] || [], 20)
+      return { ...group, threadId, messages: page.messages, hasMore: page.hasMore }
+    })
+  }
+
+  /** 让共屿模型运行时替自治区回话：角色、人设与本地历史一起进 system/messages。 */
+  async function askModel(bot, threadId, prompt, sendId) {
+    const memory = await readDoc(REGION_DOC_KEYS.memory).catch(() => null)
+    const key = bot?.id || threadId
+    const history = (Array.isArray(memory?.threads?.[key]) ? memory.threads[key] : []).slice(-12)
+    const name = bot?.name || '自治区助手'
+    /*
+     * 模型不可达必须变成**一条看得见的回复**，而不是让异常冒出去：
+     * 以前网络错误直接抛出，界面收到一个 500，用户那边就是"消息发出去石沉大海"。
+     * 顺带把未处理拒绝挡住（一次失败会带走整个 worker 的其它请求）。
+     */
+    let answer = ''
+    let failure = ''
+    try {
+      answer = text(await callModel({
+        system: `你是自治区里的「${name}」。${bot?.role || ''}\n${bot?.soul || ''}\n只说你被赋予的角色该说的话；不确定就说不确定，不要编造。用与提问者相同的语言回答。`.slice(0, 4000),
+        messages: [
+          ...history.map((item) => ({ role: item.author === key || item.role === 'bot' ? 'assistant' : 'user', content: String(item.text || '') })),
+          { role: 'user', content: prompt },
+        ],
+        maxTokens: 900,
+      }) || '', 8000)
+    } catch (error) {
+      failure = text(error?.message || error, 200)
+    }
+    const at = Date.now()
+    const rows = [
+      wireMessage({ id: id('msg'), role: 'user', text: prompt, at, ...(sendId ? { sendId: text(sendId, 60) } : {}) }),
+      wireMessage({ id: id('msg'), role: 'bot', text: answer || `（没有拿到回复${failure ? `：${failure}` : ''}。这轮不算你的问题，重试或换一个模型档位。）`, at: at + 1 }),
+    ].filter(Boolean)
+    const [, reply] = await appendThread(threadId, rows)
+    return reply
+  }
 
   // 环境描述符：前端靠它决定要不要走云端登录/团队；私有部署里这些能力全部关闭，
   // 描述符给错会直接把团队视图变成空白。
@@ -191,7 +411,23 @@ export async function handleRegionApi(deps) {
   }
 
   if (path === '/region/api/auth/session') {
-    return json({ signedIn: true, user: { id: text(user.id, 60), name: text(user.name || user.handle || '共屿用户', 80), email: text(user.email, 160) }, pairing: false })
+    /*
+     * 上游 src/lib/session.ts:76 只认 `{kind:"session", id: string}`；
+     * 以前的 `{signedIn:true,...}` 落不进这个分支，被当成 loopback（"这台机器不是主人"），
+     * 云上因此一直显示「正在连接你的机器人…」。这里给出真会话：作用域给到 admin+client，
+     * 会话 id 跟随共屿登录人，有效期给 24 小时。
+     */
+    const now = Date.now()
+    return json({
+      kind: 'session',
+      id: text(user.id, 60) || 'coisle-owner',
+      label: text(user.name || user.handle || '共屿站长', 80),
+      email: text(user.email, 160),
+      scopes: ['admin', 'client'],
+      expiresAt: now + 24 * 3600 * 1000,
+      reactor: `p_${text(user.id, 40) || 'owner'}`,
+      pairing: false,
+    })
   }
   if (path === '/region/api/auth/logout' && method === 'POST') return json({ ok: true, note: '自治区跟随共屿登录状态' })
 
@@ -258,49 +494,62 @@ export async function handleRegionApi(deps) {
   }
 
   if (path === '/region/api/events') {
-    const since = text(searchParams?.get('since') || body?.since || '0', 40)
-    const cursor = Number(String(since).replace('cursor:', '')) || 0
     /*
-     * 云端撑不起长连接，但 EventSource 自己会按 retry 重连——
-     * 所以这里回一份**合法的 event-stream**：握手帧 + 一帧增量 + retry: 提示，然后立刻结束响应。
-     * 界面看到的就是一条会不断重开的流，等价于轮询回退，不需要改上游一行代码。
-     * 本地服务另有真 SSE（长连接 + 心跳），两边帧格式仍由 regionEvent* 两个纯函数统一。
+     * 这一条是"机器人不回话"的真正落点。上游 store.tsx:1199 写得很清楚：
+     * POST 的回执与 SSE 帧会赛跑，同一个 message.id 第二次到达时会被丢掉——
+     * 所以把新消息按 seq 补投进 event-stream 是安全的（不会重复显示），
+     * 而以前这里只有 hello+ping、**一帧消息都不投**，界面永远等不到回复。
+     * 游标必须用消息自己的 seq 当 SSE id：以前统一 +1 自增，客户端回传的 since
+     * 与文档里的 seq 不同源，重连时要么漏帧要么整段重放。
      */
-    // 上游 live-events.ts 第一行就写着：EventSource 会隐藏 SSE 注释心跳，
-    // 活性只认服务端显式发的 kind:"ping" 帧（40 秒听不到就判 stale）。
-    // 这里以前发自创的 kind:"heartbeat"，界面因此一直显示「仍然无法连接」。
-    // 首次连接（没有游标）给 resumed:false，触发一次快照重读把界面拉起来；
-    // 重连时客户端会带上游标（since / lastEventId），这时给 resumed:true，
-    // 否则每 3 秒重连都重读一遍快照，白打接口。
-    const firstLook = !String(searchParams?.get('since') || '').trim()
-    const hello = { ...regionHelloFrame(cursor), resumed: firstLook ? false : true }
-    const built = regionStreamFrames(cursor, [hello])
-    // regionStreamFrames 内部自己 +1，这里传"上一帧用过的游标"，不能再 +1（否则 id 跳号）
-    const beat = regionStreamFrames(built.cursor, [regionPingFrame(built.cursor)], { header: false })
-    const bodyText = built.text + beat.text
+    const since = regionCursorSeq(searchParams?.get('since') || searchParams?.get('lastEventId') || body?.since)
+    const doc = await threadsDoc()
+    const plan = regionStreamPlan(doc, since)
+    const streamText = `retry: ${EMBED_POLL_RETRY_MS}\n\n` + plan.frames.map((item) => regionFrameText(item.seq, item.frame)).join('')
     if (typeof respond === 'function') {
-      return respond(200, {
-        'content-type': 'text/event-stream; charset=utf-8',
-        'cache-control': 'no-cache, no-transform',
-        'x-accel-buffering': 'no',
-        'x-coisle-realtime': 'reconnect-polling',
-      }, bodyText)
+      return respond(200, { ...regionStreamHeaders(), 'x-coisle-realtime': 'reconnect-polling' }, streamText)
     }
     await new Promise((resolve) => setTimeout(resolve, Math.min(20000, Number(searchParams?.get('waitMs')) || 1200)))
-    return json({ frames: [regionHelloFrame(cursor), regionPingFrame(cursor + 1)], cursor: `id-${cursor + 2}`, mode: 'polling', capabilities: { streaming: false, reason: '该宿主未提供流式响应；界面按重连式读取' } })
+    return json({
+      frames: plan.frames.map((item) => ({ ...item.frame, cursor: `id-${item.seq}` })),
+      cursor: `id-${plan.head}`,
+      mode: 'polling',
+      capabilities: { streaming: false, reason: '该宿主未提供流式响应；界面按重连式读取' },
+    })
   }
 
   if (path === '/region/api/bots') {
     const doc = await readDoc(REGION_DOC_KEYS.bots).catch(() => null)
     const bots = (Array.isArray(doc?.bots) ? doc.bots : []).map(normalizeBot).filter(Boolean)
-    if (method === 'GET') return json({ bots })
+    if (method === 'GET') return json({ bots: await snapshotRows(bots), groups: await snapshotGroups(), sections: [] })
     if (method === 'POST') {
       const bot = normalizeBot({ ...body, id: id('bot') })
       if (!bot) return fail(400, '机器人需要名字', 'NO_NAME')
       await writeDoc(REGION_DOC_KEYS.bots, { version: 1, bots: [...bots, bot] })
-      return json({ bot })
+      return json({ bot: { ...bot, messages: [], hasMore: false }, paused: false })
     }
     return fail(405, '方法不允许')
+  }
+
+  /*
+   * 会话整页：上游 chat-snapshot.ts:30 在点开短会话时会打这个接口。
+   * 以前根本没有它，返回的是 catch-all 的 `{unavailable:true}`，界面拿不到 messages，
+   * 于是"有机器人但打不开对话"。分页语义对齐上游 server/thread-history.ts:15。
+   */
+  const threadMatch = path.match(/^\/region\/api\/threads\/([^/]+)\/messages$/)
+  if (threadMatch && method === 'GET') {
+    const threadsDoc = normalizeThreadsDoc(await readDoc(REGION_DOC_KEYS.threads).catch(() => null))
+    const threadId = decodeURIComponent(threadMatch[1])
+    return json(threadPage(threadsDoc.threads[threadId] || [], searchParams?.get('limit') || 50, searchParams?.get('before') || ''))
+  }
+  if (threadMatch && method === 'POST') {
+    const threadId = decodeURIComponent(threadMatch[1])
+    const prompt = text(body?.text || body?.content, 8000)
+    if (!prompt) return fail(400, '说点什么再发送', 'NO_MESSAGE')
+    if (typeof callModel !== 'function') return fail(400, '尚未配置可用模型', 'NO_PROFILE')
+    const bot = (await regionBots()).find((item) => item.threadId === threadId) || null
+    const answer = await askModel(bot, threadId, prompt, body?.sendId)
+    return json({ message: answer, threadId })
   }
 
   const botMatch = path.match(/^\/region\/api\/bots\/([^/]+)(?:\/(.+))?$/)
@@ -326,22 +575,13 @@ export async function handleRegionApi(deps) {
       const prompt = text(body?.text || body?.content || body?.message, 8000)
       if (!prompt) return fail(400, '说点什么再发送', 'NO_MESSAGE')
       const bot = bots[index]
-      const memory = await readDoc(REGION_DOC_KEYS.memory).catch(() => null)
-      const thread = (Array.isArray(memory?.threads?.[bot.id]) ? memory.threads[bot.id] : []).slice(-12)
-      const answer = text(await callModel({
-        system: `你是自治区里的「${bot.name}」。${bot.role || ''}\n${bot.soul || ''}\n只说你被赋予的角色该说的话；不确定就说不确定，不要编造。`.slice(0, 4000),
-        messages: [...thread.map((item) => ({ role: item.author === bot.id ? 'assistant' : 'user', content: item.text })), { role: 'user', content: prompt }],
-        maxTokens: 900,
-      }) || '', 8000)
-      const at = new Date().toISOString()
-      const entries = [
-        { id: id('msg'), author: text(body?.author || user.id, 60), text: prompt, at },
-        { id: id('msg'), author: bot.id, text: answer, at },
-      ]
-      const threads = { ...(memory?.threads || {}) }
-      threads[bot.id] = [...thread, ...entries].slice(-200)
-      await writeDoc(REGION_DOC_KEYS.memory, { ...(memory || {}), threads, updatedAt: at })
-      return json({ messages: entries, engine: 'coisle' })
+      /*
+       * 上游 store.tsx:2346 只认这一种回执：`{message, threadId}` → dispatch messageAdded。
+       * 以前回的是 `{messages:[{author,...}]}`，字段名对不上，界面收下响应却没有任何一条消息进状态，
+       * 表现就是"发出去石沉大海"。threadId 也必须回，否则它不知道往哪条会话上挂。
+       */
+      const reply = await askModel(bot, bot.threadId, prompt, body?.sendId)
+      return json({ message: reply, threadId: bot.threadId, engine: 'coisle' })
     }
     if (sub === 'read' || sub === 'interrupt') return json({ ok: true })
     // 需要子进程的操作在沙箱里明确拒绝，而不是假装成功
@@ -349,14 +589,14 @@ export async function handleRegionApi(deps) {
   }
 
   if (path === '/region/api/groups') {
+    if (method === 'GET') return json({ groups: await snapshotGroups() })
     const doc = await readDoc(REGION_DOC_KEYS.groups).catch(() => null)
     const groups = (Array.isArray(doc?.groups) ? doc.groups : []).map(normalizeGroup).filter(Boolean)
-    if (method === 'GET') return json({ groups })
     if (method === 'POST') {
       const group = normalizeGroup({ ...body, id: id('grp') })
       if (!group) return fail(400, '团队需要标题', 'NO_TITLE')
       await writeDoc(REGION_DOC_KEYS.groups, { version: 1, groups: [...groups, group] })
-      return json({ group })
+      return json({ group: { ...group, threadId: `thread_${group.id}`, messages: [], hasMore: false } })
     }
     return fail(405, '方法不允许')
   }
@@ -369,7 +609,10 @@ export async function handleRegionApi(deps) {
     if (!group) return fail(404, '团队不存在', 'GROUP_NOT_FOUND')
     const tail = groupMatch[2] || ''
     if (!tail && method === 'GET') return json({ group })
-    if (tail === '/messages' && method === 'GET') return json({ messages: [], hasMore: false })
+    if (tail === '/messages' && method === 'GET') {
+      const doc = await threadsDoc()
+      return json(threadPage(doc.threads[`thread_${group.id}`] || [], searchParams?.get('limit') || 50, searchParams?.get('before') || ''))
+    }
     if (tail === '/queue' && method === 'POST') return json({ ok: false, unavailable: true, reason: '自治区没有常驻队列；请直接发消息，由服务端按成员顺序执行。' })
     if (tail.startsWith('/queue/') || tail === '/steer' || tail === '/interrupt') return json({ ok: true })
     if (typeof callModel === 'function') {
@@ -382,21 +625,30 @@ export async function handleRegionApi(deps) {
         .slice(0, 3)
       const prompt = text(body?.text || body?.content || body?.message, 4000)
       if (!prompt) return fail(400, '说点什么再发送', 'NO_MESSAGE')
-      const at = new Date().toISOString()
-      const messages = [{ id: id('msg'), author: text(body?.author || user.id, 60), text: prompt, at }]
+      const at = Date.now()
+      const rows = [wireMessage({ id: id('msg'), role: 'user', text: prompt, at })]
       for (const member of roster) {
-        const answer = text(await callModel({
-          system: `你是自治区团队「${group.title}」里的「${member.name}」。${member.role || ''}\n只从你的职责出发说 3 句以内，允许指出别人的漏洞；不确定就说不确定。`.slice(0, 3000),
-          messages: [...messages.slice(-8).map((item) => ({ role: item.author === member.id ? 'assistant' : 'user', content: item.text })), { role: 'user', content: prompt }],
-          maxTokens: 420,
-        }) || '', 3000)
-        if (answer) messages.push({ id: id('msg'), author: member.id, text: answer, at })
+        let answer = ''
+        let failure = ''
+        try {
+          answer = text(await callModel({
+            system: `你是自治区团队「${group.title}」里的「${member.name}」。${member.role || ''}\n只从你的职责出发说 3 句以内，允许指出别人的漏洞；不确定就说不确定。用与提问者相同的语言回答。`.slice(0, 3000),
+            messages: rows.slice(-8).map((item) => ({ role: item.role === 'user' ? 'user' : 'assistant', content: item.text })),
+            maxTokens: 420,
+          }) || '', 3000)
+        } catch (error) {
+          failure = text(error?.message || error, 160)
+        }
+        const line = answer || `（${member.name} 这一轮没跑通${failure ? `：${failure}` : ''}）`
+        rows.push(wireMessage({ id: id('msg'), role: 'bot', text: line, at: at + rows.length }))
       }
+      // 落到同一条会话线程里，实时流才投得出这一轮（以前只写 memory，事件流看不见）
+      const saved = await appendThread(`thread_${group.id}`, rows.filter(Boolean))
       const memory = await readDoc(REGION_DOC_KEYS.memory).catch(() => null)
       const threads = { ...(memory?.threads || {}) }
-      threads[group.id] = [...(Array.isArray(threads[group.id]) ? threads[group.id] : []), ...messages].slice(-200)
-      await writeDoc(REGION_DOC_KEYS.memory, { ...(memory || {}), threads, updatedAt: at })
-      return json({ messages, engine: 'coisle', roster: roster.map((item) => item.name) })
+      threads[group.id] = [...(Array.isArray(threads[group.id]) ? threads[group.id] : []), ...rows].slice(-200)
+      await writeDoc(REGION_DOC_KEYS.memory, { ...(memory || {}), threads, updatedAt: new Date().toISOString() })
+      return json({ messages: saved, threadId: `thread_${group.id}`, engine: 'coisle', roster: roster.map((item) => item.name) })
     }
     return json({ ok: false, unavailable: true, reason: '尚未配置可用模型，团队回合无法执行。' })
   }
@@ -413,8 +665,18 @@ export async function handleRegionApi(deps) {
 
   // 其余能力：给出结构正确的空值，界面能正常渲染；不返回 500，也不假装可用
   const EMPTY_SHAPES = {
-    '/region/api/instances': () => json({ instances: [] }),
-    '/region/api/cli-candidates': () => json({ candidates: [], unavailable: true }),
+    // 引擎清单：bot 的 modelSelection.instanceId 指向这一台，返回空表会让引擎状态栏无处可查。
+    // 这里如实说明它是"共屿站点模型"，不是本地 CLI 引擎。
+    '/region/api/instances': () => ({
+      instances: [{
+        instanceId: 'coisle',
+        driverKind: 'api',
+        displayName: '共屿模型',
+        models: { default: 'coisle', options: [{ id: 'coisle', label: '共屿站点模型' }] },
+        snapshot: { state: 'available', authenticated: true },
+      }],
+    }),
+    '/region/api/cli-candidates': () => ({ candidates: [], unavailable: true }),
     '/region/api/themes': () => json({ themes: [], active: 'coisle' }),
     '/region/api/sidebar-sections': () => json({ sections: [] }),
     '/region/api/announcements': () => json({ announcements: [] }),

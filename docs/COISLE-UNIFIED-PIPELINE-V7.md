@@ -868,3 +868,89 @@ dispatch 结果带 worker 的 taskTitle/summary/gaps，组装端不再只拿到�
 
 仍未解决（不粉饰）：`elk-IJKZMXRS-*.js` 引用的 `./elk-api.js`、`./elk-worker.min.js` 在**上游产物里就不存在**
 （已比对 mybot/dist，同样缺 2 个），那是上游打包遗留，不是本次裁剪造成的；云上自治区实时通道依旧见 §19/§20。
+
+## 23. v6.28.0 · 自治区"机器人用不了"是契约写错，讲授"没变化"是在给想象中的学生讲课
+
+站长的原话是三件事：自治区压根没法用、讲授方式还是没变化（费劲/不直观/不生动/不共情）、
+站长要能把自治区封禁掉（且巡检/修复/询问现在都不好）。这次先把证据挖干净再动手。
+
+### 自治区：五处形状错误，没有一处是网络问题
+
+读上游 mybot 的**源码契约**（不是猜产物），对 `functions/region-api.mjs` 逐条比对：
+
+1. **bot 行缺 `threadId` / `messages`**。上游把 bot 当"带会话的行"渲染
+   （`src/state/chat-snapshot.ts:23` 读 `bot.messages`，点开按 `bot.threadId` 拉整页）。
+   我没给这两个字段 → 列表里有名字，点进去永远没有会话。threadId 现在由 id **确定性推导**
+   （`thread_<id>`）：给随机值等于每次刷新换一条线程，历史当场消失。
+2. **bot 行缺 `modelSelection`**。上游 `Bot` 接口里它是必填（`store.tsx:119+`），组件直接写
+   `bot.modelSelection.instanceId`。缺了就抛 `Cannot read properties of undefined (reading 'instanceId')`
+   → 整页变「此页面出错了」。**这个只在列表非空时发作**，所以之前一直"空着的时候看着正常"。
+   顺带：`unread`、`title`、`avatarUrl`、`color`（必须是上游 `MAUS_COLORS` 之一）也补齐了。
+3. **发消息的回执字段名是我编的**。上游 `store.tsx:2346` 只认 `{message, threadId}`；
+   我回的是 `{messages:[{author,text,at:ISO}]}` → 响应收下、一条消息都不进状态，
+   表现就是"发出去石沉大海"。`at` 也必须是**毫秒数**（`store.tsx:29` `at: number`）。
+4. **事件流一帧消息都不投**。`/region/api/events` 以前只发 hello+ping。
+   上游 `store.tsx:1199` 明确写着"POST 回执与 SSE 帧会赛跑，按 message.id 去重"——
+   也就是说**补投是契约允许且需要的**，不投才是 bug。现在按消息自带的 `seq` 补投
+   `{kind:"message",threadId,message}`，SSE 的 `id:` 行就是那个 seq。
+   顺手修掉一个自己埋的雷：`normalizeThreadsDoc` 以前每次读都重新编号 seq，
+   游标越追越远，客户端下次 `since` 回来永远大于所有 seq → 补投恒为空。改成**保留已有 seq**，并上了幂等锁。
+5. **会话回执形状错**。上游 `src/lib/session.ts:76` 只认 `{kind:"session", id:string}`；
+   我给的是 `{signedIn:true}`，落不进分支就被判成 loopback（"这台机器不是主人"），
+   云上就一直卡在「正在连接你的机器人…」。
+
+另外 `/region/api/instances` 与 `/region/api/cli-candidates` 在空形状表里多套了一层 `json()`，
+被外层再包一次后前端只拿到 `{}`——这是之前"7 个静默端点"同一类错误的残留。
+模型不可达现在回一条**看得见的说明**而不是抛出异常（异常会变成 500 + 未处理拒绝，用户端只剩沉默）。
+
+实测（本地 8801，真浏览器）：`/region/index.html` 不再崩、机器人行进收件箱、
+会话气泡带时间戳与角色、不再出现「正在连接你的机器人…」；
+`curl` 侧确认 `POST /region/api/bots/:id/messages` 回 `{message,threadId}` 且 `at` 是数字，
+`GET /region/api/threads/.../messages` 按 `thread-history.ts:15` 的语义回 `{messages,hasMore,activeLeafId}`，
+SSE 里能看到 `kind:"message"` 帧。真实模型回复还没验：本地 profile 指向没在跑的 Ollama，
+所以那一句现在是诚实的降级文案——要等部署到云上（公共 API 已配置）再确认。
+
+### 讲授：`lesson-prompt.mjs` 里写死了一个假学生
+
+`buildSectionPrompt` 第 145 行原文是：
+
+> 要求（学生是"可能对数字紧张（不要假设一定如此）、想要直观、容易走神"的）
+
+也就是说**每一节正文都在给一个想象中的学生写**。`learnerBrief` 只进过大纲
+（`lesson.mjs:1598`），`generateSection`（`:1610`）压根没这个参数；导演算出的 `affect`
+在 `ChatView.jsx:1336` 被丢掉，从没进过 `/api/teach/lesson`。这就是"没变化"的机制解释。
+
+改了三处，都在生成侧而不是措辞侧：
+- `generateSection` 收 `learnerBrief` + `affect`；没有数据时**禁止装懂**，
+  必须先放一个 `diagnostic` 30 秒小测把状态问出来；
+- `sectionIntent(index,total)`：开场立锚点、中间讲机制/造对比/用起来、收口只做连接与一个 5 分钟动作
+  ——以前每节都套同一段五条要求，五份 fixture 的块序列几乎一模一样；
+- `toneRules(affect)`：把情绪翻译成**写作约束**（困惑→句子≤20字、一次一件事；
+  挫败→先指出做对的那一步并把本节压到 2 块、不加作业；焦虑→不许出现排名/分数；无聊→跳过铺垫提难度），
+  而不是加一句安慰话。
+- 前端不再把所有 `quiz` 剥到课程末尾集中作答（`ChatView.jsx:4036`），小狗题回到各自章节里；
+  每题提交时 `onQuiz` 本来就在写 `recordQuizOutcome`，删掉尾部面板不会丢账本，只会少一次重复出题。
+- `diagnostic` / `post_check` / `compare` 进块清单——渲染器早就有了（`UiDocument.jsx:597-600`、
+  `ui-protocol.mjs:1479-1483` 的 normalizeQuiz/normalizeCompare），只是从没告诉模型能用。
+
+### 站长封禁：只藏按钮不算关掉
+
+站点策略新增 `regionEnabled`（`normalizeSitePolicy`，默认 true，读旧数据不崩）。
+关掉的生效路径是三层：`/region/api/*` 一律 **410 REGION_DISABLED**（云端读站点文档、
+本地读 `site_policy.json`，同一份 normalize）→ `/api/health.regionEnabled` → Shell 把入口整块摘掉并拒绝导航；
+另外 `dev/region-sync.mjs` 注入产物里的宿主脚本会探活一次，410 就把整块界面换成「自治区已被站长关闭」——
+因为静态产物是任何人拿到 URL 都能直接打开的，服务端不拒绝就关不住。
+入口在管理面板 → 自治区卡片（封禁/重新开放），云端 PUT 后刷新 `setSiteProfileCache`，
+否则会出现"已封禁但 /api/health 还报开放"。
+
+`dev/cloud-harness.mjs` 399/399（新增 6 条聊天链路锁 + 7 条封禁锁），`dev/region-api-test.mjs` 17+ 全过，
+新增 `dev/lesson-tone-test.mjs` 4 条（含接线锁：只改提示词没人传参等于没改）。
+
+### 还没做（不粉饰）
+
+- 云上真实模型回复待部署后确认；`elk-api.js` / `elk-worker.min.js` 在上游产物里本来就缺，不是本次造成。
+- 云上自治区实时通道仍是老问题（上游只走 WebSocket，边缘函数不能升级 WS）：
+  现在**答案靠 POST 回执 + 事件流补投**能到达界面，但"打字中"这种真流式仍需上游改 `live-events.ts`。
+- 巡检/修复/询问的四个缺口没补：`/api/admin/inspect` 前端没有调用方、
+  `diagnose` 只采 300 行日志且提示词写死、修复提案永远 `humanApprovalRequired` 且无处渲染、
+  询问没有管理员问答通路。UI 去重（10 项清单，含 4 套并行动效库与 19 个重名文件）本轮一行未动。

@@ -280,7 +280,8 @@ await check('region environment descriptor', '/region/.well-known/openmausbot/en
 await check('region brand is private', '/region/api/brand', { user }, 200, (d) => d.name === '共屿自治区' && d.privateDeployment === true && !d.docs)
 // 自治区崩溃排查：先能分清「函数活着但产物没部署」和「整条链路挂了」。
 await check('region health reports bridge and version', '/region/api/health', { user }, 200, (d) => d.ok === true && d.bridge === 'coisle.region.v1' && d.manifest === '/region/region-manifest.json' && typeof d.version === 'string' && d.capabilities.harnessEngines === false)
-await check('region session follows coisle login', '/region/api/auth/session', { user }, 200, (d) => d.signedIn === true && Boolean(d.user?.id))
+// 上游 src/lib/session.ts:76 只认 kind:"session"：给 signedIn 会被判成 loopback，界面卡在"正在连接你的机器人…"
+await check('region session follows coisle login', '/region/api/auth/session', { user }, 200, (d) => d.kind === 'session' && Boolean(d.id) && Array.isArray(d.scopes) && d.scopes.includes('client') && typeof d.expiresAt === 'number')
 await check('region config is its own store', '/region/api/config', { user, method: 'PUT', body: { provider: 'openai', baseUrl: 'https://api.example.com/v1', model: 'own-model', apiKey: 'reg-key-1' } }, 200, (d) => d.provider === 'openai' && d.model === 'own-model' && d.hasKey === true && !d.apiKey)
 await check('region config never leaks the key', '/region/api/config', { user }, 200, (d) => d.hasKey === true && d.apiKey === null && JSON.stringify(d).includes('reg-key-1') === false)
 await check('region config does not touch coisle config', '/api/config', { user }, 200, (d) => Array.isArray(d.profiles) && d.profiles.every((p) => p.model !== 'own-model'))
@@ -295,7 +296,43 @@ await checkStream('region events returns a reconnectable event-stream', '/region
   if (chunks.length < 2) return false
   const first = JSON.parse(chunks[0].slice(6))
   const second = JSON.parse(chunks[1].slice(6))
-  return first.kind === 'hello' && typeof first.resumed === 'boolean' && typeof first.cursor === 'string' && second.kind === 'ping' && Number(second.cursor.replace('id-', '')) > Number(first.cursor.replace('id-', ''))
+  if (first.kind !== 'hello' || typeof first.resumed !== 'boolean' || typeof first.cursor !== 'string') return false
+  // 带 since 的重连不能再触发快照
+  if (first.resumed !== true) return false
+  // 活性只认 ping（EventSource 会隐藏 SSE 注释心跳）
+  if (second.kind !== 'ping') return false
+  // 游标同源即可，不要求严格递增：id 就是文档里的消息 seq，无增量时 hello 与 ping 同序号是正确的
+  return /^id-?\d+$/.test(second.cursor || '') && /id: id-\d+\ndata: /.test(text)
+})
+
+/*
+ * 机器人聊天链路：这三步以前全是断的——bot 行没有 threadId（点不进会话）、
+ * 发消息回的是自创的 {messages:[{author}]}（界面收下却什么都不显示）、
+ * 事件流一帧消息都不投（回复永远不到）。逐环上锁。
+ */
+// 链路自检先把模型收回站点档：上面那步把 region 自带 API 指到了占位域名，
+// 那个域名根本连不通，留着它就只能测到"网络失败"而不是契约本身。
+// 引擎清单必须是真载荷：表里的项以前套了一层 json()，被外层再包一次后前端只拿到 {}，
+// bot 的 modelSelection.instanceId 因此无处可查。
+await check('region instances lists the coisle engine row', '/region/api/instances', { user }, 200, (d) => Array.isArray(d.instances) && d.instances.some((row) => row.instanceId === 'coisle' && row.snapshot?.state === 'available'))
+await check('region chat chain runs on the site model', '/region/api/config', { user, method: 'PUT', body: { provider: 'coisle' } }, 200, (d) => d.provider === 'coisle')
+const chatBot = await check('region bot row carries an openable thread', '/region/api/bots', { user, method: 'POST', body: { name: '接线链路机器人', role: '验证链路' } }, 200, (d) => d.bot?.id && typeof d.bot.threadId === 'string' && d.bot.threadId.startsWith('thread_') && Array.isArray(d.bot.messages) && typeof d.bot.title === 'string' && 'avatarUrl' in d.bot)
+const chatBotId = String(chatBot?.bot?.id || '')
+const chatThreadId = String(chatBot?.bot?.threadId || '')
+const sentReply = await check('region send answers in the wire shape', `/region/api/bots/${encodeURIComponent(chatBotId)}/messages`, { user, method: 'POST', body: { text: '链路自检：请回一句', sendId: 'harness-send-1' } }, 200, (d) => d.message?.id && d.message.role === 'bot' && d.message.kind === 'text' && typeof d.message.at === 'number' && d.threadId === chatThreadId)
+const replyId = String(sentReply?.message?.id || '')
+const replySeq = Number(sentReply?.message?.seq) || 0
+await check('region thread page reads back in order', `/region/api/threads/${encodeURIComponent(chatThreadId)}/messages?limit=50`, { user }, 200, (d) => Array.isArray(d.messages) && d.messages.length === 2 && d.messages[0].role === 'user' && d.messages[1].id === replyId && d.hasMore === false && d.activeLeafId === replyId)
+await check('region snapshot tail includes the new messages', '/region/api/bots?messages=20&tail=20', { user }, 200, (d) => {
+  const row = (d.bots || []).find((item) => item.id === chatBotId)
+  return Boolean(row) && row.messages.length === 2 && row.hasMore === false
+})
+await checkStream('region events replays the reply frame past the cursor', '/region/api/events?since=id-0', { user }, 200, (text) => {
+  const chunks = text.split('\n\n').map((block) => block.split('\n').find((line) => line.startsWith('data: '))).filter(Boolean)
+  const frames = chunks.map((line) => JSON.parse(line.slice(6)))
+  // 同一条回复也已在 POST 回执里给过：上游 store.tsx:1199 按 message.id 去重，补投不会重复显示
+  const hit = frames.find((frame) => frame.kind === 'message' && frame.message?.id === replyId)
+  return Boolean(hit) && hit.threadId === chatThreadId && (replySeq ? text.includes(`id: id-${replySeq}`) : true)
 })
 await checkStream('region liveness stream opens with a hello frame', '/region/api/places/cloud/events?bot=b1&since=id-0', { user }, 200, (text) => {
   if (!text.startsWith('retry: ')) return false
@@ -344,6 +381,13 @@ const adminHeaders = { 'x-coisle-admin-token': adminLogin?.token || '' }
 await check('non-owner admin identity stays hidden', '/api/admin/identity', { user: { id: 'u2' } }, 200, (d) => d.isAdmin === false && d.isOwner === false)
 await check('non-owner admin login is blocked', '/api/admin/auth/login', { user: { id: 'u2' }, method: 'POST', body: { password: 'site-admin-test' } }, 403, (d) => d.code === 'ADMIN_NOT_OWNER')
 await check('unauthorized admin site is hidden', '/api/admin/site', { user: { id: 'u2' } }, 404, (d) => d.code === 'not_found')
+// 自治区封禁：必须服务端真的拒绝（静态产物谁都能直接打开，只藏导航等于没关）
+await check('admin region gate reads current state', '/api/admin/region', { user, headers: adminHeaders }, 200, (d) => typeof d.regionEnabled === 'boolean')
+await check('owner can ban the region', '/api/admin/region', { user, method: 'PUT', body: { regionEnabled: false }, headers: adminHeaders }, 200, (d) => d.regionEnabled === false)
+await check('banned region refuses every api call', '/region/api/bots', { user }, 410, (d) => d.code === 'REGION_DISABLED')
+await check('banned region exposes the flag to the client', '/api/health', {}, 200, (d) => d.regionEnabled === false)
+await check('owner can reopen the region', '/api/admin/region', { user, method: 'PUT', body: { regionEnabled: true }, headers: adminHeaders }, 200, (d) => d.regionEnabled === true)
+await check('reopened region answers again', '/region/api/bots', { user }, 200, (d) => Array.isArray(d.bots))
 await check('site policy defaults', '/api/admin/site/policy', { user, headers: adminHeaders }, 200, (d) => d.policy?.enabled === true && d.policy?.limits?.dailyRequests > 0)
 await check('site policy pause', '/api/admin/site/policy', { user, method: 'PUT', body: { enabled: false }, headers: adminHeaders }, 200, (d) => d.policy?.enabled === false)
 await check('site chat blocked when paused', '/api/chat', { user: { id: 'u2' }, method: 'POST', body: {} }, 403, (d) => d.code === 'site_api_disabled')

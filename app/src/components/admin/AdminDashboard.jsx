@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import {
   Activity, AlertTriangle, ArrowUpRight, CalendarDays, CheckCircle2, Download, Gauge, Heart, KeyRound, LogIn,
-  RefreshCw, Search, ShieldCheck, Stethoscope, Upload, Users,
+  Bot, RefreshCw, Search, ShieldCheck, Stethoscope, Upload, Users,
 } from 'lucide-react'
-import { getAdminRestrictions, getAdminUsageSeries, runAdminDiagnose, setAdminUserRestriction } from '../../lib/api.js'
+import { getAdminRegion, getAdminRestrictions, getAdminUsageSeries, runAdminDiagnose, saveAdminRegion, setAdminUserRestriction } from '../../lib/api.js'
 import { useApp } from '../../lib/app-context.jsx'
 import './admin-dashboard.css'
 
@@ -133,6 +133,9 @@ export default function AdminDashboard({
   const [diagnoseBusy, setDiagnoseBusy] = useState(false)
   const [diagnoseErr, setDiagnoseErr] = useState('')
   const [donateBusy, setDonateBusy] = useState(false)
+  const [regionOn, setRegionOn] = useState(true)
+  const [regionBusy, setRegionBusy] = useState(false)
+  const [regionErr, setRegionErr] = useState('')
   const [donateForm, setDonateForm] = useState({ enabled: false, title: '支持 COISLE', note: '', qr: '' })
   const { social, saveDonate } = useApp()
 
@@ -148,6 +151,9 @@ export default function AdminDashboard({
       .then((payload) => { if (alive) setSeries(Array.isArray(payload?.rows) ? payload.rows : []) })
       .catch(() => { if (alive) setSeries([]) })
       .finally(() => { if (alive) setLoading(false) })
+    getAdminRegion()
+      .then((payload) => { if (alive) setRegionOn(payload?.regionEnabled !== false) })
+      .catch(() => { /* 读不到就按开启显示，不假装知道 */ })
     getAdminRestrictions()
       .then((payload) => {
         if (!alive) return
@@ -158,6 +164,20 @@ export default function AdminDashboard({
       .catch(() => {})
     return () => { alive = false }
   }, [])
+
+  const toggleRegion = () => {
+    setRegionBusy(true)
+    setRegionErr('')
+    const next = !regionOn
+    saveAdminRegion({ regionEnabled: next })
+      .then((payload) => {
+        setRegionOn(payload?.regionEnabled !== false)
+        showToast(next ? '自治区已重新开放。' : '自治区已封禁：接口一律 410，入口已从导航消失。', 'info')
+        onRefresh?.()
+      })
+      .catch((error) => setRegionErr(error?.message || '没能改到站点策略：只有站长账号可以封禁自治区。'))
+      .finally(() => setRegionBusy(false))
+  }
 
   const daily = useMemo(() => {
     const keys = lastDays(range)
@@ -502,6 +522,17 @@ export default function AdminDashboard({
             <button type="button" className="adm-ghost" onClick={exportLogs}><Download size={12} /> 导出日志</button>
           </div>
           <p className="adm-note"><CalendarDays size={11} /> 全站限流与公共 API 限额同时受此处与站点策略控制。</p>
+        </article>
+        <article className="adm-card adm-region">
+          <header><div><h3>自治区</h3><p>上游界面沙箱；关掉后接口一律 410，入口从导航消失。</p></div></header>
+          <p className="adm-note"><Bot size={11} /> {regionOn ? '当前：开放。机器人对话走共屿模型运行时。' : '当前：已封禁。任何人打开静态地址也只能看到关停提示。'}</p>
+          {regionErr ? <p className="adm-err">{regionErr}</p> : null}
+          <div className="adm-action-row">
+            <button type="button" className={regionOn ? 'adm-ghost' : 'adm-primary'} onClick={toggleRegion} disabled={regionBusy}>
+              {regionBusy ? '处理中…' : regionOn ? '封禁自治区' : '重新开放'}
+            </button>
+          </div>
+          <p className="adm-note">封禁在服务端生效，不是只藏按钮：数据与模型调用会一起断掉。</p>
         </article>
         <article className="adm-card adm-diagnose">
           <header>

@@ -49,11 +49,13 @@ export default function RegionView({ onNavigate, cloud = true, user = null, them
   const [brief, setBrief] = useState('')
   // 沙箱自报的实时状态：reconnecting / offline / 空（没渲染出来或已连上）
   const [liveState, setLiveState] = useState('')
+  // 站长封禁态：为真时整个界面不加载 iframe，只给关停说明（真拦截在服务端 410）
+  const [banned, setBanned] = useState(false)
   // 嵌入面不再自己决定要不要加载：先向全站调度层申请额度（分流 + 节流），
   // 拿不到额度就只给降级出口，不去起 iframe——防崩溃靠"少开"，不是靠"开了再救"。
   const [policy, setPolicy] = useState({ phase: 'checking', mode: '', reason: '', note: '', retryAfterMs: 0, pollIntervalMs: 0 })
 
-  const slot = useEmbedSlot('region')
+  const slot = useEmbedSlot('region', { disabled: banned })
   useEffect(() => {
     if (slot.checking) { setPolicy((current) => ({ ...current, phase: 'checking' })); return }
     setPolicy({
@@ -71,6 +73,18 @@ export default function RegionView({ onNavigate, cloud = true, user = null, them
     if (!frame?.contentWindow) return
     try { frame.contentWindow.postMessage({ bridge: BRIDGE, ...payload }, frame.src) } catch { /* frame not attached */ }
   }, [])
+
+  // 封禁态：/region/api/health 回 410 = 站长关掉了这一片，直接给终态而不是转圈
+  useEffect(() => {
+    let cancelled = false
+    api('/region/api/health').then(() => {
+      if (!cancelled) setBanned(false)
+    }).catch((error) => {
+      if (cancelled) return
+      if (error?.status === 410 || error?.code === 'REGION_DISABLED') setBanned(true)
+    })
+    return () => { cancelled = true }
+  }, [attempt])
 
   // 产物自检：静态文件在不在、指纹是什么、同步脚本留下了哪些警告。
   useEffect(() => {
@@ -173,7 +187,7 @@ export default function RegionView({ onNavigate, cloud = true, user = null, them
   useEffect(() => {
     if (ready) return undefined
     // 还没批下来、或被节流挡住时，iframe 根本没挂载——这时"没握手"不是崩溃。
-    if (policy.phase === 'checking' || policy.phase === 'denied') return undefined
+    if (banned || policy.phase === 'checking' || policy.phase === 'denied') return undefined
     const timer = setTimeout(() => {
       const reason = classifyFailure(frameRef.current)
       // 界面自己跑得好、只是没跟宿主握手：这不是崩溃。
@@ -195,7 +209,7 @@ export default function RegionView({ onNavigate, cloud = true, user = null, them
       reportEvent({ type: 'region.degraded', actor: 'system', payload: { reason, reloads: reloadsRef.current } })
     }, READY_MS)
     return () => clearTimeout(timer)
-  }, [ready, attempt, policy.phase])
+  }, [ready, attempt, policy.phase, banned])
 
   useEffect(() => {
     const onMessage = (event) => {
@@ -255,6 +269,27 @@ export default function RegionView({ onNavigate, cloud = true, user = null, them
 
   const degraded = status.phase === 'degraded'
   const throttled = policy.phase === 'denied'
+
+  // 站长封禁是终态：不申请额度、不挂 iframe、不重试，只说明去哪儿恢复。
+  if (banned) {
+    return (
+      <div className="region-shell">
+        <header className="region-bar">
+          <div className="ui-row" style={{ gap: 8 }}>
+            <span className="ui-mono" style={{ fontSize: 10.5, opacity: 0.7 }}>自治区 · 独立沙箱</span>
+            <span className="ui-tag ui-tag-outline">已由站长关闭</span>
+          </div>
+        </header>
+        <div className="region-note">
+          <ShieldCheck size={12} /> <b>这一片区域已被关闭，界面没有加载。</b>
+          <div style={{ marginTop: 8, fontSize: 11, opacity: 0.75 }}>
+            关闭在服务端生效：自治区的接口一律返回 410，即使有人直接打开静态地址也拿不到任何数据。
+            恢复入口在管理面板 → 站点管理 → 自治区开关。
+          </div>
+        </div>
+      </div>
+    )
+  }
 
   if (throttled) {
     return (

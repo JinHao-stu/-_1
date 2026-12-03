@@ -51,7 +51,7 @@
 .adm-trend { grid-column: 1; }
 .adm-usage { grid-column: 2; }
 .adm-members { grid-column: 1 / -1; }
-.adm-logins, .adm-actions { grid-column: span 1; }
+.adm-logins, .adm-actions, .adm-region { grid-column: span 1; }
 .adm-line { width: 100%; height: auto; display: block; }
 .adm-grid-line { stroke: var(--line); stroke-width: 1; }
 .adm-line-area { fill: color-mix(in srgb, var(--adm-blue) 12%, transparent); }
@@ -103,7 +103,7 @@
 @media (max-width: 1080px) {
   .adm-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .adm-grid { grid-template-columns: 1fr; }
-  .adm-trend, .adm-usage, .adm-members, .adm-logins, .adm-actions { grid-column: 1 / -1; }
+  .adm-trend, .adm-usage, .adm-members, .adm-logins, .adm-actions, .adm-region { grid-column: 1 / -1; }
 }
 @media (max-width: 640px) {
   .adm-stats { grid-template-columns: 1fr; }

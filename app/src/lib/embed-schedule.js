@@ -121,7 +121,7 @@ function watchPageExit(surface) {
  * React 侧用法：挂载即申请（有缓存就复用），离开页面才归还。
  * denied 时界面必须自己给出可读出口（新窗口 / 稍后重试），不要渲染空白。
  */
-export function useEmbedSlot(surface, { tier = '', health = null } = {}) {
+export function useEmbedSlot(surface, { tier = '', health = null, disabled = false } = {}) {
   const [decision, setDecision] = useState(() => lastEmbedDecision(surface))
   const [checking, setChecking] = useState(() => !lastEmbedDecision(surface))
   const [nonce, setNonce] = useState(0)
@@ -131,6 +131,13 @@ export function useEmbedSlot(surface, { tier = '', health = null } = {}) {
   optionsRef.current = { tier, health }
 
   useEffect(() => {
+    // 宿主已经把这一面关掉（例如站长封禁自治区）：不发额度请求、不挂退出监听，
+    // 否则会看到一个假的"已限流"面板，还会持续占用全站并发额度。
+    if (disabled) {
+      setDecision({ allowed: false, surface: nameRef.current, blocked: true, mode: 'blocked', reason: '宿主已关闭这一面，未申请额度' })
+      setChecking(false)
+      return undefined
+    }
     let cancelled = false
     const unwatch = watchPageExit(nameRef.current)
     setChecking(!lastEmbedDecision(nameRef.current))
@@ -140,7 +147,7 @@ export function useEmbedSlot(surface, { tier = '', health = null } = {}) {
       setChecking(false)
     })
     return () => { cancelled = true; unwatch() }
-  }, [nonce])
+  }, [nonce, disabled])
 
   const retry = useCallback(() => {
     const entry = entryFor(nameRef.current)

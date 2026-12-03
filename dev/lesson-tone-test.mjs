@@ -1,0 +1,61 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { buildSectionPrompt, sectionIntent, toneRules } from '../functions/lesson-prompt.mjs'
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const read = (...parts) => fs.readFileSync(path.join(ROOT, ...parts), 'utf8')
+
+// 站长反馈"讲授方式没变化、不共情"。这不是措辞问题：正文生成以前拿到的是
+// 一句写死的假学生（"可能对数字紧张、想要直观、容易走神"），真实学习状态只进过大纲。
+test('每一章的正文必须看见真实学生，看不见时禁止装懂', () => {
+  const brief = '中心极限定理：掌握度 22%，最近 4 次里错 3 次，错在把样本均值当成总体均值。'
+  const withBrief = buildSectionPrompt({ concept: '中心极限定理', chapter: { title: '为什么是钟形' }, index: 0, total: 3, learnerBrief: brief })
+  assert.ok(withBrief.includes(brief), '真实学习状态要原样进入正文生成')
+  assert.ok(!withBrief.includes('可能对数字紧张'), '写死的假学生句子必须彻底删掉')
+  assert.ok(/调整起点、例子和节奏/.test(withBrief), '要下指令让它据此改写，而不是把数据贴上去')
+
+  const blind = buildSectionPrompt({ concept: '中心极限定理', chapter: { title: '为什么是钟形' }, index: 0, total: 3 })
+  assert.ok(/diagnostic/.test(blind), '没有学生数据时先做一次 30 秒小测，把状态问出来')
+  assert.ok(/禁止\*\*假装了解|禁止/.test(blind) && /假装了解/.test(blind), '没有数据时禁止编造学生的状态')
+})
+
+test('每一节有各自的活儿，不再套同一段要求', () => {
+  const first = sectionIntent(0, 4)
+  const middle = sectionIntent(1, 4)
+  const last = sectionIntent(3, 4)
+  assert.equal(first.key, 'anchor')
+  assert.equal(last.key, 'close')
+  assert.notEqual(middle.key, first.key, '中间节不能和开场节干同一件事')
+  assert.notEqual(middle.ask, last.ask)
+  assert.equal(sectionIntent(0, 1).key, 'anchor', '单节课程按开场处理')
+  assert.ok(/只做这一件/.test(buildSectionPrompt({ concept: 'x', chapter: {}, index: 0, total: 3 })), '把本节任务写进提示')
+})
+
+test('情绪翻译成写作约束，而不是安慰话', () => {
+  const confused = toneRules({ state: 'confused' })
+  assert.ok(confused.some((line) => /不超过 20 字|一次只讲一件事/.test(line)), '困惑 → 句子更短、一次一件事')
+  const frustrated = toneRules({ state: 'frustrated' })
+  assert.ok(frustrated.some((line) => /做对的那一步/.test(line)), '挫败 → 先指出做对的那一步（具体到动作）')
+  assert.ok(frustrated.some((line) => /不要布置任何新作业/.test(line)), '挫败 → 这一节不加作业负担')
+  const anxious = toneRules({ state: 'anxious' })
+  assert.ok(anxious.some((line) => /不要出现排名、分数/.test(line)), '焦虑 → 去掉评价性压力')
+  const bored = toneRules({ state: 'bored' })
+  assert.ok(bored.some((line) => /跳过铺垫|提高难度/.test(line)), '无聊 → 提难度而不是重讲基础')
+  assert.deepEqual(toneRules(null), [], '没有情绪时不加任何语气指令')
+  assert.deepEqual(toneRules({ state: 'steady' }), [], '未知情绪不瞎猜')
+})
+
+// 接线锁：只改提示词而没人传参，等于没改（以前 learnerBrief 只进大纲）。
+test('接线：情绪与学习状态真的从请求走到正文生成', () => {
+  const lesson = read('functions', 'lesson.mjs')
+  assert.ok(/buildSectionPrompt\(\{[^}]*learnerBrief[^}]*affect[^}]*\}\)/.test(lesson), 'generateSection 必须把 learnerBrief 与 affect 传给 buildSectionPrompt')
+  assert.ok(/async function generateSection\(\{[^}]*learnerBrief[^}]*affect/.test(lesson), 'generateSection 的入参里要有这两项')
+  assert.ok(/affect = null/.test(lesson) && /affect: affectSource/.test(lesson), 'handleLessonRequest 要接收并下传 affect（含请求体回落）')
+  const chat = read('app', 'src', 'views', 'chat', 'ChatView.jsx')
+  assert.ok(/affect: lessonAffect/.test(chat), '课程请求要带上本轮情绪')
+  assert.ok(/turnAffectRef\.current = decision\.affect/.test(chat), '导演算出的情绪要留住（以前算完就丢）')
+  assert.ok(!/courseQuizItems/.test(chat), '小狗题不再被剥到课程末尾集中作答')
+})
