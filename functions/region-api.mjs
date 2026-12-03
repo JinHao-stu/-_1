@@ -419,8 +419,8 @@ export async function handleRegionApi(deps) {
     '/region/api/sidebar-sections': () => json({ sections: [] }),
     '/region/api/announcements': () => json({ announcements: [] }),
     '/region/api/notifications': () => json({ notifications: [] }),
-    '/region/api/inbox': () => json({ items: [] }),
-    '/region/api/usage': () => json({ usage: { requests: 0, tokens: 0 } }),
+    '/region/api/inbox': () => ({ items: [] }),
+    '/region/api/usage': () => ({ usage: { requests: 0, tokens: 0 } }),
     '/region/api/files': () => emptyList('files'),
     '/region/api/team-files': () => emptyList('files'),
     '/region/api/skills': () => emptyList('skills'),
@@ -429,10 +429,17 @@ export async function handleRegionApi(deps) {
     '/region/api/routines': () => emptyList('routines'),
     '/region/api/webhooks': () => emptyList('webhooks'),
     '/region/api/fleet': () => emptyList('machines'),
-    '/region/api/license': () => json({ status: 'private', note: '私有部署，无厂商授权检查' }),
-    '/region/api/diagnostics/launch': () => json({ ok: true, mode: 'embedded' }),
+    '/region/api/license': () => ({ status: 'private', note: '私有部署，无厂商授权检查' }),
+    '/region/api/diagnostics/launch': () => ({ ok: true, mode: 'embedded' }),
   }
-  if (EMPTY_SHAPES[path]) return EMPTY_SHAPES[path]()
+  // 这张表以前直接 return EMPTY_SHAPES[path]()，而里面一部分项返回的是裸对象（emptyList）
+  // 而不是 json(...)。裸对象在云端被当成 Response 交给平台 → InvalidWorkerResponse → 500；
+  // 在本地 route() 拿到返回值却没人写响应 → 连接直接结束（curl 得到 000）。
+  // 于是 /region/api/webhooks、/routines、/files、/skills、/mcp/servers、/connectors、/fleet
+  // 这些"看起来已实现"的端点其实从来没答过，界面每 3 秒重试一轮，持续吃函数 worker。
+  // 现在表里只放载荷，响应在这一个地方写出，两种运行时不可能再分叉。
+  const emptyShape = EMPTY_SHAPES[path]
+  if (emptyShape) return json(emptyShape())
 
   if (path.startsWith('/region/api/')) {
     return json({ ok: false, unavailable: true, path, reason: '自治区未实现该接口；界面可继续，功能需在桌面端或外部 agent 服务里提供。' })

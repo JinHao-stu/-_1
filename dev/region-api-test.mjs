@@ -225,3 +225,22 @@ test('首次连接才用 resumed:false 触发一次快照重读', async () => {
   assert.equal(first.kind, 'hello')
   assert.equal(first.resumed, false, '没有游标时应触发快照')
 })
+
+
+// 曾经 7 个端点"看起来实现了"却从来没答过：emptyList 返回裸对象而不是 json(...)，
+// 云端把它当 Response → InvalidWorkerResponse 500，本地拿到返回值却没人写响应 → 连接直接结束。
+test('空形状端点必须真的答，而不是返回一个裸对象', async () => {
+  const h = createHarness()
+  const paths = [
+    '/region/api/webhooks', '/region/api/routines', '/region/api/files', '/region/api/team-files',
+    '/region/api/skills', '/region/api/mcp/servers', '/region/api/connectors', '/region/api/fleet',
+    '/region/api/license', '/region/api/inbox', '/region/api/usage', '/region/api/diagnostics/launch',
+  ]
+  for (const path of paths) {
+    const out = await handleRegionApi({ ...h.deps, path, method: 'GET', body: {}, searchParams: new URLSearchParams() })
+    assert.ok(out && typeof out === 'object', `${path} 必须有响应对象，不能是 undefined`)
+    assert.equal(out.status, 200, `${path} 应走 json() 得到 200`)
+    assert.ok(out.body && typeof out.body === 'object', `${path} 的响应体必须是对象`)
+    assert.ok(!('ok' in out.body && out.body.unavailable === true), `${path} 已实现，不该落到 unavailable 兜底`)
+  }
+})
