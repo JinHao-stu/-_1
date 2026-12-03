@@ -2123,6 +2123,8 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         body: regionBody,
         user,
         searchParams: new URL(request.url).searchParams,
+        // EventSource 的续读游标在请求头里，不在 query 上
+        lastEventId: String(request.headers.get('last-event-id') || ''),
         readDoc: (key) => readDoc(db, ownerId, key),
         writeDoc: (key, content) => writeDoc(db, ownerId, key, content),
         json,

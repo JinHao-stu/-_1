@@ -54,6 +54,15 @@ const REPLACEMENTS = [
   [/(["'`(])\/app-icon\.svg/g, '$1' + PREFIX + '/app-icon.svg'],
   // 品牌与厂商：一律换成共屿自治区，且不留任何指向原产品的链接
   [/\bOpenMausBot\b/g, 'CoisleRegion'],
+  /*
+   * 传输回落：共屿的函数运行时（边缘 Deno / 网关）无法把 HTTP 请求升级成 WebSocket，
+   * 而上游只要发现"这是直连浏览器"就优先建 WS（src/lib/live-events.ts:190 是
+   * isDirectWebBrowser 的唯一调用点）。WS 被拒后它不会自己回落到 SSE，
+   * 于是界面永远挂着「正在重新连接 / 仍然无法连接」。
+   * 把这台沙箱判成"非直连浏览器"，上游就会走它本来就写好的 EventSource 路径——
+   * 而 EventSource 我们答得上来（同一个 /region/api/events，带真消息帧与 ping）。
+   */
+  [/(function )(\w+)\(\)\{return typeof window<"u"&&typeof WebSocket=="function"&&[^{}]*location\?\.hostname[^{}]*\)\}/g, '$1$2(){return false}'],
   [/\bopenmausbot\b/g, 'coisleRegion'],
   [/\bMausBot\b/g, 'CoisleRegion'],
   [/\bmausbot\b/g, 'coisleRegion'],
@@ -386,12 +395,17 @@ function inspectBundle(target) {
   else if (!fs.existsSync(path.join(target, entry[1].replace(/^\/region\//, '')))) warnings.push(`入口脚本缺失：${entry[1]}`)
   let unprefixedApi = 0
   let unprefixedAssets = 0
+  let wsTransport = 0
   for (const file of walk(target)) {
     if (!['.js', '.css', '.html', '.webmanifest'].includes(path.extname(file))) continue
     const text = fs.readFileSync(file, 'utf8')
     unprefixedApi += (text.match(/["'`(](?!\/functions\/v1\/app)\/api\//g) || []).length
     unprefixedAssets += (text.match(/["'`(](?!\/region)\/assets\//g) || []).length
+    // 上游仍按"直连浏览器优先 WebSocket"选传输：这个部署形态升级不了 WS，
+    // 不改掉就会一直挂「仍然无法连接」，所以规则失效必须说出来。
+    wsTransport += (text.match(/typeof WebSocket=="function"&&[^{}]*location\?\.hostname/g) || []).length
   }
+  if (wsTransport) warnings.push(`${wsTransport} 处仍在直连 WebSocket 选传输：SSE 回落规则没命中，上游压缩名可能变了`)
   if (unprefixedApi) warnings.push(`${unprefixedApi} 处 /api/ 未加前缀，本地会命中主站 HTML 导致 JSON 解析崩溃`)
   if (unprefixedAssets) warnings.push(`${unprefixedAssets} 处 /assets/ 未加前缀，静态资源会 404`)
   return {

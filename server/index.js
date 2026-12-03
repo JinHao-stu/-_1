@@ -3381,7 +3381,8 @@ async function startRegionEventStream(req, res, pathname, searchParams) {
    * 这样"本地能收到回复、云上收不到"就没法再诞生。以前本地只发 hello+ping，
    * 一条消息都不投，界面在本地同样等不到回复。
    */
-  let cursor = region.regionCursorSeq(searchParams.get('since'))
+  // EventSource 自动重连带的是 Last-Event-ID 头，不是 ?since
+  let cursor = region.regionCursorSeq(searchParams.get('since') || req.headers['last-event-id'])
   const readDoc = async () => (places
     ? { version: 1, seq: 0, threads: {} }
     : region.normalizeThreadsDoc(store.readJSON(`${region.REGION_DOC_KEYS.threads}.json`, null)))
@@ -3429,6 +3430,7 @@ async function handleRegionApi(req, res, pathname) {
     regionDisabled: (await localSitePolicy()).regionEnabled === false,
     user: localUser,
     searchParams: new URL(req.url, 'http://127.0.0.1').searchParams,
+    lastEventId: String(req.headers['last-event-id'] || ''),
     readDoc,
     writeDoc,
     json: (value) => json(res, 200, value),

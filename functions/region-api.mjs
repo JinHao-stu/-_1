@@ -484,7 +484,7 @@ export async function handleRegionApi(deps) {
    * 帧格式按上游契约来：hello 触发一次重读、ping 被显式忽略、id 行当游标回传。
    */
   if (path === '/region/api/places/cloud/events') {
-    const since = text(searchParams?.get('since') || body?.since || '0', 40)
+    const since = text(searchParams?.get('since') || deps.lastEventId || body?.since || '0', 40)
     const cursor = Number(String(since).replace(/^id-/, '')) || 0
     if (typeof respond === 'function') {
       return respond(200, regionStreamHeaders(), regionStreamFrames(cursor, [regionHelloFrame(cursor)]).text)
@@ -502,7 +502,12 @@ export async function handleRegionApi(deps) {
      * 游标必须用消息自己的 seq 当 SSE id：以前统一 +1 自增，客户端回传的 since
      * 与文档里的 seq 不同源，重连时要么漏帧要么整段重放。
      */
-    const since = regionCursorSeq(searchParams?.get('since') || searchParams?.get('lastEventId') || body?.since)
+    /*
+     * EventSource 重连时把游标放在 **Last-Event-ID 请求头**里，不是 query 参数。
+     * 以前只读 ?since，于是每一次自动重连都被当成"首次连接"（resumed:false），
+     * 上游就会每 3 秒重读一遍完整快照——把主站接口打爆，也正是"自治区一开就卡"的样子。
+     */
+    const since = regionCursorSeq(searchParams?.get('since') || deps.lastEventId || searchParams?.get('lastEventId') || body?.since)
     const doc = await threadsDoc()
     const plan = regionStreamPlan(doc, since)
     const streamText = `retry: ${EMBED_POLL_RETRY_MS}\n\n` + plan.frames.map((item) => regionFrameText(item.seq, item.frame)).join('')
