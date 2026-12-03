@@ -97,7 +97,7 @@ const BRIDGE_SHIM = [
   '  const BRIDGE = \'coisle.region.v1\'',
   // 站长封禁：静态产物绕过函数直接打开时，界面本身必须自己关掉——
   // 光靠 /region/api/* 返回 410 只会让上游弹它自己的错误页，看不出是"被站长撤了"。
-  '  const GATE = [\'/region/api/health\', \'' + API_PREFIX + '/api/health\']',
+  '  const GATE = [\'' + API_PREFIX + '/api/health\', \'/region/api/health\']',
   '  const shutdown = () => {',
   '    document.documentElement.dataset.coisleRegion = \'banned\'',
   '    document.title = \'自治区已关闭\'',

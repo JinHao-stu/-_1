@@ -318,6 +318,8 @@ await check('agent ask rejects empty task instead of inventing one', '/api/regio
 await check('agent ask says so when the region has no bot', '/api/region/ask', { user: { id: 'no-region-bots', name: '空账号' }, method: 'POST', body: { text: '做点什么' } }, 404, (d) => d.code === 'NO_REGION_BOT')
 // 链路自检先把模型收回站点档：上面那步把 region 自带 API 指到了占位域名，
 // 那个域名根本连不通，留着它就只能测到"网络失败"而不是契约本身。
+// 技能库按 SkillsLibrarySkillWire 给全字段；少键不会报错，只会让面板安静地空白
+await check('region skills-library returns wire rows', '/region/api/skills-library', { user }, 200, (d) => Array.isArray(d.skills) && d.skills.every((row) => typeof row.name === 'string' && Array.isArray(row.tags) && Array.isArray(row.assignedBots) && 'everyBot' in row && 'version' in row))
 // 引擎清单必须是真载荷：表里的项以前套了一层 json()，被外层再包一次后前端只拿到 {}，
 // bot 的 modelSelection.instanceId 因此无处可查。
 await check('region instances lists the coisle engine row', '/region/api/instances', { user }, 200, (d) => Array.isArray(d.instances) && d.instances.some((row) => row.instanceId === 'coisle' && row.snapshot?.state === 'available'))

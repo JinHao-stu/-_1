@@ -147,6 +147,29 @@ test('region 会话回执是上游认的 session 记录，不是自创的 signed
   assert.equal(typeof session.body.expiresAt, 'number')
 })
 
+// SkillsLibrarySkillWire（wire.ts:932）字段是确定的；少给一个键不是报错，
+// 而是面板安静地什么都不显示——正是本轮反复踩到的那一类。
+test('技能库按 wire 契约给全字段，内容来自共屿技能库', async () => {
+  const h = createHarness()
+  h.deps.site = {
+    listSkills: async () => [
+      { name: '方差分析', description: '多组均值比较', kind: 'stats', enabled: true, license: 'MIT', createdAt: '2026-12-01T00:00:00.000Z' },
+      { name: '', description: '无名条目应被丢掉' },
+    ],
+  }
+  const out = await handleRegionApi({ ...h.deps, path: '/region/api/skills-library', method: 'GET', body: {}, searchParams: new URLSearchParams() })
+  assert.equal(out.body.skills.length, 1, '没有名字的条目不能混进列表')
+  const row = out.body.skills[0]
+  assert.equal(row.name, '方差分析')
+  assert.equal(row.description, '多组均值比较')
+  assert.equal(row.enabled, true)
+  assert.equal(row.everyBot, false)
+  assert.equal(row.version, null)
+  assert.ok(Array.isArray(row.tags) && row.tags.includes('coisle'))
+  assert.ok(Array.isArray(row.assignedBots) && Array.isArray(row.warnings))
+  assert.equal(typeof row.importedAt, 'string')
+})
+
 test('normalizeThreadsDoc 能读没有 seq 的旧文档（向后兼容红线）', () => {
   const legacy = normalizeThreadsDoc({ threads: { thread_a: [{ id: 'm1', role: 'bot', text: '旧消息', at: 5 }] } })
   assert.equal(legacy.threads.thread_a[0].seq, 1, '旧数据按顺序补 seq，读旧文档不能崩')

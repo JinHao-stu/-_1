@@ -2144,6 +2144,11 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
             const vaultDoc = await ensureDoc(db, ownerId, DOC_KEYS.vault)
             return listNotes(vaultDoc).notes.map((note) => ({ path: note.path, title: note.title, updated: note.updated || '' }))
           },
+          // 技能库同样是站内那一份，自治区不另建目录（publicSkills 返回数组）
+          listSkills: async () => {
+            const doc = await readDoc(db, ownerId, DOC_KEYS.skills).catch(() => null)
+            return Array.isArray(publicSkills(doc)) ? publicSkills(doc) : []
+          },
           // 自治区读站内文件：同一个笔记库，不复制一份平行数据
           readNote: async ({ path: rel }) => {
             const vaultDoc = await ensureDoc(db, ownerId, DOC_KEYS.vault)

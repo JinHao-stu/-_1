@@ -748,8 +748,29 @@ export async function handleRegionApi(deps) {
   // 主题历史面板读 items.length；缺键即崩
   if (path === '/region/api/themes/history') return json({ items: [] })
 
-  // 技能库真正打的是 /api/skills-library（SkillsSection.tsx:67），不是 /api/skills
-  if (path === '/region/api/skills-library') return json({ skills: [] })
+  /*
+   * 技能库：上游真正打的是 /api/skills-library（SkillsSection.tsx:67），不是 /api/skills。
+   * 字段按 wire.ts:932 SkillsLibrarySkillWire 逐个给齐——这一轮的教训就是别再少给键，
+   * 少一个键不是报错，是面板安静地什么都不显示。内容接共屿自己的技能库。
+   */
+  if (path === '/region/api/skills-library') {
+    const skills = site && typeof site.listSkills === 'function' ? await site.listSkills().catch(() => []) : []
+    return json({
+      skills: (Array.isArray(skills) ? skills : []).slice(0, 60).map((item) => ({
+        name: text(item.name, 60),
+        description: text(item.description, 200),
+        source: text(item.source, 40),
+        enabled: item.enabled !== false,
+        everyBot: false,
+        tags: [text(item.kind, 40), 'coisle'].filter(Boolean),
+        version: null,
+        importedAt: text(item.createdAt, 40) || new Date().toISOString(),
+        license: text(item.license, 80),
+        warnings: [],
+        assignedBots: [],
+      })).filter((item) => item.name),
+    })
+  }
 
   if (path === '/region/api/board') {
     const doc = await readDoc(REGION_DOC_KEYS.board).catch(() => null)
