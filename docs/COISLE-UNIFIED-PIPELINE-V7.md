@@ -834,3 +834,37 @@ event-stream。部署后复验：**502 消失了**（`/region/api/events` 现在
 已验证生效的部分（不是空谈）：预算档位现在 owner 作用域共用、刷新不丢；
 dispatch 结果带 worker 的 taskTitle/summary/gaps，组装端不再只拿到几个布尔；
 主聊天的委派与降级路径有 4 条源码级回归锁；规划 schema 要求 title 且 normalizeTask 保留它。
+
+## 22. v6.27.0 · 自治区语言包裁剪，以及"机械改写把产物改崩"的两类真实事故
+
+站长要求：自治区只保留中英文，其余语言直接走英文，然后把产物传上去。
+裁剪本身很简单——上游 15 个 locale 块约 9.96 MB，全部是懒加载（`de:()=>C(()=>import("./de-xxx.js"),[])`），
+删文件不改表项会让德语/泰语浏览器加载失败，所以必须同时改表；而各语言块结尾是 `export{e as default}`、
+英文基础块是 `export{e}`，直接把别的语言指向英文块拿到的是 `undefined`，界面会变空文案，
+因此要生成一个一行转发块 `locale-en-default-shim.js` 把英文字典按 default 再导出。
+
+真正值得记下来的是过程里暴露的两类"构建成功、打开白屏"：
+
+1. **正则没吃干净**：条目正则只匹配到 `import("./x.js")`，把原来的 `,[])` 留在原地，
+   替换文本又补了一份，产出 `"de":()=>C(()=>import("./shim.js"),[]),[])`——语法错误，整块崩。
+2. **改名撞出重复导出**：`posthog → disabledAnalytics` 这条全局改名，把 PostHog SDK 结尾的
+   `export{Ie as PostHog, …, tc as PostHog}` 同时改掉，变成同一别名导出两次——又是语法错误，整块崩。
+
+这两类都不是上游问题，是我这次改写引入的，而且入口指纹、路径扫描、双重斜杠自检**全都看不出来**。
+所以补了两道闸：
+
+- `dev/region-syntax-check.mjs`：用 `vm.SourceTextModule` 逐块 parse 产物（230 块约 0.7 秒），
+  任何一块解析不过就退非零；
+- `dev/region-sync.mjs` 在语言包裁剪之后跑它，不通过直接 `process.exit(1)`——
+  宁可保留原产物，也绝不上传坏块。导出别名去重改成保留先绑定的那个，并计入改写报告。
+
+实测结果（本地 8899，真实浏览器里跑的，不是推理）：
+`app/dist/region` 20.90 MB / 330 文件（assets 20.77 MB），相对裁剪前释放 8.7 MB；
+`node --experimental-vm-modules dev/region-syntax-check.mjs app/dist/region` → `checked=230 bad=0`；
+打开 `/region/`：标题「CoisleRegion」、正文渲染出收件箱、无"此页面出错了"，
+20 个块加载、modulepreload 全 200；在页面里动态 import 兜底块 → default 是 12537 键的对象，
+中文块 `zh-DWpRweGA.js` 仍在（12311 键），保留 zh / zh-tw，14 种语言改指英文。
+主站前端不受影响（315 文件 27.26 MB）。审计 1023 passed / 0 failed。
+
+仍未解决（不粉饰）：`elk-IJKZMXRS-*.js` 引用的 `./elk-api.js`、`./elk-worker.min.js` 在**上游产物里就不存在**
+（已比对 mybot/dist，同样缺 2 个），那是上游打包遗留，不是本次裁剪造成的；云上自治区实时通道依旧见 §19/§20。

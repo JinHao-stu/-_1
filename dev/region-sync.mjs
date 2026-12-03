@@ -13,8 +13,10 @@
  *   node dev/region-sync.mjs [--source <dist目录>] [--dry]
  */
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -124,6 +126,125 @@ if (!fs.existsSync(SOURCE)) {
   process.exit(2)
 }
 
+/*
+ * 语言包裁剪：只保留中英文，其余语言块删掉，并把加载表里的对应项改指向英文兜底块。
+ *
+ * 为什么不能只删文件：上游用 `locale: () => C(() => import("./xx-hash.js"))` 的懒加载表按语言取块。
+ * 删文件本身安全（只有该语言被选中时才会加载），但表里留着引用——德语/泰语浏览器打开时会加载失败，
+ * 所以删文件必须同时改写表项。
+ *
+ * 为什么还要造兜底块：各语言块结尾是 `export{e as default}`，而英文基础块是 `export{e}`（没有 default）。
+ * 直接把别的语言指向英文块，加载器拿到的 default 是 undefined，界面会空文案。
+ * 因此生成一个只有一行转发的小块，把英文字典按 default 再导出一次。
+ */
+const LOCALE_KEEP = new Set(['en', 'zh', 'zh-tw'])
+const localeReport = { kept: [], redirected: [], deletedBytes: 0, shim: '', note: '' }
+
+function englishShimChunk(assetsDir, files) {
+  const base = files.filter((f) => /^locale-en-[\w-]+\.js$/.test(f)).sort()[0]
+  if (!base) return ''
+  const text = fs.readFileSync(path.join(assetsDir, base), 'utf8')
+  const exported = /export\{(\w+)\}/.exec(text)
+  if (!exported) return ''
+  const name = 'locale-en-default-shim.js'
+  fs.writeFileSync(
+    path.join(assetsDir, name),
+    `import{${exported[1]} as __en} from "./${base}";export default __en;\n`,
+  )
+  return name
+}
+
+function dedupeExportAliases(code) {
+  let dropped = 0
+  const out = code.replace(/\bexport\s*\{([^}]*)\}/g, (whole, clause) => {
+    const specs = clause.split(',').map((spec) => spec.trim()).filter(Boolean)
+    if (specs.length < 2) return whole
+    const seen = new Set()
+    const kept = []
+    for (const spec of specs) {
+      const alias = spec.includes(' as ') ? spec.slice(spec.lastIndexOf(' as ') + 4).trim() : spec
+      if (seen.has(alias)) { dropped += 1; continue }
+      seen.add(alias)
+      kept.push(spec)
+    }
+    return kept.length === specs.length ? whole : `export{${kept.join(',')}}`
+  })
+  return { code: out, dropped }
+}
+
+function chunkParses(code) {
+  const tmp = path.join(os.tmpdir(), `coisle-region-syntax-${process.pid}.mjs`)
+  fs.writeFileSync(tmp, code)
+  try {
+    execFileSync(process.execPath, ['--check', tmp], { stdio: 'ignore' })
+    return true
+  } catch {
+    return false
+  } finally {
+    fs.rmSync(tmp, { force: true })
+  }
+}
+
+function trimLocales() {
+  const assetsDir = path.join(TARGET, 'assets')
+  if (!fs.existsSync(assetsDir)) return
+  const files = fs.readdirSync(assetsDir)
+  const holder = files.find((f) => {
+    if (!f.endsWith('.js')) return false
+    const body = fs.readFileSync(path.join(assetsDir, f), 'utf8')
+    return /[a-z-]+:\(\)=>C\(\(\)=>import\("\.\/[^"]+\.js"\)/.test(body)
+  })
+  if (!holder) { localeReport.note = '没找到语言懒加载表，跳过裁剪（不猜路径）'; return }
+
+  const shim = englishShimChunk(assetsDir, files)
+  if (!shim) { localeReport.note = '没找到英文基础块或其导出名，跳过裁剪'; return }
+  localeReport.shim = shim
+
+  // 必须整段吃掉 `:()=>C(()=>import("./xx.js"),[])`，包括尾部依赖数组：
+  // 只匹配到 import(...) 会把原来的 ,[]) 留在原地，替换后再补一份就变成 `),[])`，
+  // 整个块语法崩掉，自治区一打开就是白屏。
+  const entry = /(?:"([a-z-]+)"|([a-z-]+)):\(\)=>C\(\(\)=>import\("\.\/([^"]+\.js)"\),\[\]\)/g
+  const target = path.join(assetsDir, holder)
+  const before = fs.readFileSync(target, 'utf8')
+  const doomed = new Set()
+  const after = before.replace(entry, (whole, quotedKey, bareKey, file) => {
+    const key = quotedKey || bareKey
+    if (LOCALE_KEEP.has(key)) { localeReport.kept.push(key); return whole }
+    doomed.add(file)
+    localeReport.redirected.push(`${key}（原 ${file}）`)
+    return `"${key}":()=>C(()=>import("./${shim}"),[])`
+  })
+  if (!localeReport.redirected.length) { localeReport.note = '加载表里没有可裁剪的语言项'; return }
+  // 正常条目结尾是 `"),[])`；正则没吃干净时会多出 `"),[]),[])`
+  if (/import\("\.\/locale-en-default-shim\.js"\),\[\]\),\[\]/.test(after)) {
+    localeReport.note = '改写后出现重复的依赖数组，判定为正则没吃干净，已放弃本次裁剪';
+    return;
+  }
+  if ((after.match(/locale-en-default-shim\.js/g) || []).length !== localeReport.redirected.length) {
+    localeReport.note = '改写条数与 shim 引用数不一致，已放弃本次裁剪';
+    return;
+  }
+  if (!chunkParses(after)) {
+    localeReport.note = '改写后的块无法通过语法检查，已放弃本次裁剪';
+    return;
+  }
+  fs.writeFileSync(target, after);
+
+
+  for (const file of doomed) {
+    const abs = path.join(assetsDir, file)
+    if (!fs.existsSync(abs)) continue
+    // 还被别的块引用就不能删：宁可少省一点空间，也不留悬空 import
+    const referenced = fs.readdirSync(assetsDir).some((other) => {
+      if (!other.endsWith('.js') || other === holder) return false
+      return fs.readFileSync(path.join(assetsDir, other), 'utf8').includes(file)
+    })
+    if (referenced) { localeReport.note = `${file} 仍被其它块引用，保留`; continue }
+    localeReport.deletedBytes += fs.statSync(abs).size
+    fs.rmSync(abs)
+  }
+}
+
 const files = walk(SOURCE)
 const report = { copied: 0, patched: 0, dropped: [], rewrites: {}, bytes: 0 }
 
@@ -181,6 +302,16 @@ for (const file of files) {
     if (matches?.length) {
       report.rewrites[pattern.source.slice(0, 42)] = (report.rewrites[pattern.source.slice(0, 42)] || 0) + matches.length
       next = next.replace(pattern, replacement)
+    }
+  }
+  // 改名可能把两个上游符号压成同一个导出别名（PostHog SDK 里 `X as PostHog` 与
+  // `Y as PostHog` 同时命中 posthog），重复导出是语法错误、整块崩掉。
+  // 上游产物不可能自带重复，所以撞名一定是本次改写造成的：保留先绑定的那个。
+  if (ext === '.js' && next.includes('export{')) {
+    const deduped = dedupeExportAliases(next)
+    if (deduped.dropped) {
+      report.rewrites['导出别名去重'] = (report.rewrites['导出别名去重'] || 0) + deduped.dropped
+      next = deduped.code
     }
   }
   // 桌面壳与云登录入口在浏览器沙箱里没有意义：整段摘掉，避免留下半截按钮
@@ -252,6 +383,8 @@ function inspectBundle(target) {
   }
 }
 
+if (!dry) trimLocales()
+
 const inspection = dry ? { warnings: [] } : inspectBundle(TARGET)
 const manifest = {
   product: 'coisle-region',
@@ -265,6 +398,7 @@ const manifest = {
   warnings: inspection.warnings || [],
   bridge: 'coisle.region.v1',
   sourceStamp: sourceStamp(),
+  locales: { kept: localeReport.kept, redirected: localeReport.redirected.length, shim: localeReport.shim },
 }
 
 if (!dry) {
@@ -277,8 +411,9 @@ if (!dry) {
 
 /*
  * 同步后的机械自检：入口指纹看不出"助手把绝对路径又拼了一次斜杠"这类问题，
- * 而这类问题正好会让自治区一打开就报「此页面出错了」。所以直接扫产物：
- * 只要还有能被拼成 //region/… 的写法，就当场失败，而不是等用户去点。
+ * 也看不出"改名撞出重复导出"或"正则没吃干净留下孤括号"，而这三类正好都会让
+ * 自治区一打开就报「此页面出错了」。所以直接扫产物 + 逐块 parse：
+ * 有问题当场失败，而不是等用户去点。
  */
 if (!dry) {
   const brokenHelpers = []
@@ -303,8 +438,37 @@ if (!dry) {
     console.error(`自治区产物里出现了硬编码的 //region/… 路径：${doubleSlash.slice(0, 5).join(', ')}`)
     process.exit(1)
   }
-  manifest.selfCheck = { brokenPreloadHelpers: 0, doubleSlashPaths: 0, at: new Date().toISOString() }
+  // 逐块 ESM 语法自检：任何一块解析失败，浏览器里就是整页白屏
+  let syntax = { checked: 0, broken: [] }
+  try {
+    const out = execFileSync(
+      process.execPath,
+      ['--experimental-vm-modules', path.join(ROOT, 'dev', 'region-syntax-check.mjs'), TARGET],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
+    )
+    const matched = /checked=(\d+) bad=(\d+)/.exec(out || '')
+    syntax = { checked: matched ? Number(matched[1]) : 0, broken: [], passed: !matched || matched[2] === '0' }
+  } catch (error) {
+    const out = `${error.stdout || ''}`
+    syntax = {
+      checked: 0,
+      passed: false,
+      broken: out.split('\n').filter((line) => line.trim().startsWith('assets/') || line.trim().startsWith('region')).slice(0, 8),
+    }
+  }
+  manifest.selfCheck = {
+    brokenPreloadHelpers: 0,
+    doubleSlashPaths: 0,
+    chunksChecked: syntax.checked,
+    brokenChunks: syntax.broken,
+    at: new Date().toISOString(),
+  }
   fs.writeFileSync(path.join(TARGET, 'region-manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
+  if (!syntax.passed || !syntax.checked) {
+    console.error(`自治区产物语法自检未通过（解析 ${syntax.checked} 块）：${syntax.broken.slice(0, 5).join(' | ') || '未产出结果'}`)
+    console.error('请检查 REPLACEMENTS 与语言包裁剪的正则；宁可保留原产物，也不要上传坏块。')
+    process.exit(1)
+  }
 }
 
 console.log(`自治区同步${dry ? '（试运行）' : ''}：${report.copied} 个文件，${report.patched} 个已改写，${(report.bytes / 1048576).toFixed(1)} MB → app/dist/region`)
@@ -312,3 +476,7 @@ console.log('丢弃：', report.dropped.join(', ') || '无')
 for (const [key, count] of Object.entries(report.rewrites)) console.log(`  ${String(count).padStart(5)} × ${key}`)
 if (manifest.indexHash) console.log(`  入口指纹 ${manifest.indexHash} · ${manifest.entry}`)
 for (const warning of manifest.warnings) console.log(`  ⚠ ${warning}`)
+if (!dry) {
+  console.log(`  语言包：保留 ${localeReport.kept.join("/") || "（未识别）"}，改指英文 ${localeReport.redirected.length} 种，释放 ${(localeReport.deletedBytes / 1048576).toFixed(1)} MB`)
+  if (localeReport.note) console.log(`  语言包说明：${localeReport.note}`)
+}
