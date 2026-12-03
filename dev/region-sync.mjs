@@ -69,6 +69,17 @@ const REPLACEMENTS = [
 // 宿主的看门狗就把"界面其实已经跑起来了"判成崩溃，表现为「自治区一直有问题」。
 // 这里在同步阶段补一段最小协议实现（不改上游源码，升级上游只需重跑本脚本）：
 // 就绪握手 + 主题下行；产物上行等上游真有对应能力时再扩，不假装已支持。
+// 传输探针单独放在 dev/region-probe.js 里维护（它是一段要跑在上游页面里的真实脚本），
+// 这里只负责读进来、包成 <script> 注到 <head> 开头。
+const PROBE_SCRIPT = (() => {
+  const file = path.join(ROOT, 'dev', 'region-probe.js')
+  if (!fs.existsSync(file)) return ''
+  const code = fs.readFileSync(file, 'utf8')
+  // 探针里不能出现 </script>，否则会把 script 标签提前关掉
+  if (/<\/script/i.test(code)) return ''
+  return `<script>${code}</script>`
+})()
+
 const BRIDGE_SHIM = [
   '<script type="module">',
   '(() => {',
@@ -174,11 +185,19 @@ for (const file of files) {
   }
   // 桌面壳与云登录入口在浏览器沙箱里没有意义：整段摘掉，避免留下半截按钮
   if (/<title>/.test(next)) next = next.replace(/<title>[^<]*<\/title>/, `<title>共屿自治区</title>`)
-  // 注入宿主桥：只往入口 HTML 里加一次，重复同步不会越加越多。
-  if (/region\/index\.html$|index\.html$/.test(rel) && /<title>/.test(next) && !next.includes('coisle.region.v1')) {
-    if (/<\/body>/i.test(next)) next = next.replace(/<\/body>/i, BRIDGE_SHIM + '</body>')
-    else next += BRIDGE_SHIM
-    report.rewrites['宿主桥注入'] = (report.rewrites['宿主桥注入'] || 0) + 1
+  // 入口 HTML 注入两段，各自只加一次：
+  // 探针必须在应用模块之前（放 <head> 开头），桥负责握手与主题下行（放 </body> 前）。
+  if (/index\.html$/.test(rel) && /<title>/.test(next)) {
+    if (!next.includes('__coisleLive') && PROBE_SCRIPT) {
+      if (/<head[^>]*>/i.test(next)) next = next.replace(/<head[^>]*>/i, (m) => `${m}\n${PROBE_SCRIPT}`)
+      else next = `${PROBE_SCRIPT}\n${next}`
+      report.rewrites['宿主探针注入'] = (report.rewrites['宿主探针注入'] || 0) + 1
+    }
+    if (!next.includes('coisle.region.v1')) {
+      if (/<\/body>/i.test(next)) next = next.replace(/<\/body>/i, BRIDGE_SHIM + '</body>')
+      else next += BRIDGE_SHIM
+      report.rewrites['宿主桥注入'] = (report.rewrites['宿主桥注入'] || 0) + 1
+    }
   }
 
   if (next !== text) report.patched += 1
