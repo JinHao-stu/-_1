@@ -2171,6 +2171,7 @@ export async function handleLessonRequest({ body = {}, callModel = null, profile
     // 长度启发式必须让路，否则选什么模式都没区别。
     explicit: source.explicitDepth === true,
   })
+  const startedAt = Date.now()
   const result = depth === 'brief'
     ? await buildBriefLesson({
       concept,
@@ -2194,6 +2195,8 @@ export async function handleLessonRequest({ body = {}, callModel = null, profile
       learnerState,
       affect: affectSource,
     })
+  // 云端 output 日志里能看到这条，用来定位"到底哪一段慢"（502 时是唯一线索）
+  try { console.log(`lesson timing: total=${Date.now() - startedAt}ms depth=${depth} stages=${JSON.stringify(result.meta.stages || {})}`) } catch { /* 日志失败不影响返回 */ }
   result.meta.request = {
     concept: result.meta.concept || concept,
     question: inline(question, 200),
@@ -2202,7 +2205,16 @@ export async function handleLessonRequest({ body = {}, callModel = null, profile
     planAttached: Boolean(plan),
   }
   // 视频必须经过真实核验才允许出现在课程里（由调用方注入 videoMeta）。
-  const media = await verifyLessonMedia(result.ui, { concept: result.meta.concept || concept, verify: verifyMedia })
+  /*
+   * 视频核验要逐个 HEAD 外网地址（bilibili/youtube），在国内很容易挂住，
+   * 而且**没有总超时**——课程生成 35 秒完事，卡在这里就又被 60 秒硬顶切成 502。
+   * 给它 4 秒硬上限：核验不到就按"未核验"交给前端（前端本来就用 videoMeta 标记）。
+   */
+  const mediaDeadline = new Promise((resolve) => setTimeout(() => resolve(null), 4000))
+  const media = await Promise.race([
+    verifyLessonMedia(result.ui, { concept: result.meta.concept || concept, verify: verifyMedia }).catch(() => null),
+    mediaDeadline,
+  ])
   if (media.verified || media.downgraded) result.meta.media = media
   // G-披露：这一课的解法要素已经在之前的轮次里说够了，就只剥答案，不假装无事发生。
   const episode = result.meta.concept || concept || 'default'
