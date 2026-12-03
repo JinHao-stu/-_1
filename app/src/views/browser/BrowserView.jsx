@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { holdEmbedSlot } from '../../lib/embed-schedule.js'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
   ArrowLeft, ArrowRight, ChevronDown, ClipboardList, Compass, ExternalLink, History, PanelRightClose,
@@ -338,11 +339,27 @@ export default function BrowserView({ payload, onConsumePayload, onNavigate }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const openUrl = useCallback((tabId, raw, { push = true, hidx = null, preferReader = false } = {}) => {
+  // 进入浏览器视图就先占额度（同一面重复进入复用，不重复计入分钟额度）。
+  useEffect(() => { holdEmbedSlot('browser') }, [])
+
+  const openUrl = useCallback(async (tabId, raw, { push = true, hidx = null, preferReader = false } = {}) => {
     // 地址栏既接受网址也接受搜索词：不像网址的输入交给站内搜索。
     const resolved = resolveBrowserInput(raw)
     const url = resolved?.url || normalizeUrl(raw)
     if (!url) { showToast('请输入网址或搜索关键词', 'warn'); return }
+    /*
+     * 外部网页是最容易把界面拖死的嵌入面：iframe 长连接、看门狗、阅读器抓取会同时跑。
+     * 所以加载前先向全站调度层要额度；批不下来就在标签页里写清原因与倒计时，
+     * 而不是默默转圈，也不把已经开着的页面顶掉。
+     */
+    const slot = await holdEmbedSlot('browser')
+    if (!slot.allowed) {
+      const wait = Math.ceil((slot.retryAfterMs || 0) / 1000)
+      const hint = `${slot.reason || '浏览器面暂未放行'}${wait > 0 ? `（约 ${wait} 秒后可再开）` : ''}`
+      setTabs((prev) => prev.map((tab) => (tab.id === tabId ? { ...tab, loading: false, readerLoading: false, frameHint: hint, notice: hint } : tab)))
+      showToast(hint, 'warn')
+      return
+    }
     const info = classifyUrl(url)
     const host = hostOf(url)
     const shortlink = info.kind === 'shortlink'

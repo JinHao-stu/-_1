@@ -541,8 +541,16 @@ classDef dead fill:#f2f2f2,stroke:#999,stroke-dasharray:3 3
 
 ### 已知残留（诚实列出）
 - 未授权访问管理端点：云端返回 404（不可区分），本地返回 401。行为一致（都拒绝），状态码不一致，属于既有本地 admin 块的风格，需要单独立项统一。
+  —— 更正（v6.21.0）：两端已统一到 404 `not_found`。
 - `search_video` 仍未接：Bilibili 搜索需 wbi 签名，未经实测不接入。
+  —— 更正（v6.21.0 起已接，v6.26.0 复验）：`/x/web-interface/search/all/v2` 在无 cookie、无 wbi 签名时
+  确实返回真实 bvid；高频会退化成只有 `v_voucher` 的空壳，因此命中失败只给搜索页、绝不编造 id。
+  复验已机械化：`npm run video:check`（`dev/video-live-check.mjs`），退出码区分
+  `live_ok` / `degraded` / `network_unavailable`，结果落 `data/video-livecheck.json`。
 - `EVO` 受控进化闭环、`GUI` 的 `read_me`/`render_block` 双工具、`REG` zod 区块注册表、`S8` 导图/宫殿服务端化：尚未开始。
+  —— 更正：这四项都已落地（v6.19–v6.25：注册表与双工具、EVO 闭环与离线评测台、
+  导图/宫殿/阅读/画布场景全部服务端化 + 离线补传）。注册表用的是自研契约而非 zod，
+  为了让云端与本地共用同一份实现、不额外拖进一个依赖。
 
 | `GUI` 双工具 + 区块注册表 | ✅ v6.19.0 | 新增 `functions/block-registry.mjs`：每个块类型的**排版跨度、成本、图注/来源是否必需、对应设计规范模块**收成一份元数据；`registryProtocol()` 由注册表**生成模型提示词清单**（提示词与校验器同源，不可能再漂移）；`readMe(modules)` 渐进披露设计规范（layout/chart/diagram/sim/game/code/style）；`validateBlock`/`enforceRegistry` 给出精确拒绝原因（`caption_required`/`evidence_required`/`unknown_type`）并降级为文字，**代码块降级时不把源码吐给用户**；`RENDER_TOOL_PROTOCOL` 写清 `read_me` → `render_block` 的顺序与「一次最多两个满宽交互块」。前端 `app/src/lib/block-registry.js` re-export，`UiDocument.jsx` 渲染前统一过注册表；新路由 `/api/ui/read-me` 双运行时并进入关键路由门禁。测试 12 项，接口 301/301，全量回归 92 文件 / 761 断言 / 0 失败 |
 
@@ -687,3 +695,41 @@ CRITICAL_ROUTES 从 19 条涨到 26 条；harness 涨到 376 条（含连打 26 
 实测：`autoVerify.stamped=1 / passed=0`，戳签名自洽，抽屉回 `verified_failed`；
 `dev/evidence-trace-test` 21/21、`assembly-test` 16/16、harness 378/378、
 全量回归 105 文件 / 986 断言 / 0 失败；门禁新增"交付前自动盖戳已接线"。
+
+## 18. v6.26.0 · 自治区"一直有问题"的总根源，以及握手为什么改成电平的
+
+**总根源（e893a37）**：`vite build` 的 `emptyOutDir` 清空整个 `app/dist`，
+而自治区产物是被 `dev/region-sync.mjs` 放进 `app/dist/region` 的。
+于是**任何一次前端构建之后，自治区必然坏**——这解释了之前所有"修好又坏"。
+排查证据链：应用内标签停在「等待加载/桥未响应」→ 进 iframe 看它的 document：
+`script` 数量 0、head 69 字节、title 空 → 回头查磁盘：`app/dist/region/index.html` 不存在
+→ 复现：同步好 → `npm run build` → 又没了。
+RegionView 那句"产物未部署（404）：需要构建后运行 node dev/region-sync.mjs"一直是对的，
+只是没人会在每次构建后手动跑它。现在 `app/package.json` 有 `postbuild` 自动补跑，
+同步脚本记录源指纹（文件数:总字节:最新 mtime）并写进清单，源没变就跳过。
+
+**握手改成电平式（本轮）**：沙箱的 `coisle:ready` 原来只在 load 时发一次。
+宿主的 message 监听可能挂得比它晚，那一次就永久丢了，表现是
+"界面明明跑着却判成桥未响应"，用户只能手动点重载。现在：
+
+- 宿主在未就绪期间每 1.2 秒主动 `coisle:ping`（上限 12 次），沙箱收到就重播 ready；
+- 宿主同时检查 iframe 文档：连 `script` 都没有说明停在旧的坏文档上
+  （构建清空产物后就会出现），自动有限重载一次，不把恢复动作推给用户；
+- 实测：进入专家团标签 4 秒内直接「桥已连接」，iframe `src` 里没有重载参数
+  ——说明是握手自己补上的，不是靠重载。
+
+**嵌入面调度接入浏览器**：`app/src/lib/embed-schedule.js` 提供
+`ensureEmbedSlot / holdEmbedSlot / releaseEmbedSlot / useEmbedSlot`。
+两条刻意的取舍写在了文件头注释里：
+1) 引用归零**不**上报 release——React 严格模式与路由切换会产生 卸载→再挂载 的中间态，
+按归零还额度会出现"界面开着、服务端额度已还"的假账；只在 `pagehide` 还，
+没还上的由服务端 3 分钟 TTL 兜底。
+2) 问不到调度层时按放行处理并说明原因——可用性判断不能变成新的故障源。
+`BrowserView.openUrl` 加载外部页面前先要额度，批不下来就在标签页里写清原因与倒计时，
+不静默转圈、也不把已开着的页面顶掉。
+
+**仍未验证的（不粉饰）**：
+- 浏览器面的额度门只在接口层与单测/harness 验过（放行、复用、并发满、释放、未知面拒绝），
+  这轮没在浏览器里点开一个真实外部页面走一遍；
+- 云端"重连式 event-stream"验证的是本地 HTTP 响应形状，部署后的真实行为要上线后才能确认；
+- 抽屉与自治区的像素级观感仍受内嵌浏览器面板可见性限制，部分结论来自 DOM 结构与命中测试。

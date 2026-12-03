@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, ExternalLink, RefreshCw, ShieldCheck } from 'lucide-react'
 import { Btn } from '../../components/ui/ui.jsx'
 import { api, appendEventsApi } from '../../lib/api.js'
+import { useEmbedSlot } from '../../lib/embed-schedule.js'
 import './region.css'
 
 const REGION_PATH = '/region/index.html'
@@ -50,30 +51,18 @@ export default function RegionView({ onNavigate, cloud = true, user = null, them
   // 拿不到额度就只给降级出口，不去起 iframe——防崩溃靠"少开"，不是靠"开了再救"。
   const [policy, setPolicy] = useState({ phase: 'checking', mode: '', reason: '', note: '', retryAfterMs: 0, pollIntervalMs: 0 })
 
+  const slot = useEmbedSlot('region')
   useEffect(() => {
-    let cancelled = false
-    api('/api/embed/policy', { method: 'POST', body: { action: 'acquire', surface: 'region' } })
-      .then((data) => {
-        if (cancelled) return
-        setPolicy({
-          phase: data?.allowed ? 'allowed' : 'denied',
-          mode: String(data?.mode || ''),
-          reason: String(data?.reason || ''),
-          note: String(data?.note || ''),
-          retryAfterMs: Number(data?.pollIntervalMs || data?.throttle?.retryAfterMs || 0),
-          pollIntervalMs: Number(data?.pollIntervalMs || 0),
-        })
-      })
-      .catch(() => {
-        // 调度层读不到不等于自治区坏了：放行但说明原因，别把可用功能变成新的故障源。
-        if (!cancelled) setPolicy({ phase: 'allowed', mode: 'unknown', reason: '调度层未应答，按本地默认加载', note: '', retryAfterMs: 0, pollIntervalMs: 0 })
-      })
-    return () => {
-      cancelled = true
-      // 卸载即还额度：忘记释放由服务端的 TTL 兜底回收。
-      api('/api/embed/policy', { method: 'POST', body: { action: 'release', surface: 'region' } }).catch(() => {})
-    }
-  }, [])
+    if (slot.checking) { setPolicy((current) => ({ ...current, phase: 'checking' })); return }
+    setPolicy({
+      phase: slot.allowed ? 'allowed' : 'denied',
+      mode: slot.mode,
+      reason: slot.reason,
+      note: slot.note,
+      retryAfterMs: slot.retryAfterMs,
+      pollIntervalMs: slot.pollIntervalMs,
+    })
+  }, [slot.checking, slot.allowed, slot.mode, slot.reason, slot.note, slot.retryAfterMs, slot.pollIntervalMs])
 
   const push = useCallback((payload) => {
     const frame = frameRef.current
@@ -132,6 +121,33 @@ export default function RegionView({ onNavigate, cloud = true, user = null, them
       at: new Date().toISOString(),
     })
   }, [ready, theme, user, currentConcept, brief, conversationTitle, push, policy])
+
+  /*
+   * 握手补强（电平式）：沙箱的 ready 只发一次，而宿主的 message 监听可能挂得比它晚，
+   * 那一次就永久丢了——之前表现为「界面明明跑着，却判成桥未响应」，只能用户手动点重载。
+   * 现在未就绪期间宿主主动 ping；同时检查 iframe 文档是不是我们的产物：
+   * 连 script 标签都没有说明它停在旧的坏文档上（vite 构建清空产物后就会出现），
+   * 这时自动有限重载一次，不要把恢复动作推给用户。
+   */
+  useEffect(() => {
+    if (ready) return undefined
+    if (policy.phase !== 'allowed') return undefined
+    let ticks = 0
+    const timer = setInterval(() => {
+      ticks += 1
+      push({ type: 'coisle:ping' })
+      let scripts = -1
+      try { scripts = frameRef.current?.contentDocument?.querySelectorAll('script').length ?? -1 } catch { scripts = -1 }
+      if (scripts === 0 && reloadsRef.current < MAX_AUTO_RELOAD) {
+        reloadsRef.current += 1
+        setStatus({ phase: 'retrying', reason: '沙箱文档是空的（多半是构建把产物清掉了）· 自动重载' })
+        reportEvent({ type: 'region.reloaded', actor: 'system', payload: { reason: 'empty-frame-document', attempt: reloadsRef.current } })
+        setAttempt((value) => value + 1)
+      }
+      if (ticks >= 12) clearInterval(timer)
+    }, 1200)
+    return () => clearInterval(timer)
+  }, [ready, policy.phase, push, attempt])
 
   // 桥看门狗：超时即判定崩溃，并做一次有限自动重载，避免用户对着白屏反复手点。
   useEffect(() => {
@@ -229,7 +245,7 @@ export default function RegionView({ onNavigate, cloud = true, user = null, them
             <span className="ui-tag ui-tag-outline">已限流 · 未加载</span>
           </div>
           <div className="ui-row" style={{ gap: 8 }}>
-            <Btn size="sm" variant="ghost" onClick={() => setPolicy({ phase: 'checking', mode: '', reason: '', note: '', retryAfterMs: 0, pollIntervalMs: 0 })}><RefreshCw size={12} /> 再申请一次</Btn>
+            <Btn size="sm" variant="ghost" onClick={() => slot.retry()}><RefreshCw size={12} /> 再申请一次</Btn>
             <a className="ui-btn ui-btn-subtle ui-btn-sm" href="/region/index.html" target="_blank" rel="noreferrer"><ExternalLink size={12} /> 新窗口打开</a>
           </div>
         </header>
