@@ -92,6 +92,8 @@ test('章节生成必须并发，且总预算留在平台硬顶之内', () => {
   const source = read('functions', 'lesson.mjs')
   assert.ok(/SECTION_CONCURRENCY = 3/.test(source), '章节要并发 3 路，否则三章就顶穿 60 秒')
   assert.ok(!/for \(const \[index, chapter\] of chapters\.entries\(\)\)/.test(source), '不能退回串行 for 循环')
-  assert.ok(/const deadline = Date\.now\(\) \+ 40000/.test(source), '生成阶段预算 40 秒，给组装与回传留余量')
+  // 硬顶 60 秒、实测 502 出现在 53.6 秒：生成阶段必须 ≤30 秒，其余留给组装与回传。
+  const deadline = /const deadline = Date\.now\(\) \+ (\d+)/.exec(source)
+  assert.ok(deadline && Number(deadline[1]) <= 30000, '生成阶段预算必须 ≤30 秒，否则仍会撞 502')
   assert.ok(/Promise\.all\(sectionWorkers\)/.test(source), '并发任务必须被等待')
 })

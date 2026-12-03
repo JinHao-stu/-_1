@@ -1731,8 +1731,12 @@ export async function buildLesson({
   const stages = { outline: false, chapters: 0, sections: 0, rewrite: false, repair: false }
   // 模型轮次总预算必须留在云端 55 秒上限内：留 10 秒给组装与落库，
   // 超预算的章节直接跳过，交付已生成的部分而不是整单失败。
-  // 平台 60 秒硬顶。留 20 秒给组装、盖章与回传，所以生成阶段只给 40 秒。
-  const deadline = Date.now() + 40000
+  /*
+   * 平台 60 秒硬顶，实测 502 出现在 53.6 秒。之前的 40 秒预算仍会顶到线，
+   * 因为组装/核验/回传还要十几秒。现在生成阶段只给 26 秒：
+   * 宁可少生成一两节，也不能再把整节课丢给 502——那才是用户真正拿不到东西的原因。
+   */
+  const deadline = Date.now() + 26000
   const left = () => Math.max(0, deadline - Date.now())
   try {
     const outline = await generateOutline({
@@ -1741,7 +1745,7 @@ export async function buildLesson({
       context: contextText,
       callModel,
       learnerBrief,
-      timeoutMs: Math.max(5000, Math.min(30000, left())),
+      timeoutMs: Math.max(5000, Math.min(14000, left())),
     })
     stages.outline = true
     const chapters = outline.chapters.slice(0, 6)
@@ -1770,7 +1774,7 @@ export async function buildLesson({
             index,
             total: chapters.length,
             callModel,
-            timeoutMs: Math.max(6000, Math.min(22000, left() - 6000)),
+            timeoutMs: Math.max(5000, Math.min(12000, left() - 4000)),
             learnerBrief,
             affect,
           })
@@ -2210,7 +2214,7 @@ export async function handleLessonRequest({ body = {}, callModel = null, profile
    * 而且**没有总超时**——课程生成 35 秒完事，卡在这里就又被 60 秒硬顶切成 502。
    * 给它 4 秒硬上限：核验不到就按"未核验"交给前端（前端本来就用 videoMeta 标记）。
    */
-  const mediaDeadline = new Promise((resolve) => setTimeout(() => resolve(null), 4000))
+  const mediaDeadline = new Promise((resolve) => setTimeout(() => resolve(null), 2500))
   const media = await Promise.race([
     verifyLessonMedia(result.ui, { concept: result.meta.concept || concept, verify: verifyMedia }).catch(() => null),
     mediaDeadline,
