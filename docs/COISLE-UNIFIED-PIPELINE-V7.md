@@ -773,3 +773,39 @@ RegionView 那句"产物未部署（404）：需要构建后运行 node dev/regi
 
 **另一件没做的事**：主聊天默认走"委派 → 并行 → 组装"这条链路（"讲授方式奇怪"的根因判断）
 本轮完全没动，没有半成品留在树上。
+
+## 20. 再更正：502 不是终局；未实现端点"不回答"才是下一层根因
+
+上一轮我把云上实时失败归因于"平台不接受流式响应（502）"，并据此改回一次性返回完整
+event-stream。部署后复验：**502 消失了**（`/region/api/events` 现在 200，首帧
+`hello(resumed:false)` + `ping`，游标带 `id:` 行），但界面**仍然**显示「仍然无法连接」。
+所以 502 是真的缺陷、已修好，但它不是那条提示的根因。我把它写成"真凶"是又一次过早结论。
+
+继续查（同一页面内实测各端点）：
+
+| 端点 | 云上结果 |
+| --- | --- |
+| `/region/api/bots?messages=200&tail=20` | 200 `{"bots":[]}`（之前那次 500 是冷启动抖动，不是稳定缺陷） |
+| `/region/api/instances` | 200 `{"instances":[]}` |
+| `/region/api/routines?since=1` | **500 `Function execution failed: InvalidWorkerResponse: event loop ended without a response`** |
+| `/region/api/webhooks` | **同上 500** |
+| `/region/api/events` | 200，帧格式正确 |
+
+这条平台报错的含义很明确：**worker 处理完事件循环却没有产生任何响应**。
+与本地表现完全对上：`curl /region/api/webhooks` 得到 `000`（进程存活、无异常日志、无响应）。
+也就是说 `functions/region-api.mjs` 末尾那个"未实现端点如实返回 unavailable"的兜底，
+在两条运行时里都没有真正答出来——它是一条**看起来存在、实际不生效**的兜底。
+
+后果不是"少一个接口"这么简单：自治区界面对这两个端点每约 3 秒重试一轮
+（网络日志里 `routines` / `webhooks` 反复出现），持续占用函数 worker；
+在请求/响应式部署里，这足以让实时通道与快照读取抢不到执行窗口。
+`LiveConnectionStrip` 的 `connected` 因此一直起不来，4 秒判 late、20 秒判 help。
+
+**下一轮该做的（按证据排序，不再猜）**：
+1. 让未实现端点**必须回答**：把兜底改成显式 `return respond(...)`/`return json(...)` 且加断言——
+   harness 里加一条"任意未知 /region/api/* 必须拿到 200 unavailable，而不是无响应"，
+   本地也加一条同样的检查（现在本地是静默 000，说明这条性质从来没被测过）。
+2. 再回头看 `connected`：上游 `live-events.ts` 里事件流路径的 `onopen` 会置
+   `livePhaseNow = "open"`，若第 1 步之后仍不通，就需要在浏览器里实测它的 EventSource
+   到底有没有 open（这次要用能拦住构造函数的方式：在 iframe 创建前注入，而不是事后替换）。
+3. 不要再把中间发现写成"真凶已修"。本轮我已经连着两次过早收口。
