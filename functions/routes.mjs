@@ -98,6 +98,7 @@ import { discoverSkills } from './skill-discovery.mjs'
 import { marketCandidates, installMarketItem } from './markets.mjs'
 import { buildDreamPair, runDream } from './dream.mjs'
 import { extractJson, handleLessonRequest, lessonPlan, lessonOutlineStep, lessonSectionStep, lessonAssembleStep } from './lesson.mjs'
+import { runSpecialist } from './specialists.mjs'
 import { handleRegionApi, normalizeRegionConfig, regionPingFrame, regionStreamFrames, REGION_DOC_KEYS } from './region-api.mjs'
 import { advanceJob, createJob, jobProgress, nextStep, normalizeJob, normalizeJobsDoc, upsertJob } from './game-jobs.mjs'
 import { buildStepPrompt, stepOutput } from './game-studio.mjs'
@@ -3338,6 +3339,17 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           if (phase === 'section') {
             const out = await lessonSectionStep({ ...base, outline: body.outline || null, chapter: body.chapter || null, index: Number(body.index) || 0, total: Number(body.total) || 1, affect: body.affect || null })
             return json({ ok: true, phase, ...out })
+          }
+          /*
+           * 专家阶段：视频/导图/SVG/实验/游戏/测验/考试/音乐/计时/科研，各自一次调用、并行执行。
+           * 每个专家失败只丢自己的块（runSpecialist 内部吞错），不影响别的专家和主讲。
+           */
+          if (phase === 'specialists') {
+            const ids = (Array.isArray(body.ids) ? body.ids : []).filter((item) => typeof item === 'string').slice(0, 8)
+            const ctx = { concept: base.concept, question: base.question, context: String(body.context || '').slice(0, 2000), learnerBrief, weakFacet: base.support?.weakFacet || '' }
+            const results = await Promise.all(ids.map((id) => runSpecialist(id, ctx, { callModel })))
+            const blocks = results.filter(Boolean)
+            return json({ ok: true, phase, blocks, ran: ids.length, delivered: blocks.length })
           }
           if (phase === 'assemble') {
             const lesson = lessonAssembleStep({ concept: base.concept, question: base.question, outline: body.outline || null, blocks: Array.isArray(body.blocks) ? body.blocks : [], deliberation: body.deliberation || null })

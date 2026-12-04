@@ -717,6 +717,13 @@ async function runStagedLesson({ api, concept, question, context, affect, arc, o
   if (!outline) throw new Error('大纲生成失败')
   const chapters = (Array.isArray(outline.chapters) ? outline.chapters : []).slice(0, 4)
   const blocks = []
+  // 专家并行：由推演决定这次需要谁（视频/导图/SVG/实验/游戏/测验/考试/音乐/计时/科研）
+  const specialistIds = (Array.isArray(planned?.plan?.specialists) ? planned.plan.specialists : []).filter(Boolean)
+  if (specialistIds.length) {
+    onPhase?.(`专家并行：${specialistIds.join(' / ')}`)
+    const extra = await step('specialists', { ids: specialistIds, context }).catch(() => ({ blocks: [] }))
+    blocks.push(...(Array.isArray(extra?.blocks) ? extra.blocks : []))
+  }
   const size = 3
   for (let i = 0; i < chapters.length; i += size) {
     const batch = chapters.slice(i, i + size)

@@ -18,6 +18,7 @@
 
 import { normalizeUiDocument, UI_PROTOCOL, isBuiltinGameId, DROP_BUILTIN_GAME, GENERATED_INTERACTION_REASON } from './ui-protocol.mjs'
 import { shouldWithhold } from './disclosure.mjs'
+import { SPECIALISTS } from './specialists.mjs'
 import {
   arcBrief,
   buildBriefPrompt,
@@ -2025,9 +2026,10 @@ export async function lessonPlan({ concept = '', question = '', callModel = null
     '  "known": ["他已经会的"], "gaps": ["他还缺的"],',
     '  "misconception": "最可能的一个误解假设",',
     '  "goal": "这节课只解决的一件事",',
-    '  "specialists": ["video","lab","game","research","connect","quiz"],',
+    '  "specialists": ["<从下面名单里选>"],',
     '  "checks": ["怎样算这节课成功（可观察）"] }',
-    'specialists 只列这节课真正需要的（2–5 个）。',
+    `可点名的专家（只能从这里选，id 原样抄）：${SPECIALISTS.map((item) => `${item.id}=${item.label}`).join('、')}`,
+    'specialists 只列这节课真正需要的（2–5 个）；不需要就说空数组。',
   ].filter(Boolean).join('\n')
   try {
     const json = await callJsonWithRetry(callModel, {

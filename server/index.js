@@ -3539,6 +3539,14 @@ async function handleTeachStep(req, res) {
     if (phase === 'plan') return json(res, 200, { ok: true, phase, ...(await mod.lessonPlan({ ...base, affect: body.affect || null, plan: planDoc, preferredArc: base.arc === 'balanced' ? '' : base.arc })), useModel })
     if (phase === 'outline') return json(res, 200, { ok: true, phase, ...(await mod.lessonOutlineStep({ ...base, context: String(body.context || '').slice(0, 3000), deliberation: body.deliberation || null })) })
     if (phase === 'section') return json(res, 200, { ok: true, phase, ...(await mod.lessonSectionStep({ ...base, outline: body.outline || null, chapter: body.chapter || null, index: Number(body.index) || 0, total: Number(body.total) || 1, affect: body.affect || null })) })
+    if (phase === 'specialists') {
+      const spec = await import('../functions/specialists.mjs')
+      const ids = (Array.isArray(body.ids) ? body.ids : []).filter((item) => typeof item === 'string').slice(0, 8)
+      const ctx = { concept: base.concept, question: base.question, context: String(body.context || '').slice(0, 2000), learnerBrief: base.learnerBrief, weakFacet: base.support?.weakFacet || '' }
+      const results = await Promise.all(ids.map((id) => spec.runSpecialist(id, ctx, { callModel })))
+      const blocks = results.filter(Boolean)
+      return json(res, 200, { ok: true, phase, blocks, ran: ids.length, delivered: blocks.length })
+    }
     if (phase === 'assemble') {
       const lesson = mod.lessonAssembleStep({ concept: base.concept, question: base.question, outline: body.outline || null, blocks: Array.isArray(body.blocks) ? body.blocks : [], deliberation: body.deliberation || null })
       return json(res, 200, { ok: true, phase, lesson, text: lesson.text, ui: lesson.ui, meta: lesson.meta })
