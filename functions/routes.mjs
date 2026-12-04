@@ -3319,6 +3319,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
          */
         if (path === '/api/teach/step' && method === 'POST') {
           const phase = String(body.phase || '').slice(0, 12)
+          try {
           const learnerBrief = learnerStatePrompt(learnerState)
           const base = {
             concept: String(body.concept || '').slice(0, 120),
@@ -3366,6 +3367,10 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
             return json({ ok: true, phase, lesson, text: lesson.text, ui: lesson.ui, meta: lesson.meta })
           }
           return fail(400, '未知阶段', 'BAD_PHASE')
+          } catch (error) {
+            // 分段执行：这一步失败只降级这一步，绝不把整节课变成 502
+            return json({ ok: false, phase: String(body.phase || '').slice(0, 12), degraded: true, reason: String(error?.message || error).slice(0, 160) })
+          }
         }
 
         const result = await handleLessonRequest({

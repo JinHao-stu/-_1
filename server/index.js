@@ -3514,7 +3514,9 @@ async function handleTeachStep(req, res) {
   const mod = await import('../functions/lesson.mjs')
   const cfg = store.loadConfig()
   const profile = store.getProfile(cfg, body.profileId)
-  const useModel = body.useModel !== false && Boolean(profile) && (!needsKey(profile) || profile.apiKey)
+  // 注意：`&& (... || profile.apiKey)` 的最后一个操作数是字符串，会让 useModel 变成密钥本身。
+  // 这里强制成布尔，并且绝不把任何配置字段回显给客户端。
+  const useModel = Boolean(body.useModel !== false && profile && (!needsKey(profile) || profile.apiKey))
   const started = Date.now()
   const callModel = useModel
     ? async ({ system, messages, temperature, maxTokens }) => {
@@ -3536,7 +3538,7 @@ async function handleTeachStep(req, res) {
     support: body.support && typeof body.support === 'object' ? body.support : null,
   }
   try {
-    if (phase === 'plan') return json(res, 200, { ok: true, phase, ...(await mod.lessonPlan({ ...base, affect: body.affect || null, plan: planDoc, preferredArc: base.arc === 'balanced' ? '' : base.arc })), useModel })
+    if (phase === 'plan') return json(res, 200, { ok: true, phase, ...(await mod.lessonPlan({ ...base, affect: body.affect || null, plan: planDoc, preferredArc: base.arc === 'balanced' ? '' : base.arc })) })
     if (phase === 'outline') return json(res, 200, { ok: true, phase, ...(await mod.lessonOutlineStep({ ...base, context: String(body.context || '').slice(0, 3000), deliberation: body.deliberation || null })) })
     if (phase === 'section') return json(res, 200, { ok: true, phase, ...(await mod.lessonSectionStep({ ...base, outline: body.outline || null, chapter: body.chapter || null, index: Number(body.index) || 0, total: Number(body.total) || 1, affect: body.affect || null })) })
     if (phase === 'specialists') {
@@ -3553,7 +3555,8 @@ async function handleTeachStep(req, res) {
     }
     return fail(res, 400, '未知阶段', 'BAD_PHASE')
   } catch (error) {
-    return fail(res, 502, String(error?.message || error).slice(0, 200), 'STEP_FAILED')
+    // 分段执行的原则：某一步失败只降级那一步，绝不把整节课变成 502
+    return json(res, 200, { ok: false, phase, degraded: true, reason: String(error?.message || error).slice(0, 160) })
   }
 }
 
@@ -3563,7 +3566,9 @@ async function handleTeachLesson(req, res) {
   const mod = await import('../functions/lesson.mjs')
   const cfg = store.loadConfig()
   const profile = store.getProfile(cfg, body.profileId)
-  const useModel = body.useModel !== false && Boolean(profile) && (!needsKey(profile) || profile.apiKey)
+  // 注意：`&& (... || profile.apiKey)` 的最后一个操作数是字符串，会让 useModel 变成密钥本身。
+  // 这里强制成布尔，并且绝不把任何配置字段回显给客户端。
+  const useModel = Boolean(body.useModel !== false && profile && (!needsKey(profile) || profile.apiKey))
   // 完整课程要多轮调用模型：给整条链路一个 55 秒总预算，超了就停手让兜底课程顶上。
   const lessonBudgetStart = Date.now()
   const callModel = useModel

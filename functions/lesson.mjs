@@ -1534,12 +1534,27 @@ export function buildLessonFallback(concept, options = {}) {
 // 模型两段式生成
 // ------------------------------------------------------------------
 
+/** 推理型模型常先写思考再给 JSON：先剥 ```、再取第一个 { 到最后一个 }。 */
+function parseLooseJson(raw) {
+  const text = String(raw ?? '')
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(text)
+  const body = fenced ? fenced[1] : text
+  try { const value = JSON.parse(body.trim()); if (value && typeof value === 'object' && !Array.isArray(value)) return value } catch { /* 继续尝试截取 */ }
+  const start = body.indexOf('{')
+  const end = body.lastIndexOf('}')
+  if (start >= 0 && end > start) {
+    try { const value = JSON.parse(body.slice(start, end + 1)); if (value && typeof value === 'object' && !Array.isArray(value)) return value } catch { /* 放弃 */ }
+  }
+  return null
+}
+
 async function callJsonWithRetry(callModel, payload, { label = 'lesson', timeoutMs = 45000, retries = 1, accept = (json) => Boolean(json) } = {}) {
   let lastError = null
   for (let attempt = 0; attempt <= retries; attempt += 1) {
     try {
       const raw = await withTimeout(callModel(payload), timeoutMs, label)
-      const json = extractJson(String(raw ?? ''))
+      // 推理型模型会先写思考再给 JSON，严格解析经常失手；宽容解析对所有调用生效
+      const json = parseLooseJson(String(raw ?? '')) ?? extractJson(String(raw ?? ''))
       if (accept(json)) return json
       lastError = new Error(`${label}_invalid_json`)
     } catch (error) {
@@ -1601,7 +1616,7 @@ async function generateOutline({ concept, question, context, callModel, learnerB
     system: LESSON_SYSTEM_PROMPT,
     messages: [{ role: 'user', content: buildOutlinePrompt({ concept, question, context, learnerBrief, arc, support }) }],
     temperature: 0.5,
-    maxTokens: 1800,
+    maxTokens: 8000,
   }, {
     label: 'lesson_outline',
     timeoutMs,
@@ -1621,7 +1636,7 @@ async function generateSection({ concept, outline, chapter, index, total, callMo
     system: LESSON_SYSTEM_PROMPT,
     messages: [{ role: 'user', content: buildSectionPrompt({ concept, outline, chapter, index, total, learnerBrief, affect, arc, support }) }],
     temperature: 0.5,
-    maxTokens: 2200,
+    maxTokens: 8000,
   }, { label: `lesson_section_${index + 1}`, timeoutMs, retries: 1, accept })
   const payload = json?.chapter && typeof json.chapter === 'object' ? json.chapter : json
   const blocks = Array.isArray(payload?.blocks) ? payload.blocks : Array.isArray(payload) ? payload : []
@@ -1779,7 +1794,7 @@ export async function buildLesson({
       arc,
       support,
       // 大纲是一次大调用，实测 qwen-plus 需要 15–30 秒；给足，后面章节按剩余时间决定要不要跑
-      timeoutMs: Math.max(8000, Math.min(30000, left())),
+      timeoutMs: Math.max(8000, Math.min(45000, left())),
     })
     stages.outline = true
     const chapters = outline.chapters.slice(0, 6)
@@ -1808,7 +1823,7 @@ export async function buildLesson({
             index,
             total: chapters.length,
             callModel,
-            timeoutMs: Math.max(5000, Math.min(12000, left() - 4000)),
+            timeoutMs: Math.max(6000, Math.min(40000, left() - 3000)),
             learnerBrief,
             affect,
             arc,
@@ -2022,24 +2037,35 @@ export async function lessonPlan({ concept = '', question = '', callModel = null
     learnerBrief ? `真实学情（来自作答记录，不要当标签、不要编造）：${String(learnerBrief).slice(0, 700)}` : '',
     arcBrief(arc),
     '',
-    '先推演，不要开始讲课。只输出 JSON：',
-    '{ "psych": "学生此刻最可能的心理与卡点（一句，具体）",',
-    '  "known": ["他已经会的"], "gaps": ["他还缺的"],',
-    '  "misconception": "最可能的一个误解假设",',
-    '  "goal": "这节课只解决的一件事",',
-    '  "specialists": ["<从下面名单里选>"],',
-    '  "checks": ["怎样算这节课成功（可观察）"] }',
+    '先推演，不要开始讲课。只输出一个**紧凑**的 JSON（每个字段一句话，不要展开）：',
+    '{ "psych": "学生此刻的心理与卡点", "gaps": ["他还缺什么（最多两条）"],',
+    '  "misconception": "最可能的误解", "goal": "这节课只解决的一件事",',
+    '  "specialists": ["从名单里选 2–3 个"] }',
     `可点名的专家（只能从这里选，id 原样抄）：${SPECIALISTS.map((item) => `${item.id}=${item.label}`).join('、')}`,
     'specialists 只列这节课真正需要的（2–5 个）；不需要就说空数组。',
   ].filter(Boolean).join('\n')
   try {
-    const json = await callJsonWithRetry(callModel, {
-      system: LESSON_SYSTEM_PROMPT,
+    /*
+     * 推理型模型（deepseek-flash 等）会先写一段思考再给 JSON，严格 extractJson 会失手。
+     * 这里宽容解析；仍失败就用"只允许输出 JSON"的短提示重试一次——这比整段推演降级划算。
+     */
+    const ask = async (systemSuffix, maxTokens) => callModel({
+      system: `${LESSON_SYSTEM_PROMPT}\n${systemSuffix || ''}`,
       messages: [{ role: 'user', content: prompt }],
       temperature: 0.4,
-      maxTokens: 900,
-    }, { label: 'lesson_plan', timeoutMs, retries: 0, accept: (value) => Boolean(value) && typeof value === 'object' })
-    const raw = json && typeof json === 'object' ? json : {}
+      maxTokens,
+    })
+    const read = async (suffix, tokens) => {
+      const text = await withTimeout(ask(suffix, tokens), timeoutMs, 'lesson_plan')
+      const value = String(text ?? '').trim()
+      // 空输出与截断都会让 JSON 解析失败：标记出来，交给下一次重试
+      if (!value) throw new Error('lesson_plan_empty')
+      return parseLooseJson(value)
+    }
+    let raw = await read('', 900).catch(() => null)
+    if (!raw) raw = await read('只输出一个紧凑的 JSON 对象。不要思考过程、不要解释、不要 Markdown 围栏。', 700).catch(() => null)
+    if (!raw) throw new Error('lesson_plan_invalid_json')
+    raw = raw && typeof raw === 'object' ? raw : {}
     return {
       arc,
       degraded: false,
