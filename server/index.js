@@ -3507,6 +3507,48 @@ async function handleRegionApi(req, res, pathname) {
   return fail(res, 404, '自治区接口不存在', 'NOT_FOUND')
 }
 
+/** 分段课程（与云端 /api/teach/step 同契约）：plan → outline → section → assemble */
+async function handleTeachStep(req, res) {
+  if (req.method !== 'POST') return fail(res, 405, '方法不允许')
+  const body = await readBody(req)
+  const mod = await import('../functions/lesson.mjs')
+  const cfg = store.loadConfig()
+  const profile = store.getProfile(cfg, body.profileId)
+  const useModel = body.useModel !== false && Boolean(profile) && (!needsKey(profile) || profile.apiKey)
+  const started = Date.now()
+  const callModel = useModel
+    ? async ({ system, messages, temperature, maxTokens }) => {
+        const left = EDGE_UPSTREAM_MS - (Date.now() - started)
+        if (left < 4000) throw Object.assign(new Error('本步预算已用完'), { code: 'TIMEOUT' })
+        return providers.callProvider(profile, { system, messages, temperature, maxTokens, reasoningEffort: body.reasoningEffort || '' }, withTimeout(Math.min(45000, left - 1500)))
+      }
+    : null
+  const planDoc = store.readJSON('plan.json', null)
+  const learnerMod = await import('../functions/learner-state.mjs')
+  const learnerState = learnerMod.buildLearnerState({ plan: planDoc, twin: store.readJSON('twin.json', null), coach: store.readJSON('coach.json', null), events: [] })
+  const phase = String(body.phase || '').slice(0, 12)
+  const base = {
+    concept: String(body.concept || '').slice(0, 120),
+    question: String(body.question || '').slice(0, 600),
+    callModel,
+    learnerBrief: learnerMod.learnerStatePrompt(learnerState),
+    arc: typeof body.arc === 'string' ? body.arc.slice(0, 20) : 'balanced',
+    support: body.support && typeof body.support === 'object' ? body.support : null,
+  }
+  try {
+    if (phase === 'plan') return json(res, 200, { ok: true, phase, ...(await mod.lessonPlan({ ...base, affect: body.affect || null, plan: planDoc, preferredArc: base.arc === 'balanced' ? '' : base.arc })), useModel })
+    if (phase === 'outline') return json(res, 200, { ok: true, phase, ...(await mod.lessonOutlineStep({ ...base, context: String(body.context || '').slice(0, 3000), deliberation: body.deliberation || null })) })
+    if (phase === 'section') return json(res, 200, { ok: true, phase, ...(await mod.lessonSectionStep({ ...base, outline: body.outline || null, chapter: body.chapter || null, index: Number(body.index) || 0, total: Number(body.total) || 1, affect: body.affect || null })) })
+    if (phase === 'assemble') {
+      const lesson = mod.lessonAssembleStep({ concept: base.concept, question: base.question, outline: body.outline || null, blocks: Array.isArray(body.blocks) ? body.blocks : [], deliberation: body.deliberation || null })
+      return json(res, 200, { ok: true, phase, lesson, text: lesson.text, ui: lesson.ui, meta: lesson.meta })
+    }
+    return fail(res, 400, '未知阶段', 'BAD_PHASE')
+  } catch (error) {
+    return fail(res, 502, String(error?.message || error).slice(0, 200), 'STEP_FAILED')
+  }
+}
+
 async function handleTeachLesson(req, res) {
   if (req.method !== 'POST') return fail(res, 405, '方法不允许')
   const body = await readBody(req)
@@ -5388,6 +5430,7 @@ async function route(req, res) {
     }
     if (pathname === '/api/dream') return await handleDream(req, res)
     if (pathname === '/api/teach/lesson') return await handleTeachLesson(req, res)
+    if (pathname === '/api/teach/step') return await handleTeachStep(req, res)
     if (pathname === '/api/game/jobs' || pathname.startsWith('/api/game/jobs/')) return await handleGameJobs(req, res, url, pathname)
     /*
      * 全局 agent 调用自治区机器人（与云端 /api/region/ask 同契约、同实现）：

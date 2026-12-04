@@ -19,6 +19,7 @@
 import { normalizeUiDocument, UI_PROTOCOL, isBuiltinGameId, DROP_BUILTIN_GAME, GENERATED_INTERACTION_REASON } from './ui-protocol.mjs'
 import { shouldWithhold } from './disclosure.mjs'
 import {
+  arcBrief,
   buildBriefPrompt,
   buildOutlinePrompt,
   buildRepairPrompt,
@@ -2001,6 +2002,81 @@ export async function buildLesson({
  * 核验不了就降级成「去 B 站/YouTube 搜索」链接，而不是留一个可能根本不存在或文不对题的播放器。
  * verify 由调用方注入（云端/本地传 videoMeta），传空则跳过——保证纯函数测试不碰网络。
  */
+/*
+ * 分段执行：一节课不再塞进一次 HTTP 请求。
+ * 平台单请求硬顶 ~60 秒，而"推演 + 多章 + 组装"可能几分钟。
+ *   plan     推演：学生心理 / 已知与缺口 / 路线 / 需要哪些专家与验收标准
+ *   outline  大纲：章标题、目标、建议块
+ *   section  单章：一次只写一章（前端可并行发起 2–3 个）
+ *   assemble 组装：把已拿到的块拼成课程文档
+ * 每步独立超时、独立重试；任何一步失败都不把整节课变成 502。
+ */
+export async function lessonPlan({ concept = '', question = '', callModel = null, learnerBrief = '', affect = null, plan = null, preferredArc = '', timeoutMs = 22000 } = {}) {
+  const arc = chooseLessonArc({ question, affect, plan, preferred: preferredArc })
+  if (typeof callModel !== 'function') return { arc, plan: null, degraded: true, reason: 'no_model' }
+  const prompt = [
+    `要讲的概念：${String(concept || question).slice(0, 120)}`,
+    question ? `学习者原话：${String(question).slice(0, 400)}` : '',
+    learnerBrief ? `真实学情（来自作答记录，不要当标签、不要编造）：${String(learnerBrief).slice(0, 700)}` : '',
+    arcBrief(arc),
+    '',
+    '先推演，不要开始讲课。只输出 JSON：',
+    '{ "psych": "学生此刻最可能的心理与卡点（一句，具体）",',
+    '  "known": ["他已经会的"], "gaps": ["他还缺的"],',
+    '  "misconception": "最可能的一个误解假设",',
+    '  "goal": "这节课只解决的一件事",',
+    '  "specialists": ["video","lab","game","research","connect","quiz"],',
+    '  "checks": ["怎样算这节课成功（可观察）"] }',
+    'specialists 只列这节课真正需要的（2–5 个）。',
+  ].filter(Boolean).join('\n')
+  try {
+    const json = await callJsonWithRetry(callModel, {
+      system: LESSON_SYSTEM_PROMPT,
+      messages: [{ role: 'user', content: prompt }],
+      temperature: 0.4,
+      maxTokens: 900,
+    }, { label: 'lesson_plan', timeoutMs, retries: 0, accept: (value) => Boolean(value) && typeof value === 'object' })
+    const raw = json && typeof json === 'object' ? json : {}
+    return {
+      arc,
+      degraded: false,
+      plan: {
+        psych: inline(raw.psych, 200),
+        known: (Array.isArray(raw.known) ? raw.known : []).slice(0, 6).map((x) => inline(x, 80)),
+        gaps: (Array.isArray(raw.gaps) ? raw.gaps : []).slice(0, 6).map((x) => inline(x, 80)),
+        misconception: inline(raw.misconception, 200),
+        goal: inline(raw.goal, 200),
+        specialists: (Array.isArray(raw.specialists) ? raw.specialists : []).slice(0, 6).map((x) => inline(x, 20)),
+        checks: (Array.isArray(raw.checks) ? raw.checks : []).slice(0, 4).map((x) => inline(x, 120)),
+      },
+    }
+  } catch (error) {
+    // 推演失败不阻塞讲课：路线仍然可用，只是少了心理假设
+    return { arc, plan: null, degraded: true, reason: inline(error?.message || error, 80) || 'plan_failed' }
+  }
+}
+
+export async function lessonOutlineStep({ concept = '', question = '', context = '', callModel = null, learnerBrief = '', arc = 'balanced', support = null, deliberation = null, timeoutMs = 30000 } = {}) {
+  const enriched = deliberation
+    ? `${context}\n\n【推演结论（必须据此设计，不要复述）】${JSON.stringify(deliberation).slice(0, 1200)}`
+    : context
+  const outline = await generateOutline({ concept, question, context: enriched, callModel, learnerBrief, arc, support, timeoutMs })
+  return { outline, arc }
+}
+
+export async function lessonSectionStep({ concept = '', outline = null, chapter = null, index = 0, total = 1, callModel = null, learnerBrief = '', affect = null, arc = 'balanced', support = null, timeoutMs = 25000 } = {}) {
+  const blocks = await generateSection({ concept, outline, chapter, index, total, callModel, timeoutMs, learnerBrief, affect, arc, support })
+  return { blocks }
+}
+
+export function lessonAssembleStep({ concept = '', question = '', outline = null, blocks = [], deliberation = null } = {}) {
+  const draft = prepareDraft(Array.isArray(blocks) ? blocks : [], { concept, outline })
+  const lesson = normalizeLesson(draft, { concept, outline, question, generatedFirst: true })
+  if (deliberation) lesson.meta.deliberation = deliberation
+  lesson.meta.staged = true
+  return lesson
+}
+
 export async function verifyLessonMedia(ui, { concept = '', verify = null } = {}) {
   if (!verify || !ui) return { verified: 0, downgraded: 0 }
   const docs = Array.isArray(ui) ? ui : [ui]

@@ -310,6 +310,9 @@ await checkStream('region events returns a reconnectable event-stream', '/region
  * 发消息回的是自创的 {messages:[{author}]}（界面收下却什么都不显示）、
  * 事件流一帧消息都不投（回复永远不到）。逐环上锁。
  */
+// 分段课程：assemble 不需要模型，必须是确定性的——这是"不把整节课塞进一次请求"的落点
+await check('staged lesson assembles blocks without a model call', '/api/teach/step', { user, method: 'POST', body: { phase: 'assemble', concept: '中心极限定理', question: '为什么样本均值会服从正态', outline: { title: '中心极限定理', oneLine: '样本均值会挤向中间' }, blocks: [{ type: 'prose', variant: 'intuition', title: '直觉', md: '先说一句话' }, { type: 'quiz', title: '小狗题', items: [{ question: '哪句对？', options: [{ text: '对', correct: true, feedback: '对' }, { text: '错', correct: false, feedback: '错' }] }] }] } }, 200, (d) => d.ok === true && d.phase === 'assemble' && d.lesson && Array.isArray(d.ui?.blocks) && d.ui.blocks.length >= 2 && d.meta?.staged === true)
+await check('staged lesson rejects an unknown phase instead of guessing', '/api/teach/step', { user, method: 'POST', body: { phase: 'nope' } }, 400, (d) => d.code === 'BAD_PHASE')
 // 全局 agent 调用自治区：必须与界面走同一条实现，且错误可见而不是静默
 // 点名要用此时已存在的机器人：'接线链路机器人' 在下面的聊天链路自检里才建出来，
 // 在这里点名会静默回落到列表第一个，测的就不是"按名字路由"了。

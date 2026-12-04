@@ -97,7 +97,7 @@ import { buildLearnerState, learnerStatePrompt } from './learner-state.mjs'
 import { discoverSkills } from './skill-discovery.mjs'
 import { marketCandidates, installMarketItem } from './markets.mjs'
 import { buildDreamPair, runDream } from './dream.mjs'
-import { extractJson, handleLessonRequest } from './lesson.mjs'
+import { extractJson, handleLessonRequest, lessonPlan, lessonOutlineStep, lessonSectionStep, lessonAssembleStep } from './lesson.mjs'
 import { handleRegionApi, normalizeRegionConfig, regionPingFrame, regionStreamFrames, REGION_DOC_KEYS } from './region-api.mjs'
 import { advanceJob, createJob, jobProgress, nextStep, normalizeJob, normalizeJobsDoc, upsertJob } from './game-jobs.mjs'
 import { buildStepPrompt, stepOutput } from './game-studio.mjs'
@@ -3278,7 +3278,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
         }
       }
 
-      if (path === '/api/teach/lesson' && method === 'POST') {
+      if ((path === '/api/teach/lesson' || path === '/api/teach/step') && method === 'POST') {
         const body = await readJson(request)
         const cfg = await loadConfigDoc(ownerId)
         const profile = getProfile(cfg, body.profileId, env)
@@ -3311,6 +3311,49 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
           coach: coachDocForLesson,
           events: Array.isArray(eventsDocForLesson?.events) ? eventsDocForLesson.events : [],
         })
+        /*
+         * 分段执行：一节课拆成 plan / outline / section / assemble 四次调用。
+         * 每一步都远低于网关 60 秒硬顶，总时长不再被"一次请求"卡死。
+         * 前端按阶段推进并显示进度；这一步失败只影响这一步，不会把整节课变成 502。
+         */
+        if (path === '/api/teach/step' && method === 'POST') {
+          const phase = String(body.phase || '').slice(0, 12)
+          const learnerBrief = learnerStatePrompt(learnerState)
+          const base = {
+            concept: String(body.concept || '').slice(0, 120),
+            question: String(body.question || '').slice(0, 600),
+            callModel,
+            learnerBrief,
+            arc: typeof body.arc === 'string' ? body.arc.slice(0, 20) : 'balanced',
+            support: body.support && typeof body.support === 'object' ? body.support : null,
+          }
+          if (phase === 'plan') {
+            const out = await lessonPlan({ ...base, affect: body.affect || null, plan: body.plan || planDoc, preferredArc: base.arc === 'balanced' ? '' : base.arc })
+            return json({ ok: true, phase, ...out, useModel })
+          }
+          if (phase === 'outline') {
+            const out = await lessonOutlineStep({ ...base, context: String(body.context || '').slice(0, 3000), deliberation: body.deliberation || null })
+            return json({ ok: true, phase, ...out })
+          }
+          if (phase === 'section') {
+            const out = await lessonSectionStep({ ...base, outline: body.outline || null, chapter: body.chapter || null, index: Number(body.index) || 0, total: Number(body.total) || 1, affect: body.affect || null })
+            return json({ ok: true, phase, ...out })
+          }
+          if (phase === 'assemble') {
+            const lesson = lessonAssembleStep({ concept: base.concept, question: base.question, outline: body.outline || null, blocks: Array.isArray(body.blocks) ? body.blocks : [], deliberation: body.deliberation || null })
+            if (useModel) {
+              await trackUsage(ownerId, {
+                promptTokens: estimateTokens(base.concept + base.question),
+                completionTokens: estimateTokens(lesson.text),
+                chars: String(lesson.text || '').length,
+                surface: 'lesson',
+              }).catch(() => {})
+            }
+            return json({ ok: true, phase, lesson, text: lesson.text, ui: lesson.ui, meta: lesson.meta })
+          }
+          return fail(400, '未知阶段', 'BAD_PHASE')
+        }
+
         const result = await handleLessonRequest({
           body: { ...body, plan: body.plan || planDoc },
           callModel,

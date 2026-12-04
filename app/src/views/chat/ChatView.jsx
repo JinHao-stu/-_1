@@ -698,6 +698,44 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
  * 这节课该用什么语气。本轮文本先判：学生刚说"我不懂"，就不能沿用上一轮导演算出的"他已经很熟了"。
  * 没有本轮信号时才用导演那份，它可能因为网络失败而缺席——那时宁可没有情绪，也不能用错的。
  */
+/**
+ * 满血课的"分段执行"：一节课拆成 plan → outline → 分章 → assemble。
+ * 平台单请求 ~60 秒硬顶，之前把整节课塞进一次请求，超时就 502。
+ * 现在每一步都短；某一步失败只损失那一步（章节失败就少一节），不会整课失败。
+ */
+async function runStagedLesson({ api, concept, question, context, affect, arc, onPhase }) {
+  const step = (phase, extra = {}) => api('/api/teach/step', {
+    method: 'POST',
+    body: { phase, concept, question, affect, arc, context, ...extra },
+  })
+  onPhase?.('推演中：先想清楚你卡在哪一步…')
+  const planned = await step('plan').catch(() => ({ arc, plan: null }))
+  const useArc = planned?.arc || arc || 'balanced'
+  onPhase?.('列大纲…')
+  const outlined = await step('outline', { arc: useArc, deliberation: planned?.plan || null })
+  const outline = outlined?.outline
+  if (!outline) throw new Error('大纲生成失败')
+  const chapters = (Array.isArray(outline.chapters) ? outline.chapters : []).slice(0, 4)
+  const blocks = []
+  const size = 3
+  for (let i = 0; i < chapters.length; i += size) {
+    const batch = chapters.slice(i, i + size)
+    onPhase?.(`写第 ${i + 1}–${Math.min(i + size, chapters.length)} 章…`)
+    const got = await Promise.all(batch.map((chapter, k) => step('section', {
+      arc: useArc,
+      outline,
+      chapter,
+      index: i + k,
+      total: chapters.length,
+    }).catch(() => ({ blocks: [] }))))
+    for (const item of got) blocks.push(...(Array.isArray(item?.blocks) ? item.blocks : []))
+  }
+  onPhase?.('组装课程…')
+  const assembled = await step('assemble', { arc: useArc, outline, blocks, deliberation: planned?.plan || null })
+  if (!assembled?.lesson) throw new Error('课程组装失败')
+  return { ...assembled.lesson, meta: { ...(assembled.lesson.meta || {}), staged: true, arc: useArc } }
+}
+
 function lessonTone(affect, signals) {
   if (signals?.confusion) return { state: 'confused', evidence: ['turn-text'] }
   if (signals?.frustration) return { state: 'frustrated', evidence: ['turn-text'] }
@@ -2426,9 +2464,7 @@ const sendRef = useRef(null)
         }
         try {
           const lessonAffect = lessonTone(turnAffectRef.current, listen(rawText))
-          const lesson = await api('/api/teach/lesson', {
-            method: 'POST',
-            body: {
+          const lessonBody = {
               concept: learningConcept?.name || '',
               question: rawText,
               // 情绪直达正文生成：以前它算完就被丢弃，讲法因此不可能随学生状态变化。
@@ -2446,8 +2482,11 @@ const sendRef = useRef(null)
               ].filter(Boolean).join('\n\n').slice(0, 4000),
               profileId: activeProfile.id,
               reasoningEffort: readReasoningEffort(),
-            },
-          })
+          }
+          const stagedPhase = (label) => { try { commitMessages((cur) => cur.map((m) => (m.id === coursePendingId ? { ...m, content: label } : m)), token) } catch { /* 进度只是提示 */ } }
+          const lesson = modePlan.lesson === 'full'
+            ? await runStagedLesson({ api, ...lessonBody, onPhase: stagedPhase })
+            : await api('/api/teach/lesson', { method: 'POST', body: lessonBody })
           if (lesson?.text && threadsRef.current.isCurrent(token)) {
             // /api/teach/lesson 返回单个 coisle.ui/v1 文档（长课程可能超过 6 块），
             // 直接交给 <UiDocument doc={ui} />，不做 parseUiDocument / 截断。
