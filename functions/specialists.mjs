@@ -35,6 +35,7 @@ const BASE_SPECIALISTS = [
   },
   {
     id: 'lab',
+    children: ['svg'],
     label: '可交互实验',
     blockType: 'sim',
     timeoutMs: 18000,
@@ -42,6 +43,7 @@ const BASE_SPECIALISTS = [
   },
   {
     id: 'game',
+    children: ['quiz'],
     label: 'HTML 小游戏',
     blockType: 'code',
     timeoutMs: 20000,
@@ -77,6 +79,7 @@ const BASE_SPECIALISTS = [
   },
   {
     id: 'research',
+    children: ['browser'],
     label: '科研连接',
     blockType: 'prose',
     timeoutMs: 15000,
@@ -92,7 +95,7 @@ const BASE_SPECIALISTS = [
  */
 export const MODULE_SPECIALISTS = Object.freeze({
   vault: { label: '笔记资料', blockType: 'prose', timeoutMs: 14000, ask: '从学习者的笔记库里找 2–3 段与概念直接相关的材料，写成一段 prose（variant=example），每段前标出笔记标题；找不到就如实说"你的笔记里没有直接相关的"。' },
-  palace: { label: '知识图谱', blockType: 'diagram', timeoutMs: 15000, ask: '把概念放进他已有的知识结构里：产出一张 diagram（radial），中心是概念，一圈是前置与相关概念，只保留已有节点，不发明新概念。' },
+  palace: { children: ['mindmap'], label: '知识图谱', blockType: 'diagram', timeoutMs: 15000, ask: '把概念放进他已有的知识结构里：产出一张 diagram（radial），中心是概念，一圈是前置与相关概念，只保留已有节点，不发明新概念。' },
   canvas: { label: '白板推导', blockType: 'svg', timeoutMs: 16000, ask: '用白板的方式把推导画出来：svg 里逐步标数字 1→2→3，每步一句短语，箭头连起来，让人一眼看出先后。' },
   browser: { label: '资料检索', blockType: 'prose', timeoutMs: 15000, ask: '给 2 条真实可打开的资料（优先官方文档/百科），写成 prose 并在句末标出链接；不确定的链接不要给。' },
   workflows: { label: '可复现步骤', blockType: 'steps', timeoutMs: 14000, ask: '把"怎么自己做一遍"写成可复现步骤：每步一个动作 + 一个检查点（做完怎么知道对了），最多 4 步。' },
@@ -113,6 +116,13 @@ export const SPECIALISTS = Object.freeze([
     .filter(([id]) => !BASE_SPECIALISTS.some((item) => item.id === id))
     .map(([id, item]) => ({ id, ...item })),
 ])
+
+/*
+ * 委派预算：深度最多 2 层（统筹 → 专家 → 子代理）、每个专家最多 2 个子代理、
+ * 单个阶段最多 8 次调用。削减顺序是**先子代理、再备份重试**，主交付永远优先——
+ * 预算收紧只会少一些锦上添花，不会让课变差。
+ */
+export const SPECIALIST_LIMITS = Object.freeze({ maxDepth: 2, maxChildren: 2, maxPerPhase: 8 })
 
 export const SPECIALIST_IDS = Object.freeze(SPECIALISTS.map((item) => item.id))
 
@@ -161,4 +171,53 @@ export async function runSpecialist(id, ctx = {}, deps = {}) {
   } catch {
     return null
   }
+}
+
+/**
+ * 带备份的专家：主专家失败（超时/类型不对/空输出）时，用"最小交付"再试一次。
+ * 站长要求"很多角色都要有备份"——备份不是另一个模型，而是同一位专家改用最省的产出，
+ * 这样多一次调用也不会把单请求推过 60 秒（备份提示词只要求 1 个最小交付）。
+ */
+export async function runSpecialistWithBackup(id, ctx = {}, deps = {}) {
+  const primary = await runSpecialist(id, ctx, deps)
+  if (primary) return primary
+  const spec = specialistById(id)
+  if (!spec || typeof deps.callModel !== 'function') return null
+  const prompt = [
+    `概念：${String(ctx.concept || ctx.question || '').slice(0, 80)}`,
+    `你只负责"${spec.label}"，只要**一个最小可用**的交付物，不求完整。`,
+    spec.ask,
+  ].filter(Boolean).join('\n')
+  try {
+    const answer = await deps.callModel({
+      system: '只输出要求的 JSON，不要多余文字，不要 Markdown 围栏。',
+      messages: [{ role: 'user', content: prompt }],
+      temperature: 0.4,
+      maxTokens: spec.blockType === 'code' ? 1800 : 700,
+      timeoutMs: Math.min(10000, spec.timeoutMs),
+    })
+    let parsed = null
+    try { parsed = JSON.parse(String(answer || '').trim().replace(/^```json\s*|```$/g, '')) } catch { return null }
+    return toBlock(parsed, spec.blockType)
+  } catch {
+    return null
+  }
+}
+
+
+/**
+ * 带委派树的专家：主交付 → （失败时）≤2 个声明的子代理 → （仍空时）最小交付重试。
+ * 深度≥2 的专家不能再往下委派；子代理数量由 SPECIALIST_LIMITS 截断。
+ */
+export async function runSpecialistTree(id, ctx = {}, deps = {}, depth = 1) {
+  const primary = await runSpecialist(id, ctx, deps)
+  if (primary) return primary
+  const spec = specialistById(id)
+  const children = Array.isArray(spec?.children) ? spec.children.slice(0, SPECIALIST_LIMITS.maxChildren) : []
+  if (depth < SPECIALIST_LIMITS.maxDepth && children.length) {
+    const kids = await Promise.all(children.map((child) => runSpecialist(child, ctx, deps)))
+    const first = kids.find(Boolean)
+    if (first) return first
+  }
+  return runSpecialistWithBackup(id, ctx, deps)
 }

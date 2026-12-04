@@ -3541,9 +3541,9 @@ async function handleTeachStep(req, res) {
     if (phase === 'section') return json(res, 200, { ok: true, phase, ...(await mod.lessonSectionStep({ ...base, outline: body.outline || null, chapter: body.chapter || null, index: Number(body.index) || 0, total: Number(body.total) || 1, affect: body.affect || null })) })
     if (phase === 'specialists') {
       const spec = await import('../functions/specialists.mjs')
-      const ids = (Array.isArray(body.ids) ? body.ids : []).filter((item) => typeof item === 'string').slice(0, 8)
+      const ids = (Array.isArray(body.ids) ? body.ids : []).filter((item) => typeof item === 'string').slice(0, spec.SPECIALIST_LIMITS.maxPerPhase)
       const ctx = { concept: base.concept, question: base.question, context: String(body.context || '').slice(0, 2000), learnerBrief: base.learnerBrief, weakFacet: base.support?.weakFacet || '' }
-      const results = await Promise.all(ids.map((id) => spec.runSpecialist(id, ctx, { callModel })))
+      const results = await Promise.all(ids.map((id) => spec.runSpecialistTree(id, ctx, { callModel })))
       const blocks = results.filter(Boolean)
       return json(res, 200, { ok: true, phase, blocks, ran: ids.length, delivered: blocks.length })
     }

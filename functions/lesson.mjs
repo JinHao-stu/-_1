@@ -21,6 +21,7 @@ import { shouldWithhold } from './disclosure.mjs'
 import { SPECIALISTS } from './specialists.mjs'
 import {
   arcBrief,
+  LESSON_ARCS,
   buildBriefPrompt,
   buildOutlinePrompt,
   buildRepairPrompt,
@@ -2053,8 +2054,27 @@ export async function lessonPlan({ concept = '', question = '', callModel = null
       },
     }
   } catch (error) {
-    // 推演失败不阻塞讲课：路线仍然可用，只是少了心理假设
-    return { arc, plan: null, degraded: true, reason: inline(error?.message || error, 80) || 'plan_failed' }
+    /*
+     * 备份统筹：一级统筹（推演）挂了，不能空手。
+     * 按路线自带的备用专家名单继续派单——名单是数据（LESSON_ARCS[arc].backup），
+     * 所以这里没有新的写死列表；学生仍然拿到课，只是少了"心理假设"这一层。
+     */
+    const backup = Array.isArray(LESSON_ARCS[arc]?.backup) ? LESSON_ARCS[arc].backup : []
+    return {
+      arc,
+      degraded: true,
+      reason: inline(error?.message || error, 80) || 'plan_failed',
+      plan: {
+        psych: '',
+        known: [],
+        gaps: [],
+        misconception: '',
+        goal: '',
+        specialists: backup.slice(0, 4),
+        checks: [],
+        backup: true,
+      },
+    }
   }
 }
 

@@ -3,7 +3,9 @@ import test from 'node:test'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { MODULE_SPECIALIST_IDS, SPECIALISTS, SPECIALIST_IDS, runSpecialist, toBlock } from '../functions/specialists.mjs'
+import { MODULE_SPECIALIST_IDS, SPECIALIST_LIMITS, SPECIALISTS, SPECIALIST_IDS, runSpecialist, runSpecialistTree, runSpecialistWithBackup, toBlock } from '../functions/specialists.mjs'
+import { LESSON_ARCS } from '../functions/lesson-prompt.mjs'
+import { lessonPlan } from '../functions/lesson.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -61,4 +63,60 @@ test('每个模块都有专家：名单与 Shell 的 VIEWS 对齐', () => {
   const covered = new Set([...SPECIALIST_IDS, ...MODULE_SPECIALIST_IDS])
   const missing = views.filter((id) => !excluded.has(id) && !covered.has(id))
   assert.deepEqual(missing, [], `这些模块还没有专家：${missing.join(', ')}`)
+})
+
+// 站长要求：统筹要有备份，专家也要有备份。
+test('每条路线都带备用专家名单，且名单里都是真专家', () => {
+  for (const [arc, item] of Object.entries(LESSON_ARCS)) {
+    assert.ok(Array.isArray(item.backup) && item.backup.length >= 2, `${arc} 缺备用专家`)
+    for (const id of item.backup) assert.ok(SPECIALIST_IDS.includes(id), `${arc} 的备用 ${id} 不在名单里`)
+  }
+})
+
+test('一级统筹挂了，备份统筹按路线名单继续派单', async () => {
+  const out = await lessonPlan({ concept: '中心极限定理', arc: 'balanced', callModel: async () => { throw new Error('down') } })
+  assert.equal(out.degraded, true)
+  assert.equal(out.plan?.backup, true)
+  assert.deepEqual(out.plan.specialists, LESSON_ARCS.balanced.backup.slice(0, 4))
+})
+
+test('专家备份：主交付失败后用最小交付再试一次', async () => {
+  let calls = 0
+  const block = await runSpecialistWithBackup('svg', { concept: 'x' }, {
+    callModel: async () => {
+      calls += 1
+      if (calls === 1) throw new Error('timeout')
+      return JSON.stringify({ type: 'svg', title: '简化图', elements: [] })
+    },
+  })
+  assert.equal(calls, 2, '必须重试恰好一次')
+  assert.equal(block?.title, '简化图')
+
+  const none = await runSpecialistWithBackup('svg', { concept: 'x' }, { callModel: async () => { throw new Error('down') } })
+  assert.equal(none, null, '两次都失败就返回 null，不影响其他专家')
+})
+
+// 站长要求：每个专家最多委派两个子代理，不能无限延伸。
+test('委派有界：深度 2、子代理 ≤2，且先砍子代理不砍主交付', async () => {
+  assert.equal(SPECIALIST_LIMITS.maxDepth, 2)
+  assert.equal(SPECIALIST_LIMITS.maxChildren, 2)
+  assert.ok(SPECIALIST_LIMITS.maxPerPhase >= 4 && SPECIALIST_LIMITS.maxPerPhase <= 12)
+
+  // 主交付成功 → 一个子代理都不该跑
+  let calls = 0
+  const ok = await runSpecialistTree('game', { concept: 'x' }, {
+    callModel: async () => { calls += 1; return JSON.stringify({ type: 'code', kind: 'html', code: '<div></div>' }) },
+  })
+  assert.equal(ok?.type, 'code')
+  assert.equal(calls, 1, '主交付成功时不得额外花钱')
+
+  // 主交付失败 → 用声明的子代理补位
+  const ids = []
+  await runSpecialistTree('lab', { concept: 'x' }, {
+    callModel: async ({ messages }) => {
+      ids.push(String(messages?.[0]?.content || '').slice(0, 6))
+      throw new Error('down')
+    },
+  })
+  assert.ok(ids.length >= 2, '失败后应先派子代理（svg）再最小交付重试')
 })

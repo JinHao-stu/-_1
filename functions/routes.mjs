@@ -98,7 +98,7 @@ import { discoverSkills } from './skill-discovery.mjs'
 import { marketCandidates, installMarketItem } from './markets.mjs'
 import { buildDreamPair, runDream } from './dream.mjs'
 import { extractJson, handleLessonRequest, lessonPlan, lessonOutlineStep, lessonSectionStep, lessonAssembleStep } from './lesson.mjs'
-import { runSpecialist } from './specialists.mjs'
+import { runSpecialistTree, SPECIALIST_LIMITS } from './specialists.mjs'
 import { handleRegionApi, normalizeRegionConfig, regionPingFrame, regionStreamFrames, REGION_DOC_KEYS } from './region-api.mjs'
 import { advanceJob, createJob, jobProgress, nextStep, normalizeJob, normalizeJobsDoc, upsertJob } from './game-jobs.mjs'
 import { buildStepPrompt, stepOutput } from './game-studio.mjs'
@@ -3345,9 +3345,11 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
            * 每个专家失败只丢自己的块（runSpecialist 内部吞错），不影响别的专家和主讲。
            */
           if (phase === 'specialists') {
-            const ids = (Array.isArray(body.ids) ? body.ids : []).filter((item) => typeof item === 'string').slice(0, 8)
+            const ids = (Array.isArray(body.ids) ? body.ids : []).filter((item) => typeof item === 'string').slice(0, SPECIALIST_LIMITS.maxPerPhase)
             const ctx = { concept: base.concept, question: base.question, context: String(body.context || '').slice(0, 2000), learnerBrief, weakFacet: base.support?.weakFacet || '' }
-            const results = await Promise.all(ids.map((id) => runSpecialist(id, ctx, { callModel })))
+            // 每个专家都带备份：主交付失败时用"最小交付"再试一次
+            // 主交付优先；失败才用子代理 / 最小交付，且深度与数量都有上限
+            const results = await Promise.all(ids.map((id) => runSpecialistTree(id, ctx, { callModel })))
             const blocks = results.filter(Boolean)
             return json({ ok: true, phase, blocks, ran: ids.length, delivered: blocks.length })
           }
