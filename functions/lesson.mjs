@@ -1611,12 +1611,18 @@ function normalizeOutline(raw, concept) {
   }
 }
 
-async function generateOutline({ concept, question, context, callModel, learnerBrief = '', timeoutMs = 30000, arc = 'balanced', support = null }) {
+/** 输出上限是我们自己的策略（不是平台限制）：允许请求覆盖，但夹在 512..16000。 */
+function outputTokens(value, fallback) {
+  const num = Number(value)
+  return Number.isFinite(num) ? Math.max(512, Math.min(16000, Math.round(num))) : fallback
+}
+
+async function generateOutline({ concept, question, context, callModel, learnerBrief = '', timeoutMs = 30000, arc = 'balanced', support = null, maxTokens = null }) {
   const json = await callJsonWithRetry(callModel, {
     system: LESSON_SYSTEM_PROMPT,
     messages: [{ role: 'user', content: buildOutlinePrompt({ concept, question, context, learnerBrief, arc, support }) }],
     temperature: 0.5,
-    maxTokens: 8000,
+    maxTokens: outputTokens(maxTokens, 8000),
   }, {
     label: 'lesson_outline',
     timeoutMs,
@@ -1626,7 +1632,7 @@ async function generateOutline({ concept, question, context, callModel, learnerB
   return normalizeOutline(json, concept)
 }
 
-async function generateSection({ concept, outline, chapter, index, total, callModel, timeoutMs = 30000, learnerBrief = '', affect = null, arc = 'balanced', support = null }) {
+async function generateSection({ concept, outline, chapter, index, total, callModel, timeoutMs = 30000, learnerBrief = '', affect = null, arc = 'balanced', support = null, maxTokens = null }) {
   const accept = (json) => {
     const payload = json?.chapter && typeof json.chapter === 'object' ? json.chapter : json
     const blocks = Array.isArray(payload?.blocks) ? payload.blocks : Array.isArray(payload) ? payload : []
@@ -1636,7 +1642,7 @@ async function generateSection({ concept, outline, chapter, index, total, callMo
     system: LESSON_SYSTEM_PROMPT,
     messages: [{ role: 'user', content: buildSectionPrompt({ concept, outline, chapter, index, total, learnerBrief, affect, arc, support }) }],
     temperature: 0.5,
-    maxTokens: 8000,
+    maxTokens: outputTokens(maxTokens, 8000),
   }, { label: `lesson_section_${index + 1}`, timeoutMs, retries: 1, accept })
   const payload = json?.chapter && typeof json.chapter === 'object' ? json.chapter : json
   const blocks = Array.isArray(payload?.blocks) ? payload.blocks : Array.isArray(payload) ? payload : []
@@ -1729,6 +1735,8 @@ export async function buildLesson({
   affect = null,
   // 学生在界面上点名的讲法；空字符串表示交给数据自动选
   preferredArc = '',
+  // 输出上限（聊天 1200 / 均衡 4096 / 满血 8192），由模式决定，可被请求覆盖
+  maxTokens = null,
 } = {}) {
   const asked = inline(question, 800)
   const contextText = typeof context === 'string'
@@ -1828,6 +1836,7 @@ export async function buildLesson({
             affect,
             arc,
             support,
+            maxTokens,
           })
           sectionResults[index] = blocks
           stages.sections += 1
@@ -2028,7 +2037,7 @@ export async function buildLesson({
  *   assemble 组装：把已拿到的块拼成课程文档
  * 每步独立超时、独立重试；任何一步失败都不把整节课变成 502。
  */
-export async function lessonPlan({ concept = '', question = '', callModel = null, learnerBrief = '', affect = null, plan = null, preferredArc = '', timeoutMs = 22000 } = {}) {
+export async function lessonPlan({ concept = '', question = '', callModel = null, learnerBrief = '', affect = null, plan = null, preferredArc = '', timeoutMs = 22000, maxTokens = null } = {}) {
   const arc = chooseLessonArc({ question, affect, plan, preferred: preferredArc })
   if (typeof callModel !== 'function') return { arc, plan: null, degraded: true, reason: 'no_model' }
   const prompt = [
@@ -2049,11 +2058,11 @@ export async function lessonPlan({ concept = '', question = '', callModel = null
      * 推理型模型（deepseek-flash 等）会先写一段思考再给 JSON，严格 extractJson 会失手。
      * 这里宽容解析；仍失败就用"只允许输出 JSON"的短提示重试一次——这比整段推演降级划算。
      */
-    const ask = async (systemSuffix, maxTokens) => callModel({
+    const ask = async (systemSuffix, tokens) => callModel({
       system: `${LESSON_SYSTEM_PROMPT}\n${systemSuffix || ''}`,
       messages: [{ role: 'user', content: prompt }],
       temperature: 0.4,
-      maxTokens,
+      maxTokens: tokens,
     })
     const read = async (suffix, tokens) => {
       const text = await withTimeout(ask(suffix, tokens), timeoutMs, 'lesson_plan')
@@ -2062,8 +2071,9 @@ export async function lessonPlan({ concept = '', question = '', callModel = null
       if (!value) throw new Error('lesson_plan_empty')
       return parseLooseJson(value)
     }
-    let raw = await read('', 900).catch(() => null)
-    if (!raw) raw = await read('只输出一个紧凑的 JSON 对象。不要思考过程、不要解释、不要 Markdown 围栏。', 700).catch(() => null)
+    const budget = outputTokens(maxTokens, 2400)
+    let raw = await read('', budget).catch(() => null)
+    if (!raw) raw = await read('只输出一个紧凑的 JSON 对象。不要思考过程、不要解释、不要 Markdown 围栏。', budget).catch(() => null)
     if (!raw) throw new Error('lesson_plan_invalid_json')
     raw = raw && typeof raw === 'object' ? raw : {}
     return {
@@ -2104,16 +2114,16 @@ export async function lessonPlan({ concept = '', question = '', callModel = null
   }
 }
 
-export async function lessonOutlineStep({ concept = '', question = '', context = '', callModel = null, learnerBrief = '', arc = 'balanced', support = null, deliberation = null, timeoutMs = 30000 } = {}) {
+export async function lessonOutlineStep({ concept = '', question = '', context = '', callModel = null, learnerBrief = '', arc = 'balanced', support = null, deliberation = null, timeoutMs = 30000, maxTokens = null } = {}) {
   const enriched = deliberation
     ? `${context}\n\n【推演结论（必须据此设计，不要复述）】${JSON.stringify(deliberation).slice(0, 1200)}`
     : context
-  const outline = await generateOutline({ concept, question, context: enriched, callModel, learnerBrief, arc, support, timeoutMs })
+  const outline = await generateOutline({ concept, question, context: enriched, callModel, learnerBrief, arc, support, timeoutMs, maxTokens })
   return { outline, arc }
 }
 
-export async function lessonSectionStep({ concept = '', outline = null, chapter = null, index = 0, total = 1, callModel = null, learnerBrief = '', affect = null, arc = 'balanced', support = null, timeoutMs = 25000 } = {}) {
-  const blocks = await generateSection({ concept, outline, chapter, index, total, callModel, timeoutMs, learnerBrief, affect, arc, support })
+export async function lessonSectionStep({ concept = '', outline = null, chapter = null, index = 0, total = 1, callModel = null, learnerBrief = '', affect = null, arc = 'balanced', support = null, timeoutMs = 25000, maxTokens = null } = {}) {
+  const blocks = await generateSection({ concept, outline, chapter, index, total, callModel, timeoutMs, learnerBrief, affect, arc, support, maxTokens })
   return { blocks }
 }
 
@@ -2364,6 +2374,7 @@ export async function handleLessonRequest({ body = {}, callModel = null, profile
       learnerState,
       affect: affectSource,
       preferredArc,
+      maxTokens: source.maxTokens,
     })
   // 云端 output 日志里能看到这条，用来定位"到底哪一段慢"（502 时是唯一线索）
   try { console.log(`lesson timing: total=${Date.now() - startedAt}ms depth=${depth} arc=${result.meta.arc} stages=${JSON.stringify(result.meta.stages || {})}`) } catch { /* 日志失败不影响返回 */ }

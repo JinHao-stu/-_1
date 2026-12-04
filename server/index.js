@@ -3536,6 +3536,7 @@ async function handleTeachStep(req, res) {
     learnerBrief: learnerMod.learnerStatePrompt(learnerState),
     arc: typeof body.arc === 'string' ? body.arc.slice(0, 20) : 'balanced',
     support: body.support && typeof body.support === 'object' ? body.support : null,
+    maxTokens: body.maxTokens,
   }
   try {
     if (phase === 'plan') return json(res, 200, { ok: true, phase, ...(await mod.lessonPlan({ ...base, affect: body.affect || null, plan: planDoc, preferredArc: base.arc === 'balanced' ? '' : base.arc })) })

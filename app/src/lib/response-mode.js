@@ -17,9 +17,10 @@ import { readScoped, writeScoped } from './owner-scope.js'
 const KEY = 'coisle.response.mode.v1'
 
 export const RESPONSE_MODES = [
-  { id: 'chat', label: '聊天模式', hint: '快问快答，不生成课程与实验', tier: 'fast', lesson: 'off' },
-  { id: 'full', label: '满血模式', hint: '完整课程与实验，不并行取证', tier: 'fast', lesson: 'full' },
-  { id: 'smart', label: '全能模式', hint: '默认：能讲就讲，必要时并行取证', tier: 'deep', lesson: 'auto' },
+  // maxTokens 是本项目自己的输出上限（不是平台限制）：聊天够用就行，满血给到模型上限。
+  { id: 'chat', label: '聊天模式', hint: '快问快答，不生成课程与实验', tier: 'fast', lesson: 'off', maxTokens: 1200 },
+  { id: 'full', label: '满血模式', hint: '完整课程与实验，不并行取证', tier: 'fast', lesson: 'full', maxTokens: 8192 },
+  { id: 'smart', label: '全能模式', hint: '默认：能讲就讲，必要时并行取证', tier: 'deep', lesson: 'auto', maxTokens: 4096 },
 ]
 
 const VALID = new Set(RESPONSE_MODES.map((mode) => mode.id))

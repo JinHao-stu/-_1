@@ -703,10 +703,10 @@ teams: teamsData, runTeam, plan, savePlan, recordMastery, runs, mcp,
  * 平台单请求 ~60 秒硬顶，之前把整节课塞进一次请求，超时就 502。
  * 现在每一步都短；某一步失败只损失那一步（章节失败就少一节），不会整课失败。
  */
-async function runStagedLesson({ api, concept, question, context, affect, arc, onPhase }) {
+async function runStagedLesson({ api, concept, question, context, affect, arc, maxTokens, onPhase }) {
   const step = (phase, extra = {}) => api('/api/teach/step', {
     method: 'POST',
-    body: { phase, concept, question, affect, arc, context, ...extra },
+    body: { phase, concept, question, affect, arc, context, maxTokens, ...extra },
   })
   onPhase?.('推演中：先想清楚你卡在哪一步…')
   const planned = await step('plan').catch(() => ({ arc, plan: null }))
@@ -2489,6 +2489,8 @@ const sendRef = useRef(null)
               ].filter(Boolean).join('\n\n').slice(0, 4000),
               profileId: activeProfile.id,
               reasoningEffort: readReasoningEffort(),
+              // 输出上限按模式走：聊天够用、满血给到最大；服务端会再夹在安全区间内
+              maxTokens: modePlan.maxTokens,
           }
           const stagedPhase = (label) => { try { commitMessages((cur) => cur.map((m) => (m.id === coursePendingId ? { ...m, content: label } : m)), token) } catch { /* 进度只是提示 */ } }
           const lesson = modePlan.lesson === 'full'

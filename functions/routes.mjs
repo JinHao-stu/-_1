@@ -3328,6 +3328,7 @@ export function application({ db, requireUser, BackendError, getEnv = (name) => 
             learnerBrief,
             arc: typeof body.arc === 'string' ? body.arc.slice(0, 20) : 'balanced',
             support: body.support && typeof body.support === 'object' ? body.support : null,
+            maxTokens: body.maxTokens,
           }
           if (phase === 'plan') {
             const out = await lessonPlan({ ...base, affect: body.affect || null, plan: body.plan || planDoc, preferredArc: base.arc === 'balanced' ? '' : base.arc })
