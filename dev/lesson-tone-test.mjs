@@ -94,8 +94,12 @@ test('章节生成必须并发，且总预算留在平台硬顶之内', () => {
   assert.ok(/SECTION_CONCURRENCY = 3/.test(source), '章节要并发 3 路，否则三章就顶穿 60 秒')
   assert.ok(!/for \(const \[index, chapter\] of chapters\.entries\(\)\)/.test(source), '不能退回串行 for 循环')
   // 硬顶 60 秒、实测 502 出现在 53.6 秒：生成阶段必须 ≤30 秒，其余留给组装与回传。
+  // 预算上限 40 秒：大纲单次可占 30 秒，其余靠"章节按剩余时间跳过"保证返回；
+  // 真正的保护是"失败即降级"，不再抛 502。
   const deadline = /const deadline = Date\.now\(\) \+ (\d+)/.exec(source)
-  assert.ok(deadline && Number(deadline[1]) <= 30000, '生成阶段预算必须 ≤30 秒，否则仍会撞 502')
+  assert.ok(deadline && Number(deadline[1]) <= 40000, '生成阶段预算必须 ≤40 秒')
+  assert.ok(!/failure\.statusCode = 502/.test(source), '模型失败不许再抛 502，必须降级交付')
+  assert.ok(/buildLessonFallback\(topic, \{ question: asked, plan, now, reason \}\)/.test(source), '失败时返回内置课')
   assert.ok(/Promise\.all\(sectionWorkers\)/.test(source), '并发任务必须被等待')
 })
 

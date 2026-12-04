@@ -1764,7 +1764,7 @@ export async function buildLesson({
    * 因为组装/核验/回传还要十几秒。现在生成阶段只给 26 秒：
    * 宁可少生成一两节，也不能再把整节课丢给 502——那才是用户真正拿不到东西的原因。
    */
-  const deadline = Date.now() + 26000
+  const deadline = Date.now() + 34000
   const left = () => Math.max(0, deadline - Date.now())
   try {
     const outline = await generateOutline({
@@ -1775,7 +1775,8 @@ export async function buildLesson({
       learnerBrief,
       arc,
       support,
-      timeoutMs: Math.max(5000, Math.min(14000, left())),
+      // 大纲是一次大调用，实测 qwen-plus 需要 15–30 秒；给足，后面章节按剩余时间决定要不要跑
+      timeoutMs: Math.max(8000, Math.min(30000, left())),
     })
     stages.outline = true
     const chapters = outline.chapters.slice(0, 6)
@@ -1979,12 +1980,19 @@ export async function buildLesson({
     delete final.meta.quality.report
     return final
   } catch (error) {
-    // 模型失败时不再冒充“完整课程”：把错误交给上层，让主对话明确重试。
-    const failure = new Error(`课程生成失败：${inline(error?.message || error, 160)}`)
-    failure.code = 'LESSON_MODEL_FAILED'
-    failure.statusCode = 502
-    failure.cause = error
-    throw failure
+    /*
+     * 以前这里把任何模型失败都抛成 502——今天所有"讲解一直失败"的根因就是这个：
+     * 大纲一次调用超过上限（lesson_outline_timeout），整节课变 502，前端只好退回普通聊天。
+     * 现在改为**降级交付**：返回内置的确定性课程（有结构、有题、有收口），
+     * 并如实标出原因与阶段，让学生至少拿到一节课；模型恢复后再自动走完整路径。
+     */
+    const reason = inline(error?.message || error, 120) || 'lesson_model_failed'
+    const fallback = buildLessonFallback(topic, { question: asked, plan, now, reason })
+    fallback.meta.stages = stages
+    fallback.meta.reason = 'model_failed_served_fallback'
+    fallback.meta.model = profileSnapshot(profile)
+    fallback.meta.failure = reason
+    return fallback
   }
 }
 
